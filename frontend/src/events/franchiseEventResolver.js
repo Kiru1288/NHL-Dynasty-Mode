@@ -18,7 +18,6 @@ const OpeningNightMenu = React.lazy(() => import("./openingNight/OpeningNightMen
 const TradeDeadlineMenu = React.lazy(() => import("./tradeDeadline/TradeDeadlineMenu"));
 const RetirementsEventMenu = lazyNamed(loadOffseason, "RetirementsEventMenu");
 const DraftLotteryEventMenu = lazyNamed(loadOffseason, "DraftLotteryEventMenu");
-const DraftReviewEventMenu = lazyNamed(loadOffseason, "DraftReviewEventMenu");
 const ProspectRightsEventMenu = lazyNamed(loadOffseason, "ProspectRightsEventMenu");
 const ReSignEventMenu = lazyNamed(loadOffseason, "ReSignEventMenu");
 const FreeAgencyEventMenu = lazyNamed(loadOffseason, "FreeAgencyEventMenu");
@@ -88,15 +87,8 @@ const EVENT_MAP = {
     key: "draft",
     title: "NHL Entry Draft",
     component: wrapMenu(EntryDraftMenu),
-    ctaLabel: "Continue to Draft Review",
+    ctaLabel: "Continue to Prospect Rights",
     getEventData: (fs) => ({ draft: fs?.draft, draft_board: fs?.draft_board }),
-  },
-  draft_review: {
-    key: "draft_review",
-    title: "Draft Review",
-    component: wrapMenu(DraftReviewEventMenu),
-    ctaLabel: "Open Prospect Rights",
-    getEventData: (fs) => ({ draft_review: fs?.draft_review }),
   },
   prospect_rights: {
     key: "prospect_rights",

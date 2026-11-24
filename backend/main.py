@@ -1139,6 +1139,10 @@ def post_roster_move(body: dict[str, Any] = Body(...), x_franchise_session: Opti
     s = _session_or_404(x_franchise_session)
     result = execute_roster_move(s, body or {})
     if result.get("ok"):
+        try:
+            s._cached_roster_browser_payload = None
+        except Exception:
+            pass
         save_session(s)
         try:
             result["state"] = build_state_payload(s)
@@ -1203,6 +1207,74 @@ def post_cap_plot_execute(body: dict[str, Any] = Body(...), x_franchise_session:
     b = body or {}
     try:
         res = execute(s, str(b.get("player_id") or ""), dict(b.get("plan") or {}), bool(b.get("confirm")))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    save_session(s)
+    return json_safe(res)
+
+
+@app.get("/api/debug/spotrac-probe")
+def get_spotrac_probe(team: str = "OTT", year: int = 2025) -> dict[str, Any]:
+    """Try each Spotrac download method the importer uses (no disk cache) and report what came back."""
+    import time as _t
+    import urllib.error
+
+    from services import real_nhl_contracts as rc
+
+    slug = rc._spotrac_team_slug(team) or "ottawa-senators"
+    url = f"https://www.spotrac.com/nhl/{slug}/yearly/_/year/{int(year)}"
+    out: dict[str, Any] = {"url": url, "methods": {}}
+    for name, getter in (("python_urllib", rc._urllib_get), ("curl", rc._curl_get)):
+        t0 = _t.time()
+        row: dict[str, Any] = {}
+        try:
+            html = getter(url, 35)
+            parsed = rc._parse_yearly_team_html(html, int(year))
+            row = {"ok": bool(parsed), "bytes": len(html), "has_table": "dataTable-active" in html, "parsed_players": len(parsed),
+                   "sample": {k: parsed[k].get("aav_m") for k in list(parsed)[:4]},
+                   "blocked_markers": [m for m in ("cf-chl", "challenge-platform", "Just a moment", "Access denied", "captcha") if m in html]}
+        except urllib.error.HTTPError as e:
+            row = {"ok": False, "error": f"HTTP {e.code}: {e.reason}"}
+        except Exception as e:  # noqa: BLE001
+            row = {"ok": False, "error": f"{type(e).__name__}: {str(e)[:200]}"}
+        row["seconds"] = round(_t.time() - t0, 2)
+        out["methods"][name] = row
+    out["last_import_errors"] = dict(list(rc.LAST_FETCH_ERRORS.items())[:6])
+    return out
+
+
+@app.get("/api/franchise/espionage")
+def get_espionage_room(x_franchise_session: Optional[str] = Header(default=None)) -> dict[str, Any]:
+    from services.espionage import room_payload
+    from services.json_safe import json_safe
+
+    s = _session_or_404(x_franchise_session)
+    return json_safe(room_payload(s))
+
+
+@app.post("/api/franchise/espionage/hire")
+def post_espionage_hire(body: dict[str, Any] = Body(...), x_franchise_session: Optional[str] = Header(default=None)) -> dict[str, Any]:
+    from services.espionage import hire
+    from services.json_safe import json_safe
+
+    s = _session_or_404(x_franchise_session)
+    b = body or {}
+    try:
+        res = hire(s, str(b.get("team_id") or ""), str(b.get("asset") or ""))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    save_session(s)
+    return json_safe(res)
+
+
+@app.post("/api/franchise/espionage/audit")
+def post_espionage_audit(x_franchise_session: Optional[str] = Header(default=None)) -> dict[str, Any]:
+    from services.espionage import audit
+    from services.json_safe import json_safe
+
+    s = _session_or_404(x_franchise_session)
+    try:
+        res = audit(s)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     save_session(s)
@@ -2110,9 +2182,24 @@ def post_franchise_trade_find(
         # finder can't be spammed into rolling new deals.
         day = int(getattr(s, "calendar_cursor", 0) or 0)
         window = day // 14
+        # The calendar doesn't move during the entry draft, so a day-based window froze
+        # every draft-floor canvass on its first answer. Live draft: re-canvass each pick.
+        _ds = getattr(s, "draft_state", None) or {}
+        draft_tag = (
+            f"draft{int(_ds.get('overall_pick') or 0)}"
+            if _ds.get("draft_started") and not _ds.get("draft_completed")
+            else ""
+        )
+        # Any completed trade moves assets, so old answers no longer apply.
+        try:
+            _lg = getattr(getattr(s, "sim", None), "league", None)
+            trade_tag = str(len(getattr(_lg, "trade_history", None) or []))
+        except Exception:
+            trade_tag = ""
         key = "|".join([
             str(body.asset_type or ""), str(body.asset_id or ""), str(body.mode or ""),
             str(body.target_team_id or ""), str(getattr(s, "season_calendar_year", "") or ""), str(window),
+            draft_tag, trade_tag,
         ])
         cache = getattr(s, "_trade_finder_window_cache", None)
         if not isinstance(cache, dict):
@@ -2138,7 +2225,7 @@ def post_franchise_trade_find(
         )
         if isinstance(res, dict) and res.get("offers") is not None:
             # keep the cache small: only this window's entries
-            cache = {k: v for k, v in cache.items() if k.endswith(f"|{window}")}
+            cache = {k: v for k, v in cache.items() if k.split("|")[5:6] == [str(window)]}
             cache[key] = res
             s._trade_finder_window_cache = cache
         return res
@@ -2150,10 +2237,10 @@ def post_franchise_trade_find(
 def get_franchise_trade_inbound(
     x_franchise_session: Optional[str] = Header(default=None),
 ) -> dict[str, Any]:
-    from services.cpu_inbound_offers import active_inbound_offers
+    from services.cpu_inbound_offers import inbound_offers_for_ui
 
     s = _session_or_404(x_franchise_session)
-    return {"offers": active_inbound_offers(s), "today": int(getattr(s, "calendar_cursor", 0) or 0)}
+    return {"offers": inbound_offers_for_ui(s), "today": int(getattr(s, "calendar_cursor", 0) or 0)}
 
 
 class FranchiseInboundDeclineBody(BaseModel):

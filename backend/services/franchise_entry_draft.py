@@ -465,11 +465,27 @@ def finalize_draft_class_for_event(session: FranchiseSession) -> Dict[str, Any]:
 def _team_status(session: FranchiseSession, team_id: str) -> str:
     from services.franchise_sim import _build_standings_rows
 
-    rows = sorted(
-        _build_standings_rows(session),
-        key=lambda r: -int(r.get("pts", 0)),
+    # Asked once per club in a row (32 full standings builds per identity refresh).
+    # The order only moves when a result lands, so reuse it until then.
+    memo_key = (
+        int(getattr(session, "calendar_cursor", 0) or 0),
+        len(getattr(session, "game_results", None) or []),
+        str(getattr(session, "phase", "") or ""),
+        int(getattr(session, "season_calendar_year", 0) or 0),
     )
-    ids = [str(r["team_id"]) for r in rows]
+    held = getattr(session, "_team_status_order_memo", None)
+    if isinstance(held, tuple) and len(held) == 2 and held[0] == memo_key:
+        ids = list(held[1])
+    else:
+        rows = sorted(
+            _build_standings_rows(session),
+            key=lambda r: -int(r.get("pts", 0)),
+        )
+        ids = [str(r["team_id"]) for r in rows]
+        try:
+            session._team_status_order_memo = (memo_key, tuple(ids))
+        except Exception:
+            pass
     if team_id not in ids:
         return "bubble"
     idx = ids.index(team_id)
@@ -2350,6 +2366,41 @@ def _sanitize_board_for_client(board: Dict[str, Any]) -> Dict[str, Any]:
     return clean
 
 
+def _refresh_drafted_ability(session: FranchiseSession, picks: List[Dict[str, Any]]) -> bool:
+    """Overwrite drafted_overall / drafted_potential with the live shown values.
+
+    Uses the league id registry (no roster scans). Returns True if anything changed."""
+    league = getattr(getattr(session, "sim", None), "league", None)
+    reg = getattr(league, "players_by_id", None) if league is not None else None
+    if not isinstance(reg, dict) or not picks:
+        return False
+    try:
+        from services.franchise_sim import shown_ovr_and_potential
+    except Exception:
+        return False
+    changed = False
+    for pick in picks:
+        if not isinstance(pick, dict):
+            continue
+        pid = str(pick.get("prospect_id") or pick.get("selected_prospect_id") or "")
+        player = reg.get(pid) if pid else None
+        if player is None:
+            continue
+        try:
+            ovr_i, pot_i = shown_ovr_and_potential(player)
+        except Exception:
+            continue
+        if ovr_i <= 0:
+            continue
+        if pick.get("drafted_overall") != int(ovr_i) or pick.get("drafted_potential") != int(pot_i):
+            pick["drafted_overall"] = int(ovr_i)
+            pick["drafted_potential"] = int(pot_i)
+            pick["overall"] = int(ovr_i)
+            pick["ability_revealed"] = True
+            changed = True
+    return changed
+
+
 def get_entry_draft_payload(
     session: FranchiseSession,
     *,
@@ -2378,7 +2429,7 @@ def get_entry_draft_payload(
     offers = generate_draft_day_trade_offers(
         session,
         state,
-        max_offers=6 if current_team == user_id else 3,
+        max_offers=12 if current_team == user_id else 4,
     )
 
     # Team board only needs a window of the public board — not every remaining name.
@@ -2554,6 +2605,11 @@ def get_entry_draft_payload(
         dirty_completed = True
         hydrated_completed.append(hydrated)
     completed = hydrated_completed
+    # One number everywhere: the pick-time snapshot goes stale once the player moves
+    # (resyncs, development), while the rights desk and rosters read him live. Refresh
+    # every drafted player's shown OVR/POT from the player himself.
+    if _refresh_drafted_ability(session, completed):
+        dirty_completed = True
     if dirty_completed:
         state["completed_picks"] = completed
         state["draft_results"] = completed
@@ -3098,6 +3154,197 @@ def _draft_swap_sweeteners(
     return chosen
 
 
+def _climb_profile(
+    session: Any,
+    partner_id: str,
+    *,
+    overall: int,
+    partner_overall: int,
+    true_target: Optional[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """Why a club would spend to move up, or why they stay on their pick.
+
+    ``blocked`` is a hard no (hoarder, no target, board rank too deep).
+    ``chance`` is the call rate when they are not blocked. The story fields are
+    specific enough to put on the trade-down card.
+    """
+    empty = {
+        "blocked": True,
+        "chance": 0.0,
+        "reason": "",
+        "motive": "",
+        "motive_label": "",
+        "need_label": "",
+        "need_detail": "",
+    }
+    if not true_target:
+        return empty
+    profiles = dict(getattr(session, "cpu_franchise_profiles", None) or {})
+    ideo = dict((profiles.get(str(partner_id)) or {}).get("ideology") or {})
+    aggression = float(ideo.get("aggression", 0.5) or 0.5)
+    pick_protect = float(ideo.get("draft_pick_protection", 0.5) or 0.5)
+    try:
+        status = str(_team_status(session, partner_id) or "").lower()
+    except Exception:
+        status = ""
+
+    desperate = 0.0
+    motive = ""
+    label = ""
+    reason = ""
+    need_label = ""
+    need_detail = ""
+    if status in ("rebuilder", "rebuilding", "seller", "tank", "rebuild", "lottery"):
+        desperate += 0.42
+        motive = "window"
+        label = "Rebuilding — will not wait"
+        reason = f"They are in a rebuild and their next pick is #{partner_overall}. Waiting out the cluster is how they missed last time."
+    if aggression >= 0.6:
+        desperate += 0.26
+        if not motive:
+            motive = "aggressive"
+            label = "Aggressive GM on the floor"
+            reason = "The GM treats the draft floor like a trade deadline. If the name is there, they pay."
+    if pick_protect <= 0.38:
+        desperate += 0.18
+        if not motive:
+            motive = "spender"
+            label = "They spend picks"
+            reason = "This front office spends picks. A climb is normal for them, not a special night."
+    try:
+        needs = calculate_team_needs(session, partner_id)
+        for row in needs or []:
+            if isinstance(row, dict):
+                score = float(row.get("priority") or 0)
+                hot = str(row.get("category") or "")
+                detail = str(row.get("detail") or "")
+            elif isinstance(row, (list, tuple)) and len(row) > 1:
+                score = float(row[1] or 0)
+                hot = str(row[0])
+                detail = str(row[2]) if len(row) > 2 else ""
+            else:
+                continue
+            if score >= 0.75 and hot:
+                desperate += 0.22
+                need_label = hot
+                need_detail = detail
+                if motive not in ("window",):
+                    motive = "hole"
+                    label = f"Hole: {hot}"
+                    reason = detail or f"They are thin ({hot}) and want it filled with this pick, not the one at #{partner_overall}."
+                break
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
+
+    try:
+        board_rank = int(true_target.get("team_board_rank") or true_target.get("board_rank") or 99)
+    except (TypeError, ValueError):
+        board_rank = 99
+    try:
+        pub_rank = int(true_target.get("rank") or true_target.get("public_rank") or true_target.get("final_rank") or 999)
+    except (TypeError, ValueError):
+        pub_rank = 999
+
+    rank_cap = 8 if desperate >= 0.35 else 4
+    if board_rank > rank_cap:
+        return empty
+    if (
+        pick_protect >= 0.72
+        and aggression < 0.62
+        and desperate < 0.35
+        and board_rank > 1
+    ):
+        return empty
+    if aggression < 0.34 and desperate < 0.3 and status in ("contender", "cup_contender", "window", "playoff"):
+        return empty
+
+    fall_now = pub_rank <= int(overall) + 4
+    org = motive
+    org_label = label
+    org_reason = reason
+    if board_rank == 1:
+        motive = "their_guy"
+        board_bit = (
+            f"Best player left on their board is public #{pub_rank}, and that name "
+            f"does not project to reach #{partner_overall}."
+        )
+    elif fall_now:
+        motive = "fall_now"
+        board_bit = (
+            f"Public #{pub_rank} is in the cluster about to come off the board. "
+            f"Their own pick is #{partner_overall}."
+        )
+    else:
+        board_bit = f"They have a board priority who may not last until #{partner_overall}."
+        motive = org or "board"
+    # Keep the org story in front. A desk where every card says "their guy"
+    # is the same offer twelve times.
+    if org == "window":
+        label = "Rebuild window" if board_rank != 1 else "Rebuild · their No. 1"
+        reason = f"{org_reason} {board_bit}".strip()
+        motive = "window"
+    elif org == "hole" and need_label:
+        short = need_label.split()[0]
+        label = f"{short} hole" if board_rank != 1 else f"{short} hole · their No. 1"
+        reason = f"{org_reason} {board_bit}".strip()
+        motive = "hole"
+    elif org == "aggressive":
+        label = "Aggressive on the floor" if board_rank != 1 else "Aggressive · their No. 1"
+        reason = f"{org_reason} {board_bit}".strip()
+        motive = "aggressive"
+    elif org == "spender":
+        label = "They spend picks" if board_rank != 1 else "Pick spender · their No. 1"
+        reason = f"{org_reason} {board_bit}".strip()
+        motive = "spender"
+    elif board_rank == 1:
+        label = "Their No. 1 will not fall"
+        reason = board_bit
+    elif fall_now:
+        label = "Name is in the next cluster"
+        reason = board_bit
+    else:
+        label = org_label or "Board priority"
+        reason = board_bit
+
+    slots = max(0, int(partner_overall) - int(overall))
+    base = 0.34 + 0.28 * aggression + desperate * 0.45
+    # A club sitting on the name that is about to go calls. Distance used to
+    # discount the team right behind you, which made the desk a row of identical
+    # mid-range swaps.
+    if fall_now or board_rank == 1:
+        base += 0.16
+    elif slots <= 3:
+        base *= 0.85
+    elif slots >= 15 and desperate >= 0.35:
+        base += 0.08
+    if overall <= 16:
+        base += 0.06
+    if desperate >= 0.6 and board_rank <= 2:
+        base = max(base, 0.9)
+    return {
+        "blocked": False,
+        "chance": min(0.94, max(0.22, base)),
+        "reason": reason,
+        "motive": motive or "board",
+        "motive_label": label or "Board priority",
+        "need_label": need_label,
+        "need_detail": need_detail,
+        "desperate": round(desperate, 2),
+        "fall_now": fall_now,
+        "board_rank": board_rank,
+    }
+
+
+def _stamp_climb(true_target: Dict[str, Any], profile: Dict[str, Any]) -> None:
+    if not true_target or not profile or profile.get("blocked"):
+        return
+    true_target["climb_reason"] = profile.get("reason") or ""
+    true_target["climb_motive"] = profile.get("motive") or ""
+    true_target["motive_label"] = profile.get("motive_label") or ""
+    true_target["need_label"] = profile.get("need_label") or ""
+    true_target["need_detail"] = profile.get("need_detail") or ""
+
+
 def _partner_willing_to_climb(
     session: Any,
     partner_id: str,
@@ -3107,45 +3354,24 @@ def _partner_willing_to_climb(
     true_target: Optional[Dict[str, Any]],
     rng: random.Random,
 ) -> bool:
-    """Only aggressive / upside-hungry clubs pay to move up — not every team."""
-    if not true_target:
-        return False
-    profiles = dict(getattr(session, "cpu_franchise_profiles", None) or {})
-    ideo = dict((profiles.get(str(partner_id)) or {}).get("ideology") or {})
-    aggression = float(ideo.get("aggression", 0.5) or 0.5)
-    pick_protect = float(ideo.get("draft_pick_protection", 0.5) or 0.5)
-    try:
-        status = str(_team_status(session, partner_id) or "")
-    except Exception:
-        status = ""
+    """Clubs climb when they are desperate, aggressive, or staring at their guy.
 
-    # Contenders with high pick protection stay put unless aggression is high.
-    if pick_protect >= 0.68 and aggression < 0.58:
+    Contenders who hoard picks still stay put. Rebuilders, thin position groups,
+    and GMs who treat picks as currency call much more often.
+    """
+    profile = _climb_profile(
+        session,
+        partner_id,
+        overall=overall,
+        partner_overall=partner_overall,
+        true_target=true_target,
+    )
+    if profile.get("blocked"):
         return False
-    if aggression < 0.42 and status in ("contender", "cup_contender", "window", "playoff"):
-        return False
-    # Must be a real board priority (top 3), not a random mid-board name.
-    try:
-        board_rank = int(
-            true_target.get("team_board_rank")
-            or true_target.get("board_rank")
-            or 99
-        )
-    except (TypeError, ValueError):
-        board_rank = 99
-    if board_rank > 3:
-        return False
-
-    slots = max(0, int(partner_overall) - int(overall))
-    # Tiny climbs need higher aggression; big climbs more common for rebuilders.
-    base = 0.22 + 0.28 * aggression + (0.12 if status in ("rebuilder", "rebuilding") else 0.0)
-    if slots <= 3:
-        base *= 0.55
-    elif slots <= 6:
-        base *= 0.78
-    if overall <= 15:
-        base += 0.08
-    return float(rng.random()) < min(0.62, max(0.12, base))
+    willing = float(rng.random()) < float(profile.get("chance") or 0)
+    if willing and true_target is not None:
+        _stamp_climb(true_target, profile)
+    return willing
 
 
 def _maybe_cpu_draft_day_pick_swap(session: FranchiseSession) -> Optional[Dict[str, Any]]:
@@ -3664,6 +3890,7 @@ def get_draft_recap(session: FranchiseSession) -> Dict[str, Any]:
 
     state = getattr(session, "draft_state", None) or {}
     results = list(state.get("draft_results") or [])
+    _refresh_drafted_ability(session, results)
     user_id = str(session.user_team_id)
     user_picks = [r for r in results if str(r.get("team_id")) == user_id]
     drafted_ids = {str(r.get("prospect_id")) for r in results}
@@ -4267,33 +4494,92 @@ def quote_draft_pick_trade(session: FranchiseSession, target_overall: int) -> Di
     if not mine:
         raise ValueError("You have no picks left to offer")
 
-    tried = 0
-    best_fail = None
+    # Several distinct packages, not just the first one that clears: group the
+    # combos by shape (how many picks, this draft vs future years) and walk the
+    # shapes round-robin so the user gets real choices.
+    import random as _random
+
+    def _shape(combo) -> str:
+        cur = sum(1 for p in combo if p.get("overall_pick"))
+        fut = len(combo) - cur
+        return f"{len(combo)}|{min(cur, 2)}|{min(fut, 2)}"
+
+    shapes: Dict[str, List[Any]] = {}
+    shape_order: List[str] = []
     for size in (1, 2, 3):
         for combo in combinations(mine, size):
-            tried += 1
-            if tried > 60:
+            k = _shape(combo)
+            if k not in shapes:
+                shapes[k] = []
+                shape_order.append(k)
+            if len(shapes[k]) < 6:
+                shapes[k].append(combo)
+    rng = _random.Random(f"tradeup|{t}|{overall}|{getattr(session, 'session_id', '')}")
+    for k in shape_order:
+        head = shapes[k][:3]
+        rng.shuffle(head)
+        shapes[k] = head + shapes[k][3:]
+
+    MAX_TRADEUP_EVALS = 40
+    MAX_OPTIONS = 4
+    evals = 0
+    best_fail = None
+    options: List[Dict[str, Any]] = []
+    done_shapes: set = set()
+    used_keys: set = set()
+    for rnd in range(6):
+        if evals >= MAX_TRADEUP_EVALS or len(options) >= MAX_OPTIONS:
+            break
+        for k in shape_order:
+            if evals >= MAX_TRADEUP_EVALS or len(options) >= MAX_OPTIONS:
                 break
+            if k in done_shapes or rnd >= len(shapes[k]):
+                continue
+            combo = shapes[k][rnd]
+            key = tuple(sorted(p["pick_id"] for p in combo))
+            if key in used_keys:
+                continue
+            used_keys.add(key)
+            # A package that contains a smaller accepted package is just an overpay.
+            if any(set(o["give_pick_ids"]) <= set(key) for o in options):
+                continue
+            evals += 1
             package = {
                 uid: [{"type": "pick", "id": target_pick_id, "team": owner}],
                 owner: [{"type": "pick", "id": p["pick_id"], "team": uid} for p in combo],
             }
             ev = evaluate_trade_package(package, league=league, team_by_id=team_by_id, context=ctx, user_team_id=uid)
             if ev.get("can_execute") and ev.get("accepted", True):
-                return {
-                    "ok": True,
-                    "target_overall": t,
-                    "target_round": int(slot.get("round") or 1),
-                    "target_pick_id": target_pick_id,
-                    "partner_team_id": owner,
-                    "partner_abbr": _team_abbr(session, owner),
+                cur = sum(1 for p in combo if p.get("overall_pick"))
+                label = (
+                    "Straight swap" if len(combo) == 1
+                    else "Future picks" if cur == 0
+                    else "This draft only" if cur == len(combo)
+                    else "Now + later"
+                )
+                options.append({
+                    "label": label,
                     "give": list(combo),
                     "give_pick_ids": [p["pick_id"] for p in combo],
-                    "interest": ev.get("interest_level"),
-                }
-            best_fail = ev
-        if tried > 60:
-            break
+                    "interest": (ev.get("interest_level") or {}).get(owner),
+                })
+                done_shapes.add(k)
+            else:
+                best_fail = ev
+    if options:
+        first = options[0]
+        return {
+            "ok": True,
+            "target_overall": t,
+            "target_round": int(slot.get("round") or 1),
+            "target_pick_id": target_pick_id,
+            "partner_team_id": owner,
+            "partner_abbr": _team_abbr(session, owner),
+            "give": first["give"],
+            "give_pick_ids": first["give_pick_ids"],
+            "interest": first.get("interest"),
+            "options": options,
+        }
     reasons = (best_fail or {}).get("rejection_reasons") or []
     return {
         "ok": False,

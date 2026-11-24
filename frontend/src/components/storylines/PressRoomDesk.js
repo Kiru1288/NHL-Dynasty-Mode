@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import PlayerHeadshot from "../PlayerHeadshot";
 import { ensurePlayerHeadshotFields } from "../../utils/playerHeadshots";
 
@@ -100,6 +100,229 @@ function recordLine(ctx) {
   return `Record ${rec}${rank}`;
 }
 
+const REPORTER_COLORS = ["#ffd166", "#8fd3ff", "#b8f2a0", "#ffb3c7", "#d9cbff", "#ffcf99"];
+
+function reporterColor(name) {
+  const str = s(name);
+  let h = 0;
+  for (let i = 0; i < str.length; i += 1) h = (h * 31 + str.charCodeAt(i)) >>> 0;
+  return REPORTER_COLORS[h % REPORTER_COLORS.length];
+}
+
+/* Totals of every locked-in answer's preview, so the GM sees the net effect before wrapping up. */
+function projectedImpact(questions, picks) {
+  const totals = new Map();
+  questions.forEach((q) => {
+    const pick = picks[s(q.id)];
+    if (!pick) return;
+    const resp = arr(q.responses).find((r) => s(r.id) === s(pick.response_id));
+    if (!resp) return;
+    parseEffects(resp.effect_preview || resp.effect_summary).forEach((fx) => {
+      if (fx.delta == null) return;
+      totals.set(fx.label, (totals.get(fx.label) || 0) + fx.delta);
+    });
+  });
+  return [...totals.entries()]
+    .filter(([, v]) => Math.abs(v) >= 0.5)
+    .map(([label, delta]) => {
+      const good = LOWER_IS_BETTER.test(label) ? delta < 0 : delta > 0;
+      return { label, delta: Math.round(delta * 10) / 10, tone: good ? "good" : "bad" };
+    })
+    .sort((a, b) => Math.abs(b.delta) - Math.abs(a.delta));
+}
+
+function SeasonPresser({ press, today, busyChoice, onRespond }) {
+  const qs = arr(press.questions);
+  const picks = press.picks && typeof press.picks === "object" ? press.picks : {};
+  const answeredIds = new Set(Object.keys(picks));
+  const firstOpen = Math.max(0, qs.findIndex((q) => !answeredIds.has(s(q.id))));
+  const [idx, setIdx] = useState(firstOpen);
+  const answeredCount = qs.filter((q) => answeredIds.has(s(q.id))).length;
+  const allDone = qs.length > 0 && answeredCount >= qs.length;
+  const [reviewing, setReviewing] = useState(allDone);
+  useEffect(() => {
+    if (allDone) setReviewing(true);
+  }, [allDone]);
+  const impact = useMemo(() => projectedImpact(qs, picks), [qs, picks]);
+  const daysLeft = press.expires_day != null && Number.isFinite(today) ? Math.max(0, Number(press.expires_day) - today) : null;
+  const sid = s(press.storyline_id || press.id);
+  const q = qs[Math.min(idx, qs.length - 1)] || null;
+  const pick = q ? picks[s(q.id)] : null;
+
+  const choose = (question, resp) => {
+    onRespond?.(press, s(question.id), s(resp.id));
+    // Move on to the next unanswered question.
+    const order = qs.map((x, i) => [x, i]);
+    const next = order.find(([x, i]) => i > idx && !answeredIds.has(s(x.id)) && s(x.id) !== s(question.id))
+      || order.find(([x]) => !answeredIds.has(s(x.id)) && s(x.id) !== s(question.id));
+    if (next) setIdx(next[1]);
+    else setReviewing(true);
+  };
+
+  return (
+    <article className="sp-presser">
+      <header className="sp-head">
+        <div className="sp-head__title">
+          <span className="sp-kicker">Press conference · {qs.length} questions</span>
+          <h3>{s(press.headline, "Press conference")}</h3>
+          <p>Your answers lock in as you go and can be changed. <b>Nothing takes effect until you wrap up</b> — then every impact lands at once.</p>
+          <div className="sp-why">
+            <span className="sp-why__label">Where things stand</span>
+            <span className="sp-chip is-record">{recordLine(press.context)}</span>
+            {arr(press.context_triggers).slice(0, 5).map((t) => (
+              <span key={s(t.code || t.label)} className="sp-chip">{s(t.label)}</span>
+            ))}
+          </div>
+        </div>
+        <div className="sp-head__stats">
+          <div className="sp-stat">
+            <strong>{answeredCount}<small>/{qs.length}</small></strong>
+            <span>answered</span>
+          </div>
+          {daysLeft != null ? (
+            <div className={`sp-stat${daysLeft <= 2 ? " is-urgent" : ""}`}>
+              <strong>{daysLeft === 0 ? "Today" : daysLeft}</strong>
+              <span>{daysLeft === 0 ? "last day" : daysLeft === 1 ? "day left" : "days left"}</span>
+            </div>
+          ) : null}
+        </div>
+        <div className="sp-progress" aria-hidden>
+          <span style={{ width: `${qs.length ? (answeredCount / qs.length) * 100 : 0}%` }} />
+        </div>
+      </header>
+
+      <div className="sp-body">
+        <nav className="sp-rail" aria-label="Questions">
+          {qs.map((x, i) => {
+            const done = answeredIds.has(s(x.id));
+            const on = !reviewing && i === idx;
+            return (
+              <button
+                type="button"
+                key={s(x.id)}
+                className={`sp-rail__item${done ? " is-done" : ""}${on ? " is-on" : ""}`}
+                onClick={() => { setIdx(i); setReviewing(false); }}
+              >
+                <span className="sp-rail__num">{done ? "✓" : i + 1}</span>
+                <span className="sp-rail__text">
+                  <b>{s(x.reporter_name, "Reporter")}</b>
+                  <em>{done ? s(picks[s(x.id)]?.label) : s(x.question).slice(0, 58) + (s(x.question).length > 58 ? "…" : "")}</em>
+                </span>
+              </button>
+            );
+          })}
+          <button
+            type="button"
+            className={`sp-rail__item is-wrap${reviewing ? " is-on" : ""}`}
+            onClick={() => setReviewing(true)}
+          >
+            <span className="sp-rail__num">★</span>
+            <span className="sp-rail__text"><b>Wrap up</b><em>Review &amp; finish</em></span>
+          </button>
+        </nav>
+
+        <div className="sp-main">
+          {!reviewing && q ? (
+            <section className="sp-q">
+              <div className="sp-q__who">
+                <span className="sp-q__mono" style={{ background: reporterColor(q.reporter_name) }}>{initials(q.reporter_name)}</span>
+                <div>
+                  <strong>{s(q.reporter_name, "Reporter")}</strong>
+                  <span>{[s(q.outlet), s(q.reporter_info?.role)].filter(Boolean).join(" · ")}</span>
+                </div>
+                <span className="sp-q__count">Question {Math.min(idx, qs.length - 1) + 1} of {qs.length}</span>
+              </div>
+              {q.player_name || q.topic_label ? (
+                <div className="sp-q__topic">
+                  {q.player_name ? <b>About {s(q.player_name)}</b> : null}
+                  {q.topic_label ? <span>{s(q.topic_label)}</span> : null}
+                </div>
+              ) : null}
+              <p className="sp-q__text">{s(q.question)}</p>
+              <div className="sp-answers">
+                {arr(q.responses).map((resp) => {
+                  const tone = s(resp.tone).toLowerCase() || "neutral";
+                  const fx = parseEffects(resp.effect_preview || resp.effect_summary);
+                  const chosen = pick && s(pick.response_id) === s(resp.id);
+                  const busy = busyChoice === `${sid}:${s(q.id)}:${s(resp.id)}`;
+                  return (
+                    <button
+                      type="button"
+                      key={s(resp.id)}
+                      className={`sp-ans is-${tone}${chosen ? " is-chosen" : ""}`}
+                      disabled={Boolean(busyChoice)}
+                      onClick={() => choose(q, resp)}
+                    >
+                      <span className="sp-ans__tone">{TONE_WORD[tone] || tone}</span>
+                      {chosen ? <span className="sp-ans__lock">Locked in</span> : null}
+                      <strong className="sp-ans__label">{s(resp.label)}</strong>
+                      {resp.description ? <span className="sp-ans__desc">{s(resp.description)}</span> : null}
+                      {fx.length ? (
+                        <span className="sp-ans__fx">
+                          {fx.map((f, i) => (
+                            <i key={i} className={`is-${f.tone}`}>
+                              {f.label}
+                              {f.delta != null ? <b>{f.delta > 0 ? `+${f.delta}` : f.delta}</b> : null}
+                            </i>
+                          ))}
+                        </span>
+                      ) : null}
+                      {busy ? <em className="sp-ans__busy">Locking in…</em> : null}
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="sp-q__nav">
+                <button type="button" disabled={idx <= 0} onClick={() => setIdx((i) => Math.max(0, i - 1))}>◀ Previous</button>
+                {idx < qs.length - 1 ? (
+                  <button type="button" onClick={() => setIdx((i) => Math.min(qs.length - 1, i + 1))}>Next ▶</button>
+                ) : (
+                  <button type="button" onClick={() => setReviewing(true)}>Review ▶</button>
+                )}
+              </div>
+            </section>
+          ) : (
+            <section className="sp-wrap">
+              <h4>{allDone ? "Ready to wrap up" : `${qs.length - answeredCount} question${qs.length - answeredCount === 1 ? "" : "s"} still open`}</h4>
+              <ol className="sp-wrap__list">
+                {qs.map((x, i) => {
+                  const pk = picks[s(x.id)];
+                  return (
+                    <li key={s(x.id)} className={pk ? "is-done" : ""}>
+                      <button type="button" onClick={() => { setIdx(i); setReviewing(false); }}>
+                        <span className="sp-wrap__q">{s(x.question)}</span>
+                        <span className={`sp-wrap__a is-${s(pk?.tone).toLowerCase() || "none"}`}>{pk ? s(pk.label) : "Not answered"}</span>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ol>
+              <div className="sp-impact">
+                <span className="sp-kicker">Projected impact if you wrap up now</span>
+                {impact.length ? (
+                  <div className="sp-impact__chips">
+                    {impact.map((f) => (
+                      <i key={f.label} className={`is-${f.tone}`}>{f.label}<b>{f.delta > 0 ? `+${f.delta}` : f.delta}</b></i>
+                    ))}
+                  </div>
+                ) : <p>Answer questions to see the combined effect.</p>}
+              </div>
+              <button
+                type="button"
+                className="sp-finish"
+                disabled={!allDone || Boolean(busyChoice)}
+                onClick={() => onRespond?.(press, "__finish__", "go")}
+              >
+                {busyChoice === `${sid}:__finish__:go` ? "Wrapping up…" : allDone ? "Wrap up the press conference" : `Answer all ${qs.length} to wrap up`}
+              </button>
+            </section>
+          )}
+        </div>
+      </div>
+    </article>
+  );
+}
+
 export default function PressRoomDesk({
   queue = [],
   recent = [],
@@ -119,8 +342,8 @@ export default function PressRoomDesk({
           <span className="bbc-label">Media room · on the record</span>
           <h2 className="bbc-h">Press Room</h2>
           <p>
-            When a story about your club heats up, reporters book a media availability. Every answer changes
-            things for real, and you can see each effect before you pick.
+            About every two months the whole media pack shows up for a full press conference: ten questions on
+            your record, your hottest stories and your players. Nothing lands until you wrap it up.
           </p>
         </div>
         <div className="bbc-press-head__rules">
@@ -130,14 +353,14 @@ export default function PressRoomDesk({
             ))}
           </div>
           <p>
-            Availabilities close after {windowDays} days, two a week at most. Skipping one reads as a cold "no
-            comment"; simming past one sends a short team statement at half the cost. Dodge a question and the
-            reporter may follow up. Reporters remember what you said, and the player you talk about hears it.
+            A press conference stays open for two weeks and never pauses the sim. If it closes with answers
+            missing, only what you said counts and the rest reads as a cut-short presser. Reporters remember what
+            you said, and the players you talk about hear it.
           </p>
         </div>
         <div className="bbc-press-head__count">
           <strong>{open.length}</strong>
-          <span>{open.length === 1 ? "Availability open" : "Availabilities open"}</span>
+          <span>{open.length === 1 ? "Presser open" : "Pressers open"}</span>
         </div>
       </header>
 
@@ -145,6 +368,9 @@ export default function PressRoomDesk({
 
       {open.length
         ? open.map((press) => {
+            if (press.deferred) {
+              return <SeasonPresser key={s(press.id)} press={press} today={today} busyChoice={busyChoice} onRespond={onRespond} />;
+            }
             const daysLeft =
               press.expires_day != null && Number.isFinite(today) ? Math.max(0, Number(press.expires_day) - today) : null;
             const qs = arr(press.questions);

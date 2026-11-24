@@ -36,7 +36,7 @@ REPLIES: Dict[str, Tuple[Lines, Lines]] = {
     ),
     "discuss_ice_time:firm": (
         ("Fair. Then I'll make it hard on you.", "Okay. No complaints from me. I'll just play."),
-        ("So nothing changes. Got it.", "Make it hard on you? I've been trying to."),
+        ("So nothing changes. Got it.", "I've been pushing for weeks. Nobody seems to notice."),
     ),
     "offer_increased_ice_time:commit": (
         ("Seriously? Okay. I won't waste them.", "Thank you. I've been waiting for this."),

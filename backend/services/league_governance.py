@@ -1815,7 +1815,13 @@ def apply_revenue_scouting_budget(session: Any, rows: Optional[Dict[str, Dict[st
         from services.franchise_scouting import _ensure_scouting_state
 
         state = _ensure_scouting_state(session)
-        state["budget"] = float(budget)
+        try:
+            from services.espionage import covert_budget_bonus
+
+            bonus = covert_budget_bonus(session)
+        except Exception:
+            bonus = 0.0
+        state["budget"] = float(budget) + float(bonus)
         state["budget_source"] = "revenue"
     except Exception:
         _swallowed_log.debug("suppressed exception", exc_info=True)

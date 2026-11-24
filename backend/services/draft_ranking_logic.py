@@ -541,58 +541,36 @@ def enrich_prospect_row_from_player(player: Any, row: Dict[str, Any]) -> None:
         vals = [float(ratings[k]) for k in keys if ratings.get(k) is not None]
         return sum(vals) / len(vals) if vals else 0.0
 
-    buckets = _rating_key_buckets(ratings)
-    def_keys = buckets["def"]
-    skate_keys = buckets["skate"]
-    iq_keys = buckets["iq"]
-    phys_keys = buckets["phys"]
-    shoot_keys = buckets["shoot"]
-    pass_keys = buckets["pass"]
+    # Ratings model v2: the snapshot numbers are the same section averages the dossier
+    # shows under each chapter (no substring buckets, no stretch, no wobble).
+    try:
+        from app.sim_engine.entities.ratings_model import compute_chapter_breakdown  # noqa: WPS433
 
-    if def_keys:
-        row.setdefault("def_rating", round(_avg_keys(def_keys), 1))
-    if skate_keys:
-        row.setdefault("skating_rating", round(_avg_keys(skate_keys), 1))
-    if iq_keys:
-        row.setdefault("iq_rating", round(_avg_keys(iq_keys), 1))
-    if phys_keys:
-        row.setdefault("physical_rating", round(_avg_keys(phys_keys), 1))
+        _pos_hint = str(row.get("position") or getattr(player, "position", "F") or "F")
+        _comp = compute_chapter_breakdown(ratings, getattr(getattr(player, "identity", None), "position", None) or _pos_hint)
+    except Exception:
+        _comp = {"chapters": {}, "breakdown": []}
+    _sec: Dict[str, Optional[int]] = {}
+    for _block in _comp.get("breakdown") or []:
+        for _s in _block.get("sections") or []:
+            _sec[f"{_block.get('chapter')}:{_s.get('title')}"] = _s.get("value")
+    _ch = _comp.get("chapters") or {}
+    _skate = _ch.get("transition")
+    _shoot = _sec.get("offence:Shooting")
+    _pass = _sec.get("offence:Playmaking")
+    _def = _ch.get("defence")
+    _phys = _ch.get("physical")
+    _iq = _ch.get("mental")
+    for _key, _val in (("def_rating", _def), ("skating_rating", _skate), ("iq_rating", _iq), ("physical_rating", _phys)):
+        if _val:
+            row.setdefault(_key, float(_val))
     pot = ratings.get("dev_potential")
     if pot is not None:
         row.setdefault("dev_potential", float(pot))
-
-    # Emit the six named attributes the draft UI reads (skating/shooting/passing/defense/
-    # physical/hockey_iq). Without these the frontend silently falls back to a flat 60 stub,
-    # which is what made the "attribute snapshot" look fake. Values are the prospect's real
-    # ratings; the UI still fuzzes them into ranges based on scouting confidence.
-    def _emit(ui_key: str, keys: List[str]) -> None:
-        if keys:
-            v = _avg_keys(keys)
-            if v > 0:
-                row.setdefault(ui_key, int(round(v)))
-
-    _emit("skating", skate_keys)
-    _emit("shooting", shoot_keys)
-    _emit("passing", pass_keys)
-    _emit("defense", def_keys)
-    _emit("physical", phys_keys)
-    _emit("hockey_iq", iq_keys)
-    try:
-        _ovr_ui = float(row.get("true_ovr") or row.get("overall") or row.get("effective_ovr")
-                        or getattr(player, "overall", 0) or 0)
-    except (TypeError, ValueError):
-        _ovr_ui = 0.0
-    _ui_keys = [k for k in ("skating", "shooting", "passing", "defense", "physical", "hockey_iq")
-                if isinstance(row.get(k), (int, float))]
-    if _ovr_ui > 0 and len(_ui_keys) >= 3:
-        _bias_map = {"skating": "transition", "shooting": "offence", "passing": "offence",
-                     "defense": "defence", "physical": "physical", "hockey_iq": "mental"}
-        _shaped = _spread_chapters(
-            player, row, int(round(_ovr_ui)), {k: float(row[k]) for k in _ui_keys}, salt="ui",
-        )
-        _b = _profile_biases(row, player, list(set(_bias_map.values())))
-        for k in _ui_keys:
-            row[k] = int(max(25, min(99, round(_shaped[k] + _b.get(_bias_map[k], 0.0) * 0.8))))
+    for _key, _val in (("skating", _skate), ("shooting", _shoot), ("passing", _pass),
+                       ("defense", _def), ("physical", _phys), ("hockey_iq", _iq)):
+        if _val:
+            row[_key] = int(_val)
 
     def _trait_100(val: Any) -> Optional[int]:
         if val is None:
@@ -726,6 +704,18 @@ def _resolve_character_chapter_score(
     ):
         return _character_concern_score(row, player)
 
+    # Ratings model v2: Character is the weighted average of the character sub-ratings
+    # the dossier lists (leadership, professionalism, work ethic, coachability...).
+    if player is not None:
+        try:
+            from app.sim_engine.entities.ratings_model import compute_player_chapters  # noqa: WPS433
+
+            ch = (compute_player_chapters(player).get("chapters") or {}).get("character")
+            if ch:
+                return int(ch)
+        except Exception:
+            _swallowed_log.debug("suppressed exception", exc_info=True)
+
     if player is not None:
         profile = getattr(player, "attribute_profile", None)
         if isinstance(profile, dict):
@@ -775,6 +765,10 @@ def _resolve_character_chapter_score(
     return int(round(max(48.0, min(92.0, anchor))))
 
 
+# Character chapter below this marks a "Disastrous attitude" prospect (~bottom 5%).
+CHARACTER_FLAG_CUTOFF = 47.0
+
+
 def _character_concerns_flag(row: Mapping[str, Any], player: Any = None) -> bool:
     if _row_is_transcendent(row):
         return False
@@ -789,8 +783,8 @@ def _character_concerns_flag(row: Mapping[str, Any], player: Any = None) -> bool
     if player is not None:
         if bool(getattr(player, "character_concerns", False)):
             return True
-        if bool(getattr(player, "pipeline_bust", False)):
-            return True
+        # A boom/bust projection is a development risk, not an attitude problem
+        # (it already shows as Boom/Bust); it no longer flags character concerns.
         psych = getattr(player, "psychology", None)
         if psych is not None:
             try:
@@ -805,12 +799,16 @@ def _character_concerns_flag(row: Mapping[str, Any], player: Any = None) -> bool
             except (TypeError, ValueError):
                 pass
     try:
-        score = float(
-            row.get("character_score")
-            or (row.get("chapter_profile") or {}).get("chapters", {}).get("character")
-            or 0
-        )
-        if 0 < score < 50:
+        # Judge the Character chapter (the number the dossier shows). `character_score`
+        # can be the raw psych composite, which spreads almost uniformly, and reading it
+        # first flagged ~25% of every class. The chapter's bottom tail (below
+        # CHARACTER_FLAG_CUTOFF) plus the small generation roll lands near 8-10%.
+        chapter = (row.get("chapter_profile") or {}).get("chapters", {}).get("character")
+        if isinstance(chapter, dict):
+            lo, hi = chapter.get("low"), chapter.get("high")
+            chapter = (float(lo) + float(hi)) / 2.0 if lo is not None and hi is not None else None
+        score = float(chapter or row.get("character_score") or 0)
+        if 0 < score < CHARACTER_FLAG_CUTOFF:
             return True
     except (TypeError, ValueError):
         pass
@@ -1024,68 +1022,29 @@ def _infer_chapter_payload(player: Any, row: Dict[str, Any], ratings: Mapping[st
     except (TypeError, ValueError):
         pot = ovr + 4 if ovr else 0
 
-    buckets = _rating_key_buckets(dict(ratings or {}))
+    # Ratings model v2: chapters are the weighted averages of the sub-ratings listed
+    # under each one (ratings_model.SKATER_CHAPTERS / GOALIE_CHAPTERS). No stretch, no
+    # archetype nudge and no random wobble: the numbers are the player's ratings.
+    try:
+        from app.sim_engine.entities.ratings_model import compute_chapter_breakdown  # noqa: WPS433
 
-    def _bucket_avg(name: str) -> Optional[int]:
-        keys = buckets.get(name) or []
-        if not keys:
-            return None
-        vals = [_rating_to_100(ratings[k]) for k in keys if ratings.get(k) is not None]
-        vals = [v for v in vals if v is not None]
-        if not vals:
-            return None
-        return int(round(sum(vals) / len(vals)))
-
-    if ptype == "goalie":
-        glove = _rating_avg_matching(ratings, "glove", "reflex") or _bucket_avg("skate") or ovr
-        blocker = (
-            _rating_avg_matching(ratings, "blocker")
-            or _rating_avg_matching(ratings, "position")
-            or ovr
+        comp = compute_chapter_breakdown(dict(ratings or {}), pos, overall=ovr or None, potential=pot or None)
+    except Exception:
+        comp = {"chapters": {}, "breakdown": [], "extras": []}
+    chapters = dict(comp.get("chapters") or {})
+    chapters.setdefault("overall", ovr)
+    chapters.setdefault("potential", pot)
+    if ptype != "goalie":
+        chapters["character"] = _resolve_character_chapter_score(
+            row, player, mental=int(chapters.get("mental") or ovr), ovr=ovr
         )
-        stick = _rating_avg_matching(ratings, "stick", "rebound", "puck") or max(0, ovr - 2)
-        spread = _spread_chapters(
-            player, row, ovr,
-            {"glove": float(glove), "blocker": float(blocker), "stick": float(stick)},
-            salt="g",
-        )
-        chapters = {"overall": ovr, **spread, "potential": pot}
-    else:
-        shoot = _bucket_avg("shoot")
-        passing = _bucket_avg("pass")
-        offence_parts = [v for v in (shoot, passing) if v is not None]
-        offence_raw = (sum(offence_parts) / len(offence_parts)) if offence_parts else None
-        spread = _spread_chapters(
-            player, row, ovr,
-            {
-                "offence": offence_raw,
-                "defence": _bucket_avg("def"),
-                "transition": _bucket_avg("skate"),
-                "mental": _bucket_avg("iq"),
-                "physical": _bucket_avg("phys"),
-            },
-        )
-        offence = spread["offence"]
-        defence = spread["defence"]
-        transition = spread["transition"]
-        mental = spread["mental"]
-        physical = spread["physical"]
-        character = _resolve_character_chapter_score(row, player, mental=mental, ovr=ovr)
-        chapters = {
-            "overall": ovr,
-            "offence": offence,
-            "defence": defence,
-            "character": character,
-            "mental": mental,
-            "transition": transition,
-            "physical": physical,
-            "potential": pot,
-        }
     return {
-        "schema_version": 1,
+        "schema_version": 2,
         "player_type": ptype,
-        "chapters": {k: int(v) for k, v in chapters.items()},
-        "overall_source": "inferred",
+        "chapters": {k: int(v) for k, v in chapters.items() if v is not None},
+        "overall_source": "ratings",
+        "breakdown": comp.get("breakdown") or [],
+        "extras": comp.get("extras") or [],
     }
 
 

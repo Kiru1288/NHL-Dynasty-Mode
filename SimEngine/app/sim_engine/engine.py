@@ -356,9 +356,22 @@ def _gm_unit_synergy_team_mult(chem: float, unit_ovr01: float) -> float:
     return 1.0 + min(0.09, _gm_unit_synergy_edge(chem, unit_ovr01) * 0.62)
 
 
+# Chemistry -> results. Symmetric around a typical unit (60): a connected unit plays
+# better, a broken one plays worse, by the same amount. One curve for every path.
+CHEM_NEUTRAL = 60.0
+
+
+def chem_edge(chem: float) -> float:
+    """-1 (broken, ~30) .. 0 (typical, 60) .. +1 (elite, ~90)."""
+    return max(-1.0, min(1.0, (float(chem) - CHEM_NEUTRAL) / 30.0))
+
+
 def _gm_unit_synergy_share_mult(chem: float, unit_ovr01: float) -> float:
-    """Which unit is on the ice for a credited goal (≈0.99–1.055)."""
-    return 1.0 + min(0.055, _gm_unit_synergy_edge(chem, unit_ovr01) * 0.24 * max(0.55, min(1.0, float(unit_ovr01))))
+    """Which unit is on the ice for a credited goal: ±12% for elite / broken chemistry.
+
+    Used to be 0.99–1.055 (almost all upside), so bad chemistry never showed up
+    in a player's points."""
+    return 1.0 + 0.12 * chem_edge(chem)
 
 
 def _gm_balance_soften_power(chem: float) -> float:
@@ -1148,7 +1161,17 @@ def build_role_shaped_ratings(
     This avoids every generated player becoming the same 74 OVR blob.
 
     Optional ``profile`` forces an archetype shape (used by real-NHL R2 usage model).
+
+    Ratings model v2: delegates to ``ratings_model.generate_shaped_ratings`` (real
+    archetype shape, correlated sub-skills, independent traits, OVR solved to target).
+    The legacy body below stays as a fallback only.
     """
+    try:
+        from app.sim_engine.entities.ratings_model import generate_shaped_ratings
+
+        return generate_shaped_ratings(position=position, target_ovr=target_ovr, rng=rng, profile=profile)
+    except Exception:
+        _swallowed_log.debug("shaped ratings v2 failed; legacy generator", exc_info=True)
     base = int(max(0.40, min(0.99, float(target_ovr))) * 99)
     ratings: Dict[str, int] = {}
 
@@ -5488,8 +5511,12 @@ def _scale_player_ratings(player: Any, factor: float) -> None:
     r = getattr(player, "ratings", None)
     if not isinstance(r, dict) or factor <= 0:
         return
+    try:
+        from app.sim_engine.entities.ratings_model import TRAIT_KEYS as _TK
+    except Exception:  # pragma: no cover
+        _TK = frozenset()
     for k in list(r.keys()):
-        if k in _CEILING_RATING_KEYS:
+        if k in _CEILING_RATING_KEYS or k in _TK:
             continue
         try:
             r[k] = clamp_rating(float(r[k]) * factor)
@@ -5511,6 +5538,16 @@ def _nudge_player_ovr_toward(player: Any, target01: float, strength: float) -> N
     else:
         lo, hi = 0.965, 1.035
     f = max(lo, min(hi, f))
+    # Ratings model v2: move OVR through age-shaped skill growth/decline instead of
+    # scaling every rating (character, durability and all) by the same factor.
+    try:
+        from app.sim_engine.entities.ratings_model import apply_ovr_delta
+
+        cur99 = cur * 99.0
+        apply_ovr_delta(player, cur99 * (f - 1.0), seed=f"{getattr(player, 'id', '')}|{cur:.5f}|{target01:.5f}|{strength}")
+        return
+    except Exception:
+        _swallowed_log.debug("shaped ovr step failed; uniform scale", exc_info=True)
     _scale_player_ratings(player, f)
 
 
@@ -5518,7 +5555,11 @@ def _random_rating_keys_bump(player: Any, rng: random.Random, delta: int) -> Non
     r = getattr(player, "ratings", None)
     if not isinstance(r, dict) or not r:
         return
-    keys = [k for k in r.keys() if k not in _CEILING_RATING_KEYS]
+    try:
+        from app.sim_engine.entities.ratings_model import TRAIT_KEYS as _TK
+    except Exception:  # pragma: no cover
+        _TK = frozenset()
+    keys = [k for k in r.keys() if k not in _CEILING_RATING_KEYS and k not in _TK and not str(k).startswith("_")]
     n = max(1, min(12, len(keys) // 6 + 4))
     rng.shuffle(keys)
     for k in keys[:n]:
@@ -11112,6 +11153,19 @@ class SimEngine:
         return {s: self._roster_depth_score(comps, s) for s in styles}
 
     def _roster_depth_components(self, team: Any) -> Dict[str, Any]:
+        # A strength refresh asks for every club twice (CPU bench style, then the map).
+        # Nothing changes between the two, so the refresh opens a scoped cache.
+        cache = getattr(self, "_depth_comp_cache", None)
+        if isinstance(cache, dict):
+            hit = cache.get(id(team))
+            if hit is not None and hit[0] is team:
+                return hit[1]
+            comps = self._roster_depth_components_build(team)
+            cache[id(team)] = (team, comps)
+            return comps
+        return self._roster_depth_components_build(team)
+
+    def _roster_depth_components_build(self, team: Any) -> Dict[str, Any]:
         sk = self._gm_skaters(team)
         lines, defs = self._gm_forward_lines(sk, team)
         while len(lines) < 4:
@@ -11128,27 +11182,27 @@ class SimEngine:
         # so stacking minutes on one line cost nothing.
         saved_fw, saved_d = self._gm_saved_unit_shares(team)
 
-        def _unit_team_syn(unit: List[Any], *, defense: bool) -> float:
+        def _unit_chem_raw(unit: List[Any], *, defense: bool) -> float:
             if len(unit) < 2:
-                return 1.0
+                return CHEM_NEUTRAL
             try:
                 from app.sim_engine.systems.chemistry import (  # noqa: WPS433
                     calculate_defense_pair_chemistry,
                     calculate_forward_line_chemistry,
                 )
 
-                if defense:
-                    chem = float(
-                        calculate_defense_pair_chemistry(unit, context={"team": team}).get("chemistry", 55)
-                    )
-                else:
-                    chem = float(
-                        calculate_forward_line_chemistry(unit, context={"team": team}).get("chemistry", 55)
-                    )
+                fn = calculate_defense_pair_chemistry if defense else calculate_forward_line_chemistry
+                return float(fn(unit, context={"team": team, "score_only": True}).get("chemistry", CHEM_NEUTRAL))
             except Exception:
-                chem = 55.0
-            ovr_u = self._unit_mean_ovr01(unit)
-            return _gm_unit_synergy_team_mult(chem, ovr_u)
+                return CHEM_NEUTRAL
+
+        def _unit_team_syn(unit: List[Any], chem: float) -> float:
+            if len(unit) < 2:
+                return 1.0
+            return _gm_unit_synergy_team_mult(chem, self._unit_mean_ovr01(unit))
+
+        f_chem = [_unit_chem_raw(lines[i], defense=False) for i in range(4)]
+        d_chem = [_unit_chem_raw(pairs[i], defense=True) for i in range(3)]
 
         goalies = self._gm_goalies(team)
         if goalies:
@@ -11161,8 +11215,10 @@ class SimEngine:
             "pairs": pairs,
             "line_ovr": [self._unit_mean_ovr01(lines[i]) for i in range(4)],
             "pair_ovr": [self._unit_mean_ovr01(pairs[i]) for i in range(3)],
-            "f_syn": [_unit_team_syn(lines[i], defense=False) for i in range(4)],
-            "d_syn": [_unit_team_syn(pairs[i], defense=True) for i in range(3)],
+            "f_syn": [_unit_team_syn(lines[i], f_chem[i]) for i in range(4)],
+            "d_syn": [_unit_team_syn(pairs[i], d_chem[i]) for i in range(3)],
+            "f_chem": f_chem,
+            "d_chem": d_chem,
             "g_score": g_score,
             "saved_fw": saved_fw,
             "saved_d": saved_d,
@@ -11206,8 +11262,15 @@ class SimEngine:
         style_adj = {"rolling_four": 0.004, "top_heavy": -0.011}.get(style, 0.0)
         core = 0.46 * f_score + 0.36 * d_score + 0.18 * g_score + style_adj
         # Synergy lifts team scoring once (not again inside per-player credit weights).
-        weighted_syn = sum(lw[i] * f_team_syn[i] for i in range(4)) + sum(pw[i] * d_team_syn[i] for i in range(3))
-        core *= 0.985 + 0.03 * weighted_syn
+        # Chemistry: minutes-weighted, symmetric. The old 0.985 + 0.03 * synergy moved
+        # team strength ~0.3% from the worst lines to the best, so line work never
+        # showed up in results. Now elite units are worth about +2.8%, broken ones -2.8%.
+        _ = (f_team_syn, d_team_syn)
+        fc = comps.get("f_chem") or [CHEM_NEUTRAL] * 4
+        dc = comps.get("d_chem") or [CHEM_NEUTRAL] * 3
+        f_edge = sum(lw[i] * chem_edge(fc[i]) for i in range(4)) / max(1e-6, sum(lw[:4]))
+        d_edge = sum(pw[i] * chem_edge(dc[i]) for i in range(3)) / max(1e-6, sum(pw[:3]))
+        core *= 1.0 + 0.028 * (0.6 * f_edge + 0.4 * d_edge)
         # Spread around the league norm is set so league parity matches the old formula.
         val = _DEPTH_STRENGTH_PIVOT + _DEPTH_STRENGTH_SPREAD * (core - _DEPTH_STRENGTH_PIVOT)
         return float(max(0.22, min(0.96, val)))
@@ -11582,13 +11645,23 @@ class SimEngine:
             for unit in units or []:
                 if not isinstance(unit, dict) or str(unit.get("id") or "").lower() != unit_id:
                     continue
+                scratched = set(str(x) for x in (getattr(team, "_user_scratched_ids", None) or []))
+                scratched |= set(str(x) for x in (getattr(team, "_tank_scratched_ids", None) or []))
                 for sl in slots:
                     pl = self._gm_lookup_roster_player(by_id, str((unit.get("slots") or {}).get(sl) or ""))
-                    if pl is not None and pl not in out:
-                        out.append(pl)
+                    if pl is None or pl in out:
+                        continue
+                    if _id_str(pl, "id") in scratched:
+                        continue
+                    out.append(pl)
         if len(out) >= 3:
             return out
-        sk = [x for x in self._gm_skaters(team) if not self._injury_sidelined(x)]
+        scratched = set(str(x) for x in (getattr(team, "_user_scratched_ids", None) or []))
+        scratched |= set(str(x) for x in (getattr(team, "_tank_scratched_ids", None) or []))
+        sk = [
+            x for x in self._gm_skaters(team)
+            if not self._injury_sidelined(x) and _id_str(x, "id") not in scratched
+        ]
         if unit_id.startswith("pp"):
             sk.sort(key=lambda x: self._gm_rating_avg(x, OFFENSE_KEYS) + self._gm_rating_avg(x, PASSING_KEYS), reverse=True)
             fw = [x for x in sk if not self._gm_is_defense(x)][:4]
@@ -13158,9 +13231,14 @@ class SimEngine:
             tags.append("odd_man_look" if edge > 0.10 else "gap_held")
 
         # --- Unit chemistry: a connected line finds the extra seam, a broken one does not ---
-        chem_vals = [float(getattr(p, "_gm_unit_chem", 55.0) or 55.0) for p in atk_unit]
+        chem_vals = [float(getattr(p, "_gm_unit_chem", CHEM_NEUTRAL) or CHEM_NEUTRAL) for p in atk_unit]
         chem = sum(chem_vals) / max(1, len(chem_vals))
-        mult *= 1.0 + max(-0.10, min(0.10, (chem - 57.0) * 0.0045))
+        mult *= 1.0 + 0.10 * chem_edge(chem)
+        # ...and the defending unit: a pair that reads each other closes the seam,
+        # a disconnected one leaves it open.
+        def_chem_vals = [float(getattr(p, "_gm_unit_chem", CHEM_NEUTRAL) or CHEM_NEUTRAL) for p in defenders]
+        if def_chem_vals:
+            mult *= 1.0 - 0.07 * chem_edge(sum(def_chem_vals) / len(def_chem_vals))
         if chem >= 74.0:
             tags.append("line_in_sync")
         elif chem <= 42.0:
@@ -14002,23 +14080,29 @@ class SimEngine:
                 slots = unit.get("slots") or {}
                 out: List[Any] = []
                 seen: Set[str] = set()
+                dressed_now = {
+                    _id_str(p, "id")
+                    for p in list(dressed_sk or []) + fw + defs
+                    if _id_str(p, "id")
+                }
                 for slot in slot_order:
                     raw_pid = str(slots.get(slot) or "")
                     p = self._gm_lookup_roster_player(by_id, raw_pid)
                     if p is None:
                         continue
                     pid = _id_str(p, "id")
-                    if not pid or pid in seen:
+                    # A healthy scratch is not dressed. He does not take a PP or PK shift.
+                    if not pid or pid in seen or pid not in dressed_now:
                         continue
                     seen.add(pid)
                     out.append(p)
                 return out
             return []
 
-        def _plan_share(plan: Any) -> Optional[float]:
+        def _plan_share(plan: Any, key: str = "unit1_share", lo: float = 0.5, hi: float = 0.85) -> Optional[float]:
             try:
-                if isinstance(plan, dict) and plan.get("unit1_share") is not None:
-                    return max(0.5, min(0.85, float(plan.get("unit1_share"))))
+                if isinstance(plan, dict) and plan.get(key) is not None:
+                    return max(lo, min(hi, float(plan.get(key))))
             except (TypeError, ValueError):
                 pass
             return None
@@ -14029,6 +14113,8 @@ class SimEngine:
         pp2 = _resolve_special_unit(pp_payload, "pp2", ["LW", "C", "RW", "LD", "RD"])
         pk1 = _resolve_special_unit(pk_payload, "pk1", ["F1", "F2", "D1", "D2"])
         pk2 = _resolve_special_unit(pk_payload, "pk2", ["F1", "F2", "D1", "D2"])
+        # PK3 used to be a decorative third unit the sim never sent out.
+        pk3 = _resolve_special_unit(pk_payload, "pk3", ["F1", "F2", "D1", "D2"])
 
         if len(pp1) < 4 or len(pp2) < 3:
             if use_saved and lines and any(lines[0]):
@@ -14180,6 +14266,9 @@ class SimEngine:
             "deployment_style": self._gm_deployment_style(team),
             "pp1_share": _plan_share(getattr(team, "_user_pp_strategy", None)),
             "pk1_share": _plan_share(getattr(team, "_user_pk_strategy", None)),
+            "pk3": pk3 if len(pk3) >= 3 else [],
+            # Of the kill time PK1 doesn't take: how much goes to PK2 (rest to PK3).
+            "pk2_share": _plan_share(getattr(team, "_user_pk_strategy", None), "unit2_share", 0.4, 1.0),
         }
 
     def _gm_allocate_conserved_toi(
@@ -14485,7 +14574,7 @@ class SimEngine:
         }
         pk_ids = {
             _id_str(x, "id")
-            for x in list(units.get("pk1") or []) + list(units.get("pk2") or [])
+            for x in list(units.get("pk1") or []) + list(units.get("pk2") or []) + list(units.get("pk3") or [])
             if _id_str(x, "id")
         }
         _li = getattr(p, "_gm_game_line_idx", None)
@@ -14665,7 +14754,12 @@ class SimEngine:
             return list(pp), []
         if st in ("SH", "PK"):
             pk_share = units.get("pk1_share") or 0.74
-            pk = units["pk1"] if rng.random() < pk_share else units["pk2"]
+            if rng.random() < pk_share:
+                pk = units["pk1"]
+            else:
+                pk3 = units.get("pk3") or []
+                pk2_share = units.get("pk2_share") or 0.65
+                pk = units["pk2"] if (not pk3 or rng.random() < pk2_share) else pk3
             return list(pk), []
 
         style = str(units.get("deployment_style") or "balanced")
@@ -17149,6 +17243,11 @@ class SimEngine:
         pp2: Optional[Sequence[Any]] = None,
         pk1: Optional[Sequence[Any]] = None,
         pk2: Optional[Sequence[Any]] = None,
+        pk3: Optional[Sequence[Any]] = None,
+        pk_shares: Optional[Tuple[Optional[float], Optional[float]]] = None,
+        pp1_share: Optional[float] = None,
+        sh_pk3: Optional[Sequence[Any]] = None,
+        sh_pk_shares: Optional[Tuple[Optional[float], Optional[float]]] = None,
         target_xg: Optional[float] = None,
         opp_ppo: int = 3,
         sh_pk1: Optional[Sequence[Any]] = None,
@@ -17205,13 +17304,24 @@ class SimEngine:
         # every shot attempt (~750 times per game).
         rate_memo: Dict[Tuple[Tuple[int, ...], bool, int, bool], float] = {}
 
+        # Group lists are built once per call and never edited, so the list itself keys
+        # the memo; the member-id tuple stays as a guard for any reused list object.
+        rate_fast: Dict[Tuple[int, bool, int, bool], Tuple[Any, float]] = {}
+
         def _unit_rate(members: List[Any], defense: bool, key: int, attack: bool) -> float:
+            fk = (id(members), bool(defense), int(key), bool(attack))
+            fh = rate_fast.get(fk)
+            if fh is not None and fh[0] is members and len(members) == fh[2]:
+                return fh[1]
             mk = (tuple(id(p) for p in members), bool(defense), int(key), bool(attack))
             v = rate_memo.get(mk)
             if v is None:
                 v = self._gm_unit_attempt_rate(members, defense, int(key), attack=attack)
                 rate_memo[mk] = v
+            rate_fast[fk] = (members, v, len(members))
             return v
+
+        leak_memo: Dict[int, Tuple[Any, Tuple[Tuple[int, int], ...], Dict[int, float]]] = {}
 
         def _depth_leak(groups: Dict[int, List[Any]]) -> Dict[int, float]:
             """A good top six takes the bottom six's scoring when that six is worse.
@@ -17257,7 +17367,16 @@ class SimEngine:
             keys = list(groups.keys())
             if not keys:
                 return 0
-            leak = {} if defense or matching else _depth_leak(groups)
+            if defense or matching:
+                leak = {}
+            else:
+                sig = tuple((int(k), id(v)) for k, v in groups.items())
+                lh = leak_memo.get(id(groups))
+                if lh is not None and lh[0] is groups and lh[1] == sig:
+                    leak = lh[2]
+                else:
+                    leak = _depth_leak(groups)
+                    leak_memo[id(groups)] = (groups, sig, leak)
             weights: List[float] = []
             for key in keys:
                 members = groups[key]
@@ -17365,6 +17484,35 @@ class SimEngine:
                 _star_memo[id(p)] = hit
             return hit
 
+        _shot_w_memo: Dict[Tuple[int, str], float] = {}
+        _trait_memo: Dict[int, float] = {}
+        _playoff_game = bool(getattr(self, "_gm_light_is_playoff", False))
+
+        def _trait_mult(p: Any) -> float:
+            """Tonight's form (Night-to-Night Consistency) x playoff Clutch / Big-Game."""
+            hit = _trait_memo.get(id(p))
+            if hit is not None:
+                return hit
+            r = getattr(p, "ratings", None) or {}
+
+            def _rv(k: str, d: float) -> float:
+                try:
+                    v = float(r.get(k, d))
+                except (TypeError, ValueError):
+                    v = d
+                return v * 99.0 if 0.0 < v <= 1.5 else v
+
+            consistency = _rv("st_consistency_variance", 60.0)
+            sd = 0.04 + max(0.0, 100.0 - consistency) / 100.0 * 0.14
+            mult = max(0.72, min(1.28, rng.gauss(1.0, sd)))
+            if _playoff_game:
+                clutch = (
+                    _rv("iqm_clutch_factor", 60.0) + _rv("st_big_game_performance", 60.0) + _rv("st_pressure_handling", 60.0)
+                ) / 3.0
+                mult *= max(0.85, min(1.15, 1.0 + (clutch - 60.0) / 100.0 * 0.40))
+            _trait_memo[id(p)] = mult
+            return mult
+
         def _shooter(five: List[Any], *, pp_lane: bool = False) -> Any:
             st = "PP" if pp_lane else "EV"
             book = getattr(self, "_gm_season_ledger_ref", None)
@@ -17372,12 +17520,21 @@ class SimEngine:
                 book = getattr(self, "_gm_current_ledger", None)
             if not isinstance(book, dict):
                 book = {}
-            raw = [
-                self._gm_shot_selection_weight(p, strength=st)
-                * _star(p)
-                * self._gm_goal_assist_balance_mult(p, book, tid, role="score")
-                for p in five
-            ]
+            # Shot weight is the player's static tendency x the game's fixed modifiers,
+            # so it is computed once per player per strength for the whole game.
+            raw = []
+            for p in five:
+                mk = (id(p), st)
+                w = _shot_w_memo.get(mk)
+                if w is None:
+                    w = (
+                        self._gm_shot_selection_weight(p, strength=st)
+                        * _star(p)
+                        * self._gm_goal_assist_balance_mult(p, book, tid, role="score")
+                        * _trait_mult(p)
+                    )
+                    _shot_w_memo[mk] = w
+                raw.append(w)
             weights = self._gm_spread_unit_shot_weights(
                 raw, [self._gm_is_defense(p) for p in five]
             )
@@ -17439,10 +17596,22 @@ class SimEngine:
         pk2_u = [p for p in list(pk2 or []) if p is not None][:5]
         sh1_u = [p for p in list(sh_pk1 or []) if p is not None][:5]
         sh2_u = [p for p in list(sh_pk2 or []) if p is not None][:5]
+        pk3_u = [p for p in list(pk3 or []) if p is not None][:5]
+        sh3_u = [p for p in list(sh_pk3 or []) if p is not None][:5]
+        _pk1s, _pk2s = (pk_shares or (None, None))
+        _sh1s, _sh2s = (sh_pk_shares or (None, None))
+
+        def _pick_kill(u1: List[Any], u2: List[Any], u3: List[Any], s1: Optional[float], s2: Optional[float]) -> List[Any]:
+            """The GM's PK1 share (default 0.70), then PK2 vs PK3 for the rest."""
+            if u1 and (not u2 or rng.random() < (float(s1) if s1 else 0.70)):
+                return list(u1)
+            if u3 and u2 and rng.random() >= (float(s2) if s2 else 0.65):
+                return list(u3)
+            return list(u2 or u1 or [])
 
         def _one(force_sog: bool = False, pp: bool = False, sh: bool = False) -> Dict[str, Any]:
             if sh and (sh1_u or sh2_u):
-                atk = list(sh1_u if (sh1_u and (not sh2_u or rng.random() < 0.70)) else (sh2_u or []))
+                atk = _pick_kill(sh1_u, sh2_u, sh3_u, _sh1s, _sh2s)
                 dfd = list(sh_opp_pp1 or []) or list(sh_opp_pp2 or [])
                 if len(dfd) < 3:
                     dfd = dfd + [p for p in (def_skaters or []) if p not in dfd][: max(0, 5 - len(dfd))]
@@ -17453,8 +17622,8 @@ class SimEngine:
                 # funnelled nearly every PP point to the same four or five players).
                 # 0.68 -> 0.62: PP1 forwards are mostly the top line, which still took
                 # ~58% of forward PP goals and pushed line 1 past 42% of forward goals.
-                atk = list(pp1_u if (pp1_u and (not pp2_u or rng.random() < 0.64)) else pp2_u)
-                dfd = list(pk1_u if (pk1_u and (not pk2_u or rng.random() < 0.70)) else (pk2_u or []))
+                atk = list(pp1_u if (pp1_u and (not pp2_u or rng.random() < (float(pp1_share) if pp1_share else 0.64))) else pp2_u)
+                dfd = _pick_kill(pk1_u, pk2_u, pk3_u, _pk1s, _pk2s)
             else:
                 atk, atk_key = _five_from(atk_fwd, atk_d, None, False, True, live_atk)
                 dfd, _df_key = _five_from(opp_fwd, opp_d, atk_key, defending_is_home, False, live_def)
@@ -17769,6 +17938,8 @@ class SimEngine:
         """
         hg = max(0, int(hg))
         ag = max(0, int(ag))
+        # Ratings model v2: clutch / big-game traits only matter in playoff games.
+        self._gm_light_is_playoff = bool(is_playoff)
         # Season production for CPU auto-lines (hot hand) — see _gm_hot_hand_adj.
         self._gm_current_ledger = ledger
         home_dressed, home_gl, _, _ = self._gm_build_dressed_lineup(home, rng)
@@ -18017,9 +18188,12 @@ class SimEngine:
                 def_segments=away_ice.get("segments"),
                 pp1=home_units.get("pp1"), pp2=home_units.get("pp2"),
                 pk1=away_units.get("pk1"), pk2=away_units.get("pk2"),
+                pk3=away_units.get("pk3"), pk_shares=(away_units.get("pk1_share"), away_units.get("pk2_share")),
+                pp1_share=home_units.get("pp1_share"),
                 target_xg=(float(_mu[0]) if isinstance(_mu, tuple) and len(_mu) == 2 else None),
                 opp_ppo=away_ppo_est,
                 sh_pk1=home_units.get("pk1"), sh_pk2=home_units.get("pk2"),
+                sh_pk3=home_units.get("pk3"), sh_pk_shares=(home_units.get("pk1_share"), home_units.get("pk2_share")),
                 sh_opp_pp1=away_units.get("pp1"), sh_opp_pp2=away_units.get("pp2"),
                 en_goals=int(en_home or 0),
             )
@@ -18030,9 +18204,12 @@ class SimEngine:
                 def_segments=home_ice.get("segments"),
                 pp1=away_units.get("pp1"), pp2=away_units.get("pp2"),
                 pk1=home_units.get("pk1"), pk2=home_units.get("pk2"),
+                pk3=home_units.get("pk3"), pk_shares=(home_units.get("pk1_share"), home_units.get("pk2_share")),
+                pp1_share=away_units.get("pp1_share"),
                 target_xg=(float(_mu[1]) if isinstance(_mu, tuple) and len(_mu) == 2 else None),
                 opp_ppo=home_ppo_est,
                 sh_pk1=away_units.get("pk1"), sh_pk2=away_units.get("pk2"),
+                sh_pk3=away_units.get("pk3"), sh_pk_shares=(away_units.get("pk1_share"), away_units.get("pk2_share")),
                 sh_opp_pp1=home_units.get("pp1"), sh_opp_pp2=home_units.get("pp2"),
                 en_goals=int(en_away or 0),
             )

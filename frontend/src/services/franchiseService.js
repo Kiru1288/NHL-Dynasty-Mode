@@ -537,6 +537,21 @@ export async function executeCapPlot(body) {
   return data;
 }
 
+export async function getEspionageRoom() {
+  const { data } = await api.get("/api/franchise/espionage");
+  return data;
+}
+
+export async function hireEspionage(body) {
+  const { data } = await api.post("/api/franchise/espionage/hire", body);
+  return data;
+}
+
+export async function auditBooks() {
+  const { data } = await api.post("/api/franchise/espionage/audit", {});
+  return data;
+}
+
 export async function getInternationalHub() {
   const { data } = await api.get("/api/franchise/international");
   return data;
@@ -991,4 +1006,15 @@ export function liveTtsUrl(audioKey) {
 export async function liveTtsStatus() {
   const { data } = await api.get("/api/franchise/live/tts-status", { timeout: 8000 });
   return data;
+}
+
+/** Star / unstar a draft prospect (same scouting-meta patch the Scouting screen uses). */
+export async function setProspectShortlist(prospectId, on) {
+  const res = await api.post("/api/franchise/scouting/focus", {
+    prospect_id: String(prospectId),
+    target_id: String(prospectId),
+    target_type: "player",
+    context: { meta_only: true, meta_patch: { watchlist: Boolean(on) }, prospect_id: String(prospectId) },
+  });
+  return res?.data || {};
 }

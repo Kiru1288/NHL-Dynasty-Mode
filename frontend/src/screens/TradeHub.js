@@ -16,6 +16,7 @@ import { resolveFranchiseTeamLogo } from "../utils/teamLogos";
 import { ensurePlayerHeadshotFields, nationalityCode } from "../utils/playerHeadshots";
 import { nearestFlagApiSize } from "../utils/countryFlags";
 import PlayerHeadshot from "../components/PlayerHeadshot";
+import BackRoom from "../components/game/BackRoom";
 import { TeamIdentityTag } from "../components/teamIdentity/TeamIdentity";
 import PS1PlayerPortrait from "../components/portraits/PS1PlayerPortrait";
 import { getTeamPortraitColors } from "../components/portraits/ps1PortraitUtils";
@@ -864,6 +865,7 @@ function normalizePlayerFromRow(row, teamId, franchiseState, isUserTeam = false,
       is_user_roster: true,
       teamId: String(teamId),
       potentialGrade: potentialGradeFromPlayer(row, roundOverall(Number(norm.ovr) || 0), Number(norm.age) || 25),
+      potentialScore: numericPotential(row),
       ...base,
     };
   }
@@ -923,6 +925,7 @@ function normalizePlayerFromRow(row, teamId, franchiseState, isUserTeam = false,
     is_user_roster: false,
     teamId: String(teamId),
     potentialGrade: potentialGradeFromPlayer(row, ovr, age),
+    potentialScore: numericPotential(row),
     ...base,
   };
 }
@@ -1536,6 +1539,20 @@ function computeStandingsRanks(teamId, franchiseState, row) {
   };
 }
 
+/** Numeric potential the roster rows already carry (same value every post-draft screen shows). */
+function numericPotential(row) {
+  const v = Number(row?.potential_score ?? row?.potentialScore ?? row?.potential);
+  if (!Number.isFinite(v) || v <= 0) return null;
+  return Math.round(v <= 1.5 ? v * 99 : v);
+}
+
+/** Young players and draft rights show their ceiling next to OVR. */
+function showPotFor(item) {
+  const pot = Number(item?.potentialScore);
+  if (!pot) return false;
+  return item?.type === "prospect" || item?.isDraftRights || (Number(item?.age) || 99) <= 24;
+}
+
 function potentialGradeFromPlayer(row, ovr, age) {
   const explicit = row?.potential || row?.potential_tier || row?.potentialTier;
   if (explicit && String(explicit).length <= 4) return String(explicit).toUpperCase();
@@ -2101,6 +2118,12 @@ function AssetCard({
         <em>OVR</em>
         <b>{ovrText}</b>
       </span>
+      {showPotFor(asset) ? (
+        <span className="kd-pot" title="Potential (projected peak)">
+          <em>POT</em>
+          <b>{asset.potentialScore}</b>
+        </span>
+      ) : null}
       <span className="kd-card-value"><em>VALUE</em><b>{valueTxt}</b></span>
       {removeBtn}
     </div>
@@ -2827,6 +2850,12 @@ function AssetPoolRow({
             <em>OVR</em>
             <b>{ovrText}</b>
           </span>
+          {showPotFor(item) ? (
+            <span className="kd-pot" title="Potential (projected peak)">
+              <em>POT</em>
+              <b>{item.potentialScore}</b>
+            </span>
+          ) : null}
           <span className="kd-row-value" title="Trade value">
             <em>VALUE</em>
             <b>{valueNum != null ? valueNum.toFixed(1) : "—"}</b>
@@ -3369,7 +3398,7 @@ function AssetContextMenu({
               <div><span>YEARS</span><strong>{asset.years > 0 ? asset.years : "—"}</strong></div>
               <div><span>VALUE</span><strong>{assetValueLabel(asset)}</strong></div>
               <div><span>ROLE</span><strong>{asset.role || roleFromOverall(asset.ovr, asset.pos)}</strong></div>
-              <div><span>POT</span><strong>{asset.potentialGrade || "—"}</strong></div>
+              <div><span>POT</span><strong>{asset.potentialScore ? `${asset.potentialScore} · ${asset.potentialGrade || ""}` : asset.potentialGrade || "—"}</strong></div>
               <div><span>CLAUSE</span><strong>{clauseTimingText(asset) || "—"}</strong></div>
             </>
           )}
@@ -6003,8 +6032,20 @@ function finderAssetMeta(a) {
 
 function orgAssetsFor(meta, teamId) {
   const tid = String(teamId || "");
-  const players = [...safeArray(meta?.players?.[tid]), ...safeArray(meta?.affiliates?.[tid])]
-    .filter((p) => p && p.type !== "prospect")
+  const seen = new Set();
+  const players = [
+    ...safeArray(meta?.players?.[tid]),
+    ...safeArray(meta?.affiliates?.[tid]),
+    // Unsigned draft rights are tradeable too (the finder now builds deals with them).
+    ...safeArray(meta?.prospects?.[tid]).filter((p) => p && p.isDraftRights && p.tradeable !== false),
+  ]
+    .filter((p) => {
+      if (!p || (p.type === "prospect" && !p.isDraftRights)) return false;
+      const id = String(p.id || "");
+      if (seen.has(id)) return false;
+      seen.add(id);
+      return true;
+    })
     .sort((a, b) => (Number(b.tradeValue) || 0) - (Number(a.tradeValue) || 0));
   const picks = safeArray(meta?.picks?.[tid])
     .slice()
@@ -6018,68 +6059,193 @@ function finderTermLabel(a) {
   return "";
 }
 
-function FinderOfferCard({ offer, team, onLoad, yearsById = null }) {
-  const give = Number(offer.user_gives_value) || 0;
-  const get = Number(offer.user_gets_value) || 0;
-  const net = get - give;
-  const interest = offer.interest != null ? Math.round(offer.interest * 100) : null;
-  const hue = Number.isFinite(Number(team?.hue)) ? Number(team.hue) : 210;
-  const side = (list) => (
-    <ul className="kd-offer-list">
-      {list.map((a) => {
-        const cap = a.cap_full_m ?? a.cap_m;
-        const term = finderTermLabel(a) || finderTermLabel({ years: yearsById?.[String(a.id)] });
+function fmtNum(v, digits = 0) {
+  const n = Number(v);
+  return Number.isFinite(n) ? n.toFixed(digits) : null;
+}
+
+/* Merge what the finder sent with what the hub already knows (stats, term, value). */
+function enrichOfferAsset(a, lookup) {
+  if (!a || a.type === "pick") return a;
+  const m = lookup?.[String(a.id)] || {};
+  const pick = (...vals) => vals.find((v) => v !== undefined && v !== null && v !== "");
+  return {
+    ...a,
+    age: pick(a.age, m.age),
+    years: pick(a.years, a.years_remaining, Number(m.years) > 0 ? m.years : undefined),
+    gp: pick(a.gp, m.gp),
+    g: pick(a.g, m.g),
+    a: pick(a.a, m.a),
+    pts: pick(a.pts, m.pts),
+    war: pick(a.war, m.war),
+    sv_pct: pick(a.sv_pct, m.sv_pct, m.svPct),
+    gaa: pick(a.gaa, m.gaa),
+    isDraftRights: a.level === "Prospect" || m.isDraftRights || m.type === "prospect",
+    league: pick(m.league, a.level),
+  };
+}
+
+function OfferStatStrip({ a }) {
+  const isG = String(a.pos || "").toUpperCase() === "G";
+  if (a.isDraftRights && !(Number(a.gp) > 0)) {
+    return (
+      <div className="kd-ostat is-rights">
+        <span><em>RIGHTS</em><b>{a.league && a.league !== "Prospect" ? a.league : "Unsigned"}</b></span>
+        {a.pot != null ? <span><em>POT</em><b>{a.pot}</b></span> : null}
+      </div>
+    );
+  }
+  const cells = isG
+    ? [
+      ["GP", a.gp ?? "—"],
+      ["SV%", a.sv_pct != null ? Number(a.sv_pct).toFixed(3).replace(/^0/, "") : "—"],
+      ["GAA", fmtNum(a.gaa, 2) ?? "—"],
+      ["WAR", fmtNum(a.war, 1) ?? "—"],
+    ]
+    : [
+      ["GP", a.gp ?? "—"],
+      ["G", a.g ?? "—"],
+      ["A", a.a ?? "—"],
+      ["P", a.pts ?? "—"],
+      ["WAR", fmtNum(a.war, 1) ?? "—"],
+    ];
+  return (
+    <div className="kd-ostat">
+      {cells.map(([k, v]) => {
+        const war = k === "WAR" && v !== "—" ? Number(v) : null;
         return (
-          <li key={`${a.type}-${a.id}`} className={`kd-offer-item${a.type === "pick" ? " is-pick" : ""}`}>
-            {a.type === "pick" ? (
-              <span className="kd-pick-ticket is-sm" aria-hidden="true">
-                <b>{roundLabel(a.round)}</b>
-                <i>{a.year}</i>
-              </span>
-            ) : (
-              <span className="kd-row-face is-sm">
-                <PlayerHeadshot
-                  player={ensurePlayerHeadshotFields({ ...a, ...(a.headshot || {}), position: a.pos })}
-                  size="sm"
-                  className="kd-face"
-                  flag={null}
-                  number={null}
-                />
-              </span>
-            )}
-            <span className="kd-row-main">
-              <b className="kd-row-name" title={finderAssetLabel(a)}>{finderAssetLabel(a)}</b>
-              <span className="kd-row-meta">
-                {a.type === "pick" ? (
-                  <span>Draft pick</span>
-                ) : (
-                  <>
-                    <i className="kd-pos">{a.pos || "—"}</i>
-                    {a.age ? <span>Age {a.age}</span> : null}
-                    {cap ? <span className="kd-cap">${Number(cap).toFixed(2)}M</span> : null}
-                    {term ? <span className="kd-term tone-mid">{term}</span> : null}
-                    {a.level === "AHL" ? <span className="kd-term tone-free">AHL</span> : null}
-                    {Number(a.retained) > 0 ? <span className="kd-term tone-long">{a.retained}% ret.</span> : null}
-                    {a.clause_display && a.clause_display !== "None" ? <span className="kd-term tone-expiring">{a.clause_display}</span> : null}
-                  </>
-                )}
-              </span>
-            </span>
-            {a.type === "player" && a.ovr != null ? (
-              <span className={`kd-ovr tier-${a.ovr >= 90 ? "s" : a.ovr >= 84 ? "a" : a.ovr >= 78 ? "b" : "c"}`}>
-                <em>{a.pot != null && a.pot > a.ovr ? `POT ${a.pot}` : "OVR"}</em>
-                <b>{a.ovr}</b>
-              </span>
-            ) : (
-              <span className="kd-row-value"><em>VALUE</em><b>{Number(a.value).toFixed(1)}</b></span>
-            )}
-          </li>
+          <span key={k} className={war != null ? (war >= 1 ? "is-up" : war < 0 ? "is-down" : "") : ""}>
+            <em>{k}</em><b>{v}</b>
+          </span>
         );
       })}
-    </ul>
+    </div>
+  );
+}
+
+function OfferAssetRow({ a, maxValue }) {
+  const value = Number(a.value) || 0;
+  const pct = Math.max(4, Math.min(100, (Math.max(0, value) / Math.max(1, maxValue)) * 100));
+  const cap = a.cap_full_m ?? a.cap_m;
+  const term = finderTermLabel(a);
+  const tone = value >= 40 ? "s" : value >= 22 ? "a" : value >= 10 ? "b" : "c";
+  if (a.type === "pick") {
+    return (
+      <li className="kd-oasset is-pick">
+        <div className="kd-oasset-top">
+          <span className="kd-pick-ticket is-sm" aria-hidden="true">
+            <b>{roundLabel(a.round)}</b>
+            <i>{a.year}</i>
+          </span>
+          <span className="kd-oasset-id">
+            <b className="kd-oasset-name">{finderAssetLabel(a)}</b>
+            <span className="kd-oasset-chips">
+              <i className="kd-chip">Draft pick</i>
+              {a.original_team_id && String(a.original_team_id) !== String(a.team || "") ? (
+                <i className="kd-chip is-dim">via {inferLogoAbbr(a.original_team_id, a.original_team_id)}</i>
+              ) : null}
+            </span>
+          </span>
+        </div>
+        <div className={`kd-ovalue tier-${tone}`}>
+          <em>Trade value</em>
+          <span className="kd-ovalue-track"><span style={{ width: `${pct}%` }} /></span>
+          <b>{value.toFixed(1)}</b>
+        </div>
+      </li>
+    );
+  }
+  return (
+    <li className={`kd-oasset${a.isDraftRights ? " is-rights" : ""}`}>
+      <div className="kd-oasset-top">
+        <span className="kd-row-face is-sm">
+          <PlayerHeadshot
+            player={ensurePlayerHeadshotFields({ ...a, ...(a.headshot || {}), position: a.pos })}
+            size="sm"
+            className="kd-face"
+            flag={null}
+            number={null}
+          />
+        </span>
+        <span className="kd-oasset-id">
+          <b className="kd-oasset-name" title={a.name}>{a.name || "?"}</b>
+          <span className="kd-oasset-chips">
+            <i className="kd-pos">{a.pos || "—"}</i>
+            {a.age ? <i className="kd-chip">Age {a.age}</i> : null}
+            {a.level && a.level !== "NHL" ? (
+              <i className="kd-chip is-free">{a.level === "Prospect" ? "Draft rights" : a.level}</i>
+            ) : null}
+          </span>
+        </span>
+        {a.ovr != null ? (
+          <span className={`kd-ovr tier-${a.ovr >= 90 ? "s" : a.ovr >= 84 ? "a" : a.ovr >= 78 ? "b" : "c"}`}>
+            <em>{a.pot != null && a.pot > a.ovr ? `POT ${a.pot}` : "OVR"}</em>
+            <b>{a.ovr}</b>
+          </span>
+        ) : null}
+      </div>
+      <div className="kd-ocontract">
+        <em>Contract</em>
+        {cap ? <b>${Number(cap).toFixed(2)}M</b> : <b className="is-dim">{a.isDraftRights ? "Unsigned" : "—"}</b>}
+        {term ? <span className="kd-term tone-mid">{term}</span> : null}
+        {Number(a.retained) > 0 ? <span className="kd-term tone-long">{a.retained}% retained</span> : null}
+        {a.clause_display && a.clause_display !== "None" ? <span className="kd-term tone-expiring">{a.clause_display}</span> : null}
+      </div>
+      <OfferStatStrip a={a} />
+      <div className={`kd-ovalue tier-${tone}`}>
+        <em>Trade value</em>
+        <span className="kd-ovalue-track"><span style={{ width: `${pct}%` }} /></span>
+        <b>{value.toFixed(1)}</b>
+      </div>
+    </li>
+  );
+}
+
+function OfferBalanceBar({ give, get }) {
+  const total = Math.max(0.1, Math.abs(give) + Math.abs(get));
+  const getShare = Math.max(6, Math.min(94, (Math.max(0, get) / total) * 100));
+  const net = get - give;
+  const rel = give > 0 ? net / give : 0;
+  const verdict =
+    Math.abs(rel) <= 0.06 ? "Even swap" : rel > 0.25 ? "You fleece them" : rel > 0 ? "You win it" : rel < -0.25 ? "You overpay" : "Slight overpay";
+  return (
+    <div className="kd-obalance">
+      <div className="kd-obalance-labels">
+        <span className="is-give"><em>You give</em><b>{give.toFixed(1)}</b></span>
+        <span className={`kd-obalance-verdict ${net >= 0 ? "is-up" : "is-down"}`}>
+          {verdict} <i>{net >= 0 ? "+" : ""}{net.toFixed(1)}</i>
+        </span>
+        <span className="is-get"><em>You get</em><b>{get.toFixed(1)}</b></span>
+      </div>
+      <div className="kd-obalance-track" aria-hidden="true">
+        <span className="is-give" style={{ width: `${100 - getShare}%` }} />
+        <span className="is-get" style={{ width: `${getShare}%` }} />
+        <i className="kd-obalance-mid" />
+      </div>
+    </div>
+  );
+}
+
+export function FinderOfferCard({ offer, team, onLoad, onDecline = null, lookup = null, callInfo = null }) {
+  const gives = safeArray(offer.user_gives).map((a) => enrichOfferAsset(a, lookup));
+  const gets = safeArray(offer.user_gets).map((a) => enrichOfferAsset(a, lookup));
+  const give = Number(offer.user_gives_value) || 0;
+  const get = Number(offer.user_gets_value) || 0;
+  const maxValue = Math.max(1, ...[...gives, ...gets].map((a) => Number(a.value) || 0));
+  const interest = offer.interest != null ? Math.round(offer.interest * 100) : null;
+  const hue = Number.isFinite(Number(team?.hue)) ? Number(team.hue) : 210;
+  const capOut = gives.reduce((t, a) => t + (Number(a.cap_m ?? a.cap_full_m) || 0), 0);
+  const capIn = gets.reduce((t, a) => t + (Number(a.cap_m ?? a.cap_full_m) || 0), 0);
+  const capNet = capIn - capOut;
+  const side = (list, empty) => (
+    list.length ? (
+      <ul className="kd-oassets">
+        {list.map((a) => <OfferAssetRow key={`${a.type}-${a.id}`} a={a} maxValue={maxValue} />)}
+      </ul>
+    ) : <p className="kd-oempty">{empty}</p>
   );
   return (
-    <article className={`kd-offer${offer.desperate ? " is-desperate" : ""}`} style={{ "--kd-team": `hsl(${hue} 62% 46%)`, "--kd-team-dk": `hsl(${hue} 60% 24%)` }}>
+    <article className={`kd-offer${offer.desperate ? " is-desperate" : ""}${callInfo ? " is-call" : ""}`} style={{ "--kd-team": `hsl(${hue} 62% 46%)`, "--kd-team-dk": `hsl(${hue} 60% 24%)` }}>
       <header className="kd-offer-head">
         <span className="kd-offer-logo">{team ? <TradeLogo team={team} size={34} /> : null}</span>
         <span className="kd-offer-who">
@@ -6091,34 +6257,50 @@ function FinderOfferCard({ offer, team, onLoad, yearsById = null }) {
           <b>YES{interest != null ? ` ${interest}%` : ""}</b>
         </span>
       </header>
+      {callInfo ? (
+        <div className="kd-ocall">
+          <i className={`kd-ocall-tag is-${offer.call_type || "wants_player"}`}>{offer.call_label || "Trade call"}</i>
+          <b>{offer.headline}</b>
+          {callInfo.daysLeft != null ? (
+            <span className={`kd-ocall-clock${callInfo.daysLeft <= 1 ? " is-hot" : ""}`}>
+              {callInfo.daysLeft <= 0 ? "Expires today" : `${callInfo.daysLeft} day${callInfo.daysLeft === 1 ? "" : "s"} left`}
+            </span>
+          ) : null}
+        </div>
+      ) : null}
       {offer.desperate ? (
         <p className="kd-offer-hot"><b>Offer you can't refuse.</b> {offer.desperate_note || "A desperate club is overpaying. It won't last."}</p>
       ) : null}
       <div className="kd-offer-body">
         <div className="kd-offer-side is-give">
-          <span className="kd-kicker">You give</span>
-          {side(offer.user_gives)}
+          <span className="kd-kicker">You give · {gives.length}</span>
+          {side(gives, "Nothing")}
         </div>
         <div className="kd-offer-side is-get">
-          <span className="kd-kicker">You get</span>
-          {side(offer.user_gets)}
+          <span className="kd-kicker">You get · {gets.length}</span>
+          {side(gets, "Nothing — they just take the contract")}
         </div>
+      </div>
+      <OfferBalanceBar give={give} get={get} />
+      <div className="kd-ocap">
+        <span><em>Cap out</em><b>${capOut.toFixed(2)}M</b></span>
+        <span><em>Cap in</em><b>${capIn.toFixed(2)}M</b></span>
+        <span className={capNet > 0.005 ? "is-down" : capNet < -0.005 ? "is-up" : ""}>
+          <em>Cap change</em><b>{capNet > 0 ? "+" : ""}{capNet.toFixed(2)}M</b>
+        </span>
       </div>
       {safeArray(offer.send_downs).length ? (
         <p className="kd-offer-note">Roster move: {safeArray(offer.send_downs).join(", ")} goes to the AHL to make room.</p>
       ) : null}
       <footer className="kd-offer-foot">
-        <span className="kd-offer-val">
-          <em>Value</em> <b>{give.toFixed(1)}</b> → <b>{get.toFixed(1)}</b>
-          <i className={net >= 0 ? "is-up" : "is-down"}>{net >= 0 ? "+" : ""}{net.toFixed(1)}</i>
-        </span>
+        {onDecline ? <button type="button" className="kd-mini" onClick={onDecline}>Decline</button> : <span />}
         <button type="button" className="kd-go is-sm" onClick={() => onLoad(offer)}>Load into desk</button>
       </footer>
     </article>
   );
 }
 
-function TradeFinder({ meta, partnerId, onLoadOffer, tradeHistory = [], onOpenTalks }) {
+function TradeFinder({ meta, partnerId, onLoadOffer, tradeHistory = [], onOpenTalks, autoFind }) {
   const [mode, setMode] = useState("sell");
   const [kind, setKind] = useState("player");
   const [targetTeam, setTargetTeam] = useState(partnerId || "");
@@ -6128,14 +6310,55 @@ function TradeFinder({ meta, partnerId, onLoadOffer, tradeHistory = [], onOpenTa
   const [result, setResult] = useState(null);
   const [error, setError] = useState("");
   const [inbound, setInbound] = useState([]);
+  const [inboundToday, setInboundToday] = useState(null);
+  const [callsOpen, setCallsOpen] = useState(true);
 
   useEffect(() => {
     let alive = true;
     getInboundTradeOffers()
-      .then((d) => { if (alive) setInbound(safeArray(d?.offers)); })
+      .then((d) => {
+        if (!alive) return;
+        setInbound(safeArray(d?.offers));
+        if (d?.today != null) setInboundToday(Number(d.today));
+      })
       .catch(() => {});
     return () => { alive = false; };
   }, []);
+
+  const finderTokenRef = useRef("");
+  useEffect(() => {
+    if (!autoFind?.assetId || !meta) return undefined;
+    if (finderTokenRef.current === autoFind.token) return undefined;
+    finderTokenRef.current = autoFind.token;
+    let cancel = false;
+    setKind(autoFind.assetType === "player" ? "player" : "pick");
+    setMode(autoFind.mode === "sell" ? "sell" : "buy");
+    setTargetTeam(autoFind.targetTeamId || "");
+    setAssetId(String(autoFind.assetId));
+    setStatus("loading");
+    setError("");
+    setResult(null);
+    findTradeOffers({
+      asset_type: autoFind.assetType === "player" ? "player" : "pick",
+      asset_id: String(autoFind.assetId),
+      mode: autoFind.mode === "sell" ? "sell" : "buy",
+      target_team_id: autoFind.mode === "sell" ? undefined : autoFind.targetTeamId,
+      limit: 12,
+    })
+      .then((data) => {
+        if (cancel) return;
+        // Show every offer instead of dropping the top one straight into the desk —
+        // the draft floor "Find" used to land you on a single deal.
+        setResult(data);
+        setStatus("done");
+      })
+      .catch((e) => {
+        if (cancel) return;
+        setError(e?.response?.data?.detail || e?.message || "Trade finder failed");
+        setStatus("error");
+      });
+    return () => { cancel = true; };
+  }, [autoFind?.token, autoFind?.assetId, autoFind?.assetType, autoFind?.mode, autoFind?.targetTeamId, meta]);
 
   const declineInbound = async (offerId) => {
     try {
@@ -6179,7 +6402,7 @@ function TradeFinder({ meta, partnerId, onLoadOffer, tradeHistory = [], onOpenTa
         asset_id: assetId,
         mode,
         target_team_id: mode === "buy" ? targetTeam : undefined,
-        limit: 8,
+        limit: 12,
       });
       setResult(data);
       setStatus("done");
@@ -6199,10 +6422,13 @@ function TradeFinder({ meta, partnerId, onLoadOffer, tradeHistory = [], onOpenTa
 
   const searched = status === "loading" || status === "done" || status === "error";
   const [showIntel, setShowIntel] = useState(false);
-  const yearsById = useMemo(() => {
+  const assetLookup = useMemo(() => {
     const m = {};
-    Object.values(meta?.players || {}).forEach((list) => safeArray(list).forEach((p) => { if (p?.id && Number(p.years) > 0) m[String(p.id)] = Number(p.years); }));
-    Object.values(meta?.affiliates || {}).forEach((list) => safeArray(list).forEach((p) => { if (p?.id && Number(p.years) > 0) m[String(p.id)] = Number(p.years); }));
+    ["players", "affiliates", "prospects"].forEach((k) => {
+      Object.values(meta?.[k] || {}).forEach((list) => safeArray(list).forEach((p) => {
+        if (p?.id && !m[String(p.id)]) m[String(p.id)] = p;
+      }));
+    });
     return m;
   }, [meta]);
   const selValue = selectedFinderAsset
@@ -6285,21 +6511,28 @@ function TradeFinder({ meta, partnerId, onLoadOffer, tradeHistory = [], onOpenTa
       </aside>
 
       <section className="kd-finder-main">
-        {inbound.length > 0 && !searched && (
+        {inbound.length > 0 && (
           <div className="kd-inbound">
-            <div className="kd-banner is-red">
-              <strong>Incoming calls</strong>
-              <span>{inbound.length} open · CPU clubs phoned about your players. Offers stay open a few days.</span>
-            </div>
-            <div className="kd-offers">
-              {inbound.map((o) => (
-                <div key={o.offer_id} className="kd-inbound-item">
-                  <p className="kd-inbound-head"><strong>{o.headline}</strong> · expires day {o.expires_day}</p>
-                  <FinderOfferCard offer={o} team={teamById[String(o.partner_team_id)]} onLoad={onLoadOffer} yearsById={yearsById} />
-                  <button type="button" className="kd-mini" onClick={() => declineInbound(o.offer_id)}>Decline</button>
-                </div>
-              ))}
-            </div>
+            <button type="button" className="kd-banner is-red kd-inbound-toggle" onClick={() => setCallsOpen((v) => !v)}>
+              <strong>☎ Incoming calls · {inbound.length}</strong>
+              <span>CPU GMs phoned with offers — players they want, players they're shopping, and asks for your futures. Each call stays open a few days.</span>
+              <i>{callsOpen ? "Hide" : "Show"}</i>
+            </button>
+            {callsOpen ? (
+              <div className="kd-offers">
+                {inbound.map((o) => (
+                  <FinderOfferCard
+                    key={o.offer_id}
+                    offer={o}
+                    team={teamById[String(o.partner_team_id)]}
+                    onLoad={onLoadOffer}
+                    onDecline={() => declineInbound(o.offer_id)}
+                    lookup={assetLookup}
+                    callInfo={{ daysLeft: inboundToday != null && o.expires_day != null ? Number(o.expires_day) - inboundToday : null }}
+                  />
+                ))}
+              </div>
+            ) : null}
           </div>
         )}
 
@@ -6393,7 +6626,7 @@ function TradeFinder({ meta, partnerId, onLoadOffer, tradeHistory = [], onOpenTa
             )}
             <div className="kd-offers">
               {offers.map((o) => (
-                <FinderOfferCard key={`${o.partner_team_id}-${o.user_gets.map((a) => a.id).join(".")}-${o.user_gives.map((a) => a.id).join(".")}`} offer={o} team={teamById[String(o.partner_team_id)]} onLoad={onLoadOffer} yearsById={yearsById} />
+                <FinderOfferCard key={`${o.partner_team_id}-${o.user_gets.map((a) => a.id).join(".")}-${o.user_gives.map((a) => a.id).join(".")}`} offer={o} team={teamById[String(o.partner_team_id)]} onLoad={onLoadOffer} lookup={assetLookup} />
               ))}
             </div>
           </>
@@ -7012,7 +7245,8 @@ function buildTradeDecisionToast({
 }
 
 export default function TradeHub() {
-  const { setScreen, franchiseState, setFranchiseState, setPendingSocialNav, hydrateFranchiseNarrative, pendingPromiseNav, setPendingPromiseNav } = useGameUI();
+  const { setScreen, franchiseState, setFranchiseState, setPendingSocialNav, hydrateFranchiseNarrative, pendingPromiseNav, setPendingPromiseNav, pendingTradeSeed, setPendingTradeSeed } = useGameUI();
+  const [backRoomOpen, setBackRoomOpen] = useState(false);
 
   useEffect(() => {
     hydrateFranchiseNarrative?.();
@@ -7167,8 +7401,37 @@ export default function TradeHub() {
     setSelectedTradeReview(false);
   }, [partnerId]);
 
-  // Trade finder "Load into desk": re-apply the partner side after the reset above.
+  // Draft floor "open this pick in Trade Hub" and the finder both land a partner
+  // package after the partner-change reset above clears the bar.
   const pendingRightRef = useRef(null);
+  const [finderAuto, setFinderAuto] = useState(null);
+  useEffect(() => {
+    const seed = pendingTradeSeed;
+    if (!seed?.partnerId || !seed?.pick) return;
+    const pick = normalizePickFromBackend(seed.pick, seed.partnerId);
+    if (!pick.id) return;
+    const slots = emptySlots();
+    slots[0] = pick;
+    pendingRightRef.current = slots;
+    setHubView(seed.finder ? "finder" : "negotiate");
+    if (seed.finder?.assetId) {
+      setFinderAuto({
+        mode: seed.finder.mode || "buy",
+        assetType: seed.finder.assetType || "pick",
+        assetId: String(seed.finder.assetId),
+        targetTeamId: String(seed.finder.targetTeamId || seed.partnerId),
+        token: `${seed.finder.assetId}:${Date.now()}`,
+      });
+    }
+    setPartnerId((prev) => {
+      if (String(prev) === String(seed.partnerId)) {
+        setRightAssets(slots);
+        pendingRightRef.current = null;
+      }
+      return String(seed.partnerId);
+    });
+    setPendingTradeSeed(null);
+  }, [pendingTradeSeed, setPendingTradeSeed]);
   useEffect(() => {
     if (pendingRightRef.current) {
       setRightAssets(pendingRightRef.current);
@@ -7886,6 +8149,16 @@ export default function TradeHub() {
     hydrateFranchiseNarrative,
   ]);
 
+  // A trade call opened from its popup lands straight on the desk. Declared above the
+  // early returns so hook order never changes; the loader is read through a ref.
+  const loadOfferRef = useRef(null);
+  useEffect(() => {
+    const offer = pendingTradeSeed?.inboundOffer;
+    if (!offer || !meta || !loadOfferRef.current) return;
+    setPendingTradeSeed(null);
+    loadOfferRef.current(offer);
+  }, [pendingTradeSeed, meta, setPendingTradeSeed]);
+
   if ((assetsLoading && !tradeAssets) || (!tradeAssets && assetsError)) {
     return (
       <div className="kd-root trade-hub-root">
@@ -7987,6 +8260,8 @@ export default function TradeHub() {
     setTimeout(() => setToast(""), 1800);
   };
 
+  loadOfferRef.current = loadFinderOffer;
+
   const leftPadded = padSlots(leftAssets);
   const deskValues = hasProposed && evaluation
     ? packageValuesFromEvaluation(evaluation, userOutgoing, partnerOutgoing)
@@ -8087,6 +8362,10 @@ export default function TradeHub() {
             </em>
           </span>
         </div>
+        <button type="button" className="kd-backroom" title="The back room" aria-label="The back room" onClick={() => setBackRoomOpen(true)}>
+          🕵️
+        </button>
+        {backRoomOpen ? <BackRoom onClose={() => setBackRoomOpen(false)} /> : null}
         <nav className="kd-tabs" role="tablist" aria-label="Trade desk view">
           {[
             ["negotiate", "Negotiate", "⇄"],
@@ -8131,7 +8410,7 @@ export default function TradeHub() {
 
       {hubView === "finder" ? (
         <main className="kd-main">
-          <TradeFinder meta={meta} partnerId={partnerId} onLoadOffer={loadFinderOffer} tradeHistory={tradeHistory} onOpenTalks={openTalks} />
+          <TradeFinder meta={meta} partnerId={partnerId} onLoadOffer={loadFinderOffer} tradeHistory={tradeHistory} onOpenTalks={openTalks} autoFind={finderAuto} />
         </main>
       ) : hubView === "needs" ? (
         <main className="kd-main">

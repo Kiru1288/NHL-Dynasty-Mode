@@ -311,3 +311,49 @@ def test_ahl_career_season_uses_affiliate_team_and_league():
     )
     assert host["career_seasons"][-1]["league"] == "AHL"
     assert host["career_seasons"][-1]["team"] == "Belleville Senators"
+
+
+def test_hundred_k_does_not_flip_a_star_contract():
+    from services.contract_economy import _close_band_m, compute_player_demand, evaluate_contract_offer
+
+    star = SimpleNamespace(
+        id="star100",
+        identity=SimpleNamespace(age=27, position=SimpleNamespace(value="C"), name="Star Center"),
+        ratings={"overall": 90, "dev_potential": 91},
+        ovr=lambda: 0.90,
+        season_stats={"pts": 90, "gp": 80},
+        age=27,
+        position="C",
+        potential=91,
+        morale=72,
+        happiness=72,
+    )
+    team = SimpleNamespace(team_id="tor", roster=[star], name="Toronto")
+    demand = compute_player_demand(star, team, None, context="re_sign")
+    ask = float(demand["want_aav_m"])
+    years = int(demand["want_years"])
+    assert ask >= 4.0, ask
+    assert _close_band_m(ask) >= 0.10
+
+    def offer(aav):
+        return evaluate_contract_offer(
+            star,
+            team,
+            {"aav_m": round(aav, 3), "years": years, "ntc": True, "nmc": True},
+            None,
+            context="re_sign",
+        )
+
+    at_ask = offer(ask)
+    under = offer(ask - 0.10)
+    assert at_ask.get("accepted") is True, (ask, at_ask.get("interest"), at_ask.get("reason"))
+    assert under.get("accepted") is True, (ask, under.get("interest"), under.get("reason"), under.get("agent_dialogue"))
+    from services.contract_economy import _agent_offer_dialogue
+
+    spoken = _agent_offer_dialogue(
+        star, gap_m=-0.10, stay_label="Medium", years=years, want_years=years,
+        accepted=False, instant=False, reason="Wants more money",
+    )
+    assert "$100k" in spoken
+    far = offer(ask - 1.5)
+    assert far.get("accepted") is not True

@@ -547,28 +547,41 @@ _SELF_VERBS = (("is", "I'm"), ("has been", "I've been"), ("has", "I have"), ("wa
 
 
 def own_voice(text: str, mc: Dict[str, Any]) -> str:
-    """A player never talks about himself by name. Rewrite 'Tyler Kleven's game' -> 'my game'."""
+    """A player never talks about himself by name. Rewrite 'Tyler Kleven's game' -> 'my game'.
+
+    The full name is always rewritten. A lone first or last name is only rewritten when it
+    stands on its own (not part of another person's two-word name) and is used as a subject
+    or possessive, so a teammate called 'Tyler Seguin' is left alone."""
     import re as _re
 
     out = str(text or "")
     name = str(mc.get("name") or "").strip()
     if not out or not name:
         return out
-    forms = [name]
-    for part in (mc.get("last"), mc.get("first")):
-        if part and len(str(part)) >= 3 and str(part) not in forms:
-            forms.append(str(part))
-    for form in forms:
+    pp = r"(been|got|had|played|done|seen|heard|given|made|earned|never)"
+
+    def _rewrite(form: str, full: bool) -> None:
+        nonlocal out
         f = _re.escape(form)
-        pp = r"(been|got|had|played|done|seen|heard|given|made|earned|never)"
-        out = _re.sub(rf"\b{f}['’]s {pp}\b", lambda m: "I've " + m.group(1), out)
+        # A lone name glued to another capitalised word belongs to someone else.
+        guard_l = "" if full else r"(?<![A-Za-z]\s)(?<![A-Z][a-z]\s)"
+        guard_r = "" if full else r"(?!\s[A-Z][a-z])"
+        out = _re.sub(rf"{guard_l}\b{f}['’]s {pp}\b", lambda m: "I've " + m.group(1), out)
         out = _re.sub(rf"(^|[.!?]\s+){f}['’]s\b", lambda m: m.group(1) + "My", out)
-        out = _re.sub(rf"\b{f}['’]s\b", "my", out)
+        out = _re.sub(rf"{guard_l}\b{f}['’]s\b", "my", out)
         for verb, repl in _SELF_VERBS:
             out = _re.sub(rf"(^|[.!?]\s+){f} {verb}\b", lambda m, r=repl: m.group(1) + r, out)
-            out = _re.sub(rf"\b{f} {verb}\b", repl, out)
-        out = _re.sub(rf"(^|[.!?]\s+){f}\b", lambda m: m.group(1) + "I", out)
-        out = _re.sub(rf"\b{f}\b", "me", out)
+            out = _re.sub(rf"{guard_l}\b{f} {verb}\b", repl, out)
+        if full:
+            out = _re.sub(rf"(^|[.!?]\s+){f}\b", lambda m: m.group(1) + "I", out)
+            out = _re.sub(rf"\b{f}\b", "me", out)
+        else:
+            out = _re.sub(rf"(^|[.!?]\s+){f}\b{guard_r}(?=\s+[a-z])", lambda m: m.group(1) + "I", out)
+
+    _rewrite(name, True)
+    for part in (mc.get("last"), mc.get("first")):
+        if part and len(str(part)) >= 3 and str(part) != name:
+            _rewrite(str(part), False)
     return out
 
 
@@ -713,7 +726,8 @@ def _extra_choices(mc: Dict[str, Any], topic: str, base: List[Dict[str, Any]]) -
     if tier in ("franchise", "core") and topic in ("role", "performance", "trade") and itype not in _WHAT_HE_MEANS_BLOCK and not itype.startswith(("habit_", "rolepact_")):
         out.append({
             "id": "ctx_what_he_means",
-            "label": f"Tell {first} what he means to this team",
+            "label": "Tell him he matters to this team",
+            "say": f"{first}, you matter here. This room is better with you in it, and I want you to hear that from me.",
             "detail": "Make it about him and the room, not the problem.",
             "outcome": {"profile_changes": {"actor": {"state.morale": 3, "state.belonging": 3, "state.gm_trust": 2}}, "relationship": {"loyalty": 3}},
             "approach": "support",
@@ -973,7 +987,7 @@ def _context_jab(mc: Dict[str, Any], topic: str, reaction: str, seed: str, appro
     return options[r.randrange(len(options))]
 
 
-def _reaction_line(mc: Dict[str, Any], topic: str, reaction: str, seed: str, approach: str = "") -> str:
+def _reaction_line(mc: Dict[str, Any], topic: str, reaction: str, seed: str, approach: str = "", jab: bool = True) -> str:
     pool = (_REACTION_LINES.get(topic) or _REACTION_LINES["room"]).get(reaction) or ("Okay.",)
     line = _pick(pool, seed, "rl")
     if mc.get("voice") and (_rng(seed, "voice_mix").random() < 0.7 or str(mc.get("itype") or "").startswith("habit_")):
@@ -983,10 +997,15 @@ def _reaction_line(mc: Dict[str, Any], topic: str, reaction: str, seed: str, app
             line = _mv.reaction_line(mc, topic, reaction, seed, approach) or line
         except Exception:
             pass
-    if "fourth line" in line and mc["tier"] not in ("depth",) and int(mc.get("line_rank") or 0) not in (3, 4):
+    if "fourth line" in line and (
+        mc.get("is_goalie") or str(mc.get("position") or "").upper().startswith("D")
+        or (mc["tier"] not in ("depth",) and int(mc.get("line_rank") or 0) not in (3, 4))
+    ):
         line = line.replace("rot on the fourth line", "watch my minutes disappear")
-    jab = _context_jab(mc, topic, reaction, seed, approach)
-    return f"{line} {jab}".strip()
+    if not jab:
+        return line
+    extra = _context_jab(mc, topic, reaction, seed, approach)
+    return f"{line} {extra}".strip()
 
 
 def _followups(mc: Dict[str, Any], base_choice: Dict[str, Any], reaction: str, topic: str, tension: float) -> List[Dict[str, Any]]:
@@ -1025,8 +1044,17 @@ def _followups(mc: Dict[str, Any], base_choice: Dict[str, Any], reaction: str, t
         _add(push, "relationship", "respect", 2)
         leave = scale_outcome(copy.deepcopy(base), 0.9, 0.9)
         _add(leave, "relationship", "trust", 2)
+        itype_l = str(mc.get("itype") or "")
+        if mc.get("is_goalie") or (mc.get("facts") or {}).get("goalie") or "goalie" in itype_l or "starting_role" in itype_l:
+            role_lock = "Then the net's yours to take. Go take it."
+        elif mc.get("scratched") or "scratch" in itype_l:
+            role_lock = "Get back in the lineup and make it hard to take you out."
+        elif "pp" in itype_l or "power" in itype_l:
+            role_lock = "Make every power-play shift count."
+        else:
+            role_lock = _pick(("That's the deal. Go earn it.", "Okay. Show me on the ice.", "Then let's see it in the next game."), cid, "rlock")
         lines = {
-            "role": ("That's the deal. Go earn it.", "Then I want more from you on the backcheck too.", "Good. That's all for today."),
+            "role": (role_lock, "Then I want more from you on the backcheck too.", "Good. That's all for today."),
             "performance": ("Next game. Show me.", "And I want you leading the effort, not just the scoring.", "Good talk. Go get some rest."),
             "contract": ("Then let's get it done.", "And I need you to be patient on structure.", "Good. Leave the rest to me and your agent."),
             "trade": ("You're part of this. Act like it.", "Then help me sell the room on what we're building.", "That's all I wanted to say."),
@@ -1088,22 +1116,30 @@ def react(session: Any, ctx: Dict[str, Any], meeting: Dict[str, Any], choice: Di
     tension = round(_clip(tension + delta, 0, 100), 1)
     name = mc["name"]
     dialogue = list(meeting.get("dialogue") or [])
-    dialogue.append({"speaker": "GM", "text": str(choice.get("say") or _gm_say(mc, choice, approach, seed))})
+    said = str(choice.get("say") or _gm_say(mc, choice, approach, seed))
+    dialogue.append({"speaker": "GM", "text": said})
     dialogue.append({"speaker": "narration", "text": _pick(_REACTION_NARRATION[reaction], seed, "rn")})
-    reply = _scripted_reply(mc, choice, reaction, seed)
+    reply = _scripted_reply(mc, choice, reaction, seed, said=said)
     is_goal = str(mc.get("itype") or "") in GOAL_MEETINGS
     spec = _ask_spec(mc) if (reaction in ("opens_up", "receptive", "guarded") or is_goal) else None
-    if reply:
+    ask_pool = _ask_lines(spec, choice, approach, reaction, said)
+    if not ask_pool:
+        spec = None
+    if reaction == "boils_over":
+        # He still answers the meeting, then loses it — in a way that fits who he is.
+        base_line = reply or _reaction_line(mc, topic, "bristles", seed, approach, jab=False)
+        text = f"{base_line} {_boil_line(mc, topic, approach, seed)}".strip()
+    elif reply:
         text = reply
         if spec:
-            text = f"{reply} {_pick(tuple(spec.get('ask') or ()), seed, 'ask')}"
+            text = f"{reply} {_pick(ask_pool, seed, 'ask')}"
         elif reaction == "bristles":
             jab = _context_jab(mc, topic, reaction, seed, approach)
             text = f"{reply} {jab}".strip()
     else:
         text = _reaction_line(mc, topic, reaction, seed, approach)
         if spec:
-            text = f"{text} {_pick(tuple(spec.get('ask') or ()), seed, 'ask')}"
+            text = f"{text} {_pick(ask_pool, seed, 'ask')}"
     dialogue.append({"speaker": name, "text": own_voice(_dedupe_sentences(text), mc), "mood": mood_label(tension), "reaction": reaction})
     conv.update({
         "tension": tension,
@@ -1347,24 +1383,188 @@ def _gm_say_scripted(mc: Dict[str, Any], choice: Dict[str, Any], approach: str, 
     return _pick_filled(pool, slots, seed, "say", cid) or "Here's where I stand."
 
 
-def _scripted_reply(mc: Dict[str, Any], choice: Dict[str, Any], reaction: str, seed: str) -> str:
-    """His answer to what was actually said. '' if nothing is written for this answer."""
+# A reply may only echo words the GM actually spoke. Each entry: a phrase in his reply ->
+# what must appear in the GM's line for that reply to make sense.
+_ECHO_TERMS: Tuple[Tuple[str, str], ...] = (
+    (r"\bfew weeks\b", r"week"),
+    (r"\ba week\b", r"week"),
+    (r"\bthree games\b", r"three|3 games"),
+    (r"\bdetails\b", r"detail"),
+    (r"\bpuck battles\b", r"battle"),
+    (r"\bdifferent look\b", r"different look"),
+    (r"\breal look\b", r"real look"),
+    (r"\bshort[- ]term\b", r"short[- ]term"),
+    (r"\bpath\b", r"path"),
+    (r"\bfor now\b", r"for now|right now"),
+    (r"\bline chart\b", r"line|lineup"),
+    (r"\btop six\b", r"top[- ]six"),
+    (r"\bthe break\b", r"break"),
+    (r"\bvideo\b", r"video"),
+    (r"\bnumbers\b", r"number|stat|\d"),
+    (r"\bnot yet\b", r"not yet|not right now|wait"),
+    (r"\bhard on you\b", r"hard on (me|us)|force"),
+    (r"\bdirective\b", r"directive"),
+    (r"\bmonth\b", r"month"),
+    (r"\bsix (games|starts)\b", r"six|6"),
+    (r"\bback-to-backs\b", r"back-to-back"),
+)
+
+
+def _echo_ok(line: str, said: str) -> bool:
+    """False when his line quotes or answers something the GM never said."""
+    import re as _re
+
+    if not said:
+        return True
+    low, said_l = str(line or "").lower(), str(said or "").lower()
+    # Quoted fragments ('a different look') must be words the GM used.
+    for frag in _re.findall(r"['‘“\"]([^'’”\"]{3,40})['’”\"]", str(line or "")):
+        words = [w for w in _re.findall(r"[a-z]+", frag.lower()) if len(w) > 2]
+        if words and not all(w in said_l for w in words):
+            return False
+    for pat, need in _ECHO_TERMS:
+        if _re.search(pat, low) and not _re.search(need, said_l):
+            return False
+    return True
+
+
+# Small per-voice touches so a joker, a kid and a veteran don't read the same script.
+_VOICE_TOUCH: Dict[str, Dict[str, Tuple[str, ...]]] = {
+    "hothead": {"warm_tail": ("Don't make me regret it.", "Just don't jerk me around."),
+                "cold_lead": ("Come on.", "Seriously?"), "cold_tail": ("This is getting old.",)},
+    "star": {"warm_tail": ("That's how it should be.", "Good. That's where I belong."),
+             "cold_lead": ("Look.",), "cold_tail": ("I expected more from this office.", "My agent's going to hear about this.")},
+    "pro": {"warm_lead": ("Understood.", "Appreciate it."), "cold_lead": ("With respect.",),
+            "cold_tail": ("I'll keep doing my job.",)},
+    "kid": {"warm_lead": ("Really?", "Oh, wow."), "warm_tail": ("Thanks. Seriously.", "I won't let you down."),
+            "cold_lead": ("Oh.", "Okay..."), "cold_tail": ("Sorry, I just thought I was doing better.",)},
+    "grinder": {"warm_tail": ("Back to work.", "I'll outwork everybody."),
+                "cold_tail": ("Whatever. I'll keep grinding.", "Fine. I'll just work harder.")},
+    "joker": {"warm_tail": ("I'd hug you, but HR.", "Coffee's on me. Not the machine stuff."),
+              "cold_lead": ("Wow. Tough crowd.",), "cold_tail": ("I'll laugh about this later. Probably.",)},
+    "quiet": {},
+}
+
+
+def _voice_flavor(line: str, mc: Dict[str, Any], warm: bool, seed: str) -> str:
+    voice = str(mc.get("voice") or "")
+    touch = _VOICE_TOUCH.get(voice) or {}
+    if not touch or not line:
+        return line
+    r = _rng(seed, "vtouch", voice)
+    if r.random() > 0.5:
+        return line
+    lead = touch.get("warm_lead" if warm else "cold_lead") or ()
+    tail = touch.get("warm_tail" if warm else "cold_tail") or ()
+    if lead and (not tail or r.random() < 0.45):
+        pick = lead[r.randrange(len(lead))]
+        if line.lower().startswith(pick.lower().rstrip(".?!")):
+            return line
+        return f"{pick} {line}"
+    if tail:
+        return f"{line} {tail[r.randrange(len(tail))]}"
+    return line
+
+
+def _quiet_cut(line: str) -> str:
+    """Quiet players say less, but never just 'Fair.' with the meaning cut off."""
+    parts = _re_script.split(r"(?<=[.!?])\s+", line)
+    if len(parts) <= 1:
+        return line
+    if len(parts[0].split()) >= 4:
+        return parts[0]
+    return " ".join(parts[:2])
+
+
+def _scripted_reply(mc: Dict[str, Any], choice: Dict[str, Any], reaction: str, seed: str, said: str = "") -> str:
+    """His answer to what was actually said. '' if nothing written fits what the GM said.
+
+    A boil-over keeps the cold line (so he still answers the meeting); the blow-up line is
+    added on top by the caller."""
     cid = str(choice.get("id") or "")
     if str(mc.get("itype") or "") in GOAL_MEETINGS:
         return _dg.reply(str(mc.get("itype")), cid.split("__")[0], reaction in ("opens_up", "receptive"), seed) or ""
-    if reaction == "boils_over":
-        return ""
     slots = _slots(mc)
+    warm = reaction in ("opens_up", "receptive")
     for key in _script_key(mc, cid):
         pair = _ms.REPLIES.get(key) or _ms.STYLE_REPLIES.get(key)
-        if pair:
-            warm, cold = pair
-            pool = warm if reaction in ("opens_up", "receptive") else cold
-            line = _pick_filled(pool, slots, seed, "reply", cid, prefer_facts=False)
-            if line and mc.get("voice") == "quiet":
-                line = _re_script.split(r"(?<=[.!?])\s+", line)[0]
-            return line
+        if not pair:
+            continue
+        warm_pool, cold_pool = pair
+        pool = tuple(ln for ln in (warm_pool if warm else cold_pool) if _echo_ok(ln, said))
+        if not pool:
+            return ""  # every written line quotes something he never heard
+        line = _pick_filled(pool, slots, seed, "reply", cid, prefer_facts=False)
+        if not line:
+            return ""
+        if reaction == "boils_over":
+            return _re_script.split(r"(?<=[.!?])\s+", line)[0]
+        if mc.get("voice") == "quiet":
+            return _quiet_cut(line)
+        return _voice_flavor(line, mc, warm, seed)
     return ""
+
+
+# Blow-up lines that would contradict what just happened are swapped out.
+_BOIL_AFTER_KIND_WORDS = (
+    "Don't just tell me what I want to hear.",
+    "I've heard nice words in this office before.",
+    "Words are cheap. I need to see it.",
+)
+_POSITIVE_APPROACHES = ("support", "promise")
+
+
+def _boil_line(mc: Dict[str, Any], topic: str, approach: str, seed: str) -> str:
+    """One heated line that still fits who he is and what the GM just said."""
+    line = _reaction_line(mc, topic, "boils_over", seed, approach, jab=False)
+    low = line.lower()
+    if approach in _POSITIVE_APPROACHES and any(k in low for k in ("trade me", "move me", "regret", "some nerve", "we're done", "call my agent")):
+        line = _pick(_BOIL_AFTER_KIND_WORDS, seed, "boilkind")
+        low = line.lower()
+    if "fourth line" in low:
+        if mc.get("is_goalie") or (mc.get("facts") or {}).get("goalie"):
+            line = line.replace("rot on the fourth line", "sit at the end of the bench with a cap on")
+        elif str(mc.get("position") or "").upper().startswith("D"):
+            line = line.replace("rot on the fourth line", "rot on the third pair")
+        elif topic != "role" or approach in _POSITIVE_APPROACHES:
+            line = "You don't get to talk to me like that."
+    return line
+
+
+_REFUSAL_SAY = (
+    r"\bnot right now\b|\bnot this time\b|\bstays as it is\b|\bstaying with\b|\bearned\b|\bnot yet\b|"
+    r"\bno timeline\b|\bsame minutes\b|\bnot going to\b|\bwon't\b|\bthe coach\b|\bcoaching staff\b|\btoo early\b|\blater\b"
+)
+_REFUSAL_IDS = ("decline", "dismiss", "deflect", "wait", "firm", "no_", "refuse", "deny", "earn")
+# Asks that only make sense if the GM just said yes.
+_PRESUPPOSES_YES = (
+    r"\bwhich line\b|\bfirst unit\b|\bsecond unit\b|\bfirst or second\b|\bwhere am i playing\b|\breal minutes\b|"
+    r"\bextra shift\b|\bwhen does it start\b|\bwhich games\b|\bhow many starts\b|\bwhen do i start\b|\bstarting when\b|"
+    r"\bwhen do i move\b|\bwhich unit\b"
+)
+
+
+def _ask_lines(spec: Optional[Dict[str, Any]], choice: Dict[str, Any], approach: str, reaction: str, said: str) -> Tuple[str, ...]:
+    """The follow-up asks that still make sense after this answer. Empty -> no ask."""
+    import re as _re
+
+    if not spec:
+        return ()
+    lines = tuple(str(x) for x in (spec.get("ask") or ()) if x)
+    if spec.get("goal"):
+        return lines
+    cid = str(choice.get("id") or "").split("__")[0].lower()
+    refused = (
+        approach in ("firm", "deflect")
+        or any(t in cid for t in _REFUSAL_IDS)
+        or bool(_re.search(_REFUSAL_SAY, str(said or "").lower()))
+    )
+    # Sent to the coach and it didn't land: he isn't going to ask you for specifics next.
+    if approach == "deflect" and reaction not in ("opens_up", "receptive"):
+        return ()
+    if refused:
+        lines = tuple(ln for ln in lines if not _re.search(_PRESUPPOSES_YES, ln.lower()))
+    return lines
 
 
 def _ask_spec(mc: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -1438,6 +1638,24 @@ def _ask_followups(mc: Dict[str, Any], base_choice: Dict[str, Any], reaction: st
     return out
 
 
+_CLOSE_TAILS: Dict[str, Dict[str, Tuple[str, ...]]] = {
+    "hothead": {"yes": ("Don't make me chase you on it.",), "part": ("Fine.",), "no": ("I'm not happy about it.", "You'll hear from me if nothing changes.")},
+    "star": {"yes": ("Good. Let's win some games.",), "part": ("I'll give it a little time.",), "no": ("I'll remember this.",)},
+    "pro": {"yes": ("Thanks for the time.",), "part": ("Understood.",), "no": ("I'll handle it like a pro.",)},
+    "kid": {"yes": ("Thanks for making time for me.",), "part": ("I'll do my best.",), "no": ("Okay. I'll keep working.",)},
+    "grinder": {"yes": ("See you at practice.",), "part": ("Back to work.",), "no": ("I'll just outwork it.",)},
+    "joker": {"yes": ("I'll tell the guys you're not so scary.",), "part": ("Deal. Mostly.",), "no": ("Worth a shot.",)},
+    "quiet": {},
+}
+
+
+def _vary_close(close: str, mc: Dict[str, Any], kind: str, seed: str) -> str:
+    tails = (_CLOSE_TAILS.get(str(mc.get("voice") or "")) or {}).get(kind) or ()
+    if not tails or _rng(seed, "closev").random() > 0.55:
+        return close
+    return f"{close} {_pick(tails, seed, 'closet')}"
+
+
 def _closing_for(mc: Dict[str, Any], choice: Dict[str, Any], reaction: str, seed: str) -> str:
     close = str(choice.get("close") or "")
     tone = str(choice.get("tone") or "")
@@ -1445,7 +1663,7 @@ def _closing_for(mc: Dict[str, Any], choice: Dict[str, Any], reaction: str, seed
     if not good and choice.get("close_cold"):
         return str(choice["close_cold"])
     if close:
-        return close
+        return _vary_close(close, mc, tone if tone in ("yes", "part", "no") else "part", seed)
     if tone in _ms.HOT_CLOSE:
         return _pick(_ms.HOT_CLOSE[tone]["good" if good or reaction == "guarded" else "bad"], seed, "hot")
     return ""

@@ -4613,7 +4613,7 @@ def _press_story_question(sl: Dict[str, Any], pname: str, *, positive: bool) -> 
     return pool[seed % len(pool)]
 
 
-def _build_press_questions(sl: Dict[str, Any], session: Any, ctx: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
+def _build_press_questions(sl: Dict[str, Any], session: Any, ctx: Optional[Dict[str, Any]] = None, _raw: bool = False) -> List[Any]:
     """Pick 2-3 press questions based on record, standings, and storyline moment."""
     headline = str(sl.get("headline") or "the situation")
     pname = str(sl.get("player_name") or "the player")
@@ -4841,6 +4841,8 @@ def _build_press_questions(sl: Dict[str, Any], session: Any, ctx: Optional[Dict[
         )
     )
 
+    if _raw:
+        return candidates
     candidates.sort(key=lambda row: -row[0])
     selected: List[Dict[str, Any]] = []
     seen_ids: set = set()
@@ -5337,6 +5339,18 @@ def _build_press_effect_preview(spec: Dict[str, Any]) -> str:
         entity_parts.append(f"{label} {sign}{delta:.0f}")
     if entity_parts:
         parts.append(" · ".join(entity_parts))
+    team_labels = {"unity": "Room unity", "confidence": "Team confidence"}
+    team_parts: List[str] = []
+    for key, value in (spec.get("team") or {}).items():
+        try:
+            delta = float(value)
+        except (TypeError, ValueError):
+            continue
+        if abs(delta) < 0.01:
+            continue
+        team_parts.append(f"{team_labels.get(str(key), str(key).replace('_', ' ').title())} {'+' if delta > 0 else ''}{delta:.0f}")
+    if team_parts:
+        parts.append(" · ".join(team_parts))
     trade_delta = spec.get("trade_rumor_heat")
     if trade_delta not in (None, 0):
         sign = "+" if int(trade_delta) > 0 else ""
@@ -5523,6 +5537,15 @@ def expire_press_conferences(session: Any) -> int:
         expired += 1
         if stale_season:
             continue
+        if entry.get("deferred") and entry.get("pending_answers"):
+            # Answers you gave still count; the rest read as a cut-short presser.
+            try:
+                entry["status"] = "in_progress"
+                _settle_season_presser(session, entry, partial=True)
+            except Exception:
+                _swallowed_log.debug("suppressed exception", exc_info=True)
+            entry["status"] = "expired"
+            continue
         if bool(getattr(session, "_bulk_calendar_advance", False)):
             # You were simming ahead: the office put out a short statement instead (P4).
             # It still reads as dodging, at half the cost of a skip, so simming past
@@ -5660,6 +5683,14 @@ def _maybe_queue_press_conference(session: Any, sl: Dict[str, Any]) -> None:
     utid = str(getattr(session, "user_team_id") or "")
     if str(sl.get("team_id") or "") != utid:
         return
+    # Per-story availabilities every few days are retired: hot stories become material
+    # for the season press conference (10 questions, roughly every two months).
+    try:
+        note_press_story(session, sl)
+        maybe_schedule_season_presser(session)
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
+    return
     heat = int(sl.get("heat") or 0)
     priority = str(sl.get("priority") or "")
     if heat < 60 and priority != "CRITICAL":
@@ -5742,6 +5773,10 @@ def apply_press_conference_response(session: Any, press_id: str, question_id: st
     entry = next((p for p in queue if str(p.get("id") or "") == pid), None)
     if entry is None:
         raise ValueError(f"Press conference not found: {pid}")
+    if entry.get("deferred"):
+        out = answer_season_presser(session, entry, qid, rid)
+        session.press_conference_queue = queue
+        return out
     question = next((q for q in (entry.get("questions") or []) if str(q.get("id") or "") == qid), None)
     if question is None:
         raise ValueError(f"Question not found: {qid}")
@@ -8206,22 +8241,47 @@ def build_universe_matchup_context(session: Any, home_team_id: str, away_team_id
     """Build both sides together so probability changes remain complementary."""
     meta = dict(game_meta or {})
     base_game_id = str(meta.get("game_id") or f"matchup_{home_team_id}_{away_team_id}_{_u_current_meta(session)[0]}")
-    # Only these two clubs' rooms feed this game. The daily pass still runs one full
-    # league sync a day; a full sync per game (~900 players) was the slowest step of a sim.
-    home = build_universe_game_context(
-        session,
-        home_team_id,
-        away_team_id,
-        {**meta, "game_id": f"{base_game_id}:home"},
-        _sync_only_team_ids={str(home_team_id), str(away_team_id)},
+    # One game asks twice (stat modifiers, then win-probability scales) with nothing in
+    # between that touches the universe. Reuse the first build for the second ask.
+    memo_key = (
+        str(home_team_id),
+        str(away_team_id),
+        _u_current_meta(session)[0],
+        len(getattr(session, "universe_event_log", None) or []),
+        len(getattr(session, "universe_interactions", None) or []),
     )
-    away = build_universe_game_context(
-        session,
-        away_team_id,
-        home_team_id,
-        {**meta, "game_id": f"{base_game_id}:away"},
-        _sync_only_team_ids={str(home_team_id)},
-    )
+    memo = getattr(session, "_u_matchup_memo", None)
+    if isinstance(memo, tuple) and len(memo) == 3 and memo[0] == memo_key:
+        home = {**memo[1], "id": f"{base_game_id}:home"}
+        away = {**memo[2], "id": f"{base_game_id}:away"}
+        try:
+            contexts = dict(getattr(session, "universe_game_contexts", None) or {})
+            contexts[home["id"]] = home
+            contexts[away["id"]] = away
+            session.universe_game_contexts = dict(list(contexts.items())[-60:])
+        except Exception:
+            pass
+    else:
+        # Only these two clubs' rooms feed this game. The daily pass still runs one full
+        # league sync a day; a full sync per game (~900 players) was the slowest step of a sim.
+        home = build_universe_game_context(
+            session,
+            home_team_id,
+            away_team_id,
+            {**meta, "game_id": f"{base_game_id}:home"},
+            _sync_only_team_ids={str(home_team_id), str(away_team_id)},
+        )
+        away = build_universe_game_context(
+            session,
+            away_team_id,
+            home_team_id,
+            {**meta, "game_id": f"{base_game_id}:away"},
+            _sync_only_team_ids={str(home_team_id)},
+        )
+        try:
+            session._u_matchup_memo = (memo_key, home, away)
+        except Exception:
+            pass
     net_home_delta = float(home.get("win_probability_delta", 0)) - float(away.get("win_probability_delta", 0))
     return {
         "id": base_game_id,
@@ -9041,8 +9101,11 @@ def player_narrative_profile(session: Any, player_id: str) -> Dict[str, Any]:
 # Later Python definitions override the V2 implementations without deleting old code.
 
 UNIVERSE_ENGINE_VERSION = 3
-UNIVERSE_MAJOR_EVENTS_MIN = 3
-UNIVERSE_MAJOR_EVENTS_MAX = 5
+# Off-ice scandals (arrests, bans, gambling). Most seasons the league has none.
+# Team sanctions are not part of this budget — those only follow a deliberate act.
+UNIVERSE_MAJOR_EVENTS_MIN = 0
+UNIVERSE_MAJOR_EVENTS_MAX = 1
+UNIVERSE_MAJOR_EVENT_SEASON_CHANCE = 0.08
 UNIVERSE_POTENTIAL_SEASON_CAP = 2.5
 UNIVERSE_READINESS_MIN = -25.0
 UNIVERSE_READINESS_MAX = 6.0
@@ -9899,8 +9962,9 @@ def _u_sync_player_entities(
         entity["human_pressure"] = _u_compute_human_pressure(entity, room=room, agent_org_trust=agent_trust)
         entities[player_id] = entity
     if full_sync:
+        active_set = set(active_ids)
         for player_id, entity in entities.items():
-            entity["active_roster"] = player_id in active_ids
+            entity["active_roster"] = player_id in active_set
     else:
         for player_id in active_ids:
             if player_id in entities:
@@ -11835,7 +11899,14 @@ def _u_major_event_state_for_season(session: Any, rng: random.Random) -> Dict[st
     state = dict(getattr(session, "universe_major_event_state", None) or {})
     if int(state.get("season", -1) or -1) != season:
         deterministic = random.Random(_u_seed("major_event_budget", season))
-        state = {"season": season, "target": deterministic.randint(UNIVERSE_MAJOR_EVENTS_MIN, UNIVERSE_MAJOR_EVENTS_MAX), "generated": 0, "last_event_day": -999, "event_ids": []}
+        # About one season in twelve. A target of 1 used to be chased until it landed,
+        # so a sanction or an arrest showed up every year.
+        target = 1 if deterministic.random() < UNIVERSE_MAJOR_EVENT_SEASON_CHANCE else 0
+        state = {"season": season, "target": target, "generated": 0, "last_event_day": -999, "event_ids": []}
+        session.universe_major_event_state = state
+    elif int(state.get("target") or 0) > UNIVERSE_MAJOR_EVENTS_MAX:
+        # Saves from the old 3–5 a year quota stop chasing the rest of that quota.
+        state["target"] = min(int(state.get("generated") or 0), UNIVERSE_MAJOR_EVENTS_MAX)
         session.universe_major_event_state = state
     return state
 
@@ -11852,7 +11923,7 @@ def _u_conduct_risk(entity: Dict[str, Any], player: Any) -> float:
 
 
 def _u_run_major_league_event_pass(session: Any, rng: random.Random, days: int = 1) -> int:
-    """League-wide scheduler: 3-5 major incidents per season, never 3-5 per team."""
+    """League-wide scheduler: most seasons have no off-ice scandal. Never one per team."""
     state = _u_major_event_state_for_season(session, rng)
     target = int(state.get("target", 4) or 4)
     generated = int(state.get("generated", 0) or 0)
@@ -11875,175 +11946,148 @@ def _u_run_major_league_event_pass(session: Any, rng: random.Random, days: int =
     if not teams:
         return 0
     event_id = f"major_{season}_{day}_{uuid.uuid4().hex[:8]}"
-    is_team_event = rng.random() < 0.24
+    # Team fines, cap penalties and forfeited picks are not rolled here. A club is
+    # sanctioned only after it actually does the thing (cap plot, tampering, an
+    # under-the-table payment) in the espionage ledger.
     storyline = None
     event: Dict[str, Any]
-    if is_team_event:
-        team_id, _ = rng.choice(teams)
-        choices = [
-            ("ILLEGAL_TEAM_WORKOUTS", 0.34, "League investigation finds prohibited team workouts", "The league has sanctioned the club after determining that prohibited workouts violated league rules."),
-            ("UNDER_TABLE_PAYMENTS", 0.18, "League uncovers undisclosed player compensation", "Investigators found compensation outside registered contracts, triggering major financial, cap and draft sanctions."),
-            ("CAP_CIRCUMVENTION", 0.28, "League sanctions club for cap circumvention", "A league investigation found an improper attempt to work around salary-cap rules."),
-            ("EXECUTIVE_MISCONDUCT", 0.20, "Team executive misconduct triggers league discipline", "The league announced sanctions after an investigation into serious front-office misconduct."),
-        ]
-        roll = rng.random()
-        acc = 0.0
-        chosen = choices[-1]
-        for row in choices:
-            acc += row[1]
-            if roll <= acc:
-                chosen = row
+    nhl_players: List[Tuple[str, Any]] = []
+    for team_id, team in teams:
+        for player in list(getattr(team, "roster", None) or []):
+            if not getattr(player, "retired", False):
+                nhl_players.append((team_id, player))
+    if not nhl_players:
+        return 0
+    # Conduct incidents follow conduct risk instead of landing on a uniformly random
+    # player: low character, volatility, media stress and money pressure raise it.
+    ents = getattr(session, "universe_players", None) or {}
+    risks = [_u_conduct_risk(ents.get(str(getattr(pl, "id", "") or "")) or {}, pl) for _, pl in nhl_players]
+    team_id, player = rng.choices(nhl_players, weights=risks, k=1)[0]
+    player_id = str(getattr(player, "id", "") or "")
+    entity = ents.get(player_id) or {}
+    name = str(entity.get("player_name") or _u_name(player))
+    p_traits = entity.get("personality") or {}
+    money = float(p_traits.get("money_focus", 45))
+    vol = float(p_traits.get("volatility", 50))
+    # Type weights lean on the trait that plausibly drives each incident. A random
+    # player death is no longer rolled as routine league news (weight was 0.01).
+    pool = [
+        ("PLAYER_ARRESTED", 1.35),
+        ("LEAGUE_SUSPENSION", 1.25),
+        ("PLAYER_BANNED", 0.35),
+        ("MAJOR_PUBLIC_ALTERCATION", 1.15 * (0.6 + vol / 100.0)),
+        ("GAMBLING_VIOLATION", 0.45 * (0.5 + money / 100.0)),
+        ("PLAYER_DEATH", 0.0),
+    ]
+    total = sum(weight for _, weight in pool)
+    pick = rng.random() * total
+    acc = 0.0
+    event_type = pool[-1][0]
+    for key, weight in pool:
+        acc += weight
+        if pick <= acc:
+            event_type = key
+            break
+    mental = _u_mental_ovr(entity, player)
+    if event_type == "PLAYER_ARRESTED":
+        headline = f"{name} arrested; league and team reviewing situation"
+        summary = f"The club has confirmed that {name} was arrested. The player is away from team activities while the matter is reviewed."
+        availability = _u_set_player_availability(session, player_id, status="investigative_leave", reason="Arrest / league review", days=rng.randint(5, 14))
+        ovr_delta, days = -max(8, min(18, 11 + (60 - mental) * 0.12)), rng.randint(60, 120)
+    elif event_type == "LEAGUE_SUSPENSION":
+        games = rng.randint(2, 8)
+        cause = rng.choice((
+            "an illegal check to the head",
+            "a boarding major",
+            "a knee-on-knee hit",
+            "abuse of an official",
+            "instigating a line brawl",
+        ))
+        foe = ""
+        try:
+            recent = list(getattr(session, "game_results", None) or [])[-40:]
+            for box in reversed(recent):
+                if not isinstance(box, dict):
+                    continue
+                hid = str(box.get("home_id") or box.get("home_team_id") or "")
+                aid = str(box.get("away_id") or box.get("away_team_id") or "")
+                if str(team_id) not in (hid, aid):
+                    continue
+                other_id = aid if str(team_id) == hid else hid
+                other = (getattr(session, "team_by_id", None) or {}).get(other_id)
+                foe = str(
+                    getattr(other, "abbreviation", None)
+                    or getattr(other, "abbr", None)
+                    or getattr(other, "name", None)
+                    or ""
+                )
                 break
-        event_type, _, headline, summary = chosen
-        sanction = _u_apply_team_sanction(session, team_id, event_type, rng, event_id)
-        team = (getattr(session, "team_by_id", None) or {}).get(team_id)
-        state_obj = getattr(team, "state", None) if team is not None else None
-        if state_obj is not None:
-            try:
-                state_obj.team_morale = _clamp(float(getattr(state_obj, "team_morale", 0.5)) - 0.08)
-                state_obj.organizational_pressure = _clamp(float(getattr(state_obj, "organizational_pressure", 0.5)) + 0.18)
-            except Exception:
-                _swallowed_log.debug("suppressed exception", exc_info=True)
-        event = {"id": event_id, "kind": event_type.lower(), "event_tier": "major", "mechanical_severity": 88 if event_type in ("UNDER_TABLE_PAYMENTS", "CAP_CIRCUMVENTION") else 76, "team_id": team_id, "headline": headline, "summary": summary, "tone": "negative", "visibility": "public", "knowledge_type": "fact", "public_knowledge_level": "confirmed", "source_label": "League Office", "evidence": {"sanction": sanction}, "incident_family": "organizational_misconduct"}
-        storyline = _u_record_storyline(session, event=event, headline=headline, summary=summary, cause_type=event_type, category="league_discipline", heat=94 if event_type in ("UNDER_TABLE_PAYMENTS", "CAP_CIRCUMVENTION") else 84, public=True)
-    else:
-        nhl_players: List[Tuple[str, Any]] = []
-        for team_id, team in teams:
-            for player in list(getattr(team, "roster", None) or []):
-                if not getattr(player, "retired", False):
-                    nhl_players.append((team_id, player))
-        if not nhl_players:
-            return 0
-        # Conduct incidents follow conduct risk instead of landing on a uniformly random
-        # player: low character, volatility, media stress and money pressure raise it.
-        ents = getattr(session, "universe_players", None) or {}
-        risks = [_u_conduct_risk(ents.get(str(getattr(pl, "id", "") or "")) or {}, pl) for _, pl in nhl_players]
-        team_id, player = rng.choices(nhl_players, weights=risks, k=1)[0]
-        player_id = str(getattr(player, "id", "") or "")
-        entity = ents.get(player_id) or {}
-        name = str(entity.get("player_name") or _u_name(player))
-        p_traits = entity.get("personality") or {}
-        money = float(p_traits.get("money_focus", 45))
-        vol = float(p_traits.get("volatility", 50))
-        # Type weights lean on the trait that plausibly drives each incident. A random
-        # player death is no longer rolled as routine league news (weight was 0.01).
-        pool = [
-            ("PLAYER_ARRESTED", 1.35),
-            ("LEAGUE_SUSPENSION", 1.25),
-            ("PLAYER_BANNED", 0.35),
-            ("MAJOR_PUBLIC_ALTERCATION", 1.15 * (0.6 + vol / 100.0)),
-            ("GAMBLING_VIOLATION", 0.45 * (0.5 + money / 100.0)),
-            ("PLAYER_DEATH", 0.0),
-        ]
-        total = sum(weight for _, weight in pool)
-        pick = rng.random() * total
-        acc = 0.0
-        event_type = pool[-1][0]
-        for key, weight in pool:
-            acc += weight
-            if pick <= acc:
-                event_type = key
-                break
-        mental = _u_mental_ovr(entity, player)
-        if event_type == "PLAYER_ARRESTED":
-            headline = f"{name} arrested; league and team reviewing situation"
-            summary = f"The club has confirmed that {name} was arrested. The player is away from team activities while the matter is reviewed."
-            availability = _u_set_player_availability(session, player_id, status="investigative_leave", reason="Arrest / league review", days=rng.randint(5, 14))
-            ovr_delta, days = -max(8, min(18, 11 + (60 - mental) * 0.12)), rng.randint(60, 120)
-        elif event_type == "LEAGUE_SUSPENSION":
-            games = rng.randint(2, 8)
-            cause = rng.choice((
-                "an illegal check to the head",
-                "a boarding major",
-                "a knee-on-knee hit",
-                "abuse of an official",
-                "instigating a line brawl",
-            ))
+        except Exception:
             foe = ""
-            try:
-                recent = list(getattr(session, "game_results", None) or [])[-40:]
-                for box in reversed(recent):
-                    if not isinstance(box, dict):
-                        continue
-                    hid = str(box.get("home_id") or box.get("home_team_id") or "")
-                    aid = str(box.get("away_id") or box.get("away_team_id") or "")
-                    if str(team_id) not in (hid, aid):
-                        continue
-                    other_id = aid if str(team_id) == hid else hid
-                    other = (getattr(session, "team_by_id", None) or {}).get(other_id)
-                    foe = str(
-                        getattr(other, "abbreviation", None)
-                        or getattr(other, "abbr", None)
-                        or getattr(other, "name", None)
-                        or ""
-                    )
-                    break
-            except Exception:
-                foe = ""
-            against = f" against {foe}" if foe else ""
-            issued = iso or "today"
-            headline = f"{name} suspended {games} games for {cause}{against}"
-            summary = f"On {issued}, {name} was suspended {games} games for {cause}{against}."
-            availability = _u_set_player_availability(session, player_id, status="suspended", reason=cause, games=games)
-            ovr_delta, days = -max(6, min(16, 8 + (58 - mental) * 0.10)), rng.randint(45, 90)
-        elif event_type == "PLAYER_BANNED":
-            days_banned = rng.randint(180, 365)
-            headline = f"League imposes long-term ban on {name}"
-            summary = f"The league has banned {name} from competition while a major disciplinary matter is resolved."
-            availability = _u_set_player_availability(session, player_id, status="banned", reason="Long-term league ban", days=days_banned)
-            ovr_delta, days = -max(12, min(22, 15 + (55 - mental) * 0.12)), days_banned
-        elif event_type == "MAJOR_PUBLIC_ALTERCATION":
-            games = rng.randint(3, 8)
-            headline = f"Major public altercation puts {name} under league review"
-            summary = f"Video of a serious public altercation involving {name} has triggered immediate team and league discipline."
-            availability = _u_set_player_availability(session, player_id, status="suspended", reason="Major public altercation", games=games)
-            ovr_delta, days = -max(7, min(16, 9 + (55 - mental) * 0.10)), rng.randint(30, 75)
-        elif event_type == "GAMBLING_VIOLATION":
-            games = rng.randint(20, 50)
-            headline = f"League announces major gambling-policy suspension for {name}"
-            summary = f"A league investigation found a serious gambling-policy violation. {name} has been suspended for {games} games."
-            availability = _u_set_player_availability(session, player_id, status="suspended", reason="Gambling-policy violation", games=games)
-            ovr_delta, days = -max(10, min(20, 13 + (55 - mental) * 0.11)), rng.randint(90, 180)
-        else:
-            headline = f"League mourns the death of {name}"
-            summary = f"The organization and league have announced that {name} has died. The player is permanently removed from competition."
-            try:
-                from services.player_mourning import on_player_death  # noqa: WPS433
+        against = f" against {foe}" if foe else ""
+        issued = iso or "today"
+        headline = f"{name} suspended {games} games for {cause}{against}"
+        summary = f"On {issued}, {name} was suspended {games} games for {cause}{against}."
+        availability = _u_set_player_availability(session, player_id, status="suspended", reason=cause, games=games)
+        ovr_delta, days = -max(6, min(16, 8 + (58 - mental) * 0.10)), rng.randint(45, 90)
+    elif event_type == "PLAYER_BANNED":
+        days_banned = rng.randint(180, 365)
+        headline = f"League imposes long-term ban on {name}"
+        summary = f"The league has banned {name} from competition while a major disciplinary matter is resolved."
+        availability = _u_set_player_availability(session, player_id, status="banned", reason="Long-term league ban", days=days_banned)
+        ovr_delta, days = -max(12, min(22, 15 + (55 - mental) * 0.12)), days_banned
+    elif event_type == "MAJOR_PUBLIC_ALTERCATION":
+        games = rng.randint(3, 8)
+        headline = f"Major public altercation puts {name} under league review"
+        summary = f"Video of a serious public altercation involving {name} has triggered immediate team and league discipline."
+        availability = _u_set_player_availability(session, player_id, status="suspended", reason="Major public altercation", games=games)
+        ovr_delta, days = -max(7, min(16, 9 + (55 - mental) * 0.10)), rng.randint(30, 75)
+    elif event_type == "GAMBLING_VIOLATION":
+        games = rng.randint(20, 50)
+        headline = f"League announces major gambling-policy suspension for {name}"
+        summary = f"A league investigation found a serious gambling-policy violation. {name} has been suspended for {games} games."
+        availability = _u_set_player_availability(session, player_id, status="suspended", reason="Gambling-policy violation", games=games)
+        ovr_delta, days = -max(10, min(20, 13 + (55 - mental) * 0.11)), rng.randint(90, 180)
+    else:
+        headline = f"League mourns the death of {name}"
+        summary = f"The organization and league have announced that {name} has died. The player is permanently removed from competition."
+        try:
+            from services.player_mourning import on_player_death  # noqa: WPS433
 
-                _tm = (getattr(session, "team_by_id", None) or {}).get(team_id)
-                if _tm is not None and player is not None:
-                    _ob = on_player_death(session, player, _tm, "a sudden illness")
-                    summary = f"{_ob.get('cause_story', summary)} {_ob.get('survived_by', '')}".strip()
-            except Exception:
-                _swallowed_log.debug("mourning setup failed", exc_info=True)
-            availability = _u_set_player_availability(session, player_id, status="deceased", reason="Player deceased")
-            try:
-                setattr(player, "retired", True)
-                setattr(player, "career_ended", True)
-                setattr(player, "_universe_deceased", True)
-            except Exception:
-                _swallowed_log.debug("suppressed exception", exc_info=True)
-            entity.setdefault("life", {})["status"] = "deceased"
-            entity["active_roster"] = False
-            ovr_delta, days = 0.0, 1
-        readiness = None
-        if ovr_delta:
-            readiness = _u_apply_readiness_modifier(session, player_id, source_id=event_id, ovr_delta=ovr_delta, days=days, reason=summary, stat_modifiers={"focus": -2.0, "composure": -1.5, "shot_involvement": -0.06, "assist_involvement": -0.05})
-        _u_apply_profile_delta(entity, "state.morale", -14 if event_type != "PLAYER_DEATH" else 0)
-        _u_apply_profile_delta(entity, "state.confidence", -10 if event_type != "PLAYER_DEATH" else 0)
-        _u_apply_profile_delta(entity, "state.media_stress", 25 if event_type != "PLAYER_DEATH" else 0)
-        event = {"id": event_id, "kind": event_type.lower(), "event_tier": "catastrophic" if event_type == "PLAYER_DEATH" else "major", "mechanical_severity": 100 if event_type == "PLAYER_DEATH" else 90, "team_id": team_id, "player_id": player_id, "player_name": name, "participants": [player_id], "headline": headline, "summary": summary, "tone": "negative", "visibility": "public", "knowledge_type": "fact", "public_knowledge_level": "confirmed", "source_label": "League Desk", "incident_family": "major_player_conduct", "evidence": {"availability": availability, "readiness": readiness, "mental_ovr": mental}}
-        storyline = _u_record_storyline(session, event=event, headline=headline, summary=summary, cause_type=event_type, category="major_news", heat=100 if event_type == "PLAYER_DEATH" else 94, public=True)
-        # Team-wide shock for the most serious player events.
-        tm = (getattr(session, "team_by_id", None) or {}).get(team_id)
-        st = getattr(tm, "state", None) if tm is not None else None
-        if st is not None:
-            try:
-                shock = 0.20 if event_type == "PLAYER_DEATH" else 0.07
-                st.team_morale = _clamp(float(getattr(st, "team_morale", 0.5)) - shock)
-                st.organizational_pressure = _clamp(float(getattr(st, "organizational_pressure", 0.5)) + (0.20 if event_type != "PLAYER_DEATH" else 0.12))
-            except Exception:
-                _swallowed_log.debug("suppressed exception", exc_info=True)
+            _tm = (getattr(session, "team_by_id", None) or {}).get(team_id)
+            if _tm is not None and player is not None:
+                _ob = on_player_death(session, player, _tm, "a sudden illness")
+                summary = f"{_ob.get('cause_story', summary)} {_ob.get('survived_by', '')}".strip()
+        except Exception:
+            _swallowed_log.debug("mourning setup failed", exc_info=True)
+        availability = _u_set_player_availability(session, player_id, status="deceased", reason="Player deceased")
+        try:
+            setattr(player, "retired", True)
+            setattr(player, "career_ended", True)
+            setattr(player, "_universe_deceased", True)
+        except Exception:
+            _swallowed_log.debug("suppressed exception", exc_info=True)
+        entity.setdefault("life", {})["status"] = "deceased"
+        entity["active_roster"] = False
+        ovr_delta, days = 0.0, 1
+    readiness = None
+    if ovr_delta:
+        readiness = _u_apply_readiness_modifier(session, player_id, source_id=event_id, ovr_delta=ovr_delta, days=days, reason=summary, stat_modifiers={"focus": -2.0, "composure": -1.5, "shot_involvement": -0.06, "assist_involvement": -0.05})
+    _u_apply_profile_delta(entity, "state.morale", -14 if event_type != "PLAYER_DEATH" else 0)
+    _u_apply_profile_delta(entity, "state.confidence", -10 if event_type != "PLAYER_DEATH" else 0)
+    _u_apply_profile_delta(entity, "state.media_stress", 25 if event_type != "PLAYER_DEATH" else 0)
+    event = {"id": event_id, "kind": event_type.lower(), "event_tier": "catastrophic" if event_type == "PLAYER_DEATH" else "major", "mechanical_severity": 100 if event_type == "PLAYER_DEATH" else 90, "team_id": team_id, "player_id": player_id, "player_name": name, "participants": [player_id], "headline": headline, "summary": summary, "tone": "negative", "visibility": "public", "knowledge_type": "fact", "public_knowledge_level": "confirmed", "source_label": "League Desk", "incident_family": "major_player_conduct", "evidence": {"availability": availability, "readiness": readiness, "mental_ovr": mental}}
+    storyline = _u_record_storyline(session, event=event, headline=headline, summary=summary, cause_type=event_type, category="major_news", heat=100 if event_type == "PLAYER_DEATH" else 94, public=True)
+    # Team-wide shock for the most serious player events.
+    tm = (getattr(session, "team_by_id", None) or {}).get(team_id)
+    st = getattr(tm, "state", None) if tm is not None else None
+    if st is not None:
+        try:
+            shock = 0.20 if event_type == "PLAYER_DEATH" else 0.07
+            st.team_morale = _clamp(float(getattr(st, "team_morale", 0.5)) - shock)
+            st.organizational_pressure = _clamp(float(getattr(st, "organizational_pressure", 0.5)) + (0.20 if event_type != "PLAYER_DEATH" else 0.12))
+        except Exception:
+            _swallowed_log.debug("suppressed exception", exc_info=True)
     if storyline:
         event["storyline_id"] = storyline.get("storyline_id")
     _u_append_event(session, {**event, "calendar_day": day, "calendar_iso": iso})
@@ -12194,6 +12238,10 @@ def narrative_universe_v2_daily_pass(session: Any, calendar_idx: int, day_meta: 
     try:
         expire_press_conferences(session)
         reconcile_requires_action(session)
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
+    try:
+        maybe_schedule_season_presser(session)
     except Exception:
         _swallowed_log.debug("suppressed exception", exc_info=True)
     interactions = _u_generate_daily_interactions(session, local_rng)
@@ -12381,15 +12429,84 @@ def _fallout_team_label(session: Any, team_id: Any) -> Dict[str, Any]:
     return {"team_id": tid, "team_name": name, "team_abbr": abbr, "is_user": tid == str(getattr(session, "user_team_id", "") or "")}
 
 
+def _active_nhl_suspensions(session: Any) -> List[Dict[str, Any]]:
+    """NHLers currently sitting games: on-ice discipline plus off-ice conduct bans."""
+    rows: List[Dict[str, Any]] = []
+    seen: set = set()
+    teams = getattr(session, "team_by_id", None) or {}
+    try:
+        from app.sim_engine.franchise.conduct_incidents import list_league_suspensions
+
+        for row in list_league_suspensions(session, team_by_id=teams):
+            if not isinstance(row, dict):
+                continue
+            games = int(row.get("games_remaining") or 0)
+            if games <= 0:
+                continue
+            pid = str(row.get("player_id") or "")
+            seen.add(pid)
+            rows.append(dict(row))
+    except Exception:
+        _swallowed_log.debug("suspension list failed", exc_info=True)
+    store = getattr(session, "universe_player_availability", None) or {}
+    uplayers = getattr(session, "universe_players", None) or {}
+    for tid, team in teams.items():
+        abbr = str(getattr(team, "abbreviation", None) or getattr(team, "abbr", None) or tid)
+        for pl in list(getattr(team, "roster", None) or []):
+            pid = str(getattr(pl, "id", "") or "")
+            if not pid or pid in seen:
+                continue
+            try:
+                games = int(getattr(pl, "_world_conduct_games_remaining", 0) or 0)
+            except (TypeError, ValueError):
+                games = 0
+            if games <= 0:
+                continue
+            avail = store.get(pid) if isinstance(store, dict) else None
+            avail = avail if isinstance(avail, dict) else {}
+            ent = uplayers.get(pid) if isinstance(uplayers, dict) else None
+            ent = ent if isinstance(ent, dict) else {}
+            ident = getattr(pl, "identity", None)
+            name = str(
+                avail.get("player_name")
+                or getattr(ident, "name", None)
+                or getattr(pl, "name", None)
+                or ent.get("player_name")
+                or pid
+            )
+            rows.append({
+                "player_id": pid,
+                "player_name": name,
+                "team_id": str(tid),
+                "team_abbr": abbr,
+                "category": str(avail.get("status") or getattr(pl, "_world_conduct_status", None) or "Suspended"),
+                "reason": str(avail.get("reason") or "League suspension"),
+                "games_remaining": games,
+                "games_initial": games,
+                "status": "serving",
+            })
+            seen.add(pid)
+    rows.sort(key=lambda r: (-int(r.get("games_remaining") or 0), str(r.get("player_name") or "")))
+    return rows
+
+
 def _enrich_fallout_payload(session: Any, base: Dict[str, Any]) -> None:
     """Fallout tab: names instead of raw ids, and which rows belong to the user's club."""
     uplayers = getattr(session, "universe_players", None) or {}
+    season_now = _u_current_meta(session)[2]
     sanctions = []
     for row in list(base.get("team_sanctions") or []):
         if not isinstance(row, dict):
             continue
         r = dict(row)
         r.update(_fallout_team_label(session, r.get("team_id")))
+        try:
+            ssn = int(r.get("season") or 0)
+        except (TypeError, ValueError):
+            ssn = 0
+        # A fine from a past season is history. Only this season's penalty is still hanging.
+        if ssn and ssn < int(season_now):
+            r["active"] = False
         sanctions.append(r)
     base["team_sanctions"] = sanctions
     picks = []
@@ -12466,6 +12583,11 @@ def _enrich_fallout_payload(session: Any, base: Dict[str, Any]) -> None:
             r["player_id"] = str(pid)
         avail[str(pid)] = r
     base["player_availability"] = avail
+    try:
+        base["nhl_suspensions"] = _active_nhl_suspensions(session)
+    except Exception:
+        _swallowed_log.debug("nhl suspension fallout failed", exc_info=True)
+        base["nhl_suspensions"] = []
 
 
 # Extend the existing V2 payload instead of replacing its UI contract.
@@ -15260,3 +15382,648 @@ def _gm_directives_view(player: Any, day: int) -> List[Dict[str, Any]]:
     except Exception:
         _swallowed_log.debug("suppressed exception", exc_info=True)
     return rows
+
+
+# ===========================================================================
+# Season press conferences
+# ---------------------------------------------------------------------------
+# One full press conference roughly every two months instead of a small
+# availability every few days. Ten questions are drawn at random from what is
+# actually going on (record, streaks, standings, the hottest stories, trade
+# rumours, injuries, top scorer, starting goalie, kids, the deadline...).
+# Answers are locked in with no effect until all ten are answered and the GM
+# wraps it up; then every impact lands at once. Never pauses the sim.
+# ===========================================================================
+
+PRESS_SEASON_INTERVAL_DAYS = 60
+PRESS_SEASON_QUESTIONS = 10
+PRESS_SEASON_WINDOW_DAYS = 14
+PRESS_SEASON_MAX = 4
+
+
+def _sp_base_qid(qid: str) -> str:
+    return str(qid or "").split("__", 1)[0]
+
+
+_SP_TONE_SPECS: Dict[str, Dict[str, Any]] = {
+    "diplomatic": {"storyline_effects": {"fan_confidence": 2, "media_pressure": -1}, "team": {"unity": 1}, "reporter": {"trust": 1}, "heat_delta": -3},
+    "neutral": {"storyline_effects": {"media_pressure": -1}, "heat_delta": -2},
+    "firm": {"storyline_effects": {"fan_confidence": 1, "media_pressure": 1}, "team": {"confidence": 2}, "heat_delta": -1},
+    "honest": {"storyline_effects": {"fan_confidence": -1, "media_pressure": -2}, "reporter": {"trust": 3}, "heat_delta": -4},
+    "cold": {"storyline_effects": {"fan_confidence": -2, "media_pressure": 3}, "reporter": {"friction": 3, "trust": -1}, "heat_delta": 4},
+}
+
+
+def _sp_spec(tone: str, **extra: Dict[str, Any]) -> Dict[str, Any]:
+    base = {k: (dict(v) if isinstance(v, dict) else v) for k, v in (_SP_TONE_SPECS.get(tone) or _SP_TONE_SPECS["neutral"]).items()}
+    return _merge_press_tradeoff(base, extra)
+
+
+# id -> (reporter id, [(rid, label, description, tone, extra-spec)])
+_SP_BANK: Dict[str, Tuple[str, List[Tuple[str, str, str, str, Dict[str, Any]]]]] = {
+    "q_sp_top_scorer": ("knox", [
+        ("praise_star", "Put him on a pedestal", "Call him the best player on the ice most nights.", "diplomatic",
+         {"entity": {"state.confidence": 3, "state.morale": 3, "state.gm_trust": 2}, "storyline_effects": {"fan_confidence": 1}}),
+        ("team_first", "It's a team effort", "Spread the credit around the room.", "neutral", {"team": {"unity": 2}}),
+        ("raise_bar", "He can give more", "Say there's another level in him.", "firm",
+         {"entity": {"state.confidence": -1, "state.gm_trust": -1}, "team": {"confidence": 1}}),
+    ]),
+    "q_sp_goalie": ("howe", [
+        ("back_goalie", "He's our guy", "Full public backing of the starter.", "diplomatic",
+         {"entity": {"state.confidence": 4, "state.gm_trust": 3, "state.media_stress": -2}}),
+        ("compete_net", "The net is earned", "Say the crease is open to competition.", "firm",
+         {"entity": {"state.confidence": -2, "state.media_stress": 2}, "team": {"confidence": 1}}),
+        ("honest_goalie", "He knows he can be better", "Straight talk on his numbers.", "honest",
+         {"entity": {"state.media_stress": 1, "state.gm_trust": 1}}),
+    ]),
+    "q_sp_deadline": ("ellison", [
+        ("buyer", "We're buyers", "Tell the market you're adding.", "firm",
+         {"storyline_effects": {"fan_confidence": 3, "media_pressure": 2}, "team": {"confidence": 2}}),
+        ("patient", "We'll stay disciplined", "No panic moves either way.", "neutral", {}),
+        ("seller", "Everything's on the table", "Admit you'd listen on anyone.", "honest",
+         {"storyline_effects": {"fan_confidence": -3}, "team": {"unity": -2}}),
+    ]),
+    "q_sp_youth": ("petrov", [
+        ("push_kid", "Throw him into the fire", "More minutes, more responsibility.", "firm",
+         {"entity": {"state.confidence": 3, "state.media_stress": 2}}),
+        ("protect_kid", "Bring him along slowly", "Shield him from expectations.", "diplomatic",
+         {"entity": {"state.media_stress": -3, "state.morale": 2}}),
+        ("earn_it", "He has to earn it", "Ice time is earned, not given.", "honest",
+         {"entity": {"state.morale": -1}, "team": {"confidence": 1}}),
+    ]),
+    "q_sp_cap": ("reid", [
+        ("flexible", "We have room to work", "Signal flexibility to make moves.", "firm", {"storyline_effects": {"fan_confidence": 2}}),
+        ("tight", "It's tight, and that's fine", "Defend the current structure.", "neutral", {}),
+        ("no_comment", "Not getting into numbers", "Shut down cap talk.", "cold", {}),
+    ]),
+    "q_sp_expectations": ("morin", [
+        ("playoffs_or_bust", "Playoffs or bust", "Set the bar publicly.", "firm",
+         {"storyline_effects": {"fan_confidence": 3, "media_pressure": 3}, "team": {"confidence": 2}}),
+        ("measured_goal", "Keep improving every week", "Avoid putting a number on it.", "neutral", {}),
+        ("honest_gap", "We're not there yet", "Be candid about the gap.", "honest",
+         {"storyline_effects": {"fan_confidence": -2}, "team": {"confidence": -1}}),
+    ]),
+    "q_sp_leadership": ("morin", [
+        ("praise_core", "Our leaders are driving this", "Credit the veteran core.", "diplomatic", {"team": {"unity": 3}}),
+        ("everyone_leads", "Everyone has a voice", "No hierarchy talk.", "neutral", {"team": {"unity": 1}}),
+        ("need_more", "We need more from the leaders", "Call out the core publicly.", "firm",
+         {"team": {"unity": -2, "confidence": 1}}),
+    ]),
+    "q_sp_system": ("knox", [
+        ("back_system", "The system works", "Full support for the coach's structure.", "diplomatic",
+         {"storyline_effects": {"coach_security": 3}, "team": {"confidence": 1}}),
+        ("tweaks", "Small tweaks coming", "Hint at adjustments without blame.", "neutral", {"storyline_effects": {"coach_security": 1}}),
+        ("questions", "We're evaluating everything", "Leave the staff hanging a little.", "honest",
+         {"storyline_effects": {"coach_security": -4, "media_pressure": 2}}),
+    ]),
+    "q_sp_schedule": ("okada", [
+        ("rest", "We'll manage minutes", "Load management for the stretch.", "neutral", {"team": {"confidence": 1}}),
+        ("no_excuses", "No excuses", "Schedule doesn't matter.", "firm", {"team": {"confidence": 2}, "storyline_effects": {"media_pressure": 1}}),
+        ("joke", "Ask the league office", "Crack a joke about the schedule.", "diplomatic", {"reporter": {"trust": 2}}),
+    ]),
+    "q_sp_ownership": ("lee", [
+        ("aligned", "Ownership and I are aligned", "Project stability up top.", "diplomatic", {"storyline_effects": {"fan_confidence": 2}}),
+        ("mandate", "The mandate is to win", "Say there's pressure from above.", "firm",
+         {"storyline_effects": {"media_pressure": 2, "fan_confidence": 1}}),
+        ("no_comment", "Those talks stay private", "Decline to discuss ownership.", "cold", {}),
+    ]),
+    "q_sp_hot_take": ("hart", [
+        ("laugh_off", "Laugh it off", "Don't dignify it.", "diplomatic", {"reporter": {"trust": 1}}),
+        ("fire_back", "Fire back", "Go after the take on air.", "firm",
+         {"storyline_effects": {"media_pressure": 3, "fan_confidence": 2}, "reporter": {"friction": 4}, "heat_delta": 3}),
+        ("ignore", "Move on", "Next question.", "cold", {}),
+    ]),
+    "q_sp_fans": ("beaumont", [
+        ("thank_fans", "Thank the fans", "Credit the building and the support.", "diplomatic",
+         {"storyline_effects": {"fan_confidence": 3}, "fan_engagement": 1.5}),
+        ("earn_support", "We have to earn it", "Say the team owes them more.", "honest",
+         {"storyline_effects": {"fan_confidence": 1}, "team": {"confidence": 1}}),
+        ("focus_ice", "Our focus is the ice", "Keep it about hockey.", "neutral", {}),
+    ]),
+}
+
+for _qid, (_rep, _resps) in _SP_BANK.items():
+    for _rid, _lbl, _desc, _tone, _extra in _resps:
+        _PRESS_RESPONSE_SPECS.setdefault(f"{_qid}:{_rid}", _sp_spec(_tone, **(_extra or {})))
+
+
+def _sp_user_team(session: Any) -> Any:
+    utid = str(getattr(session, "user_team_id", "") or "")
+    tb = getattr(session, "team_by_id", None) or {}
+    t = tb.get(utid)
+    if t is not None:
+        return t
+    league = getattr(getattr(session, "sim", None), "league", None)
+    for team in list(getattr(league, "teams", None) or []):
+        if str(getattr(team, "team_id", "") or getattr(team, "id", "")) == utid:
+            return team
+    return None
+
+
+def _sp_pinfo(p: Any) -> Tuple[str, str, int, str]:
+    ident = getattr(p, "identity", None)
+    name = str(getattr(ident, "name", None) or getattr(p, "name", "") or "")
+    pos = getattr(ident, "position", None) if ident is not None else getattr(p, "position", "")
+    pos = str(getattr(pos, "value", pos) or "").upper()
+    age = int(getattr(ident, "age", None) or getattr(p, "age", 0) or 0)
+    return str(getattr(p, "id", "") or ""), name, age, pos
+
+
+def _sp_roster_lines(session: Any) -> List[Dict[str, Any]]:
+    team = _sp_user_team(session)
+    stats = getattr(session, "player_season_stats", None) or {}
+    out: List[Dict[str, Any]] = []
+    for p in list(getattr(team, "roster", None) or []):
+        pid, name, age, pos = _sp_pinfo(p)
+        st = dict(stats.get(pid) or {})
+        gp = int(st.get("gp") or 0)
+        g, a = int(st.get("g") or 0), int(st.get("a") or 0)
+        pts = int(st.get("pts") or (g + a))
+        sa = float(st.get("sa") or st.get("shots_against") or 0)
+        sv = float(st.get("saves") or st.get("sv") or 0)
+        svp = (sv / sa) if sa > 0 else None
+        if svp is None and st.get("sv_pct") is not None:
+            try:
+                raw = float(st.get("sv_pct"))
+                svp = raw / 100.0 if raw > 1.5 else raw
+            except Exception:
+                svp = None
+        out.append({"id": pid, "name": name, "age": age, "pos": pos, "gp": gp, "g": g, "a": a, "pts": pts, "sv_pct": svp})
+    return out
+
+
+def note_press_story(session: Any, sl: Dict[str, Any]) -> None:
+    """Remember the user club's hot stories as material for the next press conference."""
+    utid = str(getattr(session, "user_team_id", "") or "")
+    if str(sl.get("team_id") or "") != utid:
+        return
+    if int(sl.get("heat") or 0) < 45 and str(sl.get("priority") or "") != "CRITICAL":
+        return
+    if _press_story_is_routine(sl) and int(sl.get("heat") or 0) < 70:
+        return
+    day = int(_u_current_meta(session)[0])
+    season = int(getattr(session, "season_calendar_year", 0) or 0)
+    pool = [r for r in list(getattr(session, "press_topic_pool", None) or [])
+            if int(r.get("season") or 0) == season and day - int(r.get("day") or 0) <= 75]
+    sid = str(sl.get("storyline_id") or "")
+    pool = [r for r in pool if str(r.get("storyline_id") or "") != sid]
+    keep = ("storyline_id", "headline", "summary", "short_summary", "heat", "player_id", "player_name",
+            "cause_type", "category", "tone", "priority", "type", "team_id", "position", "arc_id")
+    row = {k: sl.get(k) for k in keep if sl.get(k) is not None}
+    row["day"], row["season"] = day, season
+    pool.append(row)
+    pool.sort(key=lambda r: int(r.get("heat") or 0), reverse=True)
+    session.press_topic_pool = pool[:24]
+
+
+def _sp_q(qid: str, rep_id: str, question: str, responses: List[Tuple[str, str, str, str]], **meta: Any) -> Dict[str, Any]:
+    rep = _REPORTER_BY_ID.get(rep_id) or MEDIA_REPORTERS[1]
+    base = _sp_base_qid(qid)
+    q = {
+        "id": qid,
+        "reporter_id": rep["id"],
+        "reporter_name": rep["name"],
+        "outlet": rep.get("outlet") or "",
+        "reporter_info": {"role": str(rep.get("role") or "").replace("_", " "), "credibility": rep.get("credibility_base")},
+        "question": question,
+        "requires_triggers": [],
+        "context_tags": [],
+        "responses": [_press_resp(base, rid, label, desc, tone) for rid, label, desc, tone in responses],
+    }
+    q.update({k: v for k, v in meta.items() if v is not None})
+    return q
+
+
+def _sp_bank_q(qid: str, question: str, **meta: Any) -> Dict[str, Any]:
+    rep, resps = _SP_BANK[_sp_base_qid(qid)]
+    return _sp_q(qid, rep, question, [(r[0], r[1], r[2], r[3]) for r in resps], **meta)
+
+
+def _sp_build_questions(session: Any, rng: Any, ctx: Dict[str, Any]) -> List[Dict[str, Any]]:
+    utid = str(getattr(session, "user_team_id", "") or "")
+    triggers = dict(ctx.get("triggers") or {})
+    rec = str(ctx.get("record") or "0-0-0")
+    rank = int(ctx.get("league_rank") or 16)
+    gp = int(ctx.get("games_played") or 0)
+    chosen: List[Dict[str, Any]] = []
+    used: set = set()
+
+    def add(q: Dict[str, Any], key: Optional[str] = None) -> bool:
+        k = key or _sp_base_qid(q["id"])
+        if k in used or len(chosen) >= PRESS_SEASON_QUESTIONS:
+            return False
+        used.add(k)
+        chosen.append(q)
+        return True
+
+    # 1) The hottest stories about your club (player stories get the player's name).
+    pool = list(getattr(session, "press_topic_pool", None) or [])
+    season = int(getattr(session, "season_calendar_year", 0) or 0)
+    pool = [r for r in pool if int(r.get("season") or 0) == season]
+    top = pool[:8]
+    rng.shuffle(top)
+    top.sort(key=lambda r: int(r.get("heat") or 0) + rng.random() * 25, reverse=True)
+    story_n = 0
+    seen_players: set = set()
+    for n, sl in enumerate(top):
+        if story_n >= 4:
+            break
+        plid = str(sl.get("player_id") or "")
+        if plid and plid in seen_players:
+            continue
+        try:
+            sctx = _build_press_moment_context(session, sl)
+            cands = _build_press_questions(sl, session, sctx, _raw=True)
+        except Exception:
+            _swallowed_log.debug("presser story question failed", exc_info=True)
+            continue
+        picks = [q for _p, q in cands if str(q.get("id")) in ("q_story_good", "q_story_concern")]
+        extra = [q for _p, q in cands if str(q.get("id")) in ("q_trade", "q_injury", "q_contract") and q.get("context_tags")]
+        if extra and rng.random() < 0.6:
+            picks = [rng.choice(extra)] + picks
+        if not picks:
+            continue
+        q = dict(picks[0])
+        q["id"] = f"{_sp_base_qid(q['id'])}__s{n}"
+        q["player_id"] = sl.get("player_id")
+        q["player_name"] = sl.get("player_name")
+        q["storyline_id"] = sl.get("storyline_id")
+        q["topic_label"] = str(sl.get("headline") or "")[:90]
+        if add(q, key=f"story:{sl.get('storyline_id')}"):
+            story_n += 1
+            if plid:
+                seen_players.add(plid)
+
+    # 2) Team-state questions that fit right now (record, race, rebuild, coach, room).
+    try:
+        team_sl = {"team_id": utid, "heat": 40, "headline": "", "category": "team", "storyline_id": f"presser_team_{season}"}
+        team_cands = _build_press_questions(team_sl, session, ctx, _raw=True)
+    except Exception:
+        team_cands = []
+    team_qs = [q for _p, q in team_cands
+               if str(q.get("id")) not in ("q_story_good", "q_story_concern", "q_fan_message", "q_trade", "q_contract", "q_injury")
+               and q.get("context_tags")]
+    rng.shuffle(team_qs)
+    for q in team_qs[:3]:
+        add(dict(q))
+
+    # 3) Context bank: real names and numbers from your season.
+    lines = _sp_roster_lines(session)
+    bank: List[Dict[str, Any]] = []
+    skaters = [l for l in lines if l["pos"] != "G" and l["gp"] >= 3]
+    if skaters:
+        ts = max(skaters, key=lambda l: (l["pts"], l["g"]))
+        if ts["pts"] > 0:
+            bank.append(_sp_bank_q("q_sp_top_scorer",
+                                   f"{ts['name']} leads the team with {ts['pts']} points ({ts['g']}G, {ts['a']}A). Is he getting enough credit around the league?",
+                                   player_id=ts["id"], player_name=ts["name"]))
+    goalies = [l for l in lines if l["pos"] == "G" and l["gp"] >= 3]
+    if goalies:
+        g = max(goalies, key=lambda l: l["gp"])
+        if g["sv_pct"]:
+            svs = f"{g['sv_pct']:.3f}".lstrip("0")
+            mood = "Is he your guy down the stretch?" if g["sv_pct"] >= 0.905 else "Is the crease a concern?"
+            bank.append(_sp_bank_q("q_sp_goalie", f"{g['name']} is sitting at a {svs} save percentage in {g['gp']} starts. {mood}",
+                                   player_id=g["id"], player_name=g["name"]))
+    kids = [l for l in lines if 0 < l["age"] <= 22 and l["gp"] >= 3]
+    if kids:
+        k = max(kids, key=lambda l: (l["gp"], l["pts"]))
+        bank.append(_sp_bank_q("q_sp_youth",
+                               f"{k['name']} is {k['age']} and has {k['pts']} points in {k['gp']} games. How hard do you push him from here?",
+                               player_id=k["id"], player_name=k["name"]))
+    try:
+        from app.sim_engine.trades.trade_deadline import days_to_deadline
+
+        league = getattr(getattr(session, "sim", None), "league", None)
+        day = int(_u_current_meta(session)[0])
+        max_d = max(40, int(getattr(session, "nhl_regular_season_last_index", 0) or 0))
+        dl = int(days_to_deadline(league, day, max_d))
+        if 0 <= dl <= 45:
+            stance = "Buyer or seller?" if 8 <= rank <= 20 else ("Adding for a run?" if rank < 8 else "Time to sell?")
+            bank.append(_sp_bank_q("q_sp_deadline", f"The trade deadline is {dl} days out and you're {rec}. {stance}"))
+    except Exception:
+        _swallowed_log.debug("presser deadline lookup failed", exc_info=True)
+    exp_q = (
+        f"You're {rec}, #{rank} in the league. Is this a playoff team?" if gp >= 10
+        else "Early days. What does success look like for this group this season?"
+    )
+    bank.append(_sp_bank_q("q_sp_expectations", exp_q))
+    bank.append(_sp_bank_q("q_sp_leadership", "Who's driving the leadership in that room right now?"))
+    bank.append(_sp_bank_q("q_sp_system",
+                           "Is the coach's system the right fit for this roster?" if not triggers.get("hot_team")
+                           else "The system looks dialled in. What's clicking?"))
+    bank.append(_sp_bank_q("q_sp_cap", "How much flexibility do you actually have under the cap right now?"))
+    bank.append(_sp_bank_q("q_sp_schedule", "There's a heavy stretch of games coming. How do you manage the workload?"))
+    bank.append(_sp_bank_q("q_sp_ownership", "Has ownership given you a mandate for this season?"))
+    bank.append(_sp_bank_q("q_sp_fans",
+                           "The building has been loud lately. What do you say to the fans?" if not triggers.get("cold_record")
+                           else "Fans are restless. What do you say to them?"))
+    hot = (
+        f"Hot Take TV says this team is a fraud at {rec}. Your response?" if triggers.get("hot_team") or triggers.get("win_streak")
+        else f"Hot Take TV says someone should lose their job over {rec}. Your response?"
+    )
+    bank.append(_sp_bank_q("q_sp_hot_take", hot))
+    # Player-specific bank questions first (they carry real numbers), then a random spread.
+    named = [q for q in bank if q.get("player_id") or _sp_base_qid(q["id"]) == "q_sp_deadline"]
+    rest = [q for q in bank if q not in named]
+    rng.shuffle(named)
+    rng.shuffle(rest)
+    for q in named + rest:
+        add(q)
+
+    # 4) Always a closer for the fans if there's still room.
+    if len(chosen) < PRESS_SEASON_QUESTIONS:
+        try:
+            fan = next((q for _p, q in team_cands if str(q.get("id")) == "q_fan_message"), None)
+            if fan:
+                add(dict(fan))
+        except Exception:
+            pass
+    # Lead with the record / big picture, then mix the rest.
+    head = [q for q in chosen if _sp_base_qid(q["id"]) in ("q_record_losing", "q_record_winning", "q_rebuild", "q_playoff")][:1]
+    tail = [q for q in chosen if q not in head]
+    rng.shuffle(tail)
+    return head + tail
+
+
+def _sp_title(session: Any, count: int, gp: int) -> str:
+    try:
+        from app.sim_engine.trades.trade_deadline import days_to_deadline
+
+        league = getattr(getattr(session, "sim", None), "league", None)
+        day = int(_u_current_meta(session)[0])
+        max_d = max(40, int(getattr(session, "nhl_regular_season_last_index", 0) or 0))
+        dl = int(days_to_deadline(league, day, max_d))
+        if 0 <= dl <= 14:
+            return "Trade deadline press conference"
+    except Exception:
+        pass
+    if count == 0:
+        return "Early-season press conference"
+    if gp >= 60:
+        return "Stretch-run press conference"
+    return "Mid-season press conference"
+
+
+def maybe_schedule_season_presser(session: Any) -> Optional[Dict[str, Any]]:
+    phase = str(getattr(session, "phase", "") or "").lower()
+    if not any(k in phase for k in ("regular", "in_season", "preseason")):
+        return None
+    queue = list(getattr(session, "press_conference_queue", None) or [])
+    if any(p.get("deferred") and str(p.get("status") or "") in ("pending", "in_progress") for p in queue):
+        return None
+    day = int(_u_current_meta(session)[0])
+    season = int(getattr(session, "season_calendar_year", 0) or 0)
+    st = dict(getattr(session, "press_season_state", None) or {})
+    if int(st.get("season") or 0) != season:
+        st = {"season": season, "count": 0, "last_day": None}
+    utid = str(getattr(session, "user_team_id", "") or "")
+    w, l, o, _rec = _team_record(session, utid)
+    gp = w + l + o
+    count = int(st.get("count") or 0)
+    if count >= PRESS_SEASON_MAX:
+        return None
+    last = st.get("last_day")
+    if count == 0:
+        if gp < 4:
+            return None
+    elif last is not None and day - int(last) < PRESS_SEASON_INTERVAL_DAYS:
+        return None
+    import random as _random
+
+    rng = _random.Random(f"presser|{getattr(session, 'session_id', '')}|{season}|{count}|{day}")
+    team_sl = {"team_id": utid, "heat": 40, "headline": "", "category": "team"}
+    ctx = _build_press_moment_context(session, team_sl)
+    questions = _sp_build_questions(session, rng, ctx)
+    if len(questions) < 3:
+        return None
+    press_id = f"press_{uuid.uuid4().hex[:10]}"
+    title = _sp_title(session, count, gp)
+    rec = str(ctx.get("record") or "")
+    entry = {
+        "id": press_id,
+        "storyline_id": press_id,
+        "kind": "season_presser",
+        "deferred": True,
+        "headline": title,
+        "summary": (
+            f"The whole media pack is in. {len(questions)} questions on where the club stands at {rec}. "
+            "Your answers lock in as you go; nothing lands until you wrap up the presser."
+        ),
+        "heat": 50,
+        "player_id": None,
+        "player_name": None,
+        "status": "pending",
+        "context": ctx,
+        "context_triggers": list(ctx.get("trigger_labels") or []),
+        "questions": questions,
+        "picks": {},
+        "pending_answers": [],
+        "answered_questions": [],
+        "requires_action": True,
+        "created_day": day,
+        "expires_day": day + PRESS_SEASON_WINDOW_DAYS,
+        "season": season,
+        "coverage": [],
+    }
+    queue.append(entry)
+    session.press_conference_queue = queue[-12:]
+    st.update({"count": count + 1, "last_day": day})
+    session.press_season_state = st
+    try:
+        pops = list(getattr(session, "pending_ui_popups", None) or [])
+        pops.append({
+            "id": f"pop_{uuid.uuid4().hex[:12]}",
+            "kind": "breaking_news",
+            "source_label": "Press Room",
+            "theme": "info",
+            "headline": f"{title} scheduled",
+            "summary": f"{len(questions)} questions are waiting in the Press Room. You have {PRESS_SEASON_WINDOW_DAYS} days to hold it.",
+            "actions": [{"id": "storylines", "label": "Go to the Press Room", "primary": True}],
+        })
+        session.pending_ui_popups = pops
+    except Exception:
+        _swallowed_log.debug("presser popup failed", exc_info=True)
+    return entry
+
+
+def _sp_condense(rows: List[Any]) -> List[Any]:
+    out: List[Any] = []
+    index: Dict[Any, int] = {}
+    for r in rows or []:
+        if not isinstance(r, dict) or "delta" not in r:
+            out.append(r)
+            continue
+        key = tuple(sorted((k, str(v)) for k, v in r.items() if k not in ("delta", "before", "after", "value")))
+        if key in index:
+            cur = out[index[key]]
+            try:
+                cur["delta"] = float(cur.get("delta") or 0) + float(r.get("delta") or 0)
+            except Exception:
+                pass
+            if "after" in r:
+                cur["after"] = r["after"]
+        else:
+            index[key] = len(out)
+            out.append(dict(r))
+    return [r for r in out if not (isinstance(r, dict) and "delta" in r and abs(float(r.get("delta") or 0)) < 0.01)]
+
+
+def _settle_season_presser(session: Any, entry: Dict[str, Any], *, partial: bool = False) -> Dict[str, Any]:
+    from app.sim_engine.franchise import press_fallout as _pf  # noqa: WPS433
+
+    total: Dict[str, List[Any]] = {"profiles": [], "team": [], "media": [], "reporter": [], "relationships": []}
+    coverage: List[Dict[str, Any]] = []
+    qmap = {str(q.get("id")): q for q in (entry.get("questions") or [])}
+    quotes: List[str] = []
+    fallout_all: List[str] = []
+    for ans in list(entry.get("pending_answers") or []):
+        qid, rid = str(ans.get("question_id")), str(ans.get("response_id"))
+        q = qmap.get(qid)
+        if q is None:
+            continue
+        resp = next((r for r in (q.get("responses") or []) if str(r.get("id")) == rid), None)
+        if resp is None:
+            continue
+        base = _sp_base_qid(qid)
+        view = dict(entry)
+        view.update({
+            "id": f"{entry.get('id')}:{qid}",
+            "player_id": q.get("player_id"),
+            "player_name": q.get("player_name"),
+            "storyline_id": q.get("storyline_id") or entry.get("id"),
+        })
+        spec = _press_response_spec(base, rid)
+        try:
+            rc = _apply_press_response_effects(session, view, q, resp, spec)
+            for k, v in (rc or {}).items():
+                if isinstance(v, list):
+                    total.setdefault(k, []).extend(v)
+        except Exception:
+            _swallowed_log.debug("presser effect failed", exc_info=True)
+        try:
+            quote = _pf.gm_quote(session, view, base, rid)
+        except Exception:
+            quote = ""
+        reaction = None
+        fallout: List[str] = []
+        try:
+            reaction = _pf.react(session, view, base, rid, quote)
+            fallout = list(_pf.room_fallout(session, view, base, rid, quote) or [])
+        except Exception:
+            _swallowed_log.debug("presser fallout failed", exc_info=True)
+        topic = _PRESS_TOPIC_OF.get(base, "")
+        if topic:
+            mem = _press_memory(session)
+            mem.append({"player_id": str(q.get("player_id") or ""), "topic": topic, "question_id": base,
+                        "response_id": rid, "quote": quote, "day": int(_u_current_meta(session)[0])})
+            del mem[:-60]
+        tone = str(resp.get("tone") or "neutral")
+        try:
+            headline = _press_answer_headline(base, rid, view, tone)
+        except Exception:
+            headline = str(resp.get("label") or "")
+        if quote:
+            quotes.append(quote)
+        fallout_all.extend(fallout)
+        coverage.append({
+            "question_id": qid,
+            "question": str(q.get("question") or ""),
+            "response_label": str(resp.get("label") or ""),
+            "headline": headline,
+            "quote": quote,
+            "reaction": reaction,
+            "fallout": fallout,
+        })
+    receipts = {k: _sp_condense(v) for k, v in total.items()}
+    summary = _summarize_meeting_receipts(receipts, "")
+    entry["coverage"] = coverage
+    entry["settled"] = True
+    entry["status"] = "answered" if not partial else "expired"
+    entry["requires_action"] = False
+    entry["settled_receipts"] = receipts
+    n = len(coverage)
+    headline = (
+        f"GM wraps up {str(entry.get('headline') or 'press conference').lower()}" if not partial
+        else f"GM cut the {str(entry.get('headline') or 'press conference').lower()} short"
+    )
+    try:
+        from app.sim_engine.franchise.state import _record_storyline  # noqa: WPS433
+
+        _record_storyline(session, {
+            "headline": headline,
+            "summary": (f"“{quotes[0]}” " if quotes else "") + f"{n} questions answered on the record.",
+            "team_id": getattr(session, "user_team_id", ""),
+            "category": "decision",
+            "type": "press_conference",
+            "cause_type": "GM_PRESS_RESPONSE",
+            "priority": "HIGH",
+            "heat": 50,
+        })
+    except Exception:
+        _swallowed_log.debug("presser storyline failed", exc_info=True)
+    return {
+        "headline": headline,
+        "press_id": str(entry.get("id") or ""),
+        "tone": "neutral",
+        "response_label": f"{n} answers",
+        "receipts": receipts,
+        "effect_summary": summary.get("effect_summary") or "",
+        "message": summary.get("message") or "",
+        "questions_remaining": 0,
+        "conference_complete": True,
+        "quote": quotes[0] if quotes else "",
+        "reaction": None,
+        "fallout": fallout_all[:6],
+        "followup_added": False,
+        "deferred": True,
+        "coverage": coverage,
+    }
+
+
+def answer_season_presser(session: Any, entry: Dict[str, Any], question_id: str, response_id: str) -> Dict[str, Any]:
+    qid, rid = str(question_id or ""), str(response_id or "")
+    if str(entry.get("status") or "pending") not in ("pending", "in_progress"):
+        raise ValueError("That press conference is over.")
+    qs = list(entry.get("questions") or [])
+    total = len(qs)
+    if qid == "__finish__":
+        answered = {str(a.get("question_id")) for a in (entry.get("pending_answers") or [])}
+        if len(answered) < total:
+            raise ValueError(f"Answer all {total} questions before you wrap up ({len(answered)}/{total}).")
+        return _settle_season_presser(session, entry)
+    q = next((x for x in qs if str(x.get("id")) == qid), None)
+    if q is None:
+        raise ValueError(f"Question not found: {qid}")
+    resp = next((r for r in (q.get("responses") or []) if str(r.get("id")) == rid), None)
+    if resp is None:
+        raise ValueError(f"Response not found: {rid}")
+    pend = [a for a in list(entry.get("pending_answers") or []) if str(a.get("question_id")) != qid]
+    pend.append({"question_id": qid, "response_id": rid})
+    entry["pending_answers"] = pend
+    picks = dict(entry.get("picks") or {})
+    picks[qid] = {"response_id": rid, "label": str(resp.get("label") or ""), "tone": str(resp.get("tone") or "")}
+    entry["picks"] = picks
+    # The answered list drives the UI; nothing is applied until the wrap-up.
+    entry["answered_questions"] = [str(a.get("question_id")) for a in pend]
+    entry["status"] = "in_progress"
+    n = len(pend)
+    return {
+        "headline": f"Answer locked in · {n}/{total}",
+        "press_id": str(entry.get("id") or ""),
+        "tone": str(resp.get("tone") or ""),
+        "response_label": str(resp.get("label") or ""),
+        "receipts": {},
+        "effect_summary": (
+            "Nothing lands yet. The full impact hits when you wrap up."
+            if n < total else "All questions answered. Wrap up the presser to see the impact."
+        ),
+        "message": "",
+        "questions_remaining": max(0, total - n),
+        "conference_complete": False,
+        "quote": "",
+        "reaction": None,
+        "fallout": [],
+        "followup_added": False,
+        "deferred": True,
+    }

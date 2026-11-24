@@ -39,9 +39,9 @@ def _eff(assets) -> float:
 
 MAX_POOL = 22  # per side, by value — keeps combo enumeration cheap
 MAX_COMBO_SIZE = 4
-MAX_EVALS = 48  # full evaluator runs per request
+MAX_EVALS = 60  # full evaluator runs per request
 SELL_MARGIN = 0.94  # return <= 94% of what the partner receives (they need a win)
-SELL_VALUE_FLOOR = 0.80  # and >= 80% — anything lighter is a lowball the user wouldn't take
+SELL_VALUE_FLOOR = 0.88  # and >= 88% — lighter is a lowball no real GM would phone in
 BUY_PREMIUM = 1.04  # offer >= 104% of the target's price
 NHL_ROSTER_MAX = 23
 
@@ -356,10 +356,50 @@ def _player_label(p: Any) -> Dict[str, Any]:
     return out
 
 
+_STAT_KEYS = ("gp", "g", "a", "pts", "war", "sv_pct", "gaa", "cfPct", "xgfPct", "plusMinus")
+
+
+def enrich_offer_stats(session: Any, offers: List[Dict[str, Any]]) -> None:
+    """Attach each player's current-season line (GP/G/A/P/WAR, goalie SV%/GAA,
+    CF%/xGF%) so offer cards can show what the player is actually doing.
+    Read-only on the stats ledger."""
+    try:
+        from services.franchise_sim import _compact_season_stats_for_player
+    except Exception:
+        return
+    cache: Dict[str, Dict[str, Any]] = {}
+    for o in offers or []:
+        for side in ("user_gives", "user_gets"):
+            for a in list(o.get(side) or []):
+                if a.get("type") != "player":
+                    continue
+                pid = str(a.get("id") or "")
+                if not pid:
+                    continue
+                if pid not in cache:
+                    try:
+                        cache[pid] = dict(_compact_season_stats_for_player(session, pid) or {})
+                    except Exception:
+                        cache[pid] = {}
+                line = cache[pid]
+                for k in _STAT_KEYS:
+                    if line.get(k) is not None:
+                        a[k] = line[k]
+
+
 def _org_players(team: Any) -> List[Tuple[Any, str]]:
+    """NHL, AHL and unsigned draft rights. Rights were missing, so every package the
+    finder built was roster players + picks — the 'same model' trade every time."""
     out: List[Tuple[Any, str]] = []
-    for attr, level in (("roster", "NHL"), ("ahl_roster", "AHL")):
+    seen: set = set()
+    for attr, level in (("roster", "NHL"), ("ahl_roster", "AHL"), ("prospect_pool", "Prospect")):
         for p in list(getattr(team, attr, None) or []):
+            if getattr(p, "retired", False):
+                continue
+            pid = str(getattr(p, "id", "") or "")
+            if pid and pid in seen:
+                continue
+            seen.add(pid)
             out.append((p, level))
     return out
 
@@ -418,7 +458,7 @@ def _pool(
         pid = str(getattr(p, "id", "") or "")
         if not pid or pid in exclude or _clause_blocked(p) or _mntc_blocks_destination(p, acquiring):
             continue
-        if level == "AHL" and not include_ahl:
+        if level in ("AHL", "Prospect") and not include_ahl:
             continue
         v = _value_player(p, team, acquiring, league, ctx)
         if v <= 1.0:
@@ -459,7 +499,7 @@ def _pool(
     # Quotas per asset kind so prospects and picks survive the cut next to roster players —
     # a pure top-N by value was all NHL depth + 1st/2nd-rounders, which is why every package
     # looked the same.
-    quotas = {"NHL": 10, "AHL": 6, "pick": 7}
+    quotas = {"NHL": 8, "AHL": 5, "Prospect": 4, "pick": 6}
     taken: Dict[str, int] = {}
     out: List[Dict[str, Any]] = []
     for a in items:
@@ -507,7 +547,7 @@ def _payload_asset(a: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _public_asset(a: Dict[str, Any]) -> Dict[str, Any]:
-    keep = ("type", "id", "team", "value", "name", "pos", "age", "ovr", "pot", "level", "year", "round", "original_team_id", "cap_m", "cap_full_m", "retained", "clause", "clause_display", "clause_kicks_in_year", "years", "headshot")
+    keep = ("type", "id", "team", "value", "name", "pos", "age", "ovr", "pot", "level", "year", "round", "original_team_id", "cap_m", "cap_full_m", "retained", "clause", "clause_display", "clause_kicks_in_year", "years", "headshot", "gp", "g", "a", "pts", "war", "sv_pct", "gaa", "cfPct", "xgfPct", "plusMinus")
     out = {k: a[k] for k in keep if k in a}
     if isinstance(a.get("headshot"), dict):
         out.update(a["headshot"])
@@ -683,8 +723,11 @@ def _clean_reasons(result: Dict[str, Any], team_by_id: Dict[str, Any]) -> List[s
 
 ARCHETYPE_LABELS = {
     "hockey": "Hockey trade",
-    "star_for_star": "Roster player swap",
+    "young_roster": "Young roster piece",
+    "veteran": "Veteran help",
+    "star_for_star": "Roster swap",
     "youth": "Youth movement",
+    "prospects": "Prospect rights",
     "futures": "Futures package",
     "blockbuster": "Mixed package",
     "single": "One-for-one",
@@ -692,28 +735,71 @@ ARCHETYPE_LABELS = {
     "depth_dump": "Depth + picks",
 }
 
+# What a club leads with, by where it is headed. A rebuilding club pays in
+# futures; a contender pays in roster help.
+DIRECTION_ORDERS = {
+    "rebuild": ["futures", "prospects", "picks", "young_roster", "youth", "single", "blockbuster", "hockey", "star_for_star", "veteran"],
+    "contend": ["veteran", "hockey", "star_for_star", "single", "blockbuster", "youth", "young_roster", "picks", "futures", "prospects"],
+    "middle": ["hockey", "young_roster", "youth", "single", "star_for_star", "blockbuster", "futures", "prospects", "veteran", "picks"],
+}
+
+
+def _direction_bucket(league: Any, team: Any, tid: str) -> str:
+    raw = ""
+    try:
+        prof = (getattr(league, "cpu_franchise_profiles", None) or {}).get(str(tid)) or {}
+        raw = str(prof.get("team_direction") or prof.get("competitive_window") or "")
+    except Exception:
+        raw = ""
+    raw = (raw or str(getattr(team, "_cpu_direction_state", "") or "")).upper()
+    if any(k in raw for k in ("REBUILD", "RETOOL", "TANK", "SELL")):
+        return "rebuild"
+    if any(k in raw for k in ("CONTEND", "CUP", "WIN_NOW", "WIN-NOW", "PLAYOFF", "BUY")):
+        return "contend"
+    return "middle"
+
+
+def _archetype_order(league: Any, team: Any, tid: str, rng: Any, lead: int = 0) -> List[str]:
+    """Direction-led order, with the first few shuffled so two searches differ."""
+    order = list(DIRECTION_ORDERS[_direction_bucket(league, team, tid)])
+    if lead:
+        r = int(lead) % len(order)
+        order = order[r:] + order[:r]
+    if rng is not None:
+        head = order[:4]
+        rng.shuffle(head)
+        order = head + order[4:]
+    return order
+
 
 def _archetype(combo) -> str:
     """Name the shape of a package so finder results aren't all one template."""
     total = _eff(combo) or 1.0
     nhl = [a for a in combo if a.get("type") == "player" and a.get("level") == "NHL"]
-    ahl = [a for a in combo if a.get("type") == "player" and a.get("level") != "NHL"]
+    kids = [a for a in combo if a.get("type") == "player" and a.get("level") != "NHL"]
     picks = [a for a in combo if a.get("type") == "pick"]
-    young = [a for a in combo if a.get("type") == "player" and (a.get("age") or 99) <= 23]
-    top_nhl = max((a["value"] for a in nhl), default=0.0)
     if len(combo) == 1:
-        return "picks" if picks else "single"
-    if not nhl and not ahl:
+        if picks:
+            return "picks"
+        return "single" if nhl else "prospects"
+    if not nhl and not kids:
         return "picks"
     if not nhl:
-        return "futures"
-    if len(nhl) >= 2 and top_nhl / total < 0.7:
+        return "futures" if picks else "prospects"
+    top = max(nhl, key=lambda a: a["value"])
+    share = top["value"] / total
+    if len(nhl) >= 2 and share < 0.7:
         return "star_for_star"
-    if top_nhl / total >= 0.55:
+    if share >= 0.55:
+        age = top.get("age") or 27
+        if age <= 24:
+            return "young_roster"
+        if age >= 30:
+            return "veteran"
         return "hockey"
-    if len(nhl) == 1 and not ahl and len(picks) >= 2:
+    if len(nhl) == 1 and not kids and len(picks) >= 2:
         return "depth_dump"  # low-end NHLer + a pile of picks — the old default
-    if ahl or young:
+    if kids:
         return "youth" if len(picks) <= 1 else "blockbuster"
     return "blockbuster"
 
@@ -724,16 +810,24 @@ def _pick_by_archetype(
     order: List[str],
     limit: int,
     anchor_type: str,
+    rng: Any = None,
 ) -> List[List[Dict[str, Any]]]:
-    """Best package per archetype first, then fill; ``depth_dump`` only as a last resort."""
+    """One package per archetype first, then fill; ``depth_dump`` only as a last resort.
+
+    Each archetype keeps its top few packages and the order inside is shuffled, so the
+    same club doesn't offer the identical combo every time it is asked.
+    """
     best: Dict[str, List[List[Dict[str, Any]]]] = {}
     for _key, combo in ranked:
         arch = _archetype(combo)
         if anchor_type == "pick" and not any(a.get("type") == "player" for a in combo):
             continue
         bucket = best.setdefault(arch, [])
-        if len(bucket) < 2:
+        if len(bucket) < 4:
             bucket.append(combo)
+    if rng is not None:
+        for bucket in best.values():
+            rng.shuffle(bucket)
     out: List[List[Dict[str, Any]]] = []
     seen: set = set()
     used_ids: Dict[str, int] = {}
@@ -743,7 +837,7 @@ def _pick_by_archetype(
         if key in seen:
             return False
         # Don't let one partner asset headline every offer.
-        if any(used_ids.get(a["id"], 0) >= 2 for a in combo):
+        if any(used_ids.get(a["id"], 0) >= 1 for a in combo):
             return False
         seen.add(key)
         for a in combo:
@@ -788,13 +882,16 @@ def _sell_candidates(
         total = _eff(combo)
         if total > budget or total < floor or not fits(combo):
             continue
+        # No "four depth pieces for a star": a good asset brings back a real piece.
+        if offered_value >= 18 and max(a["value"] for a in combo) < 0.35 * offered_value:
+            continue
         key = total / max(1.0, budget) + (rng.uniform(0.0, 0.06) if rng is not None else 0.0)
         # Long piles of small pieces read as filler — mild penalty per extra asset.
         key -= 0.015 * max(0, len(combo) - 2)
         ranked.append((key, list(combo)))
     ranked.sort(key=lambda t: t[0], reverse=True)
-    order = order or ["hockey", "youth", "star_for_star", "single", "blockbuster", "futures", "picks"]
-    return _pick_by_archetype(ranked, order=order, limit=5, anchor_type=anchor_type)
+    order = order or list(DIRECTION_ORDERS["middle"])
+    return _pick_by_archetype(ranked, order=order, limit=5, anchor_type=anchor_type, rng=rng)
 
 
 def _buy_candidates(
@@ -816,11 +913,15 @@ def _buy_candidates(
             if total >= need and fits(combo):
                 ranked.append((-(total / max(1.0, need)), list(combo)))
     ranked.sort(key=lambda t: t[0], reverse=True)
-    order = ["hockey", "youth", "futures", "star_for_star", "single", "blockbuster", "picks"]
-    return _pick_by_archetype(ranked, order=order, limit=5, anchor_type="player")
+    order = ["hockey", "youth", "futures", "prospects", "young_roster", "star_for_star", "single", "blockbuster", "veteran", "picks"]
+    if rng is not None:
+        head = order[:5]
+        rng.shuffle(head)
+        order = head + order[5:]
+    return _pick_by_archetype(ranked, order=order, limit=5, anchor_type="player", rng=rng)
 
 
-DESPERATE_CHANCE = 0.08  # per asset, per 3-day window
+DESPERATE_CHANCE = 0.12  # per asset, per 3-day window
 DESPERATE_TTL_DAYS = 3
 
 
@@ -835,11 +936,14 @@ def _desperate_offer(
     anchor_base: Dict[str, Any],
     anchor_value: Any,
     exclude: set,
+    force: bool = False,
+    ttl_days: int = DESPERATE_TTL_DAYS,
+    seed_tag: str = "",
 ) -> Optional[Dict[str, Any]]:
     """Rarely, a desperate club makes an offer you can't refuse.
 
-    Sell: a contender/needy club overpays (~1.5-1.9x value) for your player or pick.
-    Buy: a cash-strapped seller lets the target go for ~55-75% of his value.
+    Sell: a contender/needy club overpays (~1.15-1.3x value) for your player or pick.
+    Buy: a cash-strapped seller lets the target go for ~75-88% of his value.
     Rolled once per asset per 3-day window, so re-searching doesn't re-roll; the deal
     is stored on the session so the evaluator honours it when you propose it.
     """
@@ -849,9 +953,9 @@ def _desperate_offer(
     league = ctx["league"]
     cursor = int(ctx.get("calendar_cursor") or 0)
     window = cursor // DESPERATE_TTL_DAYS
-    seed = f"desperate|{mode}|{anchor_base.get('id')}|{window}|{getattr(session, 'session_id', '')}"
+    seed = f"desperate|{mode}|{anchor_base.get('id')}|{window}|{getattr(session, 'session_id', '')}|{seed_tag}"
     rng = _random.Random(seed)
-    if rng.random() >= DESPERATE_CHANCE:
+    if rng.random() >= DESPERATE_CHANCE and not force:
         return None
 
     user_room, user_flex, user_budget = _nhl_room(user_team, league), _flex(user_team), _cap_budget(user_team, ctx)
@@ -864,14 +968,14 @@ def _desperate_offer(
             base_val = float(anchor_value(partner) or 0.0)
             if base_val <= 4.0:
                 continue
-            target = base_val * rng.uniform(1.45, 1.9)
+            target = base_val * rng.uniform(1.15, 1.32)
             pool = _pool(partner, tid, user_team, league, ctx, exclude=exclude)
             give_side, get_side_pool = [dict(anchor_base, value=round(base_val, 2), retained=0)], pool
         else:
             base_val = float(anchor_value(user_team) or 0.0)
             if base_val <= 4.0:
                 continue
-            target = base_val * rng.uniform(0.55, 0.75)
+            target = base_val * rng.uniform(0.75, 0.88)
             pool = _pool(user_team, user_tid, partner, league, ctx, exclude=exclude)
             give_side, get_side_pool = None, pool
         # Greedy package: biggest pieces first until the target is met (max 4 assets).
@@ -879,10 +983,10 @@ def _desperate_offer(
         for a in sorted(get_side_pool, key=lambda r: -float(r.get("value") or 0.0)):
             if len(combo) >= 4 or _eff(combo) >= target:
                 break
-            if mode == "buy" and _eff(combo) + float(a.get("value") or 0.0) > base_val * 0.8:
+            if mode == "buy" and _eff(combo) + float(a.get("value") or 0.0) > base_val * 0.9:
                 continue  # stay a genuine discount
             trial = combo + [a]
-            if mode == "sell" and _eff(trial) > base_val * 2.1:
+            if mode == "sell" and _eff(trial) > base_val * 1.4:
                 continue  # an overpay, not a franchise heist
             if mode == "sell":
                 if not _roster_fits(user_room, partner_room, give_side, trial, user_flex, partner_flex):
@@ -898,7 +1002,7 @@ def _desperate_offer(
             combo = trial
         if not combo:
             continue
-        if mode == "sell" and _eff(combo) < base_val * 1.3:
+        if mode == "sell" and _eff(combo) < base_val * 1.1:
             continue
         if mode == "sell":
             user_gives, user_gets = give_side, combo
@@ -911,7 +1015,7 @@ def _desperate_offer(
         sig = package_signature(abt)
         store = dict(getattr(session, "_desperate_offers", None) or {})
         store = {k: v for k, v in store.items() if int(v or 0) >= cursor}
-        store[sig] = cursor + DESPERATE_TTL_DAYS
+        store[sig] = cursor + max(1, int(ttl_days))
         session._desperate_offers = store
         ctx2 = dict(ctx)
         ctx2["desperate_offer_keys"] = set(ctx.get("desperate_offer_keys") or ()) | {sig}
@@ -926,12 +1030,30 @@ def _desperate_offer(
         team_name = str(getattr(partner, "name", "") or tid)
         row["archetype"] = "Desperate offer"
         row["desperate_note"] = (
-            f"{team_name} is desperate — this offer expires in {DESPERATE_TTL_DAYS} days."
+            f"{team_name} is desperate — this offer expires in {int(ttl_days)} days."
             if mode == "sell"
-            else f"{team_name} needs to move him now — take him at a discount before it's gone ({DESPERATE_TTL_DAYS} days)."
+            else f"{team_name} needs to move him now — take him at a discount before it's gone ({int(ttl_days)} days)."
         )
         return row
     return None
+
+
+def _interleave_shapes(offers: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Best-first, but never the same package shape twice in a row when avoidable."""
+    buckets: Dict[str, List[Dict[str, Any]]] = {}
+    order: List[str] = []
+    for o in offers:
+        k = str(o.get("archetype") or "").split(" · ")[0]
+        if k not in buckets:
+            buckets[k] = []
+            order.append(k)
+        buckets[k].append(o)
+    out: List[Dict[str, Any]] = []
+    while any(buckets.values()):
+        for k in order:
+            if buckets[k]:
+                out.append(buckets[k].pop(0))
+    return out
 
 
 def find_trade_offers(
@@ -943,8 +1065,16 @@ def find_trade_offers(
     target_team_id: Optional[str] = None,
     exclude_ids: Optional[List[str]] = None,
     limit: int = 8,
+    eager: bool = False,
+    lead: int = 0,
+    desperate_only: bool = False,
+    desperate_ttl: int = DESPERATE_TTL_DAYS,
 ) -> Dict[str, Any]:
-    """Return accepted offers built around one asset. See module docstring."""
+    """Return accepted offers built around one asset. See module docstring.
+
+    ``desperate_only``: skip the normal canvass and only try to build a desperate
+    overpay (sell) / fire-sale discount (buy) — used by inbound CPU calls.
+    """
     from services.trade_service import _ensure_trade_infrastructure
 
     ctx = _ensure_trade_infrastructure(session)
@@ -1018,6 +1148,19 @@ def find_trade_offers(
         return _value_pick(anchor_pick, source_team, acquiring, league, ctx)
 
     anchor_base = {"type": asset_type, "id": asset_id, "team": source_tid, **anchor_label}
+    if desperate_only:
+        try:
+            dsp = _desperate_offer(
+                session, ctx, mode=mode, user_tid=user_tid, user_team=user_team, partners=partners,
+                anchor_base=anchor_base, anchor_value=anchor_value, exclude=exclude,
+                force=True, ttl_days=desperate_ttl, seed_tag=f"call|{lead}",
+            )
+        except Exception:
+            _swallowed_log.debug("desperate build failed", exc_info=True)
+            dsp = None
+        rows = [dsp] if dsp else []
+        enrich_offer_stats(session, rows)
+        return {"mode": mode, "anchor": anchor_base, "offers": rows, "near_misses": [], "evaluated": 0}
     offers: List[Dict[str, Any]] = []
     near: List[Dict[str, Any]] = []
     evals = 0
@@ -1071,24 +1214,8 @@ def find_trade_offers(
             if offered <= 2.0:
                 continue
             partner_budget = _cap_budget(partner, ctx)
-            pool = _pool(partner, tid, user_team, league, ctx, exclude=exclude, max_value=offered * SELL_MARGIN)
             partner_room = _nhl_room(partner, league)
             partner_flex = _flex(partner)
-
-            def fits(combo, ur=user_room, pr=partner_room, ub=user_budget, pb=partner_budget, pf=partner_flex):
-                if not _roster_fits(ur, pr, [anchor_base], combo, user_flex, pf):
-                    return False
-                if _plan_cap(ub, pb, [anchor_base], list(combo),
-                             retain_on=anchor_base, retain_allowed=can_retain) is not None:
-                    return True
-                return _buyer_retention_pct(ub, pb, [anchor_base], list(combo)) is not None
-
-            # Rotate which archetype each club leads with so the board isn't one template.
-            rot = p_index % len(base_order)
-            p_index += 1
-            order = base_order[rot:] + base_order[:rot]
-            # U7: a club whose hole this player fills pays over market, so the user can win
-            # a deal on value when the fit is real (the evaluator prices the same fit).
             fit = 0.0
             if anchor_player is not None:
                 try:
@@ -1098,24 +1225,54 @@ def find_trade_offers(
                 except Exception:
                     fit = 0.0
             margin = SELL_MARGIN + min(0.18, 1.2 * fit)
+            # A club that is short at his position will pay past fair value.
+            if eager:
+                margin = margin + 0.16
+            # Real clubs overpay a little for a fit, never by half again.
+            margin = min(1.15, margin)
+            # Normal shops stay inside the 94% piece cap. Only a club that wants
+            # him can put a bigger player on the table.
+            piece_cap = margin if eager else SELL_MARGIN
+            pool = _pool(partner, tid, user_team, league, ctx, exclude=exclude, max_value=offered * piece_cap)
+
+            def fits(combo, ur=user_room, pr=partner_room, ub=user_budget, pb=partner_budget, pf=partner_flex):
+                if not _roster_fits(ur, pr, [anchor_base], combo, user_flex, pf):
+                    return False
+                if _plan_cap(ub, pb, [anchor_base], list(combo),
+                             retain_on=anchor_base, retain_allowed=can_retain) is not None:
+                    return True
+                return _buyer_retention_pct(ub, pb, [anchor_base], list(combo)) is not None
+
+            # Each club leads with what fits its direction (rebuilders pay in futures,
+            # contenders in roster help), lightly shuffled so repeat searches differ.
+            # ``lead`` lets a single caller (an inbound call) start somewhere else.
+            order = _archetype_order(league, partner, tid, rng, lead=int(lead))
+            p_index += 1
             cands = _sell_candidates(offered, pool, fits, anchor_type=asset_type, order=order, rng=rng, margin=margin)
             if not cands:
                 continue
             best_total = max(_eff(c) for c in cands)
-            scored.append((best_total / max(1.0, offered), tid, partner, offered, cands, partner_budget))
+            # Jitter so the same handful of clubs don't own every search.
+            scored.append((best_total / max(1.0, offered) + rng.uniform(0.0, 0.12), tid, partner, offered, cands, partner_budget))
         scored.sort(key=lambda s: s[0], reverse=True)
         sell_scored = bool(scored)
         sell_can_retain = can_retain
         # Round-robin: each partner gets at most PER_PARTNER_TRIES evaluator runs before
         # we move on, so one club can't consume the whole budget.
+        # A single targeted club (or a thin market) may show two different shapes.
+        per_partner_cap = 3 if len(scored) <= 1 else (2 if len(scored) < limit else 1)
+        per_partner_tries = PER_PARTNER_TRIES + 2 * (per_partner_cap - 1)
         for _ratio, tid, partner, offered, cands, partner_budget in scored:
             if evals >= MAX_EVALS or len(offers) >= limit:
                 break
             accepted_for_partner = 0
+            partner_archs: set = set()
             tries = 0
             for cand in cands:
-                if evals >= MAX_EVALS or len(offers) >= limit or accepted_for_partner >= 2 or tries >= PER_PARTNER_TRIES:
+                if evals >= MAX_EVALS or len(offers) >= limit or accepted_for_partner >= per_partner_cap or tries >= per_partner_tries:
                     break
+                if _archetype(cand) in partner_archs:
+                    continue
                 pct = _plan_cap(user_budget, partner_budget, [anchor_base], cand,
                                 retain_on=anchor_base, retain_allowed=can_retain) or 0
                 buyer_ret = None if pct else _buyer_retention_pct(user_budget, partner_budget, [anchor_base], cand)
@@ -1132,6 +1289,7 @@ def find_trade_offers(
                 if result.get("accepted"):
                     offers.append(row)
                     accepted_for_partner += 1
+                    partner_archs.add(_archetype(cand))
                 else:
                     near.append({**row, "reasons": _clean_reasons(result, team_by_id), "_illegal": bool(result.get("_illegal"))})
     else:
@@ -1210,18 +1368,22 @@ def find_trade_offers(
         pool = _pool(user_team, user_tid, partner, league, ctx, exclude=exclude, max_value=max(price, 0.0) * 1.6)
         tried: set = set()
         # Escalate the offer until the GM bites: fair price first, then real overpays.
-        for premium in (BUY_PREMIUM, 1.16, 1.32):
-            if price <= 0 or len(offers) >= 3 or evals >= MAX_EVALS:
+        buy_cap = max(3, min(int(limit), 7))
+        arch_seen: Dict[str, int] = {}
+        for premium in (BUY_PREMIUM, 1.10, 1.20, 1.32):
+            if price <= 0 or len(offers) >= buy_cap or evals >= MAX_EVALS:
                 break
             cands = _buy_candidates(price, pool, fits, rng=rng, premium=premium)
             if not cands:
                 cands = _buy_candidates(price, full_pool, fits, rng=rng, premium=premium)
             for cand in cands:
-                if evals >= MAX_EVALS or len(offers) >= 5:
+                if evals >= MAX_EVALS or len(offers) >= buy_cap:
                     break
                 key = tuple(sorted(a["id"] for a in cand))
                 if key in tried:
                     continue
+                if arch_seen.get(_archetype(cand), 0) >= 2:
+                    continue  # two of a shape is plenty; make room for others
                 tried.add(key)
                 pct = buy_retention(cand) or 0
                 get = [{**anchor_base, "value": round(price, 2), "retained": pct}]
@@ -1234,10 +1396,12 @@ def find_trade_offers(
                     row["archetype"] += f" · {pct}% retained"
                 if result.get("accepted"):
                     offers.append(row)
+                    arch_seen[_archetype(cand)] = arch_seen.get(_archetype(cand), 0) + 1
                 else:
                     near.append({**row, "reasons": _clean_reasons(result, team_by_id), "_illegal": bool(result.get("_illegal"))})
 
     offers.sort(key=lambda o: o["user_gets_value"] - o["user_gives_value"], reverse=True)
+    offers = _interleave_shapes(offers)
     try:
         dsp = _desperate_offer(
             session, ctx, mode=mode, user_tid=user_tid, user_team=user_team, partners=partners,
@@ -1264,6 +1428,11 @@ def find_trade_offers(
         seen_partner.add(row["partner_team_id"])
         near_one_per_team.append(row)
     near = near_one_per_team
+    try:
+        enrich_offer_stats(session, offers[:limit])
+        enrich_offer_stats(session, near[:4])
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
     note = None
     if not offers and mode == "sell" and not sell_scored:
         note = (

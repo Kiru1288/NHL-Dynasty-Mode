@@ -653,6 +653,7 @@ def _evidence_weaknesses(row: Dict[str, Any]) -> List[Dict[str, Any]]:
                 "context": str(row.get("wjc_summary") or "Poor WJC sample lowered development outlook"),
                 "confidence": "Medium",
             })
+    if pos == "G":
         if sv > 0 and sv < 0.900 and gp >= 15:
             out.append({
                 "title": "Save rate",
@@ -766,6 +767,29 @@ def _score_tier(score: float) -> str:
     if score >= 50:
         return "Weak"
     if score >= 42:
+        return "Bad"
+    return "Awful"
+
+
+def _character_tier(score: float) -> str:
+    """Grade a character trait (competitiveness, coachability, leadership, work ethic,
+    sociability). These come from player psychology on a wide 0-100 spread (measured on
+    a generated class, unflagged prospects: p4 = 11, p12 = 25, p25 = 37, p60 = 66,
+    p75 = 78, p87 = 90, p95 = 98). The old cut-offs assumed a mean ~60 / sd ~10 scale and
+    graded about a third of all traits Awful. Awful is now the bottom ~4%, Bad the next ~8%."""
+    if score >= 95:
+        return "Elite"
+    if score >= 88:
+        return "Great"
+    if score >= 78:
+        return "Very Good"
+    if score >= 66:
+        return "Good"
+    if score >= 37:
+        return "Average"
+    if score >= 25:
+        return "Weak"
+    if score >= 12:
         return "Bad"
     return "Awful"
 
@@ -931,7 +955,7 @@ def _off_ice_frame_block(row: Dict[str, Any]) -> Dict[str, Any]:
         detail = f"{label} {int(round(val))} — {_score_tier(val)}"
         if label == "Character" and char_score >= 82:
             detail = f"Character {int(round(val))} — recognized leader on file"
-        elif label == "Character" and char_score > 0 and char_score < 50:
+        elif label == "Character" and (bool(row.get("character_concerns")) or 0 < char_score < 44):
             detail = f"Character {int(round(val))} — disastrous attitude flagged"
         rows.append({"label": label, "score": int(round(val)), "pips": max(0, min(10, int(round(val / 10)))), "detail": detail})
     return {"rows": rows}
@@ -983,7 +1007,7 @@ def _attribute_strength_weakness_entries(row: Dict[str, Any]) -> tuple[List[Dict
             "context": "Projects as a culture add through development",
             "confidence": "High",
         })
-    elif char_score > 0 and char_score < 50:
+    elif bool(row.get("character_concerns")) or (0 < char_score < 44):
         weaknesses.append({
             "title": "Character risk",
             "fact": f"Character score {int(round(char_score))} with attitude concerns on file",
@@ -1025,7 +1049,16 @@ def _full_strengths_weaknesses(row: Dict[str, Any]) -> tuple[List[Dict[str, Any]
         strengths.append(item)
         if len(strengths) >= 6:
             break
-    for item in base_w + attr_w:
+    def _w_rank(item: Dict[str, Any]) -> int:
+        t = str(item.get("title") or "").lower()
+        if t.endswith(" lag") or "offense" in t or "production" in t or "save rate" in t or "goaltending" in t or "analytics" in t:
+            return 0  # on-ice tools and production
+        if "size" in t or "frame" in t or "older" in t or "wjc" in t:
+            return 1
+        if "character" in t:
+            return 2
+        return 3  # scouting uncertainty, volatility, stock moves
+    for item in sorted(base_w + attr_w, key=_w_rank):
         title = str(item.get("title") or "")
         if not title or title in seen_w:
             continue
@@ -2363,6 +2396,67 @@ def _largest_remainder(shares: List[float], total: int = 100) -> List[int]:
     return base
 
 
+# ---------------------------------------------------------------------------
+# NHLe (league-adjusted scoring, points per 82 NHL games)
+#
+# Prospect stats are generated from each league's scoring environment
+# (`league_scoring_profile` on the row). The old path looked the factor up from the
+# display name ("NL", "Czech Extraliga", "J20 Nationell") through a substring alias
+# match, so one league could resolve to 0.12, 0.24, 0.43 or 0.57 depending on the
+# spelling ("NL" matched inside "FINLAND"; EU_J_SHL used the senior SHL factor), and
+# European juniors, whose generated scoring is already ~half of CHL, were marked down
+# a second time. The factor now comes from the same environment scale the draft
+# ranking uses (`_league_ppg_scale`), anchored so the OHL stays at 0.30.
+# ---------------------------------------------------------------------------
+_NHLE_OHL_FACTOR = 0.30
+_DISPLAY_TO_CODE: Optional[Dict[str, str]] = None
+
+
+def _league_code_for_display(name: str) -> str:
+    global _DISPLAY_TO_CODE
+    if _DISPLAY_TO_CODE is None:
+        _DISPLAY_TO_CODE = {}
+        try:
+            from app.sim_engine.generation.prospect_league_teams import LEAGUE_REGISTRY
+
+            for code, meta in LEAGUE_REGISTRY.items():
+                for k in ("display", "name", "short"):
+                    v = str((meta or {}).get(k) or "").strip().upper()
+                    if v:
+                        _DISPLAY_TO_CODE.setdefault(v, str(code))
+                _DISPLAY_TO_CODE.setdefault(str(code).upper(), str(code))
+        except Exception:
+            _swallowed_log.debug("suppressed exception", exc_info=True)
+    return _DISPLAY_TO_CODE.get(str(name or "").strip().upper(), "")
+
+
+def prospect_nhle(row: Dict[str, Any], points: Any = None, gp: Any = None) -> tuple:
+    """(NHLe points per 82, factor) for a prospect row, or (None, factor)."""
+    g = _i(gp if gp is not None else (row.get("gp") or row.get("games_played")))
+    pts = _f(points if points is not None else row.get("points"))
+    probe = dict(row)
+    if not (probe.get("league_scoring_profile") or probe.get("league_code")):
+        code = _league_code_for_display(str(row.get("league") or row.get("league_display") or ""))
+        if code:
+            try:
+                from app.sim_engine.generation.prospect_league_scoring import normalize_prospect_league_key
+
+                probe["league_scoring_profile"] = normalize_prospect_league_key(code)
+            except Exception:
+                probe["league_code"] = code
+    try:
+        from services.draft_ranking_logic import _league_ppg_scale
+
+        scale = float(_league_ppg_scale(probe) or 1.0)
+    except Exception:
+        scale = 1.0
+    factor = round(_NHLE_OHL_FACTOR * 1.02 / max(0.2, scale), 3)
+    if g < 5:
+        return None, factor
+    return round(pts / g * 82.0 * factor, 1), factor
+
+
+
 def _nhle_shift(pos: str, nhle: Optional[float], gp: int) -> float:
     if nhle is None or gp < 20:
         return 0.0
@@ -2406,8 +2500,7 @@ def _outcome_distribution_block(
     nhle = None
     if not is_goalie:
         try:
-            from app.sim_engine.generation.prospect_league_scoring import nhle_points_per_82
-            nhle = nhle_points_per_82(row.get("league") or row.get("league_display"), row.get("points"), gp)
+            nhle, _ = prospect_nhle(row, row.get("points"), gp)
         except Exception:
             nhle = None
     # Prospects rarely reach the top of their band: expect today's read plus 60% of
@@ -2540,14 +2633,9 @@ def _translation_block(row: Dict[str, Any], *, pos: str, gp: int, points: int, g
     nhle = None
     factor = None
     try:
-        from app.sim_engine.generation.prospect_league_scoring import (
-            NHLE_FACTORS,
-            nhle_points_per_82,
-            normalize_prospect_league_key,
-        )
-        factor = NHLE_FACTORS.get(normalize_prospect_league_key(league))
+        nhle_val, factor = prospect_nhle(row, points, gp)
         if pos != "G":
-            nhle = nhle_points_per_82(league, points, gp)
+            nhle = nhle_val
     except Exception:
         _swallowed_log.debug("suppressed exception", exc_info=True)
     band = None
@@ -2709,7 +2797,7 @@ def _prospect_character_read(row: Dict[str, Any], player: Any = None) -> Dict[st
                 val, source = v, "attribute_profile"
         traits.append({
             "label": label,
-            "tier": _score_tier(val) if val > 0 else "Unknown",
+            "tier": _character_tier(val) if val > 0 else "Unknown",
             # Attribute-profile values are hidden ratings: ship the tier, not the number.
             "score": int(round(val)) if val > 0 and source == "row" else None,
             "modelled": val > 0,
@@ -3342,7 +3430,7 @@ def attach_class_indicators(entries: List[Dict[str, Any]], *, class_strength: st
                 "gaa": actual.get("gaa") or e.get("gaa") or None,
             })
         e["stat_line"] = line
-        nhle = nhle_points_per_82(league, points, gp) if (nhle_points_per_82 and pos != "G") else None
+        nhle = prospect_nhle(e, points, gp)[0] if pos != "G" else None
         e["nhle"] = nhle
         h = _num(e.get("height_cm"))
         w = _num(e.get("weight"))

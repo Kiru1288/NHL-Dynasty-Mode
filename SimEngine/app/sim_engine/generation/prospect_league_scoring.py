@@ -1997,6 +1997,49 @@ def _still_at_junior(p: Any) -> bool:
     return str(getattr(p, "roster_location", "") or "").lower() not in ("nhl", "ahl", "echl")
 
 
+def heal_inflated_prospect_line(prospect: Any, league_code: Any, calendar_iso: Any) -> bool:
+    """Shrink a season line that holds more games than the season has.
+
+    The growth stamp used to write merged NHL+AHL+junior totals back onto this line,
+    and each pass added the other leagues again. Only lines past the season's own
+    game count are touched; rates (P/GP, G/A split) are kept and the game count is
+    set to where the season stands today.
+    """
+    line = getattr(prospect, "_prospect_season_stats", None)
+    if not isinstance(line, dict):
+        return False
+    gp = _safe_int(line.get("gp", line.get("games_played")), 0)
+    projected = getattr(prospect, "_prospect_projected_stats", None)
+    season_gp = _safe_int(projected.get("gp"), 0) if isinstance(projected, dict) else 0
+    if season_gp <= 0:
+        season_gp = 72
+    if gp <= season_gp + 4:
+        return False
+    month, day = _parse_calendar_iso(calendar_iso)
+    try:
+        frac = float(_league_season_fraction(str(league_code or ""), month, day))
+    except Exception:
+        frac = 1.0
+    target = max(1, min(season_gp, int(round(season_gp * max(0.0, min(1.0, frac))))))
+    factor = target / float(gp)
+    fixed = dict(line)
+    for key in ("goals", "assists", "points", "pim", "wins", "losses", "ot_losses", "shutouts"):
+        if key in fixed:
+            fixed[key] = int(round(_safe_int(fixed.get(key), 0) * factor))
+    fixed["gp"] = target
+    fixed["games_played"] = target
+    if _safe_int(fixed.get("points"), 0) != _safe_int(fixed.get("goals"), 0) + _safe_int(fixed.get("assists"), 0):
+        fixed["points"] = _safe_int(fixed.get("goals"), 0) + _safe_int(fixed.get("assists"), 0)
+    ppg = round(_safe_int(fixed.get("points"), 0) / float(target), 2) if target else 0.0
+    fixed["ppg"] = ppg
+    fixed["points_per_game"] = ppg
+    try:
+        setattr(prospect, "_prospect_season_stats", fixed)
+    except Exception:
+        return False
+    return True
+
+
 def advance_all_development_league_stats(
     sim: Any,
     calendar_iso: Any,

@@ -91,10 +91,12 @@ NHL_TARGET_SUPERSTARS_90_PLUS = 15
 # Context-sensitive OVR floors (0–100 scale). Non-NHL pools must not inherit the NHL floor.
 POOL_OVR_FLOORS: Dict[str, float] = {
     "nhl": 72.0,
-    "ahl": 60.0,
-    "echl": 52.0,
-    "ufa": 55.0,
-    "overseas": 55.0,
+    # v2: floors sit under each level's spawn band so they catch outliers instead of
+    # flattening the whole league onto one number (AHL was 60-61 for 95% of players).
+    "ahl": 50.0,
+    "echl": 44.0,
+    "ufa": 46.0,
+    "overseas": 46.0,
     "junior": 38.0,
     "college": 42.0,
     "european_junior": 45.0,
@@ -497,6 +499,13 @@ GOALIE_ATTRS: List[str] = [
     "g_positioning",
     "g_rebound_control_g",
     "g_athleticism",
+    # Ratings model v2: real inputs for the glove / blocker / stick chapters.
+    "g_glove",
+    "g_blocker",
+    "g_stick_handling",
+    "g_lateral_movement",
+    "g_screen_tracking",
+    "g_consistency",
 ]
 
 ATTRIBUTE_KEYS: List[str] = (
@@ -599,8 +608,9 @@ OVR_CATEGORY_WEIGHTS_SKATER: Dict[str, float] = {
     "iq": 0.13,
     "skill": 0.09,
     "hidden": 0.00,
-    "personality": 0.01,
-    "special": 0.01,
+    # Ratings model v2: personality / intangibles are traits, not current ability.
+    "personality": 0.00,
+    "special": 0.00,
 }
 
 
@@ -826,14 +836,41 @@ def _avg(ratings: Dict[str, Any], keys: List[str]) -> float:
     return avg
 
 
+def _ovr_only(keys: List[str]) -> List[str]:
+    """Category keys that count toward OVR (traits such as durability or discipline do not)."""
+    try:
+        from app.sim_engine.entities.ratings_model import TRAIT_KEYS as _TK
+    except Exception:  # pragma: no cover
+        return list(keys)
+    return [k for k in keys if k not in _TK]
+
+
+_PHYSICAL_OVR_KEYS: Optional[List[str]] = None
+_IQ_OVR_KEYS: Optional[List[str]] = None
+
+
+def _physical_ovr_keys() -> List[str]:
+    global _PHYSICAL_OVR_KEYS
+    if _PHYSICAL_OVR_KEYS is None:
+        _PHYSICAL_OVR_KEYS = _ovr_only(PHYSICAL_ATTRS)
+    return _PHYSICAL_OVR_KEYS
+
+
+def _iq_ovr_keys() -> List[str]:
+    global _IQ_OVR_KEYS
+    if _IQ_OVR_KEYS is None:
+        _IQ_OVR_KEYS = _ovr_only(IQ_ATTRS)
+    return _IQ_OVR_KEYS
+
+
 def _skater_category_raw_avgs(ratings: Dict[str, Any]) -> Dict[str, float]:
     return {
         "offense": _avg(ratings, OFFENSE_ATTRS),
         "playmaking": _avg(ratings, PLAYMAKING_ATTRS),
         "defense": _avg(ratings, DEFENSE_ATTRS),
         "skating": _avg(ratings, SKATING_ATTRS),
-        "physical": _avg(ratings, PHYSICAL_ATTRS),
-        "iq": _avg(ratings, IQ_ATTRS),
+        "physical": _avg(ratings, _physical_ovr_keys()),
+        "iq": _avg(ratings, _iq_ovr_keys()),
         "skill": _avg(ratings, SKILL_ATTRS),
         "hidden": _avg(ratings, DEV_ATTRS),
         "personality": _avg(ratings, PERSONALITY_ATTRS),
@@ -877,10 +914,10 @@ def compute_ovr(ratings: Dict[str, Any], position: Position, archetype: Optional
         return clamp01(float(x) / RATING_MAX)
 
     if position == Position.G:
-        g_skill = _avg(ratings, GOALIE_ATTRS)
+        g_skill = _avg(ratings, [k for k in GOALIE_ATTRS if k in ratings] or GOALIE_ATTRS[:4])
         sk = _avg(ratings, SKATING_ATTRS)
-        iq = _avg(ratings, IQ_ATTRS)
-        phy = _avg(ratings, PHYSICAL_ATTRS)
+        iq = _avg(ratings, _iq_ovr_keys())
+        phy = _avg(ratings, _physical_ovr_keys())
 
         pts = 0.64 * g_skill + 0.13 * sk + 0.14 * iq + 0.09 * phy
 
@@ -1016,7 +1053,12 @@ def _boost_player_toward_ovr(
         return _player_ovr_0_100(player)
 
     target = float(max(1.0, min(99.0, target_ovr_100)))
-    keys = [k for k in _rating_keys_for_distribution_boost(player) if k in ratings]
+    try:
+        from app.sim_engine.entities.ratings_model import TRAIT_KEYS as _TK
+    except Exception:  # pragma: no cover
+        _TK = frozenset()
+    # Traits (character, durability, discipline...) are not raised to lift OVR.
+    keys = [k for k in _rating_keys_for_distribution_boost(player) if k in ratings and k not in _TK]
 
     if not keys:
         keys = list(ratings.keys())
@@ -1059,7 +1101,12 @@ def _lower_player_toward_ovr(
         return _player_ovr_0_100(player)
 
     target = float(max(1.0, min(99.0, target_ovr_100)))
-    keys = [k for k in _rating_keys_for_distribution_boost(player) if k in ratings]
+    try:
+        from app.sim_engine.entities.ratings_model import TRAIT_KEYS as _TK
+    except Exception:  # pragma: no cover
+        _TK = frozenset()
+    # Traits (character, durability, discipline...) are not raised to lift OVR.
+    keys = [k for k in _rating_keys_for_distribution_boost(player) if k in ratings and k not in _TK]
 
     if not keys:
         keys = [k for k in ratings.keys() if not str(k).startswith("_")]
@@ -1713,6 +1760,9 @@ class Player:
         # Chemistry state (backward-compatible lazy profile fill).
         self.chemistry_profile: Dict[str, Any] = {}
         self.chemistry_relationships: Dict[str, float] = {}
+        # Games played on the same unit, per teammate id (drives the chemistry learning curve).
+        self.chemistry_games: Dict[str, float] = {}
+        self.chemistry_form: Dict[str, Dict[str, float]] = {}
         self.chemistry_history: List[Dict[str, Any]] = []
 
         # Chapter-Based Player Rating System (optional — legacy ratings remain source for sim until synced).

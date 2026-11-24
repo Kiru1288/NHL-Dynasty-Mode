@@ -46,7 +46,8 @@ def _locate_on_user_org(team: Any, league: Any, player_id: str) -> Tuple[Optiona
         ("prospect_pool", "prospect_pool"),
     ):
         for p in getattr(team, attr, None) or []:
-            if _pid(p) == pid:
+            raw = _pid(p)
+            if raw == pid or (raw.isdigit() and pid in (raw, f"NHL_{raw}")) or (pid.startswith("NHL_") and raw == pid[4:]):
                 return p, loc
 
     uid = str(getattr(team, "team_id", None) or getattr(team, "id", "") or "")
@@ -143,15 +144,18 @@ def _reattach_to_juniors(league: Any, player: Any) -> bool:
 
 
 def _waiver_block_reason(player: Any, team: Any) -> Optional[str]:
-    """Why this player cannot be exposed to waivers (None when he can)."""
-    from services.contract_economy import can_waive_or_bury, is_compliance_protected
+    """Why this player cannot be exposed to waivers (None when he can).
+
+    The user can send anyone down who is legally waivable, including stars.
+    A no-movement clause is still a hard block.
+    """
+    _ = team
+    from services.contract_economy import can_waive_or_bury
 
     try:
         ok, why = can_waive_or_bury(player)
         if not ok:
             return str(why)
-        if is_compliance_protected(player, team):
-            return "Core player — the front office won't expose him to waivers"
     except Exception:
         return None
     return None
@@ -306,13 +310,35 @@ def _waive_live(session: Any, team: Any, player: Any, reason: str) -> Dict[str, 
     res = place_on_waivers(session, team, player, reason=reason, manual=True)
     if not res.get("ok"):
         return res
+    entry = dict(res.get("waiver_entry") or {})
+    name = str(entry.get("name") or "He")
+    # A user send-down is resolved on the spot (claimed or cleared). Say which.
+    if entry.get("claimed_by"):
+        claimer = (getattr(session, "team_by_id", None) or {}).get(str(entry.get("claimed_by")))
+        cname = str(getattr(claimer, "name", None) or getattr(claimer, "abbreviation", None) or "another club")
+        msg = f"Claimed off waivers by {cname}. {name} is now on their roster and his contract is off your books."
+        moved = "claimed_on_waivers"
+    elif entry.get("cleared"):
+        aff = ""
+        try:
+            from app.sim_engine.league_hierarchy_bootstrap import _team_label
+
+            aff = str(getattr(team, "ahl_affiliate_name", None) or getattr(team, "affiliate_name", None) or "")
+        except Exception:
+            aff = ""
+        msg = f"{name} cleared waivers and reported to your AHL affiliate{f' ({aff})' if aff else ''}."
+        moved = "cleared_to_ahl"
+    else:
+        msg = "Placed on waivers — 24-hour claim window. If he clears he reports to your AHL club."
+        moved = "on_waivers"
     return {
         "ok": True,
         "player_id": _pid(player),
-        "moved": "on_waivers",
+        "moved": moved,
         "waivers": True,
-        "message": "Placed on waivers — 24-hour claim window. If he clears he reports to your AHL club.",
-        "waiver_entry": res.get("waiver_entry"),
+        "message": msg,
+        "claimed_by": entry.get("claimed_by"),
+        "waiver_entry": entry,
     }
 
 
@@ -491,7 +517,7 @@ def execute_roster_move(session: Any, body: Dict[str, Any]) -> Dict[str, Any]:
             if echl_waived and _live_waivers(session):
                 return _waive_live(session, team, player, "send_down_echl")
             if echl_waived:
-                w = expose_player_to_waivers(team, player, league)
+                w = expose_player_to_waivers(team, player, league, reason="send_down_echl")
                 if not w.get("ok"):
                     return w
             buried = bury_player_contract(team, player, league, skip_waiver_check=True)
@@ -528,7 +554,7 @@ def execute_roster_move(session: Any, body: Dict[str, Any]) -> Dict[str, Any]:
         if waived and _live_waivers(session):
             return _waive_live(session, team, player, "send_down")
         if waived:
-            w = expose_player_to_waivers(team, player, league)
+            w = expose_player_to_waivers(team, player, league, reason="send_down")
             if not w.get("ok"):
                 return w
         buried = bury_player_contract(team, player, league, skip_waiver_check=True)

@@ -347,7 +347,16 @@ def build_obituary(session: Any, player: Any, team: Any, cause: str, *, suspicio
         legacy.append(f"{car['gp']} games, {car['g'] or 0} goals and {car['pts']} points")
     if car.get("awards"):
         legacy.append("honours: " + ", ".join(str(a) for a in car["awards"][:4]))
+    died_on = ""
+    try:
+        from services.franchise_sim import _today_iso
+
+        died_on = str(_today_iso(session) or "")
+    except Exception:
+        died_on = str(getattr(session, "current_date", "") or "")
     return {
+        "player_id": _pid(player), "country": _country(player), "died_on": died_on,
+        "reform_note": REFORM.get(reform_key, ""),
         "name": name, "age": _age(player), "team_name": _team_name(team), "team_id": _tid(team),
         "position": str(getattr(player, "position", "") or ""), "ovr": round(_ovr(player)),
         "cause": cause, "cause_story": f"{name} {story}.", "suspicious": suspicious, "reform_key": reform_key,
@@ -406,6 +415,7 @@ def on_player_death(session: Any, player: Any, team: Any, cause: str, *, suspici
     rec["insurance_note"] = "The club's insurance policy settles the rest of his contract with his family; the cap hit is gone today."
     # 22. dedication
     _storyline(session, f"The {obit['team_name']} dedicate the season to {obit['name']}", "\"Everything we do this year is for him.\"", team_id=tid, heat=72)
+    queue_obituary_popup(session, obit, rec)
     if user:
         _queue_user_decisions(session, rec)
     else:
@@ -661,6 +671,57 @@ def _find_player(session: Any, pid: str) -> Any:
             if _pid(p) == str(pid):
                 return p
     return None
+
+
+def queue_obituary_popup(session: Any, obit: Dict[str, Any], rec: Optional[Dict[str, Any]] = None,
+                         extra: Optional[Dict[str, Any]] = None) -> None:
+    """One memorial plaque per death, whichever path the death came through.
+
+    Every death runs through on_player_death, so the plaque is queued there. Callers that
+    used to queue their own obituary (random deaths, the cap plot) pass their extra fields
+    here and they merge into the same plaque instead of adding a second one."""
+    try:
+        pid = str(obit.get("player_id") or (rec or {}).get("player_id") or "")
+        if not pid:
+            return
+        pend = getattr(session, "pending_ui_popups", None)
+        if not isinstance(pend, list):
+            session.pending_ui_popups = pend = []
+        for pop in pend:
+            if isinstance(pop, dict) and pop.get("kind") == "player_death" and str(pop.get("player_id") or "") == pid:
+                if extra:
+                    pop.update({k: v for k, v in extra.items() if k not in ("id",) and v not in (None, "")})
+                return
+        user_tid = str(getattr(session, "user_team_id", "") or "")
+        name = obit.get("name") or "A player"
+        payload = {
+            "kind": "player_death",
+            "theme": "obituary",
+            "source_label": "League announcement",
+            "headline": f"{name} has died",
+            "summary": obit.get("cause_story") or f"{name} has died.",
+            "player_name": name,
+            "player_id": pid,
+            "player_position": obit.get("position") or "",
+            "player_age": obit.get("age"),
+            "player_overall": obit.get("ovr"),
+            "player_country": obit.get("country") or "",
+            "cause": obit.get("cause") or "",
+            "team_name": obit.get("team_name") or "",
+            "team_id": obit.get("team_id") or "",
+            "is_user_team": bool(user_tid) and str(obit.get("team_id") or "") == user_tid,
+            "died_on": obit.get("died_on") or "",
+            "reform_note": obit.get("reform_note") or "",
+            "insurance_note": (rec or {}).get("insurance_note") or "",
+            "interrupt_sim": True,
+            **popup_fields(obit, rec),
+            **(extra or {}),
+        }
+        from services.franchise_sim import _append_showcase_popup
+
+        _append_showcase_popup(session, f"player_death:{pid}", payload)
+    except Exception:
+        _log.debug("obituary popup failed", exc_info=True)
 
 
 def popup_fields(obit: Dict[str, Any], rec: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:

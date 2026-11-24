@@ -156,6 +156,8 @@ class FranchiseSession:
     mourning: Dict[str, Any] = field(default_factory=dict)
     # The cap-dump plot ledger (services.cap_plot). game_over ends the save.
     cap_plot: Dict[str, Any] = field(default_factory=dict)
+    # Back-channel leverage: spies, blackmail, AI schemes, AI cap plots (services.espionage).
+    espionage: Dict[str, Any] = field(default_factory=dict)
     # Emergency Rehabilitation Plan: open user draft + history (services.disaster_draft).
     disaster_draft: Optional[Dict[str, Any]] = None
     disasters: List[Dict[str, Any]] = field(default_factory=list)
@@ -217,6 +219,8 @@ class FranchiseSession:
     player_narrative_memory: Dict[str, Any] = field(default_factory=dict)
     knowledge_graph: List[Dict[str, Any]] = field(default_factory=list)
     press_conference_queue: List[Dict[str, Any]] = field(default_factory=list)
+    press_topic_pool: List[Dict[str, Any]] = field(default_factory=list)
+    press_season_state: Dict[str, Any] = field(default_factory=dict)
     narrative_archive: List[Dict[str, Any]] = field(default_factory=list)
     narrative_eras: List[Dict[str, Any]] = field(default_factory=list)
     prospect_social_profiles: Dict[str, Any] = field(default_factory=dict)

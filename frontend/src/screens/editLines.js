@@ -429,8 +429,11 @@ function pairChemistry(a, b, chemReport, slotA, slotB) {
   const styleA = resolvePlaystyle(a);
   const styleB = resolvePlaystyle(b);
   const distinctive = styleA && styleB && !(styleA === "two_way" && styleB === "two_way");
-  const liveLooksStub = live && live.score >= 55 && live.score <= 70;
-  if (live && !(distinctive && liveLooksStub)) {
+  // The backend pair score is the number the sim uses. It used to be swapped for a
+  // frontend estimate whenever it fell between 55 and 70, which inflated links (and
+  // the unit grade built from them) until the real report arrived and dropped it.
+  void distinctive;
+  if (live) {
     return { ...live, familiarity, fresh: familiarityValue <= NEW_PAIR_FAMILIARITY, a: a.id, b: b.id };
   }
   const morale = (psychTerm(a, "morale") + psychTerm(b, "morale")) / 2;
@@ -643,6 +646,7 @@ function backendChemistry(chemReport, players) {
     factors: Array.isArray(match.factors) ? match.factors : [],
     concerns: Array.isArray(match.concerns) ? match.concerns : [],
     fitRead: match.fit_read && match.fit_read.verdict ? match.fit_read : null,
+    timeTogether: match.time_together && match.time_together.ceiling != null ? match.time_together : null,
     projected: false,
   };
 }
@@ -709,7 +713,7 @@ function unitWarnings(line, group, playerMap, chemReport, duplicateIds) {
   }
   const type = group === "defense" ? "defense" : group === "goalies" ? "goalie" : "forward";
   const chemistry = calculateUnitChemistry(players.map((entry) => entry.player), type, chemReport);
-  if (chemistry.score > 0 && chemistry.score < 58) warnings.push({ key: `chem-${line.id}`, text: "Unit chemistry is weak." });
+  if (!chemistry.projected && chemistry.score > 0 && chemistry.score < 58) warnings.push({ key: `chem-${line.id}`, text: "Unit chemistry is weak." });
   return warnings;
 }
 function sortPoolPlayers(list, sort, focusSlot) {
@@ -1620,12 +1624,14 @@ function lastOf(name) {
   return String(name || "").split(" ").slice(-1)[0] || "—";
 }
 
+// Shared across the ES / PP / PK tabs so switching tabs never flashes "—" while it reloads.
+let LINES_HUB_CACHE = null;
 function useLinesHub(enabled, refreshKey) {
-  const [hub, setHub] = useState(null);
+  const [hub, setHub] = useState(LINES_HUB_CACHE);
   useEffect(() => {
     if (!enabled) return undefined;
     let live = true;
-    getLinesHub().then((d) => { if (live && d?.ok) setHub(d); }).catch(() => {});
+    getLinesHub().then((d) => { if (d?.ok) LINES_HUB_CACHE = d; if (live && d?.ok) setHub(d); }).catch(() => {});
     return () => { live = false; };
   }, [enabled, refreshKey]);
   return hub;
@@ -2026,6 +2032,34 @@ function KartDrawer({ open, onClose, player, stat, line, group, chemistry, links
       {together && together.gp ? [["GP", together.gp], ["GF", together.gf], ["GA", together.ga], ["PTS", together.pts], ["xGF%", together.xgf_pct != null ? Math.round(together.xgf_pct) : "—"]].map(([k, v]) => <span key={k}><b>{v}</b>{k}</span>)
         : <span className="kl-muted">No games together yet. Results show here once they play.</span>}
     </div>
+    {group !== "goalies" && chemistry?.score != null && !chemistry?.calculating ? (() => {
+      // Same curve as SimEngine engine.chem_edge: 60 is a typical unit.
+      const e = Math.max(-1, Math.min(1, (Number(chemistry.score) - 60) / 30));
+      const pct = (v) => `${v >= 0 ? "+" : "−"}${Math.abs(Math.round(v))}%`;
+      return <div className="kl-pc-block">
+        <h4>What this chemistry does in games</h4>
+        {chemistry.timeTogether ? (() => {
+          const tt = chemistry.timeTogether;
+          const pctBuilt = Math.round((Number(tt.progress) || 0) * 100);
+          const form = Number(tt.form) || 0;
+          const played = Math.round(Number(tt.played) || 0);
+          const trend = played < 1 ? "Untested" : form >= 0.15 ? "Building" : form <= -0.15 ? "Slipping" : "Stalled";
+          return <div className="kl-chem-grow">
+            <div className="kl-chem-grow__top">
+              <span>Earned on the ice · <em>{trend}</em></span>
+              <b>+{Math.round(tt.gain)} <small>of +{Math.round(tt.ceiling)}</small></b>
+            </div>
+            <i><s style={{ width: `${pctBuilt}%` }} /></i>
+            <p>{played} games together. {pctBuilt >= 90 ? "Fully built." : "Only grows when this unit wins its minutes: points, goal differential and shot share. Bad games wear it down."} Splitting them up slowly erases it.</p>
+          </div>;
+        })() : null}
+        <div className="kl-chem-fx">
+          <span className={e >= 0 ? "up" : "down"}><b>{pct(10 * e)}</b>shot quality</span>
+          <span className={e >= 0 ? "up" : "down"}><b>{pct(-7 * e)}</b>chances against</span>
+          <span className={e >= 0 ? "up" : "down"}><b>{pct(12 * e)}</b>share of goals</span>
+        </div>
+      </div>;
+    })() : null}
     <div className="kl-pc-block">
       <h4>Read</h4>
       {bullets.length ? <ul className="kl-bullets">{bullets.slice(0, 3).map((b, i) => <li key={i}>{b}</li>)}</ul> : <p className="kl-muted">Nothing to flag.</p>}
@@ -2068,6 +2102,8 @@ export function EvenStrengthLines(props) {
   const [chemReport, setChemReport] = useState(null);
   const [chemLoading, setChemLoading] = useState(true);
   const [chemNonce, setChemNonce] = useState(0);
+  // Which lineup the current chemistry report describes ("saved" or a preview key).
+  const [chemKey, setChemKey] = useState("saved");
   const [search, setSearch] = useState("");
   const [mode, setMode] = useState(LINEUP_MODES.ALL);
   const [selectedUnit, setSelectedUnit] = useState({ group: "forwards", lineId: "f1" });
@@ -2104,7 +2140,7 @@ export function EvenStrengthLines(props) {
     if (ahl) { setChemReport(null); setChemLoading(false); return () => { active = false; }; }
     setChemLoading(true);
     getFranchiseChemistry()
-      .then((data) => { if (active) setChemReport(data || null); })
+      .then((data) => { if (active) { setChemReport(data || null); setChemKey("saved"); } })
       .catch(() => { if (active) setChemReport(null); })
       .finally(() => { if (active) setChemLoading(false); });
     return () => { active = false; };
@@ -2117,10 +2153,12 @@ export function EvenStrengthLines(props) {
     if (ahl) return undefined;
     if (JSON.stringify(lineState) === JSON.stringify(savedSnapshot?.lineState)) return undefined;
     let active = true;
+    const key = JSON.stringify(lineState);
     const timer = window.setTimeout(() => {
       previewFranchiseChemistry(lineState)
-        .then((data) => { if (active && data) setChemReport(data); })
-        .catch(() => {});
+        .then((data) => { if (active && data) { setChemReport(data); setChemKey(key); } })
+        // A failed preview falls back to the estimate instead of "scoring" forever.
+        .catch(() => { if (active) setChemKey(key); });
     }, 300);
     return () => { active = false; window.clearTimeout(timer); };
   }, [lineState, savedSnapshot, ahl]);
@@ -2249,22 +2287,26 @@ export function EvenStrengthLines(props) {
   const allLinks = useMemo(() => Object.values(linksByUnit).flat().filter((link) => link.score != null), [linksByUnit]);
   const chemMeter = useMemo(() => allLinks.map((link) => link.tier), [allLinks]);
 
+  const lineKey = useMemo(() => JSON.stringify(lineState), [lineState]);
+  const savedKey = useMemo(() => JSON.stringify(savedSnapshot?.lineState), [savedSnapshot]);
+  // True while the report on screen still describes a different lineup.
+  const chemPending = !ahl && (lineKey === savedKey ? chemKey !== "saved" && chemKey !== lineKey : chemKey !== lineKey);
   const chemistryByUnit = useMemo(() => {
     const result = {};
     for (const group of GROUPS) for (const line of lineState[group] || []) {
       const unitPlayers = Object.values(line.slots || {}).map((id) => playerMap[String(id || "")]).filter(Boolean);
       const computed = calculateUnitChemistry(unitPlayers, group === "defense" ? "defense" : group === "goalies" ? "goalie" : "forward", chemReport);
-      const bondAvg = averageLinkScore(linksByUnit[`${group}:${line.id}`] || []);
-      // Backend unit scores win outright so this board matches the Chemistry report;
-      // the link average only stands in when the backend has no score for the unit.
-      if (bondAvg != null && computed?.projected) {
-        result[`${group}:${line.id}`] = { ...computed, score: bondAvg, label: unitChemistryLabel(bondAvg), projected: true };
+      // Only the backend unit score is graded. The old fallback graded the average of
+      // the pair links (a different, inflated scale), so a new line showed A+ for a
+      // moment and then "randomly" fell to D when the real score landed.
+      if (computed?.projected && group !== "goalies" && unitPlayers.length >= 2 && chemPending) {
+        result[`${group}:${line.id}`] = { ...computed, score: null, label: "Scoring…", calculating: true };
       } else {
         result[`${group}:${line.id}`] = computed;
       }
     }
     return result;
-  }, [lineState, playerMap, chemReport, linksByUnit]);
+  }, [lineState, playerMap, chemReport, chemPending]);
   const warningsByUnit = useMemo(() => {
     const result = {};
     for (const group of GROUPS) for (const line of lineState[group] || []) result[`${group}:${line.id}`] = unitWarnings(line, group, playerMap, chemReport, duplicateIds);
@@ -2299,7 +2341,10 @@ export function EvenStrengthLines(props) {
   const comparisonPlayers = useMemo(() => selectedSlot ? sortPoolPlayers(players.filter((player) => posFit(player, selectedSlot.slot)).map((player) => ({ ...player, fit: chemistryFitScore(player, selectedSlot.slot) })), "overall", selectedSlot.slot).slice(0, 5) : [], [players, selectedSlot]);
   const assignedPlayers = useMemo(() => [...assignedSet].map((id) => playerMap[id]).filter(Boolean), [assignedSet, playerMap]);
   const teamChemistry = useMemo(() => {
-    const scores = Object.values(chemistryByUnit || {}).map((entry) => Number(entry?.score)).filter((score) => Number.isFinite(score) && score > 0);
+    const scores = Object.entries(chemistryByUnit || {})
+      .filter(([key, entry]) => !key.startsWith("goalies:") && entry && entry.score != null && !entry.calculating)
+      .map(([, entry]) => Number(entry.score))
+      .filter((score) => Number.isFinite(score) && score > 0);
     if (!scores.length) return { score: 0, projected: true };
     return {
       score: Math.round(scores.reduce((sum, score) => sum + score, 0) / scores.length),
@@ -2976,11 +3021,38 @@ const ppOffense = (p) => 0.5 * ratingGroup(p, "Offense") + 0.35 * ratingGroup(p,
 const ppPoint = (p) => 0.5 * ratingGroup(p, "Offense") + 0.5 * ratingGroup(p, "Playmaking");
 const pkForward = (p) => 0.6 * ratingGroup(p, "Defense") + 0.25 * ratingGroup(p, "Skating") + 0.15 * ratingGroup(p, "IQ");
 const pkDefender = (p) => 0.7 * ratingGroup(p, "Defense") + 0.3 * ratingGroup(p, "Physical");
-const specialTeamsPool = (players) => (players || []).filter((p) => p?.availability?.placeable !== false && !p?.scratched);
+function dressedSkaterIds(lines) {
+  const ids = new Set();
+  for (const group of ["forwards", "defense"]) {
+    for (const line of lines?.[group] || []) {
+      for (const id of Object.values(line?.slots || {})) {
+        if (id) ids.add(String(id));
+      }
+    }
+  }
+  return ids;
+}
 
-function makeInitialPowerPlayLines(players) {
+function stripUndressedSpecialTeams(lines, dressedIds) {
+  if (!dressedIds || !dressedIds.size) return lines;
+  return (Array.isArray(lines) ? lines : []).map((line) => {
+    const slots = { ...(line?.slots || {}) };
+    for (const slot of Object.keys(slots)) {
+      if (slots[slot] && !dressedIds.has(String(slots[slot]))) slots[slot] = "";
+    }
+    return { ...line, slots };
+  });
+}
+
+const specialTeamsPool = (players, dressedIds) => (players || []).filter((p) => {
+  if (p?.availability?.placeable === false || p?.scratched || p?.availability?.key === "scratched") return false;
+  if (dressedIds && dressedIds.size && !dressedIds.has(String(p.id))) return false;
+  return true;
+});
+
+function makeInitialPowerPlayLines(players, dressedIds) {
   // 4F-1D, like most NHL power plays: the best offensive forwards, one puck-moving D up top.
-  const pool = specialTeamsPool(players);
+  const pool = specialTeamsPool(players, dressedIds);
   const fwd = pool.filter((p) => isForward(p.position)).sort((a, b) => ppOffense(b) - ppOffense(a));
   const dee = pool.filter((p) => isDefense(p.position)).sort((a, b) => ppPoint(b) - ppPoint(a));
   const unit = (n, four, d) => {
@@ -2995,9 +3067,9 @@ function makeInitialPowerPlayLines(players) {
   return [unit(1, fwd.slice(0, 4), dee[0]), unit(2, fwd.slice(4, 8), dee[1])];
 }
 
-function makeInitialPenaltyKillLines(players) {
+function makeInitialPenaltyKillLines(players, dressedIds) {
   // Killers by defensive rating, not by overall: two forwards + two D per unit.
-  const pool = specialTeamsPool(players);
+  const pool = specialTeamsPool(players, dressedIds);
   const fwd = pool.filter((p) => isForward(p.position)).sort((a, b) => pkForward(b) - pkForward(a));
   const dee = pool.filter((p) => isDefense(p.position)).sort((a, b) => pkDefender(b) - pkDefender(a));
   return [1, 2, 3].map((n, i) => ({
@@ -3198,6 +3270,7 @@ function StrategyPanel({ kind, strategy, onChange, unitPlayers }) {
   const best = Object.entries(grades).sort((a, b) => b[1].edge - a[1].edge)[0]?.[0];
   const chosen = strategy?.[key] || "";
   const share = Math.round((Number(strategy?.unit1_share) || (isPP ? 0.65 : 0.6)) * 100);
+  const pk2Part = Math.max(0.4, Math.min(1, Number(strategy?.unit2_share) || 0.65));
   const seg = isPP
     ? { field: "mindset", label: "Mindset", opts: [["shoot", "Shoot first", "+PP goals, more shorthanded chances against"], ["balanced", "Balanced", ""], ["possession", "Possession", "Fewer turnovers, safer"]] }
     : { field: "pressure", label: "Pressure", opts: [["passive", "Passive", "Protect the slot, fewer SH goals"], ["balanced", "Balanced", ""], ["aggressive", "Aggressive", "Force turnovers, more SH goals"]] };
@@ -3223,9 +3296,35 @@ function StrategyPanel({ kind, strategy, onChange, unitPlayers }) {
       <div className="st-seg">
         {seg.opts.map(([id, label, hint]) => <button type="button" key={id} title={hint} className={(strategy?.[seg.field] || "balanced") === id ? "is-on" : ""} onClick={() => onChange({ ...strategy, [seg.field]: id })}>{label}</button>)}
       </div>
-      <span className="st-plan-label">{isPP ? "PP1" : "PK1"} ice time</span>
-      <input type="range" min="50" max="85" step="5" value={share} onChange={(e) => onChange({ ...strategy, unit1_share: Number(e.target.value) / 100 })} aria-label="Top unit share" />
-      <b className="st-plan-share">{share}% / {100 - share}%</b>
+    </div>
+    <div className="st-icetime">
+      <div className="st-icetime__head">
+        <strong>Ice time on the {isPP ? "power play" : "penalty kill"}</strong>
+        <span>{isPP ? "How the 2 minutes split between your units." : "How each kill splits between your three units. PK3 only plays if it has at least 3 players."}</span>
+      </div>
+      <div className="st-icetime__bar" aria-hidden>
+        <i className="u1" style={{ flexGrow: share }}>{isPP ? "PP1" : "PK1"} {share}%</i>
+        {isPP ? (
+          <i className="u2" style={{ flexGrow: 100 - share }}>PP2 {100 - share}%</i>
+        ) : (
+          <>
+            <i className="u2" style={{ flexGrow: Math.max(1, Math.round((100 - share) * pk2Part)) }}>PK2 {Math.round((100 - share) * pk2Part)}%</i>
+            <i className="u3" style={{ flexGrow: Math.max(1, (100 - share) - Math.round((100 - share) * pk2Part)) }}>PK3 {(100 - share) - Math.round((100 - share) * pk2Part)}%</i>
+          </>
+        )}
+      </div>
+      <label className="st-icetime__ctl">
+        <span>{isPP ? "PP1" : "PK1"} share</span>
+        <input type="range" min="50" max="85" step="5" value={share} onChange={(e) => onChange({ ...strategy, unit1_share: Number(e.target.value) / 100 })} aria-label="Top unit share" />
+        <b>{share}%</b>
+      </label>
+      {!isPP ? (
+        <label className="st-icetime__ctl">
+          <span>PK2 vs PK3</span>
+          <input type="range" min="40" max="100" step="5" value={Math.round(pk2Part * 100)} onChange={(e) => onChange({ ...strategy, unit2_share: Number(e.target.value) / 100 })} aria-label="PK2 share of the remaining time" />
+          <b>{Math.round(pk2Part * 100)} / {100 - Math.round(pk2Part * 100)}</b>
+        </label>
+      ) : null}
     </div>
   </div>;
 }
@@ -3406,6 +3505,10 @@ function SpecialTeamsLines({ kind, ...props }) {
 
   const players = useMemo(() => liveNhlPlayers(franchiseState, props), [franchiseState, props]);
   const playerMap = useMemo(() => players.reduce((map, player) => { map[player.id] = player; return map; }, {}), [players]);
+  const dressedIds = useMemo(
+    () => dressedSkaterIds(franchiseState?.lines?.even_strength?.lines),
+    [franchiseState?.lines?.even_strength?.lines]
+  );
   const stHub = useLinesHub(true, `${franchiseState?.lines_revision || 0}:${franchiseState?.calendar_cursor || 0}`);
   const playersRef = useRef(players);
   playersRef.current = players;
@@ -3415,7 +3518,9 @@ function SpecialTeamsLines({ kind, ...props }) {
     const backend = franchiseState?.lines?.[kind]?.lines;
     if (Array.isArray(backend) && backend.length) {
       const pool = playersRef.current;
-      setLines(pool.length ? stripUnitSlots(backend, pool) : backend);
+      const dressed = dressedSkaterIds(franchiseState?.lines?.even_strength?.lines);
+      const stripped = pool.length ? stripUnitSlots(backend, pool) : backend;
+      setLines(stripUndressedSpecialTeams(stripped, dressed));
       setUnsaved(false);
       hydratedSession.current = `${sessionId}:${kind}`;
     }
@@ -3435,13 +3540,14 @@ function SpecialTeamsLines({ kind, ...props }) {
     if (!players.length || hydratedSession.current === key) return;
     const backend = franchiseState?.lines?.[kind]?.lines;
     if (Array.isArray(backend) && backend.length) {
-      setLines(backend);
+      const dressed = dressedSkaterIds(franchiseState?.lines?.even_strength?.lines);
+      setLines(stripUndressedSpecialTeams(stripUnitSlots(backend, players), dressed));
       hydratedSession.current = key;
       return;
     }
     const cached = readSessionLineupCache(kind, sessionId);
     if (Array.isArray(cached) && cached.length) setLines(cached);
-    else setLines(makeInitial(players));
+    else setLines(makeInitial(players, dressedSkaterIds(franchiseState?.lines?.even_strength?.lines)));
     // Not on the backend yet — keep Save live until the user commits it.
     setUnsaved(true);
     hydratedSession.current = key;
@@ -3528,6 +3634,10 @@ function SpecialTeamsLines({ kind, ...props }) {
       setToast({ type: "error", message: `${player.name} cannot play ${slot}.` });
       return false;
     }
+    if (player.scratched || player.availability?.key === "scratched" || (dressedIds.size && !dressedIds.has(String(player.id)))) {
+      setToast({ type: "error", message: `${player.name} is a healthy scratch. Dress him before he can play the power play or the penalty kill.` });
+      return false;
+    }
     if (!player.availability?.placeable) {
       setToast({ type: "error", message: player.availability?.reason || "Player unavailable." });
       return false;
@@ -3552,7 +3662,7 @@ function SpecialTeamsLines({ kind, ...props }) {
     setSelectedPlayerId("");
     setInspectorOpen(true);
     return true;
-  }, [playerMap, kind, rememberLines]);
+  }, [playerMap, kind, rememberLines, dressedIds]);
 
   const onDragStart = useCallback((event, playerId) => {
     event.dataTransfer.setData("application/x-nhl-player", JSON.stringify({ pid: playerId }));
@@ -3600,14 +3710,14 @@ function SpecialTeamsLines({ kind, ...props }) {
   }, [kind, isPP, rememberLines]);
 
   const resetLines = useCallback(() => {
-    const fresh = makeInitial(players);
+    const fresh = makeInitial(players, dressedIds);
     rememberLines();
     setLines(fresh);
     writeSessionLineupCache(kind, fresh, sessionId);
     setUnsaved(true);
     setInvalidMsg("");
     setToast({ type: "success", message: "Units auto-built." });
-  }, [makeInitial, players, kind, sessionId, rememberLines]);
+  }, [makeInitial, players, dressedIds, kind, sessionId, rememberLines]);
 
   /** Reset = back to what the backend has saved, like the even-strength Reset. */
   const revertToSaved = useCallback(() => {
@@ -3617,10 +3727,10 @@ function SpecialTeamsLines({ kind, ...props }) {
       return;
     }
     rememberLines();
-    setLines(saved);
+    setLines(stripUndressedSpecialTeams(stripUnitSlots(saved, players), dressedIds));
     setUnsaved(false);
     setInvalidMsg("");
-  }, [franchiseState?.lines, kind, isPP, rememberLines]);
+  }, [franchiseState?.lines, kind, isPP, rememberLines, players, dressedIds]);
 
   const saveLines = useCallback(async () => {
     if (saving) return;

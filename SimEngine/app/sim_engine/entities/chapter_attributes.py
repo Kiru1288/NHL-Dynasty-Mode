@@ -830,16 +830,31 @@ def uncollapse_flat_chapters(player: Any) -> None:
 
 
 def get_player_chapters(player: Any) -> Dict[str, int]:
-    """Visible chapter ratings for UI/API."""
-    uncollapse_flat_chapters(player)
+    """Visible chapter ratings for UI/API.
+
+    Ratings model v2: every chapter is the weighted average of the sub-ratings listed
+    under it (``ratings_model.SKATER_CHAPTERS`` / ``GOALIE_CHAPTERS``), computed from the
+    live ratings the sim uses. A designed potential (dynasty import) is kept.
+    """
+    try:
+        from app.sim_engine.entities.ratings_model import compute_player_chapters
+
+        computed = dict(compute_player_chapters(player).get("chapters") or {})
+    except Exception:
+        computed = {}
     profile = getattr(player, "attribute_profile", None)
     if isinstance(profile, dict):
-        chapters = dict(profile.get("chapters") or {})
-        derived = profile.get("derived_chapters") or {}
-        for key, val in derived.items():
-            chapters.setdefault(str(key), int(val))
-        return {str(k): int(v) for k, v in chapters.items()}
-    return {}
+        designed = dict(profile.get("chapters") or {})
+        pot = designed.get("potential")
+        if pot not in (None, 0, "") and "potential" not in computed:
+            try:
+                computed["potential"] = int(pot)
+            except (TypeError, ValueError):
+                pass
+        if not computed:
+            uncollapse_flat_chapters(player)
+            return {str(k): int(v) for k, v in (profile.get("chapters") or {}).items()}
+    return {str(k): int(v) for k, v in computed.items()}
 
 
 def sync_chapters_to_overall(player: Any) -> None:
@@ -905,21 +920,45 @@ def sync_chapters_to_overall(player: Any) -> None:
 
 
 def serialize_chapter_profile_for_api(player: Any) -> Optional[Dict[str, Any]]:
-    """Compact chapter payload for API rows — None when profile absent."""
+    """Chapter payload for API rows: chapters plus the sub-ratings each one averages.
+
+    Ratings model v2 serves this for every player (generated or imported), so the
+    dossier's headline numbers always match the sub-ratings shown beneath them.
+    """
+    try:
+        from app.sim_engine.entities.ratings_model import compute_player_chapters
+
+        computed = compute_player_chapters(player)
+    except Exception:
+        computed = None
     profile = getattr(player, "attribute_profile", None)
-    if not isinstance(profile, dict):
-        return None
+    if not computed or not computed.get("chapters"):
+        if not isinstance(profile, dict):
+            return None
+        chapters = get_player_chapters(player)
+        hidden = profile.get("hidden") or {}
+        return {
+            "schema_version": int(profile.get("schema_version") or SCHEMA_VERSION),
+            "player_type": str(profile.get("player_type") or "skater"),
+            "chapters": chapters,
+            "overall_source": str(profile.get("overall_source") or "assigned"),
+            "tendencies": dict(profile.get("tendencies") or {}),
+            "emergent_tendencies": detect_emergent_tendencies(hidden),
+            "hidden_count": len(hidden),
+        }
     chapters = get_player_chapters(player)
-    hidden = profile.get("hidden") or {}
-    return {
-        "schema_version": int(profile.get("schema_version") or SCHEMA_VERSION),
-        "player_type": str(profile.get("player_type") or "skater"),
+    out: Dict[str, Any] = {
+        "schema_version": 2,
+        "player_type": computed.get("player_type") or "skater",
         "chapters": chapters,
-        "overall_source": str(profile.get("overall_source") or "assigned"),
-        "tendencies": dict(profile.get("tendencies") or {}),
-        "emergent_tendencies": detect_emergent_tendencies(hidden),
-        "hidden_count": len(hidden),
+        "overall_source": "ratings",
+        "breakdown": computed.get("breakdown") or [],
+        "extras": computed.get("extras") or [],
     }
+    if isinstance(profile, dict):
+        out["tendencies"] = dict(profile.get("tendencies") or {})
+        out["emergent_tendencies"] = detect_emergent_tendencies(profile.get("hidden") or {})
+    return out
 
 
 def chapter_schema_export() -> Dict[str, Any]:

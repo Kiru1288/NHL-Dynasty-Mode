@@ -178,6 +178,15 @@ def refresh_draft_order_ownership(session: Any) -> List[Dict[str, Any]]:
             ensure_draft_pick_registry(league, start_year=draft_year)
         except Exception:
             _swallowed_log.debug("suppressed exception", exc_info=True)
+    def _owner_sig(slots: List[Dict[str, Any]]) -> List[Any]:
+        return [
+            (s.get("overall_pick"), s.get("team_id"), s.get("via_team_id"), bool(s.get("is_traded")),
+             s.get("pick_id"), s.get("selected_prospect_id"), bool(s.get("resolved")))
+            for s in slots if isinstance(s, dict)
+        ]
+
+    before_sig = _owner_sig(order)
+    before_clock = (state.get("current_team_id"), state.get("is_user_pick"), state.get("picks_until_user"))
     refreshed: List[Dict[str, Any]] = []
     overall = int(state.get("overall_pick") or 1)
     for idx, slot in enumerate(order):
@@ -208,6 +217,14 @@ def refresh_draft_order_ownership(session: Any) -> List[Dict[str, Any]]:
                 break
         state["picks_until_user"] = to_user
     session.draft_state = state
+    # Only a real ownership change invalidates anything. This runs on every draft
+    # payload read; wiping the roster/stat caches and the stored draft payload each
+    # time made Hub -> Draft round trips rebuild everything.
+    changed = _owner_sig(refreshed) != before_sig or (
+        state.get("current_team_id"), state.get("is_user_pick"), state.get("picks_until_user")
+    ) != before_clock
+    if not changed:
+        return refreshed
     try:
         from services.franchise_sim import invalidate_session_payload_caches
 

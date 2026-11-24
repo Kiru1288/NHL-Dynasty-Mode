@@ -2018,7 +2018,16 @@ def distribute_growth_by_player_type(
         }
 
     key_weights: Dict[str, float] = {}
+    try:
+        from app.sim_engine.entities.ratings_model import skill_keys as _skill_keys
+
+        _growable = set(_skill_keys(ratings, getattr(getattr(player, "identity", None), "position", None) or getattr(player, "position", "")))
+    except Exception:
+        _growable = set(ratings.keys())
     for k in ratings.keys():
+        # Ratings model v2: character, durability and other traits do not grow with skill.
+        if k not in _growable:
+            continue
         w = 0.35  # baseline so every attribute gets some growth
         for group in _growth_key_groups(k):
             w += weight_map.get(group, 0.65)
@@ -2039,7 +2048,8 @@ def distribute_growth_by_player_type(
     deltas: Dict[str, float] = {}
     for k, w in key_weights.items():
         share = w / total_w
-        deltas[k] = sign * magnitude * share * len(ratings)
+        # Spread over the keys that actually grow (traits are excluded above).
+        deltas[k] = sign * magnitude * share * len(key_weights)
 
     if not deltas:
         per = total_growth / max(1, len(ratings))
@@ -5518,8 +5528,12 @@ def apply_live_overall_step(player: Any, *, season_id: Any, bucket: str, day: in
 
     ratings = player.ratings
     bumped = False
+    try:
+        from app.sim_engine.entities.ratings_model import TRAIT_KEYS as _TK
+    except Exception:  # pragma: no cover
+        _TK = frozenset()
     for key, raw in list(ratings.items()):
-        if key in ("dev_potential", "dev_ceiling", "true_potential"):
+        if key in ("dev_potential", "dev_ceiling", "true_potential") or key in _TK or str(key).startswith("_"):
             continue
         try:
             val = float(raw)

@@ -936,6 +936,10 @@ def evaluate_trade_package(
     elif accepted and package_signature(assets_by_team) in set((ctx or {}).get("desperate_offer_keys") or ()):
         # The partner made this offer itself (desperation) — rules still applied above.
         accepted = True
+    elif accepted and (ctx or {}).get("user_accepted_inbound_offer"):
+        # The user is taking a package a CPU club already proposed. Re-checking
+        # interest here is what made that GM say no to his own call.
+        accepted = True
     elif accepted:
         for tid in package.participating_team_ids:
             if user_team_id and str(tid) == str(user_team_id):
@@ -1018,8 +1022,9 @@ def evaluate_trade_package(
                 if str(t) != str(user_team_id) and t in value_breakdown
             ]
             if others:
-                size = max(float(u_br.get("incoming_total") or 0.0), float(u_br.get("outgoing_total") or 0.0))
-                deal_scale = max(1.0, size / 90.0)
+                from app.sim_engine.trades.trade_value import fairness_size_scale
+
+                deal_scale = fairness_size_scale(value_breakdown)
                 try:
                     from app.sim_engine.trades.trade_market_adaptive import league_heat
 
@@ -1033,30 +1038,40 @@ def evaluate_trade_package(
                     msg = "They see this as lopsided in your favour and won't be fleeced"
                     if msg not in rejection_reasons:
                         rejection_reasons.append(msg)
-        if accepted and (ctx or {}).get("cpu_ambient_trade") and fairness_gap > CPU_AMBIENT_FAIRNESS_GAP_MAX:
+        if accepted and (ctx or {}).get("cpu_ambient_trade"):
+            # The gap is absolute points. Scale the band with the size of the deal
+            # so two similar stars can still be swapped, while a package of lesser
+            # pieces stays far outside the band.
+            from app.sim_engine.trades.trade_value import fairness_size_scale
+
+            deal_scale = fairness_size_scale(value_breakdown)
             # Draft-floor swaps price known slots, so they only need a little more
             # headroom than ambient trades for the sweeteners to land inexactly.
             # Rare desperation mode allows controlled unfairness up to CPU_DESPERATION_FAIRNESS_GAP_MAX.
-            draft_gap_max = 10.0 if (ctx or {}).get("draft_day_trade") else CPU_AMBIENT_FAIRNESS_GAP_MAX
-            if (ctx or {}).get("cpu_desperation_trade"):
-                draft_gap_max = max(draft_gap_max, CPU_DESPERATION_FAIRNESS_GAP_MAX)
-            demand = _cpu_demand_ctx(ctx)
-            if demand:
-                draft_gap_max = max(draft_gap_max, CPU_DEMAND_FAIRNESS_GAP_BASE + 3.0 * _cpu_demand_stage(demand))
-            intent = _cpu_intent_ctx(ctx)
-            if intent:
-                draft_gap_max = max(
-                    draft_gap_max,
-                    CPU_AMBIENT_FAIRNESS_GAP_MAX
-                    + 2.0 * float(intent.get("premium_value") or 0.0)
-                    + 2.0 * float(intent.get("seller_discount_value") or 0.0)
-                    + (8.0 if intent.get("motivated_seller") else 0.0),
-                )
-            if fairness_gap > draft_gap_max:
-                accepted = False
-                msg = f"Ambient CPU trade fairness gap too wide ({fairness_gap} > {draft_gap_max})"
-                if msg not in rejection_reasons:
-                    rejection_reasons.append(msg)
+            if fairness_gap > CPU_AMBIENT_FAIRNESS_GAP_MAX * deal_scale:
+                draft_gap_max = (10.0 if (ctx or {}).get("draft_day_trade") else CPU_AMBIENT_FAIRNESS_GAP_MAX) * deal_scale
+                if (ctx or {}).get("cpu_desperation_trade"):
+                    draft_gap_max = max(draft_gap_max, CPU_DESPERATION_FAIRNESS_GAP_MAX * deal_scale)
+                demand = _cpu_demand_ctx(ctx)
+                if demand:
+                    draft_gap_max = max(
+                        draft_gap_max,
+                        (CPU_DEMAND_FAIRNESS_GAP_BASE + 3.0 * _cpu_demand_stage(demand)) * deal_scale,
+                    )
+                intent = _cpu_intent_ctx(ctx)
+                if intent:
+                    draft_gap_max = max(
+                        draft_gap_max,
+                        CPU_AMBIENT_FAIRNESS_GAP_MAX * deal_scale
+                        + 2.0 * float(intent.get("premium_value") or 0.0)
+                        + 2.0 * float(intent.get("seller_discount_value") or 0.0)
+                        + (8.0 * deal_scale if intent.get("motivated_seller") else 0.0),
+                    )
+                if fairness_gap > draft_gap_max:
+                    accepted = False
+                    msg = f"Ambient CPU trade fairness gap too wide ({fairness_gap} > {draft_gap_max})"
+                    if msg not in rejection_reasons:
+                        rejection_reasons.append(msg)
 
     if can_execute and not accepted and not rejection_reasons:
         rejection_reasons.append("One or more teams would reject this package based on value and team direction")

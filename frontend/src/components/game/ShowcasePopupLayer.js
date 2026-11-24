@@ -6,7 +6,8 @@ import DisasterDraftRoom from "./DisasterDraftRoom";
 import { SCREENS } from "../../game/constants";
 import { isFranchiseCinematicPopup } from "../../events/franchiseEventKinds";
 import { getTeamLogoSrc, resolveFranchiseTeamLogo, toLogoUrl } from "../../utils/teamLogos";
-import { claimWaiverPlayer } from "../../services/franchiseService";
+import { claimWaiverPlayer, declineInboundTradeOffer } from "../../services/franchiseService";
+import { FinderOfferCard } from "../../screens/TradeHub";
 import PlayerHeadshot from "../PlayerHeadshot";
 
 function resolveAlertTheme(pop) {
@@ -736,7 +737,7 @@ function MediaAlertShell({ pop, children, onDismiss, onAction, actions = [], que
         </h3>
       </div>
 
-      <AlertIdentity pop={pop} />
+      {pop.trade_offer ? null : <AlertIdentity pop={pop} />}
 
       <div className="media-alert__body-scroll">
         <PlayerCardSections card={pop.player_card} />
@@ -774,77 +775,155 @@ function MediaAlertShell({ pop, children, onDismiss, onAction, actions = [], que
   );
 }
 
+function plaqueDate(iso) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(iso || ""));
+  if (!m) return "";
+  const months = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+  return `${months[Number(m[2]) - 1] || ""} ${Number(m[3])}, ${m[1]}`;
+}
+
+/** Memorial plaque shown the moment a player dies, before any club decision about him. */
 function ObituaryBody({ pop, onDismiss }) {
-  const age = pop.player_age != null && pop.player_age !== "" ? `age ${pop.player_age}` : "";
-  const meta = [pop.player_position, age, pop.hometown || pop.player_country, pop.team_name].filter(Boolean);
   const car = pop.career || {};
   const fam = pop.family || {};
-  const careerBits = [
-    car.gp ? `${car.gp} GP` : null,
-    car.g != null ? `${car.g} G` : null,
-    car.a != null ? `${car.a} A` : null,
-    car.pts != null ? `${car.pts} PTS` : null,
-    car.seasons ? `${car.seasons} seasons` : null,
+  const died = plaqueDate(pop.died_on);
+  const age = pop.player_age != null && pop.player_age !== "" ? Number(pop.player_age) : null;
+  const birthYear = age != null && /^\d{4}/.test(String(pop.died_on || "")) ? Number(String(pop.died_on).slice(0, 4)) - age : null;
+  const meta = [pop.player_position, pop.team_name, pop.hometown || pop.player_country].filter(Boolean);
+  const stats = [
+    ["Games", car.gp],
+    ["Goals", car.g],
+    ["Assists", car.a],
+    ["Points", car.pts],
+    ["Seasons", car.seasons],
+  ].filter(([, v]) => v != null && v !== "" && Number(v) > 0);
+  const tributes = (Array.isArray(pop.tributes) ? pop.tributes : []).slice(0, 2);
+  const plan = [
+    ...(Array.isArray(pop.mourning_plan) ? pop.mourning_plan : []),
+    pop.insurance_note || null,
   ].filter(Boolean);
-  const tributes = Array.isArray(pop.tributes) ? pop.tributes : [];
-  const plan = Array.isArray(pop.mourning_plan) ? pop.mourning_plan : [];
   return (
-    <div className="obituary obituary--full">
-      <p className="obituary__kicker">{pop.suspicious ? "League announcement · under investigation" : "League announcement"}</p>
-      <h3 className="obituary__name" id="showcase-popup-title">
-        {pop.player_name || "A player"}
-        {pop.jersey_number ? <span className="obituary__num">#{pop.jersey_number}</span> : null}
-      </h3>
-      {meta.length ? <p className="obituary__meta">{meta.join("   ·   ")}</p> : null}
-      <div className="obituary__rule" aria-hidden />
-      <p className="obituary__lead">{pop.cause_story || pop.headline || "Has died"}</p>
-      <div className="obituary__cols">
-        <section>
-          <span className="obituary__lab">Family</span>
-          <p className="obituary__body">{pop.survived_by || pop.summary}</p>
-          {fam.children && fam.children.length ? (
-            <p className="obituary__small">
-              {fam.children.length === 1 ? "One child" : `${fam.children.length} children`} · parents {fam.parents}
-            </p>
-          ) : null}
+    <div className="plaque" role="document">
+      <div className="plaque__plate">
+        <span className="plaque__rivet is-tl" aria-hidden />
+        <span className="plaque__rivet is-tr" aria-hidden />
+        <span className="plaque__rivet is-bl" aria-hidden />
+        <span className="plaque__rivet is-br" aria-hidden />
+
+        <p className="plaque__kicker">
+          In memoriam
+          {pop.suspicious ? <span className="plaque__flag">Under investigation</span> : null}
+        </p>
+        <h3 className="plaque__name" id="showcase-popup-title">{pop.player_name || "A player"}</h3>
+        <p className="plaque__dates">
+          {pop.jersey_number ? <span>No. {pop.jersey_number}</span> : null}
+          {birthYear ? <span>{birthYear} &ndash; {String(pop.died_on).slice(0, 4)}</span> : age != null ? <span>Age {age}</span> : null}
+          {died ? <span>Died {died}</span> : null}
+        </p>
+        {meta.length ? <p className="plaque__meta">{meta.join("  \u00b7  ")}</p> : null}
+        <div className="plaque__rule" aria-hidden><i /></div>
+
+        <section className="plaque__sec">
+          <span className="plaque__lab">What happened</span>
+          <p className="plaque__lead">{pop.cause_story || pop.summary || `${pop.player_name || "He"} has died.`}</p>
+          {pop.reform_note ? <p className="plaque__small">{pop.reform_note}</p> : null}
         </section>
-        <section>
-          <span className="obituary__lab">His career</span>
-          {careerBits.length ? <p className="obituary__stats">{careerBits.join("  ·  ")}</p> : <p className="obituary__body">His career numbers are being compiled.</p>}
-          {car.awards && car.awards.length ? <p className="obituary__small">Honours: {car.awards.join(", ")}</p> : null}
-          {car.teams && car.teams.length ? <p className="obituary__small">Clubs: {car.teams.join(" · ")}</p> : null}
-        </section>
-      </div>
-      {tributes.length ? (
-        <div className="obituary__tributes">
-          {tributes.map((t, i) => (
-            <blockquote key={i}>
-              <p>&ldquo;{t.text}&rdquo;</p>
-              <cite>
-                {t.who} · {t.role}
-              </cite>
-            </blockquote>
-          ))}
+
+        <div className="plaque__cols">
+          <section className="plaque__sec">
+            <span className="plaque__lab">He leaves behind</span>
+            <p className="plaque__body">{pop.survived_by || "His family and the room."}</p>
+            {fam.hometown ? <p className="plaque__small">Laid to rest in {fam.hometown}{fam.country && fam.country !== fam.hometown ? `, ${fam.country}` : ""}.</p> : null}
+          </section>
+          <section className="plaque__sec">
+            <span className="plaque__lab">His career</span>
+            {stats.length ? (
+              <div className="plaque__stats">
+                {stats.map(([k, v]) => (
+                  <span key={k}><b>{v}</b><small>{k}</small></span>
+                ))}
+              </div>
+            ) : (
+              <p className="plaque__body">He was just getting started.</p>
+            )}
+            {car.awards && car.awards.length ? <p className="plaque__small">Honours: {car.awards.join(", ")}</p> : null}
+            {car.teams && car.teams.length ? <p className="plaque__small">Clubs: {car.teams.join(" \u00b7 ")}</p> : null}
+          </section>
         </div>
-      ) : null}
-      {plan.length ? (
-        <ul className="obituary__plan">
-          {plan.map((x) => (
-            <li key={x}>{x}</li>
-          ))}
-        </ul>
-      ) : null}
-      <p className="obituary__note">
-        His contract has been settled with his family and comes off the cap. {pop.is_user_team ? "Decide how the club honours him and supports the room before the sim continues." : ""}
-      </p>
-      <button type="button" className="obituary__ack" onClick={onDismiss}>
-        Pay respects
-      </button>
+
+        {tributes.length ? (
+          <div className="plaque__tributes">
+            {tributes.map((t, i) => (
+              <blockquote key={i}>
+                <p>&ldquo;{t.text}&rdquo;</p>
+                <cite>{t.who}{t.role ? `, ${t.role.toLowerCase()}` : ""}</cite>
+              </blockquote>
+            ))}
+          </div>
+        ) : null}
+
+        {plan.length ? (
+          <section className="plaque__sec plaque__next">
+            <span className="plaque__lab">What happens now</span>
+            <ul>
+              {plan.map((x) => <li key={x}>{x}</li>)}
+            </ul>
+          </section>
+        ) : null}
+
+        <div className="plaque__foot">
+          {pop.is_user_team ? <p>Next, the club decides how to honour him and how to look after the room.</p> : <span />}
+          <button type="button" className="plaque__ack" onClick={onDismiss}>Pay respects</button>
+        </div>
+      </div>
     </div>
   );
 }
 
+/* Inbound trade call: the full offer card (both sides, age, contract, season line,
+   WAR, value bars, balance and cap change), not a one-line summary. */
+function TradeCallBody({ pop, onDismiss, queueCount = 0 }) {
+  const { franchiseState, setScreen, setPendingTradeSeed } = useGameUI();
+  const offer = pop.trade_offer || {};
+  const [busy, setBusy] = useState(false);
+  const today = Number(franchiseState?.calendar_cursor ?? franchiseState?.calendar_idx);
+  const daysLeft = Number.isFinite(today) && offer.expires_day != null ? Math.max(0, Number(offer.expires_day) - today) : null;
+  const team = { id: offer.partner_team_id, name: offer.partner_name, abbr: pop.team_abbr };
+  const load = () => {
+    setPendingTradeSeed?.({ partnerId: String(offer.partner_team_id || ""), inboundOffer: offer });
+    onDismiss();
+    setScreen?.(SCREENS.TRADE);
+  };
+  const decline = async () => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      if (offer.offer_id) await declineInboundTradeOffer(offer.offer_id);
+    } catch (e) {
+      // already gone — just close
+    }
+    setBusy(false);
+    onDismiss();
+  };
+  return (
+    <MediaAlertShell pop={pop} onDismiss={onDismiss} onAction={() => {}} actions={[]} queueCount={queueCount}>
+      <div className="kd-root kd-popup-offer">
+        <FinderOfferCard
+          offer={offer}
+          team={team}
+          onLoad={load}
+          onDecline={decline}
+          callInfo={{ daysLeft }}
+        />
+      </div>
+    </MediaAlertShell>
+  );
+}
+
 function StorylineBody({ pop, onDismiss, onDismissAllTrades, onAction, queuedTradeCount = 0, queueCount = 0 }) {
+  if (pop.trade_offer && Array.isArray(pop.trade_offer.user_gets)) {
+    return <TradeCallBody pop={pop} onDismiss={onDismiss} queueCount={queueCount} />;
+  }
   if (isTradePopup(pop) && !pop.trade_demand) {
     return (
       <TradeWireBody
@@ -1276,28 +1355,81 @@ function ShowcasePopupStyles() {
   );
 }
 
+const DECISION_KICKERS = {
+  mourning_honor: ["In memoriam", "Club decision"],
+  mourning_support: ["In memoriam", "The room"],
+  cap_plot_blackmail: ["Off the books", "Strictly confidential"],
+  espionage_dirt: ["The back room", "Eyes only"],
+  espionage_dry: ["The back room", "Report"],
+  espionage_caught: ["League office", "Scandal"],
+  espionage_found: ["Forensic audit", "Strictly confidential"],
+  espionage_hook: ["Unknown caller", "Blackmail"],
+  espionage_offer: ["Private line", "An offer"],
+  wjc_u20_loan: ["World Juniors", "Loan request"],
+};
+
+function decisionKicker(decision) {
+  const kind = String(decision?.kind || decision?.type || "").toLowerCase();
+  if (DECISION_KICKERS[kind]) return DECISION_KICKERS[kind];
+  if (kind.includes("injur")) return ["Medical", "Your call"];
+  if (kind.includes("trade")) return ["Front office", "Your call"];
+  if (kind.includes("contract") || kind.includes("cap")) return ["Cap office", "Your call"];
+  return ["Front office", "Your call"];
+}
+
 function PermissionDecisionCard({ decision, onResolve }) {
   const options = Array.isArray(decision?.options) ? decision.options : [];
+  const [area, tag] = decisionKicker(decision);
+  const kind = String(decision?.kind || "").toLowerCase();
+  const tone = kind.startsWith("mourning") ? "memorial" : kind.startsWith("cap_plot") || kind.startsWith("espionage") ? "noir" : "office";
+  const who = decision?.player_name || "";
+  React.useEffect(() => {
+    const onKey = (e) => {
+      const t = e.target;
+      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)) return;
+      // Another full-screen room (e.g. the cap-plot folder) is on top: don't answer behind it.
+      if (document.querySelector(".plot, .spy")) return;
+      const n = Number(e.key);
+      if (Number.isInteger(n) && n >= 1 && n <= options.length) {
+        e.preventDefault();
+        onResolve?.(decision.id, options[n - 1].id);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [decision, options, onResolve]);
   return (
-    <div className="showcase-popup showcase-popup--v2" role="dialog" aria-label="Permission needed">
+    <div className="showcase-popup pdc-wrap" role="dialog" aria-modal="true" aria-label={decision?.title || "Decision"}>
       <div className="showcase-popup__backdrop showcase-popup__backdrop--v2" aria-hidden="true" />
-      <div className="showcase-popup__panel showcase-popup__panel--v2 showcase-popup__sheet">
-        <p className="showcase-popup__kicker">Permission needed</p>
-        <h2 className="showcase-popup__title">{decision?.title || "Decision required"}</h2>
-        <p className="showcase-popup__summary">{decision?.message || decision?.description || "Choose before the day can advance."}</p>
-        <div className="media-alert__actions">
-          {options.map((opt) => (
+      <section className={`pdc is-${tone}`}>
+        <header className="pdc__head">
+          <div className="pdc__kicker">
+            <span className="pdc__chip">{area}</span>
+            <span className="pdc__tag">{tag}</span>
+          </div>
+          <h2 className="pdc__title">{decision?.title || "Decision required"}</h2>
+          {who && !String(decision?.title || "").includes(who) ? <p className="pdc__who">{who}</p> : null}
+        </header>
+        <p className="pdc__body">{decision?.message || decision?.description || "Choose before the day can advance."}</p>
+        <div className={`pdc__options${options.length > 3 ? " is-grid" : ""}`}>
+          {options.map((opt, i) => (
             <button
               key={opt.id}
               type="button"
-              className={`media-alert__action ${opt.recommended ? "is-primary" : ""}`}
+              className={`pdc__opt${opt.recommended ? " is-rec" : ""}`}
               onClick={() => onResolve?.(decision.id, opt.id)}
             >
-              {opt.label || opt.id}
+              <em className="pdc__key" aria-hidden="true">{i + 1}</em>
+              <span className="pdc__opt-copy">
+                <strong>{opt.label || opt.id}</strong>
+                {opt.effect_summary || opt.description ? <small>{opt.effect_summary || opt.description}</small> : null}
+              </span>
+              {opt.recommended ? <span className="pdc__rec">Staff pick</span> : null}
             </button>
           ))}
         </div>
-      </div>
+        <footer className="pdc__foot">The sim waits until you choose.</footer>
+      </section>
     </div>
   );
 }
@@ -1317,15 +1449,20 @@ export function ShowcasePopupLayer() {
   );
   const hasPendingDecisions =
     Array.isArray(franchiseState?.pending_decisions) && franchiseState.pending_decisions.length > 0;
+  // A death notice always comes first: the club decisions that follow it (Honouring him,
+  // taking care of the room) make no sense before you have been told what happened.
+  const deathNotices = rawQueue.filter((p) => p && p.kind === "player_death");
+  const restQueue = rawQueue.filter((p) => p && p.kind !== "player_death");
   const visiblePopups = hasPendingDecisions
     ? [
-        ...rawQueue.filter((p) => p && p.kind === "injury"),
-        ...rawQueue.filter((p) => p && (p.kind === "legal_trouble" || p.kind === "storyline")),
-        ...rawQueue.filter(
+        ...deathNotices,
+        ...restQueue.filter((p) => p && p.kind === "injury"),
+        ...restQueue.filter((p) => p && (p.kind === "legal_trouble" || p.kind === "storyline")),
+        ...restQueue.filter(
           (p) => p && p.kind !== "injury" && p.kind !== "legal_trouble" && p.kind !== "storyline"
         ),
       ]
-    : rawQueue;
+    : [...deathNotices, ...restQueue];
   const first = visiblePopups[0];
   const [flash, setFlash] = useState("");
   // The alert built right after a sim can carry an incomplete player card (the waiver wire is still being
@@ -1413,7 +1550,7 @@ export function ShowcasePopupLayer() {
     );
   }
 
-  if (pendingDecisions.length) {
+  if (pendingDecisions.length && first?.kind !== "player_death") {
     if (topTalk) return null;
     return <PermissionDecisionCard decision={topDecision} onResolve={onResolveDecision} />;
   }
@@ -1445,21 +1582,30 @@ export function ShowcasePopupLayer() {
   const handleAction = (act) => {
     // Going to another screen to act on the alert ends the paused sim; a waiver claim
     // is answered in place, so the sim may still resume.
-    if (act.id !== "waiver_claim") cancelSimResume?.();
-    dismiss();
     if (act.id === "waiver_claim") {
+      // Register the claim BEFORE the paused sim resumes. Dismissing first resumed the
+      // sim in parallel, the next day closed the window, and the claim landed on a
+      // resolved entry ("no longer on waivers").
       const pid = act.player_id || first.player_id;
+      const name = first.player_name || first.name || "player";
+      const popId = String(first.id || first.popup_id || "").trim();
+      const wasLast = queueLen <= 1;
+      if (popId) onDismissShowcasePopups([popId]);
+      else onDismissShowcasePopups([`__drop_first__:${String(first.kind || "popup")}`]);
       claimWaiverPlayer(pid, true)
-        .then((r) =>
-          setFlash(
-            r?.ok
-              ? `Claim placed on ${first.player_name || "player"} — resolves when the 24h window closes.`
-              : r?.reason || "Claim failed"
-          )
-        )
-        .catch((e) => setFlash(e?.message || "Claim failed"));
+        .then((r) => {
+          if (r?.already_yours) setFlash(r.reason);
+          else if (r?.ok) setFlash(`Claim placed on ${name}. You'll get a result alert when the 24h window closes.`);
+          else setFlash(r?.reason || "Claim failed");
+        })
+        .catch((e) => setFlash(e?.message || "Claim failed"))
+        .finally(() => {
+          if (wasLast) resumeInterruptedSim?.();
+        });
       return;
     }
+    cancelSimResume?.();
+    dismiss();
     if (act.id === "waivers") setScreen?.(SCREENS.ROSTER);
     else if (act.id === "storylines") setScreen?.(SCREENS.STORYLINES);
     else if (act.id === "roster") setScreen?.(SCREENS.ROSTER);
