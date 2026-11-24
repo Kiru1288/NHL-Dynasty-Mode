@@ -24,6 +24,16 @@ def test_normalize_player_name_strips_accents():
     assert normalize_player_name("Aatu Jämsen") == normalize_player_name("Aatu Jamsen")
 
 
+def test_artem_zub_matches_artyom_row():
+    """NHL.com spells him Artem. The ratings file spells him Artyom. Same player, 87."""
+    reg = load_dynasty_ratings_registry()
+    hit = reg.match_player("OTT", "nhl", "Artem Zub", last_name="Zub")
+    assert hit is not None
+    assert hit.raw_name == "Artyom Zub"
+    assert hit.chapters["overall"] == 87
+    assert reg.match_anywhere("Artem Zub", last_name="Zub") is hit
+
+
 def test_parse_sample_block():
     sample = """
 === BOSTON BRUINS ===
@@ -141,6 +151,7 @@ def test_apply_dynasty_entry_keeps_chapter_overall():
 
 if __name__ == "__main__":
     test_normalize_player_name_strips_accents()
+    test_artem_zub_matches_artyom_row()
     test_parse_sample_block()
     test_patch_overrides_overall()
     test_full_file_loads()

@@ -421,7 +421,11 @@ def _organization_players(team: Any) -> List[Tuple[Any, str]]:
 
 
 def _expected_cap_hit(ovr: float) -> float:
-    return max(0.85, (ovr - 64.0) * 0.42)
+    # Same fair-AAV curve the trade value uses, so a contract that prices out
+    # as a negative asset is also one the club will try to move.
+    from app.sim_engine.trades.trade_value import _expected_cap_m
+
+    return float(_expected_cap_m(ovr))
 
 
 def _find_surplus(
@@ -570,8 +574,13 @@ def _find_surplus(
         if loc != "nhl" or player_pid(p) in core:
             continue
         over = cap_hit_m(p) - _expected_cap_hit(player_ovr(p))
-        if over >= 1.75 and contract_years_left(p) >= 2:
-            add(p, "bad_contract", position_group(p), 0.7 if cap_tight else 0.35)
+        years_left = contract_years_left(p)
+        # Replaceable players turn negative on ordinary term. Real roster players
+        # need a clearer overpay before the club shops them as a dump.
+        ovr_now = player_ovr(p)
+        threshold = 0.40 if ovr_now < 80.0 else 1.6
+        if over >= threshold and years_left >= 2:
+            add(p, "bad_contract", position_group(p), 0.7 if cap_tight else 0.4)
 
     # Prospects a buyer will spend (not core, not the only prospect at a position).
     spend: List[Any] = []

@@ -826,10 +826,12 @@ def _collect_cpu_offers(
                 need = min(1.0, need + 0.25 * heat)
             if ovr >= STAR_FA_OVR and not prior_here and _team_at_star_cap(book, tid, spendable):
                 continue
-            value_buy = _is_value_buy(
+            # Same early exits as _is_value_buy, without re-reading the player per club.
+            _dom = int(entry.get("days_on_market") or day)
+            value_buy = (_dom >= 6 and ovr >= 76) and _is_value_buy(
                 team,
                 player,
-                days_on_market=int(entry.get("days_on_market") or day),
+                days_on_market=_dom,
                 ask_m=float(entry.get("ask_aav_m") or 0) or fair_base,
                 fair_m=fair_base,
             )

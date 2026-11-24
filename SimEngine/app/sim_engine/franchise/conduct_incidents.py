@@ -1003,6 +1003,16 @@ def _player_is_goalie(player: Any) -> bool:
 
 
 def _on_ice_suspension_chance(player: Any, hpg: float) -> float:
+    """Base chance (below) scaled by the player's Suspension Risk trait (v2 ratings)."""
+    base = _on_ice_suspension_chance_base(player, hpg)
+    if base <= 0.0:
+        return 0.0
+    risk = _rating_100(player, ("st_suspension_risk",), 32.0)
+    # 32 (league typical) = 1.0x; a 70 roughly doubles it; a 20 trims a third.
+    return base * max(0.6, min(2.4, 0.47 + risk / 60.0))
+
+
+def _on_ice_suspension_chance_base(player: Any, hpg: float) -> float:
     """Per game. Hotheads with a low mental rating. Almost never a goalie.
 
     A stable player can still throw one bad hit. That is rare. A goalie

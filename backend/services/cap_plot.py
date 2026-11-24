@@ -206,6 +206,15 @@ def execute(session: Any, player_id: str, plan: Dict[str, str], confirm: bool = 
     p, team = _find(session, player_id)
     sc = _score(session, p, plan)
     st = _state(session)
+    # What the result screen shows: the plan as chosen, the odds you ran, the money.
+    recap = []
+    for stage in opts.get("stages") or []:
+        pick = next((o for o in stage.get("options") or [] if o.get("id") == plan.get(stage.get("id"))), None)
+        if pick:
+            recap.append({"stage": stage.get("title"), "choice": pick.get("label"), "blurb": pick.get("blurb")})
+    hit_before = round(_cap_hit(p), 2)
+    years_before = _years_left(p)
+    team_name = str(getattr(team, "name", "") or "")
     cur = int(getattr(session, "calendar_cursor", 0) or 0)
     season = int(getattr(session, "season_calendar_year", 0) or 0)
     r = _rng("plot", getattr(session, "session_id", ""), player_id, cur)
@@ -229,7 +238,11 @@ def execute(session: Any, player_id: str, plan: Dict[str, str], confirm: bool = 
         _story(session, f"Bizarre near-miss for {name}", f"{name} walked away from what police are calling a 'highly unusual' incident. He's asked for a trade.", heat=80)
         session._sim_hard_stop = {"reason": "cap_plot"}
         return {"ok": True, "outcome": "survived", "message": f"It didn't work. {name} survived, he's spooked, and police are asking questions.",
-                "investigation": _investigation_view(session)}
+                "investigation": _investigation_view(session), "player_name": name, "team_name": team_name, "plan_recap": recap,
+                "odds": {"success_pct": int(round(sc["success"] * 100)), "caught_pct": int(round(sc["suspicion"] * 100))},
+                "cap_hit_m": hit_before, "years_left": years_before,
+                "fallout": [f"{name} has formally demanded a trade.", "Suspicion jumped 25 points after the failed attempt.",
+                            "The sim stops here so you can deal with it."]}
     cause = {"zamboni": "an off-ice training accident", "bowling": "an off-ice training accident", "charter": "a private plane crash",
              "motorcycle": "a motorcycle accident", "mascot": "a sudden illness"}.get(plan.get("method"), "a sudden illness")
     _kill(session, p, team, cause)
@@ -240,8 +253,15 @@ def execute(session: Any, player_id: str, plan: Dict[str, str], confirm: bool = 
     if plan.get("accomplice") == "fixer" or plan.get("accomplice") == "equipment":
         st["blackmail_due"] = cur + r.randint(50, 120)
         st["blackmailer"] = "the fixer" if plan.get("accomplice") == "fixer" else "the equipment manager"
+    fallout = [f"{name} is gone: {cause}. The league has announced it.", "His contract is terminated and off your cap."]
+    blackmailer = st.get("blackmailer") if plan.get("accomplice") in ("fixer", "equipment") else ""
+    if blackmailer:
+        fallout.append(f"Loose end: {blackmailer} knows. Expect a call in a few months.")
     return {"ok": True, "outcome": "done", "message": f"It's done. {name}'s cap hit is off your books. Now the police have questions.",
-            "cap_freed_m": round(_cap_hit(p), 2), "investigation": _investigation_view(session)}
+            "cap_freed_m": hit_before, "cap_freed_total_m": round(hit_before * max(1, years_before), 2), "years_left": years_before,
+            "investigation": _investigation_view(session), "player_name": name, "team_name": team_name, "cause": cause,
+            "plan_recap": recap, "odds": {"success_pct": int(round(sc["success"] * 100)), "caught_pct": int(round(sc["suspicion"] * 100))},
+            "blackmailer": blackmailer or "", "fallout": fallout}
 
 
 def _kill(session: Any, p: Any, team: Any, cause: str) -> None:
@@ -279,7 +299,9 @@ def _kill(session: Any, p: Any, team: Any, cause: str) -> None:
         from services.franchise_sim import _append_showcase_popup, invalidate_session_payload_caches
 
         name = str(_ce()._player_name(p))
-        _append_showcase_popup(session, f"player_death:{pid}:plot", {
+        from services.player_mourning import queue_obituary_popup
+
+        queue_obituary_popup(session, {"player_id": pid, "name": name}, None, extra={
             "kind": "player_death", "theme": "obituary", "source_label": "League announcement",
             "headline": f"{name} has died", "summary": fields.get("cause_story") or f"{name} has died.",
             "player_name": name, "player_id": pid, "cause": cause, "team_name": str(getattr(team, "name", "") or ""),
@@ -308,6 +330,7 @@ def _investigation_view(session: Any) -> Optional[Dict[str, Any]]:
     cur = int(getattr(session, "calendar_cursor", 0) or 0)
     total = max(1, int(a["resolve"]) - int(a["start"]))
     return {"player": a["name"], "detective": a["detective"], "heat_pct": int(round(float(a["suspicion"]) * 100)),
+            "days_to_verdict": max(0, int(a["resolve"]) - cur),
             "progress_pct": int(max(0, min(100, (cur - int(a["start"])) / total * 100))), "kind": a["kind"]}
 
 

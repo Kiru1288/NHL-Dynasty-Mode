@@ -374,6 +374,10 @@ def opening_line(mc: Dict[str, Any], topic: str, seed: str, base_line: str = "")
     bucket = _bucket(_f(mc.get("tension"), 35))
     if good_news and bucket in ("tense", "hot"):
         bucket = "uneasy" if bucket == "hot" else "calm"
+    if itype in ("personal_wellbeing_check", "personal_check_in") and bucket in ("tense", "hot"):
+        bucket = "uneasy"  # a wellbeing check never opens like a trade demand
+    # The meeting's own question (catalog line) is kept when it is a real question.
+    catalog_q = base_line if base_line and base_line.strip().endswith("?") and not any(ch.isdigit() for ch in base_line) else ""
     leads = [ln for ln in (_LEADS.get(voice) or _LEADS["pro"])[bucket] if _lead_ok(ln, requested)
              and not (itype in ("discuss_retirement", "discuss_aging_decline") and "not going anywhere" in ln)] or list(_LEADS["pro"]["calm"])
     lead = _pick(leads, seed, "lead", voice)
@@ -398,14 +402,20 @@ def opening_line(mc: Dict[str, Any], topic: str, seed: str, base_line: str = "")
         else:
             ask_pool = _TOPIC_ASK_FALLBACK.get(topic) or _TOPIC_ASK_FALLBACK["room"]
     ask = _pick(ask_pool, seed, "ask", itype)
+    if catalog_q and not ask.strip().endswith("?"):
+        ask = catalog_q
     clause = _context_clause(mc, topic, itype, seed)
     if itype == "discuss_retirement" and "contract year" in clause:
         clause = ""
+    # One person, one breath: a lead, the ask, and at most ONE extra (a fact OR a voice tag).
+    # Stacking grievance + ask + stat + "the coffee machine's broken" read like four people.
     tag = ""
-    if not good_news and (_rng(seed, "tag").random() < 0.45 and bucket != "calm" or (voice in ("kid", "joker") and _rng(seed, "tag2").random() < 0.35)):
+    if not good_news and not clause and bucket in ("calm", "uneasy") and voice in ("kid", "joker") \
+            and _rng(seed, "tag2").random() < 0.35:
         tag = _pick([t for t in (_TAGS.get(voice) or ()) if t and (requested or "dumb" not in t)], seed, "tagp")
+    extra = clause or tag
     # Hot players lead with the grievance; calm ones with the greeting.
-    parts = [lead, ask, clause, tag] if bucket != "hot" else [ask, lead, clause, tag]
+    parts = [lead, ask, extra] if bucket != "hot" else [ask, lead, extra]
     out = " ".join(p for p in parts if p)
     return out.replace("  ", " ").strip()
 

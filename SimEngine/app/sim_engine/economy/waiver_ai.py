@@ -587,6 +587,13 @@ class WaiverAI:
         # process each waived player in order
         remaining_wire = []
         for item in wire:
+            # The franchise wire (services/waivers.py) shares league.waiver_wire. Its entries
+            # carry player_ref / player_id and run their own 24h window, priority and user
+            # claims. This pass used to treat them as malformed and DELETE them every day —
+            # the player vanished from the wire before anyone could claim him.
+            if not isinstance(item, dict) or "player_ref" in item or ("player_id" in item and "player" not in item):
+                remaining_wire.append(item)
+                continue
             p = item.get("player")
             from_team_id = str(item.get("from_team", ""))
             if p is None:

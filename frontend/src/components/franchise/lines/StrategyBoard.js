@@ -183,6 +183,13 @@ function Choice({ value, options, onPick }) {
 }
 
 const TABS = [["identity", "Identity"], ["tactics", "Tactics"], ["deploy", "Deployment"], ["perf", "Performance"], ["adjust", "Adjustments"]];
+const TAB_INFO = {
+  identity: ["Who your lineup is", "Your identity is read from who dresses and how much they play. Drag the two dials to reshape every line at once: how aggressively they're deployed, and how ice time is spread."],
+  tactics: ["How each unit plays", "For every forward line pick its zone starts and style; for every D pair pick its matchup. Set how much your coach overrides you once the puck drops."],
+  deploy: ["Who plays how much", "Split even-strength ice time between your units. Forwards and defence each have to add up to 100%. Use − / + per unit, or the minutes sliders on the lines."],
+  perf: ["Is the plan working?", "Results, room chemistry and a report on every unit, from the same model the sim uses."],
+  adjust: ["What to fix", "Your staff's red flags. Where a fix is simple, one click applies it."],
+};
 
 export default function StrategyBoard({ franchiseState, lineState, playerMap, chemistryByUnit, chemReport, onDeploy, onShareSet, onCoach, shareTotals, onApplyLines }) {
   const [tab, setTab] = useState(() => { try { return window.localStorage.getItem("sbd.tab") || "identity"; } catch (e) { return "identity"; } });
@@ -294,6 +301,10 @@ export default function StrategyBoard({ franchiseState, lineState, playerMap, ch
   }, [units, synergy.risk, identity.riskPct, system.label, shareTotals, room.tension, onDeploy]);
 
   const summary = `${identity.label} · ${system.label} coach${synergy.score != null ? ` · ${synergy.score} system fit` : ""}`;
+  const benchLabel = { off: "Hands off", light: "Light touch", full: "Full control" }[lineState?.coach_adjustments || "light"] || "Light touch";
+  const fTot = shareTotals ? Math.round(shareTotals.forwards) : null;
+  const dTot = shareTotals ? Math.round(shareTotals.defense) : null;
+  const closeBoard = () => { setOpen(false); try { window.localStorage.setItem("sbd.open2", "0"); } catch (e) { /* storage off */ } };
 
   return (
     <section className={`sbd ccx-panel ${open ? "is-open" : "is-closed"}`} aria-label="Strategy board">
@@ -313,6 +324,22 @@ export default function StrategyBoard({ franchiseState, lineState, playerMap, ch
       </header>
 
       {open ? <div className="sbd-body">
+        <div className="sbd-hero">
+          <div className="sbd-hero__text">
+            <span className="ccx-kicker">Strategy board · {TABS.find(([id]) => id === tab)?.[1]}</span>
+            <h2>{TAB_INFO[tab]?.[0]}</h2>
+            <p>{TAB_INFO[tab]?.[1]}</p>
+            <p className="sbd-hero__save">Changes here go into your lines. Hit <b>Save</b> (top right) to lock them in for the next game.</p>
+          </div>
+          <div className="sbd-hero__tiles">
+            <div className="sbd-hero__tile"><small>Identity</small><b>{identity.label}</b></div>
+            <div className={`sbd-hero__tile is-${synergy.score == null ? "mid" : fitTone(synergy.score)}`}><small>System fit</small><b>{synergy.score ?? "—"}</b></div>
+            <div className="sbd-hero__tile"><small>Coach</small><b>{system.label}</b></div>
+            <div className="sbd-hero__tile"><small>Bench</small><b>{benchLabel}</b></div>
+            <div className={`sbd-hero__tile ${fTot === 100 && dTot === 100 ? "is-good" : fTot == null ? "" : "is-bad"}`}><small>Ice time F / D</small><b>{fTot ?? "—"}% / {dTot ?? "—"}%</b></div>
+          </div>
+          <button type="button" className="sbd-back" onClick={closeBoard}>◀ Back to lines</button>
+        </div>
         {tab === "identity" ? (
           <div className="sbd-grid sbd-grid--identity">
             <article className="sbd-card sbd-card--hero">

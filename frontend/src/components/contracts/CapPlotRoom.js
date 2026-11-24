@@ -6,6 +6,123 @@ import { executeCapPlot, getCapPlotOptions } from "../../services/franchiseServi
  * The cap-dump plot planning board (backend: services/cap_plot.py).
  * Six choices, a live read on success and suspicion, a two-step confirm, then the outcome.
  */
+function PixelMeter({ pct, tone = "risk", segments = 20 }) {
+  const on = Math.round((Math.max(0, Math.min(100, Number(pct) || 0)) / 100) * segments);
+  return (
+    <div className={`plot-pixmeter is-${tone}`} aria-hidden="true">
+      {Array.from({ length: segments }, (_, i) => <i key={i} className={i < on ? "is-on" : ""} />)}
+    </div>
+  );
+}
+
+function money(m) {
+  const n = Number(m);
+  return Number.isFinite(n) && n > 0 ? `$${n.toFixed(2)}M` : "—";
+}
+
+/** Outcome screen: front page, money + odds, the inquiry, the plan, the fallout. */
+function PlotOutcome({ result, data, onClose }) {
+  const done = result.outcome === "done";
+  const name = result.player_name || data?.player_name || "Him";
+  const inv = result.investigation || null;
+  const odds = result.odds || {};
+  const recap = Array.isArray(result.plan_recap) ? result.plan_recap : [];
+  const fallout = Array.isArray(result.fallout) ? result.fallout : [];
+  const years = Number(result.years_left || data?.years_left || 0);
+  const headline = done
+    ? `${name} dies in ${result.cause || "a tragic accident"}`
+    : `${name} survives 'freak' incident`;
+  const deck = done
+    ? `${result.team_name ? `The ${result.team_name} are` : "The team is"} in mourning. Police call the circumstances "unusual".`
+    : `He walked away shaken, asked for a trade, and police want to talk to everyone at the rink.`;
+  const detective = inv?.detective || "A detective";
+  const initials = detective.replace(/^(Inspector|Detective|Sergeant|Det\.)\s+/i, "").split(" ").map((w) => w[0]).join("").slice(0, 2);
+
+  return (
+    <div className={`plot-out ${done ? "is-done" : "is-failed"}`}>
+      <section className="plot-out__front">
+        <div className="plot-out__masthead">
+          <span>The Daily Faceoff</span>
+          <em>Late edition · Breaking</em>
+        </div>
+        <h2 className="plot-out__headline">{headline}</h2>
+        <p className="plot-out__deck">{deck}</p>
+        <div className={`plot-out__stamp ${done ? "is-done" : "is-failed"}`}>{done ? "It's done." : "It didn't work."}</div>
+      </section>
+
+      <section className="plot-out__tiles">
+        {done ? (
+          <>
+            <div className="plot-out__tile is-good"><span>Cap freed</span><b>{money(result.cap_freed_m)}</b><small>per season</small></div>
+            <div className="plot-out__tile is-good"><span>Off the books</span><b>{money(result.cap_freed_total_m)}</b><small>{years > 0 ? `over ${years} ${years === 1 ? "season" : "seasons"}` : "total"}</small></div>
+          </>
+        ) : (
+          <>
+            <div className="plot-out__tile is-bad"><span>Still on your cap</span><b>{money(result.cap_hit_m)}</b><small>per season</small></div>
+            <div className="plot-out__tile is-bad"><span>New problem</span><b>Trade ask</b><small>formal demand</small></div>
+          </>
+        )}
+        <div className="plot-out__tile"><span>Odds it worked</span><b>{odds.success_pct ?? "—"}%</b><small>what you planned for</small></div>
+        <div className="plot-out__tile is-bad"><span>Heat now</span><b>{inv?.heat_pct ?? odds.caught_pct ?? "—"}%</b><small>chance you're caught</small></div>
+      </section>
+
+      <section className="plot-out__card plot-out__case">
+        <header><span className="plot-lab">Open inquiry</span><h3>The investigation</h3></header>
+        {inv ? (
+          <>
+            <div className="plot-out__det">
+              <div className="plot-out__badge" aria-hidden="true">{initials || "?"}</div>
+              <div>
+                <strong>{detective}</strong>
+                <small>{inv.kind === "death" ? "Suspicious death" : "Attempted harm"} · {inv.player || name}</small>
+              </div>
+            </div>
+            <div className="plot-out__meter">
+              <span>Heat</span>
+              <PixelMeter pct={inv.heat_pct} tone="risk" />
+              <b>{inv.heat_pct}%</b>
+            </div>
+            <div className="plot-out__meter">
+              <span>Case progress</span>
+              <PixelMeter pct={inv.progress_pct} tone="go" />
+              <b>{inv.progress_pct}%</b>
+            </div>
+            <p className="plot-out__verdict">
+              {inv.days_to_verdict != null ? <>Verdict in about <b>{inv.days_to_verdict} days</b>. </> : null}
+              When the inquiry closes there's a <b>{inv.heat_pct}%</b> chance it lands on you. If it does, the GM is arrested and this save is over.
+            </p>
+          </>
+        ) : (
+          <p className="plot-out__verdict">No one is looking. Yet.</p>
+        )}
+      </section>
+
+      <section className="plot-out__card plot-out__plan">
+        <header><span className="plot-lab">How you did it</span><h3>The plan</h3></header>
+        <ol>
+          {recap.map((r, i) => (
+            <li key={r.stage || i}>
+              <em>{i + 1}</em>
+              <div><span>{r.stage}</span><strong>{r.choice}</strong>{r.blurb ? <small>{r.blurb}</small> : null}</div>
+            </li>
+          ))}
+          {!recap.length ? <li><div><strong>Details redacted.</strong></div></li> : null}
+        </ol>
+      </section>
+
+      <section className="plot-out__card plot-out__fallout">
+        <header><span className="plot-lab">What happens now</span><h3>Fallout</h3></header>
+        <ul>
+          {fallout.map((f, i) => <li key={i}>{f}</li>)}
+          {result.blackmailer ? <li className="is-warn">Someone else knows. Keep money aside.</li> : null}
+          <li>Another "accident" is off the table for three seasons. People notice patterns.</li>
+        </ul>
+        <button type="button" className="plot-go" onClick={onClose}>Close the folder</button>
+      </section>
+    </div>
+  );
+}
+
 export default function CapPlotRoom({ playerId, onClose, onDone }) {
   const [data, setData] = React.useState(null);
   const [plan, setPlan] = React.useState({});
@@ -86,16 +203,7 @@ export default function CapPlotRoom({ playerId, onClose, onDone }) {
       ) : data.ok === false ? (
         <p className="plot-note">{data.reason || "Not possible right now."}</p>
       ) : result ? (
-        <div className="plot-result">
-          <h2>{result.outcome === "done" ? "It's done." : "It didn't work."}</h2>
-          <p>{result.message}</p>
-          {result.cap_freed_m ? <p className="plot-big">${Number(result.cap_freed_m).toFixed(2)}M off your cap</p> : null}
-          {result.investigation ? (
-            <p className="plot-note">
-              {result.investigation.detective} is on the case. Heat: {result.investigation.heat_pct}%. Keep your head down until the inquiry closes.
-            </p>
-          ) : null}
-        </div>
+        <PlotOutcome result={result} data={data} onClose={onClose} />
       ) : (
         <div className="plot-board">
           <section className="plot-file">

@@ -125,6 +125,15 @@ def _team_contract_slots_payload(team: Any, league: Any = None) -> Dict[str, Any
     return summarize_team_contract_slots(team, league=league)
 
 
+def _espionage_mults(session: Any) -> Dict[str, Any]:
+    try:
+        from services.espionage import trade_multipliers
+
+        return trade_multipliers(session)
+    except Exception:
+        return {}
+
+
 def _trade_context(session: Any) -> Dict[str, Any]:
     sim = session.sim
     league = getattr(sim, "league", None)
@@ -202,6 +211,7 @@ def _trade_context(session: Any) -> Dict[str, Any]:
         "player_season_stats": getattr(session, "player_season_stats", None),
         # Rare "offer you can't refuse" packages the Trade Finder surfaced: still legal,
         # but the desperate club has already agreed to the price.
+        "espionage_mults": _espionage_mults(session),
         "desperate_offer_keys": {
             k for k, exp in (getattr(session, "_desperate_offers", None) or {}).items()
             if int(exp or 0) >= int(cursor or 0)
@@ -279,6 +289,7 @@ def _trade_state_signature(session: Any, assets_by_team: Dict[str, Any]) -> str:
         str(getattr(session, "phase", "") or ""),
         str(len(getattr(league, "trade_history", None) or [])),
         str(len(getattr(session, "ntc_waivers", None) or {})),
+        str((getattr(session, "espionage", None) or {}).get("rev", 0) if isinstance(getattr(session, "espionage", None), dict) else 0),
     ]
     team_by_id = getattr(session, "team_by_id", None) or {}
     for tid in sorted(str(t) for t in (assets_by_team or {}).keys()):
@@ -496,7 +507,13 @@ def _evaluate_franchise_trade_core(
     # key on all of them so an executed trade or a roster move never serves a stale verdict.
     cache_key = f"{stats_rev}|{assets_key}|{_trade_state_signature(session, assets_by_team)}"
     cached = getattr(session, "_trade_eval_cache", None)
-    if isinstance(cached, dict) and str(cached.get("key") or "") == cache_key:
+    try:
+        from services.cpu_inbound_offers import package_matches_open_inbound
+
+        honored_inbound = package_matches_open_inbound(session, assets_by_team)
+    except Exception:
+        honored_inbound = False
+    if isinstance(cached, dict) and not honored_inbound and str(cached.get("key") or "") == cache_key:
         payload = cached.get("payload")
         if isinstance(payload, dict):
             out = dict(payload)
@@ -505,6 +522,8 @@ def _evaluate_franchise_trade_core(
                 out["trade_id"] = f"trade_{cur}_{assets_key[:8]}"
             return out
     ctx = _ensure_trade_infrastructure(session)
+    if honored_inbound:
+        ctx["user_accepted_inbound_offer"] = True
     try:
         from services.franchise_sim import ensure_player_financials
 
@@ -677,24 +696,42 @@ def run_offseason_cpu_trade_window(session: Any, stage: str) -> List[Dict[str, A
         return []
     session._trade_eval_cache = None
     try:
-        from services.franchise_sim import _record_storyline
+        from services.franchise_sim import _merge_trade_storyline_enrichment, _record_storyline
 
+        cal_idx = int(getattr(session, "calendar_cursor", 0) or 0)
+        iso = ""
+        cal = getattr(session, "nhl_calendar", None) or []
+        if 0 <= cal_idx < len(cal) and isinstance(cal[cal_idx], dict):
+            iso = str(cal[cal_idx].get("iso") or "")
         for t in rows or []:
-            _record_storyline(
-                session,
-                {
-                    "type": "trade",
-                    "priority": "MEDIUM",
-                    "date": int(getattr(session, "calendar_cursor", 0) or 0),
-                    "headline": str(t.get("headline") or "Trade completed"),
-                    "summary": str(t.get("reason_text") or f"A deal {label}."),
-                    "team": str(t.get("to_team_id") or ""),
-                    "from_team_id": str(t.get("from_team_id") or ""),
-                    "trade_id": str(t.get("trade_id") or ""),
-                    "trade_category": str(t.get("trade_category") or ""),
-                    "offseason_window": label,
-                },
+            if not isinstance(t, dict):
+                continue
+            # Same wire payload as in-season deals: both sides, the assets, and the values.
+            # A headline-only row shows up on the storylines trade desk with an empty ticket.
+            ev = {
+                "type": "trade",
+                "priority": "MEDIUM",
+                "date": cal_idx,
+                "calendar_iso": iso,
+                "headline": str(t.get("headline") or "Trade completed"),
+                "summary": str(t.get("reason_text") or f"A deal {label}."),
+                "team": str(t.get("to_team_id") or ""),
+                "to_team_id": str(t.get("to_team_id") or ""),
+                "from_team_id": str(t.get("from_team_id") or ""),
+                "trade_id": str(t.get("trade_id") or ""),
+                "trade_category": str(t.get("trade_category") or ""),
+                "importance": str(t.get("importance") or "standard"),
+                "reason_codes": list(t.get("reason_codes") or []),
+                "reason_text": str(t.get("reason_text") or ""),
+                "execution": dict(t.get("execution") or {}),
+                "outgoing": list(t.get("outgoing") or []),
+                "incoming": list(t.get("incoming") or []),
+                "offseason_window": label,
+            }
+            ev = _merge_trade_storyline_enrichment(
+                session, ev, calendar_idx=cal_idx, iso=iso,
             )
+            _record_storyline(session, ev)
     except Exception:
         _swallowed_log.debug("suppressed exception", exc_info=True)
     try:
@@ -729,6 +766,13 @@ def execute_franchise_trade(
     """Evaluate and execute trade; raises ValueError on failure."""
     ctx = _ensure_trade_infrastructure(session)
     session._trade_eval_cache = None
+    try:
+        from services.cpu_inbound_offers import package_matches_open_inbound
+
+        if package_matches_open_inbound(session, assets_by_team):
+            ctx["user_accepted_inbound_offer"] = True
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
     block = _ping_pong_block(session, assets_by_team)
     if block:
         raise ValueError(block)
@@ -765,6 +809,13 @@ def execute_franchise_trade(
         context=ctx,
         user_team_id=ctx["user_team_id"],
     )
+    if ctx.get("user_accepted_inbound_offer"):
+        try:
+            from services.cpu_inbound_offers import mark_matching_inbound_accepted
+
+            mark_matching_inbound_accepted(session, assets_by_team)
+        except Exception:
+            _swallowed_log.debug("suppressed exception", exc_info=True)
 
     try:
         from app.sim_engine.franchise.storyline_engine import apply_trade_universe_relocation  # noqa: WPS433
@@ -915,6 +966,12 @@ def execute_franchise_trade(
     except Exception:
         _swallowed_log.debug("suppressed exception", exc_info=True)
 
+    try:
+        from services.espionage import on_user_trade
+
+        on_user_trade(session, assets_by_team)
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
     return exec_result
 
 

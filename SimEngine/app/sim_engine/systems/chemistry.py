@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from typing import Any, Dict, List, Optional, Tuple
+import math
 import random
 import logging as _logging_swallow
 _swallowed_log = _logging_swallow.getLogger(__name__)
@@ -113,7 +114,14 @@ _COACH_SYSTEM_FIT: Dict[str, Tuple[Tuple[str, ...], Tuple[str, ...]]] = {
     "trap": (("shutdown", "defensive_defenseman", "grinder"), ("offensive_defenseman", "sniper")),
 }
 
-_FAMILIARITY_GAME_BASE = 0.42
+_FAMILIARITY_GAME_BASE = 0.80  # was 0.42: ~70 games to reach the bonus, i.e. never
+# Learning curve: every game a unit plays together builds chemistry toward a
+# ceiling. Bad-fit units have the most room to grow, so time fixes a bad line.
+_LEARN_GAMES = 25.0          # games for ~63% of the growth (≈58 for ~90%)
+_LEARN_CEIL_TARGET = 78.0    # growth pulls a pair toward this score
+_LEARN_CEIL_MIN = 5.0        # even great pairs still gain a little
+_LEARN_CEIL_MAX = 24.0       # a broken pair can gain up to this much
+_GAMES_APART_DECAY = 0.25    # games-together lost per day spent on different units
 _FAMILIARITY_HEAVY_MINUTES_MULT = 1.55
 _FAMILIARITY_WEEKLY_DECAY = 0.35
 _EGO_TENSION_EACH_THRESHOLD = 80.0
@@ -245,6 +253,144 @@ def _roster_signature(team: Any) -> str:
     return "|".join(ids)
 
 
+def _games_together(a: Any, b: Any) -> float:
+    ga = dict(getattr(a, "chemistry_games", None) or {})
+    gb = dict(getattr(b, "chemistry_games", None) or {})
+    ida, idb = _player_id(a), _player_id(b)
+    vals = [v for v in (_to_num(ga.get(idb), -1.0), _to_num(gb.get(ida), -1.0)) if v >= 0]
+    return sum(vals) / len(vals) if vals else 0.0
+
+
+def _bump_games_together(a: Any, b: Any, delta: float) -> None:
+    ida, idb = _player_id(a), _player_id(b)
+    if not ida or not idb:
+        return
+    ga = dict(getattr(a, "chemistry_games", None) or {})
+    gb = dict(getattr(b, "chemistry_games", None) or {})
+    ga[idb] = round(max(0.0, _to_num(ga.get(idb), 0.0) + delta), 2)
+    gb[ida] = round(max(0.0, _to_num(gb.get(ida), 0.0) + delta), 2)
+    setattr(a, "chemistry_games", ga)
+    setattr(b, "chemistry_games", gb)
+
+
+def _pair_form(a: Any, b: Any) -> Dict[str, float]:
+    """Rolling on-ice form of a pair: ema (-1..1) and games actually played together."""
+    fa = dict(getattr(a, "chemistry_form", None) or {})
+    fb = dict(getattr(b, "chemistry_form", None) or {})
+    rows = [r for r in (fa.get(_player_id(b)), fb.get(_player_id(a))) if isinstance(r, dict)]
+    if not rows:
+        return {"ema": 0.0, "n": 0.0}
+    return {
+        "ema": sum(_to_num(r.get("ema"), 0.0) for r in rows) / len(rows),
+        "n": max(_to_num(r.get("n"), 0.0) for r in rows),
+    }
+
+
+def _bump_pair_form(a: Any, b: Any, perf: float) -> None:
+    for x, y in ((a, b), (b, a)):
+        yid = _player_id(y)
+        if not yid:
+            continue
+        form = dict(getattr(x, "chemistry_form", None) or {})
+        row = dict(form.get(yid) or {})
+        n = _to_num(row.get("n"), 0.0)
+        ema = _to_num(row.get("ema"), 0.0)
+        alpha = 0.5 if n < 1 else 0.22
+        row["ema"] = round(ema + alpha * (perf - ema), 3)
+        row["n"] = n + 1.0
+        form[yid] = row
+        setattr(x, "chemistry_form", form)
+
+
+# Expected points per game for one player, by unit depth (fwd lines 1-4, D pairs 1-3).
+_EXP_PTS_FWD = {1: 0.78, 2: 0.55, 3: 0.36, 4: 0.22}
+_EXP_PTS_DEF = {1: 0.45, 2: 0.30, 3: 0.20}
+
+
+def unit_game_performance(
+    group: List[Any],
+    ledger: Optional[Dict[str, Any]],
+    snap: Optional[Dict[str, Any]],
+    unit_idx: int = 2,
+    is_defense: bool = False,
+) -> Optional[Dict[str, float]]:
+    """How the unit actually played this game, from its ledger deltas.
+
+    Blends counting stats (points vs what that depth of unit should produce),
+    on-ice goal differential, and shot quality share (xGF%, falling back to CF%).
+    Returns perf in -1..1, or None when no box data exists for the game.
+    """
+    if not isinstance(ledger, dict) or not isinstance(snap, dict):
+        return None
+
+    def _d(row: Dict[str, Any], before: Dict[str, Any], k: str) -> float:
+        return _to_num(row.get(k), 0.0) - _to_num(before.get(k), 0.0)
+
+    pts = gd = xgf = xga = cf = ca = 0.0
+    n = 0
+    for p in group:
+        pid = str(getattr(p, "id", "") or getattr(p, "player_id", "") or "")
+        row = ledger.get(pid) if pid else None
+        if not isinstance(row, dict):
+            pid = _player_id(p)
+            row = ledger.get(pid) if pid else None
+        if not isinstance(row, dict):
+            continue
+        before = snap.get(pid) or {}
+        if _d(row, before, "gp") <= 0:
+            continue
+        n += 1
+        pts += _d(row, before, "g") + _d(row, before, "a")
+        gf_on, ga_on = _d(row, before, "gf_on"), _d(row, before, "ga_on")
+        gd += (gf_on - ga_on) if (gf_on or ga_on) else _d(row, before, "plus_minus")
+        xgf += _d(row, before, "xgf")
+        xga += _d(row, before, "xga")
+        cf += _d(row, before, "cf")
+        ca += _d(row, before, "ca")
+    if n == 0:
+        return None
+    exp_tbl = _EXP_PTS_DEF if is_defense else _EXP_PTS_FWD
+    exp = exp_tbl.get(int(unit_idx), min(exp_tbl.values()))
+    pts_edge = clamp((pts / n - exp) / 0.8, -1.0, 1.0)
+    gd_edge = clamp((gd / n) / 1.5, -1.0, 1.0)
+    if xgf + xga > 0.05:
+        share = xgf / (xgf + xga)
+        shot_edge = clamp((share - 0.5) / 0.2, -1.0, 1.0)
+    elif cf + ca >= 1.0:
+        share = cf / (cf + ca)
+        shot_edge = clamp((share - 0.5) / 0.15, -1.0, 1.0)
+    else:
+        share = 0.5
+        shot_edge = 0.0
+    perf = clamp(0.35 * pts_edge + 0.30 * gd_edge + 0.35 * shot_edge, -1.0, 1.0)
+    return {"perf": perf, "pts": pts, "gd": gd, "share": share}
+
+
+def chemistry_growth_factor(perf: Optional[float]) -> float:
+    """Good games build chemistry, bad ones wear it down; average games barely move it."""
+    if perf is None:
+        return 0.25  # no box data: slow, neutral drift
+    if perf >= 0.0:
+        return clamp(perf * 1.7, 0.0, 1.5)
+    return clamp(perf * 0.7, -0.5, 0.0)
+
+
+def learning_curve(base_score: float, games: float, adaptability: float = 50.0, ego_clash: bool = False) -> Dict[str, float]:
+    """Chemistry built from time together. Returns gain so far, the ceiling, and progress."""
+    learn = 0.75 + 0.5 * clamp(adaptability, 0.0, 100.0) / 100.0 - (0.15 if ego_clash else 0.0)
+    learn = clamp(learn, 0.55, 1.3)
+    ceiling = clamp((_LEARN_CEIL_TARGET - float(base_score)) * 0.65, _LEARN_CEIL_MIN, _LEARN_CEIL_MAX)
+    t = 1.0 - math.exp(-max(0.0, float(games)) * learn / _LEARN_GAMES)
+    games_to_90 = (_LEARN_GAMES * math.log(10.0)) / learn
+    return {
+        "gain": ceiling * t,
+        "ceiling": ceiling,
+        "progress": t,
+        "games_left": max(0.0, games_to_90 - float(games)),
+        "learn_rate": learn,
+    }
+
+
 def _bump_pair_familiarity(a: Any, b: Any, delta: float) -> None:
     ida, idb = _player_id(a), _player_id(b)
     if not ida or not idb:
@@ -257,8 +403,18 @@ def _bump_pair_familiarity(a: Any, b: Any, delta: float) -> None:
     setattr(b, "chemistry_relationships", rb)
 
 
-def apply_post_game_familiarity(team: Any, rng: Optional[random.Random] = None) -> int:
-    """After each game, linemates who shared ice build familiarity (TOI-weighted)."""
+def apply_post_game_familiarity(
+    team: Any,
+    rng: Optional[random.Random] = None,
+    ledger: Optional[Dict[str, Any]] = None,
+    snap: Optional[Dict[str, Any]] = None,
+) -> int:
+    """After each game, linemates build chemistry only if the unit actually played well.
+
+    Familiarity (knowing each other) still grows with shared ice, faster after good
+    games. Chemistry time ("games together") is credited by on-ice results: counting
+    stats, goal differential and shot share. Bad games wear it back down.
+    """
     rng = rng if isinstance(rng, random.Random) else random.Random()
     updated = 0
     roster = _team_players(team)
@@ -291,14 +447,23 @@ def apply_post_game_familiarity(team: Any, rng: Optional[random.Random] = None) 
             if idx is not None:
                 fwd_groups.setdefault(int(idx), []).append(p)
 
-    for group in list(fwd_groups.values()) + list(def_groups.values()):
+    units = [(k, g, False) for k, g in fwd_groups.items()] + [(k, g, True) for k, g in def_groups.items()]
+    for unit_idx, group, is_d in units:
         if len(group) < 2:
             continue
         unit_mult = sum(_toi_weight(p) for p in group) / len(group)
-        delta = _FAMILIARITY_GAME_BASE * unit_mult + rng.uniform(-0.05, 0.08)
+        perf_row = unit_game_performance(group, ledger, snap, unit_idx=unit_idx, is_defense=is_d)
+        perf = perf_row["perf"] if perf_row else None
+        fam_mult = 1.0 if perf is None else clamp(0.6 + 0.6 * (perf + 0.5), 0.45, 1.4)
+        delta = _FAMILIARITY_GAME_BASE * unit_mult * fam_mult + rng.uniform(-0.05, 0.08)
+        # Heavy minutes count more (0.55-1.55 games' worth), scaled by how well they played.
+        games_credit = clamp(unit_mult, 0.55, 1.55) * chemistry_growth_factor(perf)
         for i in range(len(group)):
             for j in range(i + 1, len(group)):
                 _bump_pair_familiarity(group[i], group[j], delta)
+                _bump_games_together(group[i], group[j], games_credit)
+                if perf is not None:
+                    _bump_pair_form(group[i], group[j], perf)
                 updated += 2
     if updated:
         bump_team_familiarity_version(team)
@@ -308,6 +473,14 @@ def apply_post_game_familiarity(team: Any, rng: Optional[random.Random] = None) 
 
 def decay_familiarity_on_trade(player: Any, former_teammate_ids: List[str]) -> None:
     """Slow fade when separated; remove direct link when traded away."""
+    games = dict(getattr(player, "chemistry_games", None) or {})
+    for tid in former_teammate_ids:
+        games.pop(tid, None)
+    setattr(player, "chemistry_games", games)
+    form = dict(getattr(player, "chemistry_form", None) or {})
+    for tid in former_teammate_ids:
+        form.pop(tid, None)
+    setattr(player, "chemistry_form", form)
     rel = dict(getattr(player, "chemistry_relationships", None) or {})
     for tid in former_teammate_ids:
         if tid in rel:
@@ -355,6 +528,20 @@ def apply_familiarity_apart_decay(team: Any, session: Optional[Any] = None) -> i
             if rel[tid] < 8.0:
                 rel.pop(tid, None)
         setattr(p, "chemistry_relationships", rel)
+        games = dict(getattr(p, "chemistry_games", None) or {})
+        if games:
+            for tid, g in list(games.items()):
+                if tid not in roster_ids:
+                    games.pop(tid, None)
+                    continue
+                if my_unit is not None and units.get(tid) == my_unit:
+                    continue
+                g2 = _to_num(g, 0.0) - _GAMES_APART_DECAY
+                if g2 <= 0.5:
+                    games.pop(tid, None)
+                else:
+                    games[tid] = round(g2, 2)
+            setattr(p, "chemistry_games", games)
         touched += 1
     if touched:
         bump_team_familiarity_version(team)
@@ -1008,13 +1195,18 @@ def calculate_pair_chemistry(player_a: Any, player_b: Any, context: Optional[Dic
     if ego_a > _EGO_TENSION_EACH_THRESHOLD and ego_b > _EGO_TENSION_EACH_THRESHOLD:
         over = min(ego_a, ego_b) - _EGO_TENSION_EACH_THRESHOLD
         synergy_bonus -= min(14.0, 4.0 + over * 0.35)
-    # Time together is upside, not a prerequisite. An untested pairing of two players
-    # who fit reads as promising; only a genuinely long, unproductive history drags.
-    if familiarity >= 80.0:
-        synergy_bonus += min(12.0, (familiarity - 75.0) * 0.55)
-    elif fam_count and familiarity <= 25.0:
-        synergy_bonus -= min(6.0, (25.0 - familiarity) * 0.24)
-    score = int(round(clamp(score01 * 100.0 + synergy_bonus, 0.0, 100.0)))
+    # Time together: a learning curve on games played as a unit. It replaces the old
+    # familiarity >= 80 bonus (reached after ~70 games, so almost never). Bad fits have
+    # the most room to grow; adaptable players learn faster, two big egos slower.
+    base_score = clamp(score01 * 100.0 + synergy_bonus, 0.0, 100.0)
+    games_tog = _games_together(player_a, player_b)
+    curve = learning_curve(
+        base_score,
+        games_tog,
+        adaptability=(_to_num(pa.get("adaptability"), 50.0) + _to_num(pb.get("adaptability"), 50.0)) / 2.0,
+        ego_clash=ego_a > _EGO_TENSION_EACH_THRESHOLD and ego_b > _EGO_TENSION_EACH_THRESHOLD,
+    )
+    score = int(round(clamp(base_score + curve["gain"], 0.0, 100.0)))
     scheme = {
         "position_fit": int(round(pos_fit)),
         "linemate_compatibility": int(round(clamp(0.5 * p_comp + 0.5 * s_comp, 0.0, 1.0) * 100.0)),
@@ -1045,10 +1237,13 @@ def calculate_pair_chemistry(player_a: Any, player_b: Any, context: Optional[Dic
         or "leader" in (pa["personality"], pb["personality"])
     ):
         reasons.append("Veteran steadies the young skill")
-    if familiarity >= 80.0:
-        reasons.append("Long history together")
-    elif not fam_count:
+    if curve["gain"] >= 3.0:
+        reasons.append(f"Earned chemistry: +{int(round(curve['gain']))} from playing well together")
+    elif games_tog < 1.0:
         reasons.append("Untested pairing")
+    form = _pair_form(player_a, player_b)
+    if form["n"] >= 3 and form["ema"] <= -0.15:
+        reasons.append("Struggling together on the ice: chemistry is slipping")
     return {
         "player_a_id": ida,
         "player_b_id": idb,
@@ -1059,6 +1254,33 @@ def calculate_pair_chemistry(player_a: Any, player_b: Any, context: Optional[Dic
         "familiarity": scheme["familiarity"],
         "reasons": reasons,
         "scheme_fit": scheme,
+        "time_together": {
+            "games": round(games_tog, 1),
+            "gain": round(curve["gain"], 1),
+            "ceiling": round(curve["ceiling"], 1),
+            "progress": round(curve["progress"], 3),
+            "games_left": round(curve["games_left"], 1),
+            "base": int(round(base_score)),
+            "played": round(form["n"], 0),
+            "form": round(form["ema"], 2),
+        },
+    }
+
+
+def _unit_time_together(pairs: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Average of the unit's pair learning curves, for the lines / chemistry screens."""
+    rows = [p.get("time_together") for p in pairs if isinstance(p.get("time_together"), dict)]
+    if not rows:
+        return {}
+    n = float(len(rows))
+    return {
+        "games": round(sum(r["games"] for r in rows) / n, 1),
+        "gain": round(sum(r["gain"] for r in rows) / n, 1),
+        "ceiling": round(sum(r["ceiling"] for r in rows) / n, 1),
+        "progress": round(sum(r["progress"] for r in rows) / n, 3),
+        "games_left": round(max(r["games_left"] for r in rows), 1),
+        "played": round(max(_to_num(r.get("played"), 0.0) for r in rows), 0),
+        "form": round(sum(_to_num(r.get("form"), 0.0) for r in rows) / n, 2),
     }
 
 
@@ -1123,7 +1345,7 @@ def calculate_forward_line_chemistry(players: List[Any], context: Optional[Dict[
             "trend": 0,
             "scheme_fit": empty_scheme,
         }
-    slots = ["LW", "C", "RW"]
+    slots = list(context.get("slots") or ["LW", "C", "RW"])
     pairs: List[Dict[str, Any]] = []
     for i in range(len(line)):
         for j in range(i + 1, len(line)):
@@ -1187,7 +1409,9 @@ def calculate_forward_line_chemistry(players: List[Any], context: Optional[Dict[
         "factors": factors,
         "concerns": concerns,
         "scheme_fit": scheme,
-        "fit_read": _fit_read(line, "forward"),
+        "time_together": _unit_time_together(pairs),
+        # Display-only: the sim's strength path asks for score_only and never reads it.
+        "fit_read": {} if context.get("score_only") else _fit_read(line, "forward"),
     }
 
 
@@ -1252,7 +1476,9 @@ def calculate_defense_pair_chemistry(players: List[Any], context: Optional[Dict[
         "factors": factors,
         "concerns": concerns,
         "scheme_fit": dict(p.get("scheme_fit") or {}),
-        "fit_read": _fit_read(pair, "defense"),
+        "time_together": _unit_time_together([p]),
+        # Display-only: the sim's strength path asks for score_only and never reads it.
+        "fit_read": {} if context.get("score_only") else _fit_read(pair, "defense"),
     }
 
 
@@ -1392,17 +1618,23 @@ def _resolve_line_units_from_payload(team: Any, payload: Dict[str, Any]) -> Dict
         return by_id.get(canon)
 
     forward_lines: List[List[Any]] = []
+    forward_slots: List[List[str]] = []
     for line in list(payload.get("forwards") or [])[:4]:
         if not isinstance(line, dict):
             continue
         slots = line.get("slots") or {}
         trio = []
+        trio_slots: List[str] = []
         for slot in ("LW", "C", "RW"):
             p = _lookup_player(slots.get(slot))
             if p is not None:
                 trio.append(p)
+                trio_slots.append(slot)
         if trio:
             forward_lines.append(trio)
+            # The slot each player actually holds. With an empty slot the old index
+            # mapping scored the centre as a LW and the RW as a centre.
+            forward_slots.append(trio_slots)
     defense_pairs: List[List[Any]] = []
     for pair in list(payload.get("defense") or [])[:3]:
         if not isinstance(pair, dict):
@@ -1426,7 +1658,7 @@ def _resolve_line_units_from_payload(team: Any, payload: Dict[str, Any]) -> Dict
                 goalies.append(p)
     if not goalies:
         goalies = [p for p in _team_players(team) if _player_position(p) == "G"][:2]
-    return {"forward_lines": forward_lines, "defense_pairs": defense_pairs, "goalies": goalies[:2]}
+    return {"forward_lines": forward_lines, "forward_slots": forward_slots, "defense_pairs": defense_pairs, "goalies": goalies[:2]}
 
 
 def _project_lines_for_team(team: Any, session: Optional[Any] = None) -> Dict[str, List[List[Any]]]:
@@ -1444,8 +1676,10 @@ def calculate_team_chemistry_report(team: Any, session: Optional[Any] = None) ->
     lines_src = _project_lines_for_team(team, session=session)
     ctx = {"session": session, "rng": getattr(getattr(session, "sim", None), "rng", None), "team": team}
     f_reports = []
+    fslots = list(lines_src.get("forward_slots") or [])
     for i, line in enumerate(lines_src["forward_lines"], start=1):
-        r = calculate_forward_line_chemistry(line, context=ctx)
+        _sl = fslots[i - 1] if i - 1 < len(fslots) else None
+        r = calculate_forward_line_chemistry(line, context={**ctx, "slots": _sl} if _sl else ctx)
         r["slot"] = f"F{i}"
         r["type"] = "forward"
         r["source"] = "session.lines" if _session_even_strength_payload(session) else "roster_projection"
@@ -1477,8 +1711,8 @@ def calculate_team_chemistry_report(team: Any, session: Optional[Any] = None) ->
     top_connections = top_connections[:24]
 
     deployed_pair_links: List[Dict[str, Any]] = []
-    fwd_slots = ["LW", "C", "RW"]
-    for group in lines_src["forward_lines"]:
+    for gi, group in enumerate(lines_src["forward_lines"]):
+        fwd_slots = fslots[gi] if gi < len(fslots) and fslots[gi] else ["LW", "C", "RW"]
         for i in range(len(group)):
             for j in range(i + 1, len(group)):
                 deployed_pair_links.append(

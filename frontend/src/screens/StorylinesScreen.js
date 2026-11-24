@@ -1043,9 +1043,14 @@ function StoryEffectBreakdown({ story, compact = false }) {
 
 function ConsequencesPanel({ narrativeUniverse, stories, onOpenStory }) {
   const sanctions = asArray(narrativeUniverse?.team_sanctions).filter((s) => s.active !== false);
-  const capPenalties = asObject(narrativeUniverse?.cap_penalties);
-  const forfeited = asArray(narrativeUniverse?.forfeited_picks);
+  const capRows = asArray(narrativeUniverse?.cap_penalty_rows).filter((r) => str(r.status || "active") === "active");
+  const seasonNow = Number(narrativeUniverse?.fallout_season) || 0;
+  const forfeited = asArray(narrativeUniverse?.forfeited_picks).filter((p) => {
+    const year = Number(p.draft_year || p.year || 0);
+    return !seasonNow || !year || year >= seasonNow;
+  });
   const availability = asObject(narrativeUniverse?.player_availability);
+  const suspensions = asArray(narrativeUniverse?.nhl_suspensions).filter((r) => Number(r.games_remaining) > 0);
   const budget = asObject(narrativeUniverse?.major_event_budget);
 
   const unavailable = Object.entries(availability).filter(
@@ -1056,6 +1061,19 @@ function ConsequencesPanel({ narrativeUniverse, stories, onOpenStory }) {
 
   const extras = (
     <>
+      {suspensions.length ? (
+        <section className="sl-fallout-sec">
+          <h4>Suspended NHLers</h4>
+          {suspensions.map((row) => (
+            <p key={str(row.incident_id || row.player_id)}>
+              <b>{str(row.player_name || row.player_id)}</b>
+              {row.team_abbr ? ` · ${str(row.team_abbr)}` : ""}
+              {row.reason ? ` — ${str(row.reason)}` : ""}
+              {Number(row.games_remaining) > 0 ? ` · ${Number(row.games_remaining)} games left` : ""}
+            </p>
+          ))}
+        </section>
+      ) : null}
       {unavailable.length ? (
         <section className="sl-fallout-sec">
           <h4>Currently unavailable</h4>
@@ -1082,19 +1100,20 @@ function ConsequencesPanel({ narrativeUniverse, stories, onOpenStory }) {
     </>
   );
 
-  const hasCap = Object.values(capPenalties).some((v) => Number(v) > 0 || (v && typeof v === "object"));
+  const hasCap = capRows.length > 0;
   const hasPicks = forfeited.length > 0;
   if (!sanctions.length) {
-    if (unavailable.length || broken.length || hasCap || hasPicks) {
+    if (unavailable.length || broken.length || hasCap || hasPicks || suspensions.length) {
       return (
         <div className="sl-consequences">
           {extras}
           {hasCap ? (
             <section className="sl-fallout-sec">
               <h4>Cap penalties</h4>
-              {Object.entries(capPenalties).map(([tid, hit]) => (
-                <p key={tid}>
-                  {tid}: {typeof hit === "object" ? str(hit.cap_penalty_m || hit.amount || "") : `$${Number(hit).toFixed(2)}M`}
+              {capRows.map((row) => (
+                <p key={str(row.sanction_id || row.team_id)}>
+                  {str(row.team_name || row.team_abbr || row.team_id)}: ${Number(row.amount_m).toFixed(2)}M
+                  {row.season_label ? ` · ${str(row.season_label)}` : ""}
                 </p>
               ))}
             </section>
@@ -1129,7 +1148,6 @@ function ConsequencesPanel({ narrativeUniverse, stories, onOpenStory }) {
       ) : null}
       {sanctions.map((s) => {
         const sid = str(s.id);
-        const capHit = capPenalties[str(s.team_id)] || s.cap_penalty_m;
         const picks = forfeited.filter((p) => str(p.source_event_id) === str(s.source_event_id));
         const linkedStory = stories.find(
           (st) => str(st.causeEventId) === str(s.source_event_id) || str(st.raw?.cause_event_id) === str(s.source_event_id)
@@ -1145,9 +1163,10 @@ function ConsequencesPanel({ narrativeUniverse, stories, onOpenStory }) {
                 {s.active ? "Active" : "Resolved"}
               </span>
             </header>
+            {s.team_name || s.team_abbr ? <p>{str(s.team_name || s.team_abbr)}</p> : null}
             {s.season ? <p>Season {s.season}</p> : null}
             {Number(s.fine_m) > 0 ? <p>Fine: ${Number(s.fine_m).toFixed(2)}M</p> : null}
-            {Number(capHit) > 0 ? <p>Cap penalty: ${Number(capHit).toFixed(2)}M</p> : null}
+            {Number(s.cap_penalty_m) > 0 ? <p>Cap penalty: ${Number(s.cap_penalty_m).toFixed(2)}M</p> : null}
             {picks.length ? (
               <p>
                 Forfeited picks:{" "}
@@ -3531,31 +3550,46 @@ function PlayerMeetingsPanel({
               </div>
             ) : null}
             {avail.length ? (
-              Object.entries(
-                avail.reduce((acc, row) => {
-                  const cat = str(row.category_label || row.category);
-                  if (!acc[cat]) acc[cat] = [];
-                  acc[cat].push(row);
-                  return acc;
-                }, {})
-              ).map(([cat, items]) => (
-                <section key={cat}>
-                  <h4>{cat}</h4>
-                  <div className="sl-topic-grid">
-                    {items.map((item) => (
-                      <button
-                        key={str(item.id)}
-                        type="button"
-                        className="sl-topic"
-                        disabled={busy}
-                        onClick={() => handleStart(str(selected.player_id), str(item.id))}
-                      >
-                        {str(item.title)}
-                      </button>
-                    ))}
-                  </div>
-                </section>
-              ))
+              <div className="sl-topic-board">
+                {Object.entries(
+                  avail.reduce((acc, row) => {
+                    const cat = str(row.category_label || row.category);
+                    if (!acc[cat]) acc[cat] = [];
+                    acc[cat].push(row);
+                    return acc;
+                  }, {})
+                ).map(([cat, items]) => {
+                  const recommended = new Set(
+                    [...asArray(selected.issues), ...asArray(selected.openings)]
+                      .map((x) => str(asObject(x.fix).interaction_id))
+                      .filter(Boolean)
+                  );
+                  const icon = /role|usage/i.test(cat) ? "⏱" : /perform/i.test(cat) ? "📈" : /develop|ovr/i.test(cat) ? "🏋" : /contract|future/i.test(cat) ? "✍" : /trade|move/i.test(cat) ? "⇄" : /team|relat/i.test(cat) ? "🤝" : "💬";
+                  return (
+                    <section key={cat} className="sl-topic-group">
+                      <header><span aria-hidden>{icon}</span><h4>{cat}</h4><em>{items.length}</em></header>
+                      <div className="sl-topic-grid">
+                        {items.map((item) => {
+                          const rec = recommended.has(str(item.id));
+                          return (
+                            <button
+                              key={str(item.id)}
+                              type="button"
+                              className={`sl-topic${rec ? " is-recommended" : ""}`}
+                              disabled={busy}
+                              onClick={() => handleStart(str(selected.player_id), str(item.id))}
+                            >
+                              {rec ? <span className="sl-topic__rec">Fixes his issue</span> : null}
+                              <b>{str(item.title)}</b>
+                              {item.description || item.summary ? <span className="sl-topic__desc">{str(item.description || item.summary)}</span> : null}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </section>
+                  );
+                })}
+              </div>
             ) : detailLoading ? (
               <p className="sl-muted">Loading topics…</p>
             ) : (
@@ -3959,8 +3993,20 @@ function StoryImpactReport({ report }) {
   return (
     <section className="sl-impact-report">
       <div className="sl-impact-report__head">
-        <h3>Impact report</h3>
-        <span className="sl-impact-report__sub">Verified rating + room effects from recent beats</span>
+        <div>
+          <span className="sl-ir__kicker">Your room · last few days</span>
+          <h3>Impact report</h3>
+          <span className="sl-impact-report__sub">What recent stories actually changed for your players: ratings, mood and how long it lasts.</span>
+        </div>
+        <div className="sl-ir__tally">
+          {["crisis", "major", "mid", "minor"].map((k) => {
+            const n = recent.filter((r) => str(r.severity || "minor") === k).length;
+            return n ? (
+              <span key={k} className={`sl-ir__count is-${k}`}><b>{n}</b>{SEVERITY_LABELS[k]}</span>
+            ) : null;
+          })}
+          {modifiers.length ? <span className="sl-ir__count is-ovr"><b>{modifiers.length}</b>OVR changes</span> : null}
+        </div>
       </div>
       {modifiers.length ? (
         <div className="sl-impact-report__mods">
@@ -3987,21 +4033,39 @@ function StoryImpactReport({ report }) {
       {recent.length ? (
         <div className="sl-impact-report__recent">
           <h4>Recent story impacts</h4>
-          <ul className="sl-impact-report__list">
-            {recent.slice(0, 8).map((row) => {
+          <ul className="sl-impact-report__list sl-ir__grid">
+            {recent.slice(0, 12).map((row) => {
               const delta = Number(row.overall_delta);
               const sev = SEVERITY_LABELS[row.severity] || row.severity || "Story";
+              const parts = str(row.effect_summary).split(/\s*·\s*/).filter(Boolean);
+              const fx = parts.filter((p) => /[+\-−]\s*\d/.test(p));
+              const span = parts.find((p) => /\bdays?\b/i.test(p) && !/[+\-−]\s*\d/.test(p));
+              const bad = /stress|tension|fatigue|friction|grievance/i;
               return (
-                <li key={str(row.storyline_id || row.headline)}>
+                <li key={str(row.storyline_id || row.headline)} className={`sl-ir__card is-${str(row.severity || "minor")}`}>
                   <div className="sl-impact-report__row-top">
                     <span className={`sl-impact-report__sev sl-impact-report__sev--${str(row.severity || "minor")}`}>{sev}</span>
-                    <strong>{str(row.headline)}</strong>
+                    {span ? <span className="sl-ir__span">{span}</span> : null}
                   </div>
+                  <strong className="sl-ir__headline">{str(row.headline)}</strong>
                   <span className="sl-impact-report__meta">
                     {str(row.player_name || "Team")} · {prettyDate(row.calendar_iso) || "Recent"}
-                    {Number.isFinite(delta) && delta !== 0 ? ` · OVR ${delta > 0 ? "+" : ""}${delta}` : ""}
                   </span>
-                  {row.effect_summary ? <em>{str(row.effect_summary)}</em> : null}
+                  {(fx.length || (Number.isFinite(delta) && delta !== 0)) ? (
+                    <div className="sl-ir__fx">
+                      {Number.isFinite(delta) && delta !== 0 ? (
+                        <i className={delta > 0 ? "is-good" : "is-bad"}>OVR <b>{delta > 0 ? "+" : ""}{delta}</b></i>
+                      ) : null}
+                      {fx.map((f, i) => {
+                        const m = f.match(/^(.*?)\s*([+\-−]\s*[\d.]+)$/);
+                        const label = m ? m[1] : f;
+                        const val = m ? m[2].replace(/\s/g, "") : "";
+                        const up = !val.startsWith("-") && !val.startsWith("−");
+                        const good = bad.test(label) ? !up : up;
+                        return <i key={i} className={good ? "is-good" : "is-bad"}>{label} <b>{val}</b></i>;
+                      })}
+                    </div>
+                  ) : <span className="sl-ir__quiet">Form note only. No change to his state.</span>}
                 </li>
               );
             })}
@@ -4504,6 +4568,12 @@ export default function StorylinesScreen() {
       try {
         const res = await onResolveStorylineChoice(storylineId, choiceId);
         const result = res?.state?.last_gm_result || {};
+        // Season press conference: answers lock in silently; the impact panel only
+        // appears once the GM wraps the whole presser up.
+        if (result.deferred && !result.conference_complete) {
+          setActionNotice("");
+          return;
+        }
         setPressOutcome({
           message: str(result.headline || "You addressed the media."),
           summary: str(result.summary || result.effect_summary || ""),

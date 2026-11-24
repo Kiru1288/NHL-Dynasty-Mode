@@ -518,6 +518,9 @@ def _match_return_player(
     motive: str = "depth_swap",
 ) -> Optional[Any]:
     target = _player_trade_value(seller_asset, seller, league, ctx, acquiring_team=buyer)
+    # Absolute bands were tuned when a star was ~100. Scale with the asset so
+    # two similar stars can match, and a depth piece still cannot.
+    value_band = value_band * max(1.0, float(target) / 90.0)
     sold_ovr = _player_ovr(seller_asset)
     ranked: List[Tuple[float, Any]] = []
     for p in buyer_candidates:
@@ -1333,7 +1336,10 @@ def propose_and_execute_cpu_trades(
                 _funnel_reason(motive, tagged)
                 return None
             gap = _safe_float(evaluation.get("fairness_gap"), 99.0)
-            if gap > attempt_gap_max:
+            from app.sim_engine.trades.trade_value import fairness_size_scale
+
+            gap_limit = attempt_gap_max * fairness_size_scale(evaluation.get("value_breakdown"))
+            if gap > gap_limit:
                 _funnel(motive, "fairness_gap")
                 vb = evaluation.get("value_breakdown") or {}
                 nets = {t: round(float((vb.get(t) or {}).get("net", 0.0))) for t in package.keys()}

@@ -46,18 +46,31 @@ def _key_in_patterns(key: Any, patterns: Tuple[str, ...]) -> bool:
     return hit
 
 
+# (rating key set, patterns) -> matching keys in dict order. Players share a schema,
+# so this is a handful of entries; any new key set just adds one.
+_MATCHED_KEYS: Dict[Tuple[Tuple[Any, ...], Tuple[str, ...]], Tuple[Any, ...]] = {}
+
+
 def _rating_avg(player: Any, patterns: Tuple[str, ...]) -> float:
     ratings = getattr(player, "ratings", None) or {}
     if not isinstance(ratings, dict):
         return 50.0
-    vals = []
-    for key, val in ratings.items():
-        if _key_in_patterns(key, patterns):
-            try:
-                vals.append(float(val))
-            except (TypeError, ValueError):
-                continue
-    return sum(vals) / len(vals) if vals else 50.0
+    ck = (tuple(ratings), patterns)
+    keys = _MATCHED_KEYS.get(ck)
+    if keys is None:
+        if len(_MATCHED_KEYS) > 4000:
+            _MATCHED_KEYS.clear()
+        keys = tuple(k for k in ratings if _key_in_patterns(k, patterns))
+        _MATCHED_KEYS[ck] = keys
+    total = 0.0
+    n = 0
+    for key in keys:
+        try:
+            total += float(ratings[key])
+            n += 1
+        except (TypeError, ValueError, KeyError):
+            continue
+    return total / n if n else 50.0
 
 
 def _player_age(player: Any) -> int:
@@ -218,11 +231,13 @@ def infer_playstyle_from_identity(player: Any, stats: Optional[Dict[str, Any]] =
     pos = _pos_key(getattr(getattr(player, "identity", None), "position", getattr(player, "position", "C")))
     h_cm, w_kg = _player_height_weight(player)
 
-    shot = _rating_avg(player, ("shot", "shoot", "accuracy", "finishing"))
-    pass_r = _rating_avg(player, ("pass", "playmak", "vision"))
-    skate = _rating_avg(player, ("speed", "accel", "skating", "agility"))
-    defense = _rating_avg(player, ("def", "stick_check", "position", "block"))
-    phys = _rating_avg(player, ("strength", "physical", "checking", "balance"))
+    # Exact skill families (substring patterns used to count shot blocking as shooting
+    # and passing accuracy as both).
+    shot = _rating_avg(player, ("wrist_shot", "slap_shot", "one_timer", "off_finishing", "shot_iq", "puck_placement", "off_deception"))
+    pass_r = _rating_avg(player, ("pm_pass", "playmaking_creativity", "assist_instinct", "puck_distribution", "offensive_read"))
+    skate = _rating_avg(player, ("skg_",))
+    defense = _rating_avg(player, ("def_",))
+    phys = _rating_avg(player, ("phy_strength", "phy_checking", "phy_physicality", "phy_balance"))
 
     if pos == "G":
         rebound = _rating_avg(player, ("rebound", "recovery"))
@@ -237,20 +252,25 @@ def infer_playstyle_from_identity(player: Any, stats: Optional[Dict[str, Any]] =
 
     if gp >= 8:
         if pos == "D":
-            if goals + assists >= 8 and pass_r >= shot + 4:
+            # Judged against his own shape (absolute cutoffs fired for nearly every NHL D).
+            if ppg >= 0.50 and pass_r >= defense - 1:
                 return "offensive_defenseman"
-            if ppg <= 0.38 and defense >= shot:
+            if ppg <= 0.30 and defense >= pass_r + 3:
                 return "defensive_defenseman"
-            if defense >= 58 and ppg >= 0.42:
+            if 0.30 < ppg < 0.60 and defense >= pass_r - 2:
                 return "two_way_defenseman"
         else:
-            if goals >= assists * 1.2 and goals >= 8:
+            # NHL forwards normally post ~1.5 assists per goal, so "more assists than
+            # goals" made almost every forward a playmaker (47% of the league). Stats
+            # now have to stand out AND agree with his skill lean.
+            lean = shot - pass_r
+            if goals >= assists * 0.95 and goals >= 8 and lean >= -2:
                 return "sniper"
-            if assists >= goals * 1.25 and assists >= 10:
+            if assists >= goals * 1.9 and assists >= 12 and lean <= 2:
                 return "playmaker"
-            if big_frame and phys >= 55 and goals >= 6:
+            if big_frame and phys >= max(shot, pass_r) + 2 and goals >= 6:
                 return "power_forward"
-            if ppg <= 0.42 and defense >= 55:
+            if ppg <= 0.42 and defense >= max(shot, pass_r) + 2:
                 return "grinder"
             if ppg >= 0.75:
                 return "scoring_forward"
@@ -330,6 +350,16 @@ def refresh_player_identity(
 
     style_changed = prev_style and prev_style != playstyle
     arch_changed = prev_arch and prev_arch != str(archetype)
+    # The archetype weights categories inside OVR. A relabel must not move the rating:
+    # measure OVR under the old label, then re-solve skill keys after the change.
+    _ovr_before = None
+    if arch_changed:
+        try:
+            from app.sim_engine.entities.ratings_model import _ovr99
+
+            _ovr_before = _ovr99(getattr(player, "ratings", {}) or {}, getattr(getattr(player, "identity", None), "position", None), prev_arch)
+        except Exception:
+            _ovr_before = None
 
     try:
         setattr(player, "playstyle", playstyle)
@@ -344,6 +374,20 @@ def refresh_player_identity(
         if style_changed:
             setattr(player, "_identity_playstyle_prev", prev_style)
         setattr(player, "_body_maturation_changed", False)
+        if arch_changed and _ovr_before is not None and isinstance(getattr(player, "ratings", None), dict):
+            try:
+                from app.sim_engine.entities.ratings_model import solve_to_ovr
+
+                pos_obj = getattr(getattr(player, "identity", None), "position", None)
+                work = {k: float(v) for k, v in player.ratings.items() if isinstance(v, (int, float))}
+                solve_to_ovr(work, pos_obj, str(archetype), float(_ovr_before))
+                for k, v in work.items():
+                    player.ratings[k] = int(round(max(20.0, min(99.0, v))))
+                inval = getattr(player, "_invalidate_ovr_memo", None)
+                if callable(inval):
+                    inval()
+            except Exception:
+                pass
     except Exception:
         _swallowed_log.debug("suppressed exception", exc_info=True)
 

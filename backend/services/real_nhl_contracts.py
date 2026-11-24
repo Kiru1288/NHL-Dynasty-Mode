@@ -56,19 +56,96 @@ SPOTRAC_TEAM_SLUGS: Dict[str, str] = {
 }
 
 
+BROWSER_HEADERS = {
+    "User-Agent": USER_AGENT,
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+    "Accept-Language": "en-US,en;q=0.9",
+    "Accept-Encoding": "gzip, deflate",
+    "Referer": "https://www.spotrac.com/nhl/",
+    "Cache-Control": "no-cache",
+    "Upgrade-Insecure-Requests": "1",
+}
+
+#: Last download problem per URL, so league setup can say *why* contracts were estimated.
+LAST_FETCH_ERRORS: Dict[str, str] = {}
+
+
+def _looks_like_contract_page(html: str) -> bool:
+    return bool(html) and ("dataTable" in html or "cap-table" in html or "Cap Hit" in html)
+
+
+def _urllib_get(url: str, timeout: float) -> str:
+    import gzip
+    import zlib
+
+    req = urllib.request.Request(url, headers=BROWSER_HEADERS, method="GET")
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        raw = resp.read()
+        enc = str(resp.headers.get("Content-Encoding") or "").lower()
+    if enc == "gzip" or raw[:2] == b"\x1f\x8b":
+        raw = gzip.decompress(raw)
+    elif enc == "deflate":
+        raw = zlib.decompress(raw)
+    return raw.decode("utf-8", "replace")
+
+
+def _curl_get(url: str, timeout: float) -> str:
+    """curl.exe ships with Windows 10+ and uses a different TLS stack than Python,
+    which gets past bot filters that reject Python's handshake."""
+    import shutil
+    import subprocess
+
+    exe = shutil.which("curl") or shutil.which("curl.exe")
+    if not exe:
+        raise RuntimeError("curl not available")
+    cmd = [exe, "-sS", "-L", "--compressed", "--max-time", str(int(timeout)), "-A", USER_AGENT,
+           "-H", "Accept: " + BROWSER_HEADERS["Accept"], "-H", "Accept-Language: en-US,en;q=0.9",
+           "-H", "Referer: https://www.spotrac.com/nhl/", "-w", "\n__HTTP_STATUS__%{http_code}", url]
+    out = subprocess.run(cmd, capture_output=True, timeout=timeout + 5)
+    text = out.stdout.decode("utf-8", "replace")
+    body, _, status = text.rpartition("\n__HTTP_STATUS__")
+    if out.returncode != 0 or not status.strip().startswith("2"):
+        raise RuntimeError(f"curl HTTP {status.strip() or '?'} {out.stderr.decode('utf-8', 'replace')[:120]}")
+    return body
+
+
 def _http_get_text(url: str, *, timeout: float = HTTP_TIMEOUT_S) -> str:
-    req = urllib.request.Request(
-        url,
-        headers={"User-Agent": USER_AGENT, "Accept": "text/html"},
-        method="GET",
-    )
     from services.real_nhl_roster_importer import cached_http_text
 
     def _fetch() -> str:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return resp.read().decode("utf-8", "replace")
+        errors = []
+        for attempt, getter in enumerate((_urllib_get, _urllib_get, _curl_get)):
+            try:
+                html = getter(url, timeout)
+                if _looks_like_contract_page(html):
+                    LAST_FETCH_ERRORS.pop(url, None)
+                    return html
+                errors.append(f"{getter.__name__}: page without contract tables ({len(html)} bytes)")
+            except urllib.error.HTTPError as e:
+                errors.append(f"{getter.__name__}: HTTP {e.code}")
+            except Exception as e:  # noqa: BLE001
+                errors.append(f"{getter.__name__}: {type(e).__name__}: {str(e)[:120]}")
+            if attempt == 0:
+                import time as _t
 
-    return cached_http_text(url, _fetch)
+                _t.sleep(1.0)
+        LAST_FETCH_ERRORS[url] = "; ".join(errors)
+        # Raise rather than return junk: cached_http_text would keep a blocked page for a day.
+        raise RuntimeError(f"Spotrac download failed for {url}: {LAST_FETCH_ERRORS[url]}")
+
+    html = cached_http_text(url, _fetch)
+    if not _looks_like_contract_page(html):
+        # A bad page cached by an older build: drop it and fetch fresh.
+        try:
+            import os
+
+            from services.real_nhl_roster_importer import _api_cache_path
+
+            os.remove(_api_cache_path(url).replace(".json", ".txt"))
+        except Exception:
+            pass
+        html = _fetch()
+    return html
 
 
 def normalize_player_name(name: str) -> str:
@@ -646,6 +723,147 @@ def fetch_team_contracts(
     return {}
 
 
+def saved_pages_dir() -> str:
+    import os
+
+    return os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "spotrac_pages")
+
+
+def load_saved_team_page(abbr: str) -> Dict[str, Any]:
+    """Read a Spotrac team "Multi-Year" (yearly) page you saved with Ctrl+S.
+
+    Files go in backend/data/spotrac_pages/. Any name containing the team slug
+    (ottawa-senators) or the abbreviation (OTT) works, .html or .htm.
+    """
+    import os
+
+    folder = saved_pages_dir()
+    if not os.path.isdir(folder):
+        return {}
+    slug = (_spotrac_team_slug(abbr) or "").lower()
+    ab = str(abbr or "").upper()
+    nick = slug.split("-")[-1] if slug else ""
+    for fn in sorted(os.listdir(folder)):
+        low = fn.lower()
+        if not low.endswith((".html", ".htm")):
+            continue
+        stem = re.sub(r"[^a-z0-9]+", "-", low.rsplit(".", 1)[0])
+        if not ((slug and slug in stem) or re.search(rf"(^|-){ab.lower()}(-|$)", stem) or (nick and len(nick) > 3 and f"-{nick}-" in f"-{stem}-")):
+            continue
+        try:
+            with open(os.path.join(folder, fn), "r", encoding="utf-8", errors="replace") as fh:
+                html = fh.read()
+        except OSError:
+            continue
+        m = re.search(r">\s*(20\d{2})-\d{2}\s*<", html)
+        page_year = int(m.group(1)) if m else None
+        parsed = _parse_yearly_team_html(html, page_year)
+        if parsed:
+            for v in parsed.values():
+                for e in (v if isinstance(v, list) else [v]):
+                    e["source"] = "real_nhl_spotrac"
+                    e["spotrac_saved_page"] = fn
+            return parsed
+    return {}
+
+
+BUNDLE_FILENAME = "nhl_contracts_2026.json"
+_BUNDLE_CACHE: Dict[str, Any] = {}
+
+
+def bundle_path() -> str:
+    import os
+
+    return os.path.join(os.path.dirname(saved_pages_dir()), BUNDLE_FILENAME)
+
+
+def build_contract_bundle(*, write: bool = True) -> Dict[str, Any]:
+    """Convert every saved Spotrac team page into one compact contract file.
+
+    Returns {"teams": {ABBR: {name_key: contract}}, "missing": [...], ...}.
+    """
+    import datetime as _dt
+    import json
+    import os
+
+    teams: Dict[str, Any] = {}
+    files: Dict[str, str] = {}
+    first_year = None
+    for abbr in SPOTRAC_TEAM_SLUGS:
+        parsed = load_saved_team_page(abbr)
+        if not parsed:
+            continue
+        teams[abbr] = parsed
+        any_row = next(iter(parsed.values()))
+        any_row = any_row[0] if isinstance(any_row, list) else any_row
+        files[abbr] = str(any_row.get("spotrac_saved_page") or "")
+    folder = saved_pages_dir()
+    if os.path.isdir(folder):
+        for fn in os.listdir(folder):
+            if fn.lower().endswith((".html", ".htm")):
+                try:
+                    with open(os.path.join(folder, fn), "r", encoding="utf-8", errors="replace") as fh:
+                        m = re.search(r">\s*(20\d{2})-\d{2}\s*<", fh.read())
+                    if m:
+                        first_year = int(m.group(1))
+                        break
+                except OSError:
+                    pass
+    for rows in teams.values():
+        for v in rows.values():
+            for e in (v if isinstance(v, list) else [v]):
+                e.pop("spotrac_saved_page", None)
+                e["source"] = "real_nhl_bundle"
+    bundle = {
+        "built_at": _dt.datetime.now().isoformat(timespec="seconds"),
+        "first_season_year": first_year,
+        "team_count": len(teams),
+        "contract_count": sum(len(r) for r in teams.values()),
+        "missing": [a for a in SPOTRAC_TEAM_SLUGS if a not in teams],
+        "files": files,
+        "teams": teams,
+    }
+    if write and teams:
+        tmp = bundle_path() + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(bundle, fh, ensure_ascii=False, separators=(",", ":"))
+        os.replace(tmp, bundle_path())
+        _BUNDLE_CACHE.clear()
+    return bundle
+
+
+def load_contract_bundle() -> Dict[str, Any]:
+    """The shipped contract file. Rebuilt automatically when newer saved pages exist."""
+    import json
+    import os
+
+    path = bundle_path()
+    folder = saved_pages_dir()
+    newest_page = 0.0
+    if os.path.isdir(folder):
+        for fn in os.listdir(folder):
+            if fn.lower().endswith((".html", ".htm")):
+                newest_page = max(newest_page, os.path.getmtime(os.path.join(folder, fn)))
+    bundle_mtime = os.path.getmtime(path) if os.path.exists(path) else 0.0
+    if newest_page > bundle_mtime:
+        try:
+            build_contract_bundle(write=True)
+            bundle_mtime = os.path.getmtime(path) if os.path.exists(path) else 0.0
+        except Exception:
+            pass
+    if not bundle_mtime:
+        return {}
+    if _BUNDLE_CACHE.get("mtime") == bundle_mtime:
+        return _BUNDLE_CACHE["data"]
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return {}
+    _BUNDLE_CACHE.update({"mtime": bundle_mtime, "data": data})
+    return data
+
+
 def fetch_league_contracts_by_team(
     abbreviations: List[str],
     season_year: int,
@@ -663,6 +881,14 @@ def fetch_league_contracts_by_team(
     abbrs = [str(a).upper() for a in abbreviations if a]
 
     def _one(abbr: str) -> Tuple[str, Dict[str, Dict[str, Any]], Dict[str, Any]]:
+        bundled = (load_contract_bundle().get("teams") or {}).get(abbr)
+        if bundled:
+            # Shipped contract file (data/nhl_contracts_2026.json): no network at all.
+            return abbr, {k: (dict(v) if isinstance(v, dict) else [dict(x) for x in v]) for k, v in bundled.items()}, {"buyouts": [], "retained": []}
+        saved = load_saved_team_page(abbr)
+        if saved:
+            # A page you saved from your browser (data/spotrac_pages) beats a blocked download.
+            return abbr, saved, {"buyouts": [], "retained": []}
         try:
             sheet = fetch_team_cap_sheet(abbr, season_year)
         except Exception:

@@ -746,12 +746,16 @@ function scoutingStoreFromApiProspects(prospects) {
 
 function scoutingStoreFromFranchiseState(franchiseState) {
   const overlays = franchiseState?.scouting_state?.prospects;
-  if (!overlays || typeof overlays !== "object") return {};
   const store = {};
+  // The light payload only ships the watchlist ids; keep stars alive from that.
+  (Array.isArray(franchiseState?.scouting_state?.watchlist) ? franchiseState.scouting_state.watchlist : []).forEach((id) => {
+    store[String(id)] = { ...EMPTY_SCOUTING_META, watchlist: true };
+  });
+  if (!overlays || typeof overlays !== "object") return store;
   Object.entries(overlays).forEach(([id, overlay]) => {
     if (!overlay || typeof overlay !== "object") return;
     store[id] = {
-      watchlist: Boolean(overlay.watchlist),
+      watchlist: Boolean(overlay.watchlist) || Boolean(store[id]?.watchlist),
       target: Boolean(overlay.target),
       doNotDraft: Boolean(overlay.do_not_draft || overlay.doNotDraft),
       assignedScout: overlay.assigned_scout || overlay.assignedScout || null,
@@ -2266,18 +2270,49 @@ function opsMoney(n) {
   return `$${Math.round(v)}`;
 }
 
-function OpsRing({ value, total, label }) {
-  const pct = total ? Math.min(1, value / total) : 0;
-  const r = 34;
-  const c = 2 * Math.PI * r;
-  return (
-    <svg className="dks-ring" viewBox="0 0 84 84" aria-label={`${value} of ${total} ${label}`}>
-      <circle cx="42" cy="42" r={r} className="dks-ring__bg" />
-      <circle cx="42" cy="42" r={r} className="dks-ring__fg" strokeDasharray={`${c * pct} ${c}`} transform="rotate(-90 42 42)" />
-      <text x="42" y="40" textAnchor="middle" className="dks-ring__num">{value}/{total}</text>
-      <text x="42" y="55" textAnchor="middle" className="dks-ring__lbl">{label}</text>
-    </svg>
-  );
+const SXQ_TIERS = [[30, "Tier"], [72, "OVR range"], [92, "Exact OVR"], [100, "Full file"]];
+
+const SXQ_GEM_LINE = 64;
+
+function sxqTagHit(p) {
+  const tags = [...(Array.isArray(p?.scoutTags) ? p.scoutTags : []), ...(Array.isArray(p?.profile?.tags) ? p.profile.tags : [])];
+  return tags.some((t) => /gem|sleeper/i.test(String(t)));
+}
+
+/** Pre-scouting lead score: only things anyone can see (production, age, stock, your own board). */
+function sxqGemLead(p) {
+  const chips = [];
+  let score = 0;
+  const pos = String(p?.position || "").toUpperCase();
+  const ppg = prospectPpgValue(p);
+  if (pos !== "G" && ppg > 0) {
+    const adj = isDefensemanPosition(pos) ? ppg * 1.6 : ppg;
+    score += adj * 30;
+    if (adj >= 0.85) chips.push({ t: `${ppg.toFixed(2)} PPG`, k: "prod" });
+  }
+  const age = Number(p?.age);
+  if (age && age <= 17) { score += 8; chips.push({ t: "Age 17", k: "young" }); } else if (age >= 19) score -= 8;
+  const wk = Number(p?.draftStock?.deltaRank) || 0;
+  if (wk > 0) { score += Math.min(10, wk); chips.push({ t: `▲${wk}`, k: "up" }); }
+  const dv = p?.boardDivergence;
+  if (dv && dv.delta < 0) { score += Math.min(15, -dv.delta / 3); chips.push({ t: `Your #${dv.scoutRank}`, k: "board" }); }
+  if (sxqTagHit(p)) { score += 20; chips.push({ t: "Scout: sleeper", k: "tag" }); }
+  return { score, chips: chips.slice(0, 3) };
+}
+
+/** After a 72% file the ceiling range is visible: that is when a late pick can be called a gem. */
+function sxqGemVerdict(p, pct) {
+  if (pct < 72) return null;
+  const est = resolvePotentialEstimate(p);
+  const v = Number(est?.value) || 0;
+  const dv = p?.boardDivergence;
+  if (sxqTagHit(p) || v >= 82) return { key: "gem", label: "Gem", est, v };
+  if (v >= 77 || (dv && dv.delta <= -15)) return { key: "maybe", label: "Maybe", est, v };
+  return { key: "pass", label: "Pass", est, v };
+}
+
+function sxqBulkCost(price, n) {
+  return n > 0 ? price * (1 + 0.55 * (n - 1)) : 0;
 }
 
 function ScoutingOps({ prospects, scoutingStore, activeDeployments, onDeploy, deployBusy, deployNotice, onBulk, bulkBusy, bulkNote, onOpenProspect, franchiseState, desk, onAuto }) {
@@ -2296,6 +2331,8 @@ function ScoutingOps({ prospects, scoutingStore, activeDeployments, onDeploy, de
   const scouts = Array.isArray(d.scouts) ? d.scouts : [];
   const slotsUsed = Number(d.assignment_slots_used ?? 0);
   const slotsMax = Number(d.assignment_slot_limit ?? 62);
+  const slotsFree = Math.max(0, slotsMax - slotsUsed);
+  const slotsFull = slotsFree === 0;
   const autoOn = d.auto_manage !== undefined ? Boolean(d.auto_manage) : Boolean(st.auto_manage);
   const weeksLeft = d.weeks_until_draft;
   const pick = Number(d?.desk?.projected_pick) || 16;
@@ -2357,198 +2394,460 @@ function ScoutingOps({ prospects, scoutingStore, activeDeployments, onDeploy, de
     return { sc, open };
   });
 
+  const scoutForProspect = (p) => {
+    const a = getScoutingMeta(scoutingStore, p.id).assignedScout;
+    if (!a) return null;
+    const key = typeof a === "object" ? (a.id ?? a.name) : a;
+    return scouts.find((s) => String(s.id) === String(key) || String(s.name) === String(key)) || { name: typeof a === "string" ? a : (a?.name || "Scout") };
+  };
+  const forecastFor = (p) => {
+    const pct = fileOf(p);
+    const next = SXQ_TIERS.find(([t]) => pct < t);
+    if (!next) return { tone: "done", text: "Full file" };
+    const sc = scoutForProspect(p);
+    if (!sc) {
+      if (pct >= 62) return { tone: "stall", text: "Stuck at 62% · needs a scout" };
+      return { tone: "warn", text: `${next[1]} at ${next[0]}% · no scout` };
+    }
+    const isG = String(p.position).toUpperCase() === "G";
+    const home = String(sc.region || "");
+    const rate = (isG && home === "Goaltending") || home === regionForCountry(p.country || p.nationality || "") ? 1.25 : 1;
+    return { tone: "go", text: `${next[1]} in ~${Math.max(1, Math.ceil((next[0] - pct) / rate))}d` };
+  };
+
+  const pubRankOf = (p) => Number(p.publicRank) || rankOf(p);
+  const hasScout = (p) => Boolean(getScoutingMeta(scoutingStore, p.id).assignedScout);
+  const filmOk = (p) => hasScout(p) || Boolean(getScoutingMeta(scoutingStore, p.id).watchlist);
+  const gemPool = prospects.filter((p) => pubRankOf(p) > SXQ_GEM_LINE);
+  const gemLeadsAll = gemPool
+    .filter((p) => !hasScout(p) && fileOf(p) < 72)
+    .map((p) => ({ p, lead: sxqGemLead(p) }))
+    .sort((a, b) => b.lead.score - a.lead.score);
+  const gemLeads = gemLeadsAll.slice(0, 8);
+  const gemChecking = gemPool
+    .filter((p) => hasScout(p) && fileOf(p) < 72)
+    .sort((a, b) => fileOf(b) - fileOf(a))
+    .slice(0, 8);
+  const verdictOrder = { gem: 0, maybe: 1, pass: 2 };
+  const gemVerdicts = gemPool
+    .map((p) => ({ p, v: sxqGemVerdict(p, fileOf(p)) }))
+    .filter((x) => x.v)
+    .sort((a, b) => (verdictOrder[a.v.key] - verdictOrder[b.v.key]) || (b.v.v - a.v.v))
+    .slice(0, 8);
+  const gemsFound = gemVerdicts.filter((x) => x.v.key === "gem");
+  const gemsToStar = gemsFound.filter((x) => !getScoutingMeta(scoutingStore, x.p.id).watchlist).map((x) => x.p.id);
+  const leadIds = gemLeads.map((x) => x.p.id);
+  const checkIds = gemChecking.map((p) => p.id);
+
+  const [bulkGroup, setBulkGroup] = useState("range");
+  const [bulkAction, setBulkAction] = useState("assign");
+  const topN = (n) => prospects.filter((p) => rankOf(p) <= n).sort((a, b) => rankOf(a) - rankOf(b));
+  const bulkGroups = [
+    { key: "range", label: "Draft range", sub: `#${lo}–#${hi}`, list: rangeList },
+    { key: "short", label: "Shortlist", sub: "★ starred", list: shortlist },
+    { key: "r1", label: "Round 1", sub: "top 32", list: topN(32) },
+    { key: "r2", label: "Rounds 1–2", sub: "top 64", list: topN(64) },
+    { key: "blind", label: "No scout yet", sub: "top 100", list: topN(100).filter((p) => !hasScout(p) && fileOf(p) < 100) },
+    { key: "gems", label: "Gem leads", sub: "rounds 3–7", list: gemLeadsAll.slice(0, 20).map((x) => x.p) },
+    ...regions.map((r) => ({ key: `reg-${r.slug}`, label: r.name, sub: "top 64", list: r.top })),
+  ];
+  const bulkActions = [
+    { key: "assign", label: "Assign scouts", sub: "free · ~1%/day", price: 0 },
+    { key: "scout", label: "Scout visit", sub: "+10% each", price: visitPrice },
+    { key: "film", label: "Film study", sub: "+12% · scouted or ★ only", price: filmPrice },
+    { key: "shortlist", label: "Star them", sub: "add to shortlist", price: 0 },
+  ];
+  const grp = bulkGroups.find((g) => g.key === bulkGroup) || bulkGroups[0];
+  const act = bulkActions.find((a) => a.key === bulkAction) || bulkActions[0];
+  const bulkTargets = (() => {
+    const base = grp.list.filter((p) => fileOf(p) < 100);
+    if (act.key === "assign") return base.filter((p) => !hasScout(p)).slice(0, slotsFree);
+    if (act.key === "shortlist") return grp.list.filter((p) => !getScoutingMeta(scoutingStore, p.id).watchlist);
+    if (act.key === "film") return base.filter(filmOk).slice(0, 40);
+    return base.slice(0, 40);
+  })();
+  const bulkCost = act.key === "film" ? filmPrice * bulkTargets.length : act.price ? sxqBulkCost(act.price, bulkTargets.length) : 0;
+  const trips = Array.isArray(d.trips) ? d.trips : [];
+  const [tripOpt, setTripOpt] = useState({});
+  const tripView = (t) => {
+    const opts = Array.isArray(t.options) ? t.options : [];
+    const chosen = opts.find((o) => String(o.id) === String(tripOpt[t.id])) || opts[0] || null;
+    return { opts, chosen, cost: Number(opts.length ? chosen?.cost : t.cost) || 0, files: Number(opts.length ? chosen?.files : t.files) || 0 };
+  };
+  const sleeperTrip = trips.find((t) => t.id === "sleeper_hunt");
+  const sleeperView = sleeperTrip ? tripView(sleeperTrip) : null;
+  const bulkBlocked = bulkBusy || !bulkTargets.length || bulkCost > left;
+  const runBulkConsole = () => onBulk(act.key, bulkTargets.map((p) => p.id));
+
+  const wall = (() => {
+    const m = new Map();
+    rangeList.slice(0, 13).forEach((p) => m.set(p.id, { p, starred: false }));
+    shortlist.forEach((p) => { const cur = m.get(p.id); if (cur) cur.starred = true; else m.set(p.id, { p, starred: true }); });
+    return [...m.values()].sort((a, b) => rankOf(a.p) - rankOf(b.p));
+  })();
+  const maxLoad = Math.max(1, ...scouts.map((s) => Number(s.workload) || 0));
+  const goalPct = goalSet.length ? Math.round((goalDone / goalSet.length) * 100) : 0;
+  const budgetPct = budget ? Math.min(100, (left / budget) * 100) : 0;
+
   return (
-    <div className="dks">
-      <section className="dks-hero">
-        <article className="dks-tile dks-tile--goal">
-          <OpsRing value={goalDone} total={goalSet.length || 0} label="ready" />
-          <div>
-            <em>Season goal</em>
-            <strong>72%+ files on your range</strong>
-            <p>Prospects #{lo}–#{hi} around your projected pick #{pick}, plus your shortlist. Finish them before the draft.</p>
-            <button type="button" className="dkb-dock-btn is-go" disabled={bulkBusy || !goalNoScout.length} onClick={() => onBulk("assign", goalNoScout.slice(0, 20))}>
-              {goalNoScout.length ? `Assign scouts to ${Math.min(20, goalNoScout.length)} open files` : "Every goal file has a scout"}
-            </button>
-          </div>
-        </article>
-        <article className="dks-tile dks-tile--budget">
-          <em>Budget</em>
-          <strong>{opsMoney(left)} <small>left of {opsMoney(budget)}</small></strong>
-          <i className="dks-bar"><s style={{ width: `${budget ? Math.min(100, (used / budget) * 100) : 0}%` }} /></i>
-          <ul className="dks-prices">
-            <li><span>Scout visit</span><b>{opsMoney(visitPrice)}</b><small>+10% file</small></li>
-            <li><span>Film study</span><b>{opsMoney(filmPrice)}</b><small>+12% file</small></li>
-            <li><span>Coverage crew</span><b>{opsMoney(48000)}/wk</b><small>per live region</small></li>
-            <li><span>Assign / shortlist</span><b>Free</b><small>daily growth</small></li>
-          </ul>
-          <p>{weeklySalary ? `Live coverage costs ${opsMoney(weeklySalary)} a week and makes every price ${Math.round((mult - 1) * 100)}% higher. ` : ""}Paid for by team revenue. Refills after the draft.</p>
-        </article>
-        <article className="dks-tile dks-tile--staff">
-          <em>Scouting staff</em>
-          <strong>{scouts.length || 5} scouts <small>· {slotsUsed}/{slotsMax} slots used</small></strong>
-          <i className="dks-bar is-blue"><s style={{ width: `${slotsMax ? Math.min(100, (slotsUsed / slotsMax) * 100) : 0}%` }} /></i>
-          <label className={`dks-switch${autoOn ? " is-on" : ""}`}>
-            <input type="checkbox" checked={autoOn} onChange={(e) => onAuto?.({ action: "toggle", enabled: e.target.checked })} />
-            <span><b>Staff auto-scouting {autoOn ? "ON" : "OFF"}</b><small>{autoOn ? "Staff fill open slots weekly (their files stop at 86%)" : "You choose every assignment"}</small></span>
-          </label>
-          <button type="button" className="dkb-dock-btn is-blue" onClick={() => onAuto?.({ action: "fill" })}>Fill every open slot now</button>
-        </article>
-        <article className="dks-tile dks-tile--clock">
-          <em>Draft</em>
-          <strong>{weeksLeft != null ? `${Math.round(weeksLeft)} wks` : "—"}</strong>
-          <p>{d.period_label || "Scouting season"}</p>
-          <div className="dks-rep"><span>Scout reputation</span><b>{Math.round(rep)}</b><small>{discoveries.length} discover{discoveries.length === 1 ? "y" : "ies"}</small></div>
-        </article>
-      </section>
-
-      <section className="dks-how" aria-label="How scouting works">
-        <div><b>1</b><strong>Pick who to watch</strong><p>Star prospects for your shortlist, or mark a target. Both add a little to their file every day.</p></div>
-        <div><b>2</b><strong>Assign a scout</strong><p>Free. His file grows about 1% a day, 25% faster if the scout works that region. Without a scout, files stop at 62%.</p></div>
-        <div><b>3</b><strong>Speed it up</strong><p>Scout visit +10% · Film study +12% · Region coverage gives +6% to the whole region, then +0.1% a day.</p></div>
-        <div><b>4</b><strong>Read the file</strong><p><span className="dks-chip">30% tier</span><span className="dks-chip">72% OVR range</span><span className="dks-chip">92% exact OVR</span><span className="dks-chip">100% full file</span></p></div>
-      </section>
-
-      {note ? <p className="dks-note" aria-live="polite">{note}</p> : null}
-
-      <div className="dks-grid">
-        <div className="dks-main">
-          <section className="dks-panel">
-            <header><strong>Your scouts</strong><span>Who works where, and who to give them next</span></header>
-            <div className="dks-scouts">
-              {scoutCards.length ? scoutCards.map(({ sc, open }) => (
-                <article key={sc.id} className="dks-scout">
-                  <div className="dks-scout__top">
-                    <span className="dks-scout__badge">{String(sc.name || sc.title || "?").split(" ").map((x) => x[0]).join("").slice(0, 2)}</span>
-                    <div>
-                      <strong>{sc.name || sc.title}</strong>
-                      <small>{sc.region} · {sc.scout_tier || ""} {sc.quality ? `· ${sc.quality}` : ""}</small>
-                    </div>
-                  </div>
-                  <i className="dks-bar is-green"><s style={{ width: `${Math.min(100, Number(sc.quality) || 0)}%` }} /></i>
-                  <p><b>{sc.workload || 0}</b> prospects · ~{sc.speed_days_to_72 || "—"} days to a 72% read</p>
-                  <button type="button" className="dkb-dock-btn" disabled={bulkBusy || !open.length} onClick={() => onBulk("assign", open.map((p) => p.id))}>
-                    {open.length ? `Give him top ${open.length} open` : "No open files here"}
-                  </button>
-                </article>
-              )) : <p className="dks-empty">Loading your staff…</p>}
-            </div>
-          </section>
-
-          <section className="dks-panel">
-            <header><strong>Regions</strong><span>Coverage sends a crew for 28 days. The price is shown before you click.</span></header>
-            <div className="dks-regions">
-              {regions.map((r) => (
-                <article key={r.slug} className={`dks-region${r.dep ? " is-live" : ""}`}>
-                  <header>
-                    <strong>{r.name}</strong>
-                    {r.dep ? <span className="dko-live">Crew live · {r.daysLeft}d left</span> : <span className="dko-idle">No crew</span>}
-                  </header>
-                  <div className="dks-region__nums">
-                    <span><b>{r.list.length}</b> prospects</span>
-                    <span><b>{r.top.length}</b> in top 64</span>
-                    <span><b>{r.ready}</b> read 72%+</span>
-                    <span><b>{r.avg}%</b> avg file</span>
-                  </div>
-                  <ul className="dks-region__best">
-                    {r.best.map((p) => (
-                      <li key={p.id}><button type="button" onClick={() => onOpenProspect(p)}><b>#{rankOf(p)}</b> {p.firstName} {p.lastName} <em>{fileOf(p)}%</em></button></li>
-                    ))}
-                  </ul>
-                  <div className="dko-actions">
-                    <button type="button" className="dkb-dock-btn is-go" disabled={deployBusy || !r.list.length || r.price > left} onClick={() => onDeploy({ kind: "region", id: r.slug, label: r.name })}>
-                      {r.dep ? "Re-sweep" : "Send crew"} · {opsMoney(r.price)}
-                    </button>
-                    <button type="button" className="dkb-dock-btn is-blue" disabled={bulkBusy || !r.unassignedTop.length} onClick={() => onBulk("assign", r.unassignedTop.map((p) => p.id))}>
-                      Assign top {r.unassignedTop.length || 0} · free
-                    </button>
-                    <button type="button" className="dkb-dock-btn" disabled={bulkBusy || !r.top.length} onClick={() => onBulk("scout", r.top.slice(0, 6).map((p) => p.id))}>
-                      Visit top {Math.min(6, r.top.length)}
-                    </button>
-                  </div>
-                </article>
-              ))}
-            </div>
-          </section>
+    <div className="dks sxq">
+      <section className="sxq-score" aria-label="Scouting status">
+        <div className="sxq-score__cell is-clock">
+          <em>Draft in</em>
+          <strong>{weeksLeft != null ? Math.round(weeksLeft) : "—"}<small>wks</small></strong>
+          <span>{d.period_label || "Scouting season"}</span>
         </div>
-
-        <aside className="dks-side">
-          <section className="dks-panel">
-            <header><strong>Your draft range</strong><span>#{lo}–#{hi} · projected pick #{pick}</span></header>
-            <ul className="dks-files">
-              {rangeList.slice(0, 13).map((p) => {
-                const pct = fileOf(p);
-                const meta = getScoutingMeta(scoutingStore, p.id);
-                return (
-                  <li key={p.id} className={pct >= 72 ? "is-ready" : ""}>
-                    <button type="button" onClick={() => onOpenProspect(p)}>
-                      <b>#{rankOf(p)}</b>
-                      <span>{p.firstName} {p.lastName}<em>{p.position} · {meta.assignedScout ? "scout on file" : "no scout"}</em></span>
-                      <i className="dko-pct"><s style={{ width: `${pct}%` }} /><u style={{ left: "72%" }} /></i>
-                      <small>{pct}%</small>
-                    </button>
-                  </li>
-                );
-              })}
-              {!rangeList.length ? <li className="dko-empty">The board is still loading.</li> : null}
-            </ul>
-          </section>
-
-          <section className="dks-panel">
-            <header><strong>Shortlist</strong><span>{shortlist.length} starred · follows you to the draft floor</span></header>
-            <div className="dko-actions">
-              <button type="button" className="dkb-dock-btn is-go" disabled={bulkBusy || !shortIds.length} onClick={() => onBulk("scout", shortIds.slice(0, 40))}>
-                Visit all · {opsMoney(visitPrice * Math.max(1, 1 + 0.55 * (shortIds.length - 1)))}
-              </button>
-              <button type="button" className="dkb-dock-btn is-blue" disabled={bulkBusy || !unassignedShort.length} onClick={() => onBulk("assign", unassignedShort)}>Assign scouts ({unassignedShort.length})</button>
-            </div>
-            <ul className="dks-files">
-              {shortlist.length ? shortlist.slice(0, 12).map((p) => {
-                const pct = fileOf(p);
-                return (
-                  <li key={p.id} className={pct >= 72 ? "is-ready" : ""}>
-                    <button type="button" onClick={() => onOpenProspect(p)}>
-                      <b>#{rankOf(p)}</b>
-                      <span>{p.firstName} {p.lastName}<em>{p.position} · {p.league}</em></span>
-                      <i className="dko-pct"><s style={{ width: `${pct}%` }} /><u style={{ left: "72%" }} /></i>
-                      <small>{pct}%</small>
-                    </button>
-                  </li>
-                );
-              }) : <li className="dko-empty">Nobody yet. Star prospects on the Scout Board.</li>}
-            </ul>
-          </section>
-
-          <section className="dks-panel">
-            <header><strong>Results</strong><span>What your scouting has turned up</span></header>
-            <ul className="dks-log">
-              {log.length ? log.slice(0, 12).map((row, i) => (
-                <li key={`${row.cursor}-${i}`} className={`is-${row.kind}`}>
-                  <time>{String(row.date || "").slice(5) || "—"}</time>
-                  <span>{row.text}</span>
-                  {row.cost ? <b>−{opsMoney(row.cost)}</b> : null}
-                </li>
-              )) : (
-                <li className="dko-empty">
-                  {Array.isArray(d.log) ? "Nothing yet. Assign a scout or send a visit, then sim a few days." : "The results feed appears after the game server restarts with the new build."}
-                </li>
-              )}
-            </ul>
-          </section>
-        </aside>
-      </div>
-
-      <section className={`dks-faq${faqOpen ? " is-open" : ""}`}>
-        <button type="button" className="dks-faq__toggle" onClick={() => setFaqOpen((v) => !v)}>
-          <b>?</b> Scouting guide: 25 quick answers <span>{faqOpen ? "Hide" : "Show"}</span>
+        <div className="sxq-score__cell is-cash">
+          <em>Budget left</em>
+          <strong>{opsMoney(left)}<small>/ {opsMoney(budget)}</small></strong>
+          <i className="sxq-fuel"><s style={{ width: `${budgetPct}%` }} /></i>
+          <span>{weeklySalary ? `Crews cost ${opsMoney(weeklySalary)}/wk · prices +${Math.round((mult - 1) * 100)}%` : "Refills after the draft"}</span>
+        </div>
+        <div className="sxq-score__cell is-staff">
+          <em>Scout slots</em>
+          <strong className={slotsFull ? "is-full" : ""}>{slotsUsed}<small>/ {slotsMax}{slotsFull ? " · full" : ""}</small></strong>
+          <label className={`sxq-toggle${autoOn ? " is-on" : ""}`} title={autoOn ? "Staff fill open slots weekly. Their files stop at 86%." : "You choose every assignment."}>
+            <input type="checkbox" checked={autoOn} onChange={(e) => onAuto?.({ action: "toggle", enabled: e.target.checked })} />
+            <i aria-hidden="true" /><span>Auto-scout {autoOn ? "on" : "off"}</span>
+          </label>
+        </div>
+        <div className="sxq-score__cell is-rep">
+          <em>Reputation</em>
+          <strong>{Math.round(rep)}</strong>
+          <span>{discoveries.length} discover{discoveries.length === 1 ? "y" : "ies"}</span>
+        </div>
+        <button type="button" className={`sxq-score__help${faqOpen ? " is-on" : ""}`} onClick={() => setFaqOpen((v) => !v)}>
+          <b>?</b><span>How scouting works</span>
         </button>
-        {faqOpen ? (
+      </section>
+
+      {faqOpen ? (
+        <section className="sxq-drawer">
+          <ol className="sxq-steps">
+            <li><b>1</b><strong>Pick who to watch</strong><p>Star prospects for your shortlist, or mark a target. Both add a little to their file every day.</p></li>
+            <li><b>2</b><strong>Assign a scout</strong><p>Free. His file grows about 1% a day, 25% faster if the scout works that region. Without a scout, files stop at 62%.</p></li>
+            <li><b>3</b><strong>Speed it up</strong><p>Scout visit +10% · Film study +12% · Region coverage gives +6% to the whole region, then +0.1% a day.</p></li>
+            <li><b>4</b><strong>Read the file</strong><p>30% shows the tier · 72% the OVR range · 92% the exact OVR · 100% the full file.</p></li>
+          </ol>
           <dl className="dks-faq__list">
             {SCOUT_FAQ.map(([q, a], i) => (
               <div key={q}><dt><i>{i + 1}</i>{q}</dt><dd>{a}</dd></div>
             ))}
           </dl>
+        </section>
+      ) : null}
+
+      {note ? <p className="sxq-note" aria-live="polite">{note}</p> : null}
+      {slotsFull ? (
+        <p className="sxq-note is-warn">
+          All {slotsMax} scout slots are in use, so new assignments will be refused.{autoOn ? " Auto-scout fills every open slot each week. Turn it off if you want to pick who your scouts follow." : ""}
+        </p>
+      ) : null}
+
+      <section className="sxq-bulk" aria-label="Bulk scout">
+        <h3 className="sxq-bulk__title"><span>Bulk</span>scout</h3>
+        <div className="sxq-bulk__step">
+          <em><b>1</b> Who</em>
+          <div className="sxq-seg">
+            {bulkGroups.map((g) => (
+              <button key={g.key} type="button" className={g.key === grp.key ? "is-on" : ""} onClick={() => setBulkGroup(g.key)}>
+                <strong>{g.label}</strong><small>{g.sub} · {g.list.length}</small>
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="sxq-bulk__step">
+          <em><b>2</b> What</em>
+          <div className="sxq-seg is-acts">
+            {bulkActions.map((a) => (
+              <button key={a.key} type="button" className={`is-${a.key}${a.key === act.key ? " is-on" : ""}`} onClick={() => setBulkAction(a.key)}>
+                <strong>{a.label}</strong><small>{a.price ? `${opsMoney(a.price)} · ${a.sub}` : a.sub}</small>
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="sxq-bulk__go">
+          <em><b>3</b> Go</em>
+          <p>
+            <strong>{bulkTargets.length}</strong> prospect{bulkTargets.length === 1 ? "" : "s"}
+            <small>
+              {!bulkTargets.length
+                ? (act.key === "assign" ? (slotsFull ? `scout slots full (${slotsUsed}/${slotsMax})` : "all already have a scout") : act.key === "shortlist" ? "all already starred" : act.key === "film" ? "film needs a scout or ★ first" : "nothing left to scout")
+                : act.price ? `~${opsMoney(bulkCost)}${bulkCost > left ? " · over budget" : ""}${act.key !== "assign" && act.key !== "shortlist" && grp.list.length > 40 ? " · max 40" : ""}` : "free"}
+            </small>
+          </p>
+          <button type="button" className="dkb-dock-btn is-go sxq-big" disabled={bulkBlocked} onClick={runBulkConsole}>{act.label} →</button>
+        </div>
+        {trips.length ? (
+          <div className="sxq-trips">
+            <em>Or send a scouting trip <small>small gains across many files, up to each trip's cap</small></em>
+            <div className="sxq-trips__row">
+              {trips.map((t) => {
+                const v = tripView(t);
+                return (
+                  <article key={t.id} className={`sxq-trip is-${t.id}`}>
+                    <strong>{t.label}</strong>
+                    <p>{t.blurb}</p>
+                    {v.opts.length ? (
+                      <select value={v.chosen?.id ?? ""} onChange={(e) => setTripOpt((o) => ({ ...o, [t.id]: e.target.value }))}>
+                        {v.opts.map((o) => <option key={o.id} value={o.id}>{o.label} ({o.files})</option>)}
+                      </select>
+                    ) : null}
+                    <small>{v.files} files · up to {Math.round(Number(t.file_cap) || 0)}%</small>
+                    <button type="button" disabled={bulkBusy || !v.files || v.cost > left} onClick={() => onBulk("trip", [t.id, v.chosen?.id])}>Go · {opsMoney(v.cost)}</button>
+                  </article>
+                );
+              })}
+            </div>
+          </div>
         ) : null}
       </section>
+
+      <section className="sxq-wall">
+        <header className="sxq-wall__head">
+          <div className="sxq-mission">
+            <div className="sxq-mission__ring" style={{ "--p": goalPct }}>
+              <b>{goalDone}</b><small>of {goalSet.length}</small>
+            </div>
+            <div className="sxq-mission__txt">
+              <em>Mission · before the draft</em>
+              <h2>Your draft range</h2>
+              <p>Get every file around pick <b>#{pick}</b> (#{lo}–#{hi}) and your shortlist to <b>72%</b>, the point where you can see the OVR range.</p>
+            </div>
+          </div>
+          <div className="sxq-wall__cta">
+            <button type="button" className="dkb-dock-btn is-go sxq-big" disabled={bulkBusy || !goalNoScout.length || slotsFull} onClick={() => onBulk("assign", goalNoScout.slice(0, Math.min(20, slotsFree)))}>
+              {!goalNoScout.length ? "Every file has a scout ✓" : slotsFull ? "Scout slots full: free one up first" : `Assign scouts to ${Math.min(20, slotsFree, goalNoScout.length)} open files · free`}
+            </button>
+            <div className="sxq-ladder" aria-label="What each file level unlocks">
+              {SXQ_TIERS.map(([t, label]) => <span key={t} className={`is-t${t}`}><b>{t}%</b>{label}</span>)}
+            </div>
+          </div>
+        </header>
+
+        <ul className="sxq-cards">
+          {wall.length ? wall.map(({ p, starred }) => {
+            const pct = fileOf(p);
+            const rank = rankOf(p);
+            const sc = scoutForProspect(p);
+            const fc = forecastFor(p);
+            const state = pct >= 72 ? "read" : sc ? "onfile" : "open";
+            const fog = Math.max(0, Math.min(1, (72 - pct) / 72));
+            return (
+              <li key={p.id} className={`sxq-card is-${state}${rank === pick ? " is-pick" : ""}`} style={{ "--fog": fog.toFixed(2) }}>
+                {rank === pick ? <span className="sxq-card__ribbon">Your pick</span> : null}
+                <button type="button" className="sxq-card__face" onClick={() => onOpenProspect(p)} title="Open the full dossier">
+                  <span className="sxq-card__rank">#{rank}</span>
+                  {starred ? <span className="sxq-card__star" title="On your shortlist">★</span> : null}
+                  <span className="sxq-card__photo"><DraftClassHeadshot player={p} size="md" /></span>
+                  <span className="sxq-card__stamp">{state === "read" ? "Read" : state === "onfile" ? "Scouting" : "No scout"}</span>
+                  <strong><small>{p.firstName}</small>{p.lastName}</strong>
+                  <em>{p.position} · {p.league || "—"}</em>
+                </button>
+                <div className="sxq-meter" aria-label={`File ${pct}%`}>
+                  <i><s style={{ width: `${pct}%` }} /><u style={{ left: "30%" }} /><u className="is-key" style={{ left: "72%" }} /><u style={{ left: "92%" }} /></i>
+                  <b>{pct}%</b>
+                </div>
+                <p className={`sxq-card__fc is-${fc.tone}`}>{fc.text}</p>
+                <div className="sxq-card__acts">
+                  {!sc && pct < 100 ? (
+                    <button type="button" className="is-assign" disabled={bulkBusy || slotsFull} title={slotsFull ? `All ${slotsMax} scout slots are in use` : "Put a scout on this file (free)"} onClick={() => onBulk("assign", [p.id])}>Assign</button>
+                  ) : (
+                    <span className="sxq-card__who" title={sc ? `${sc.name} is on this file` : ""}>{sc ? String(sc.name || "Scout").split(" ").slice(-1)[0] : "Done"}</span>
+                  )}
+                  <button type="button" className="is-visit" disabled={bulkBusy || pct >= 100 || visitPrice > left} onClick={() => onBulk("scout", [p.id])}>Visit {opsMoney(visitPrice)}</button>
+                </div>
+              </li>
+            );
+          }) : <li className="sxq-empty">The board is still loading.</li>}
+        </ul>
+
+        <footer className="sxq-wall__foot">
+          <span><b>★ Shortlist</b> {shortlist.length} starred · they follow you to the draft floor. Star more on the Scout Board.</span>
+          <div className="dko-actions">
+            <button type="button" className="dkb-dock-btn is-blue" disabled={bulkBusy || !unassignedShort.length} onClick={() => onBulk("assign", unassignedShort)}>Assign shortlist ({unassignedShort.length})</button>
+            <button type="button" className="dkb-dock-btn" disabled={bulkBusy || !shortIds.length} onClick={() => onBulk("scout", shortIds.slice(0, 40))}>
+              Visit shortlist · {opsMoney(visitPrice * Math.max(1, 1 + 0.55 * (shortIds.length - 1)))}
+            </button>
+          </div>
+        </footer>
+      </section>
+
+      <section className="sxq-gems">
+        <header className="sxq-gems__head">
+          <div>
+            <em>Rounds 3–7 · past public #{SXQ_GEM_LINE}</em>
+            <h2>◆ Gem hunt</h2>
+            <p>The public board only reads the top 45 clearly. Past #{SXQ_GEM_LINE} it guesses. Get a late prospect's file to <b>72%</b> and you see his real ceiling range. A late pick with a <b>82+</b> ceiling is a gem the other 31 teams don't know about.</p>
+          </div>
+          <div className="sxq-gems__count"><b>{gemsFound.length}</b><small>gem{gemsFound.length === 1 ? "" : "s"} found</small></div>
+        </header>
+
+        <div className="sxq-hunt">
+          <article className="sxq-stage is-lead">
+            <header><b>1</b><div><strong>Leads</strong><small>Unscouted late picks with signs: big production, young, rising, or your board likes him</small></div></header>
+            <ul>
+              {gemLeads.length ? gemLeads.map(({ p, lead }) => (
+                <li key={p.id} className="sxq-gem">
+                  <button type="button" onClick={() => onOpenProspect(p)}>
+                    <b>#{pubRankOf(p)}</b>
+                    <span>{p.firstName} {p.lastName}<em>{p.position} · {p.league || "—"}</em></span>
+                    <i>{lead.chips.length ? lead.chips.map((c) => <u key={c.t} className={`is-${c.k}`}>{c.t}</u>) : <u className="is-none">no signal</u>}</i>
+                  </button>
+                </li>
+              )) : <li className="sxq-empty">No open leads. Every late prospect worth a look has a scout.</li>}
+            </ul>
+            <div className="sxq-stage__acts">
+              <button type="button" className="dkb-dock-btn is-go" disabled={bulkBusy || !leadIds.length || slotsFull} onClick={() => onBulk("assign", leadIds.slice(0, slotsFree))}>{slotsFull ? "Slots full" : `Assign ${Math.min(leadIds.length, slotsFree)} · free`}</button>
+              <button type="button" className="dkb-dock-btn" disabled={bulkBusy || !leadIds.length} onClick={() => onBulk("shortlist", leadIds)}>★ Star {leadIds.length}</button>
+              {sleeperView ? (
+                <button type="button" className="dkb-dock-btn is-blue" title={sleeperTrip.blurb} disabled={bulkBusy || !sleeperView.files || sleeperView.cost > left} onClick={() => onBulk("trip", ["sleeper_hunt"])}>
+                  Sleeper hunt · {sleeperView.files} files · {opsMoney(sleeperView.cost)}
+                </button>
+              ) : null}
+            </div>
+          </article>
+
+          <span className="sxq-hunt__arrow" aria-hidden="true">➜</span>
+
+          <article className="sxq-stage is-check">
+            <header><b>2</b><div><strong>Checking</strong><small>A scout is on the file. Visits and film get you to 72% faster.</small></div></header>
+            <ul>
+              {gemChecking.length ? gemChecking.map((p) => {
+                const pct = fileOf(p);
+                return (
+                  <li key={p.id} className="sxq-gem">
+                    <button type="button" onClick={() => onOpenProspect(p)}>
+                      <b>#{pubRankOf(p)}</b>
+                      <span>{p.firstName} {p.lastName}<em>{forecastFor(p).text}</em></span>
+                      <i className="sxq-gem__pct"><s style={{ width: `${(pct / 72) * 100}%` }} /><small>{pct}%</small></i>
+                    </button>
+                  </li>
+                );
+              }) : <li className="sxq-empty">Nobody yet. Assign scouts to your leads.</li>}
+            </ul>
+            <div className="sxq-stage__acts">
+              <button type="button" className="dkb-dock-btn is-blue" disabled={bulkBusy || !checkIds.length || sxqBulkCost(visitPrice, checkIds.length) > left} onClick={() => onBulk("scout", checkIds)}>Visit {checkIds.length} · {opsMoney(sxqBulkCost(visitPrice, checkIds.length))}</button>
+              <button type="button" className="dkb-dock-btn" disabled={bulkBusy || !checkIds.length || filmPrice * checkIds.length > left} onClick={() => onBulk("film", checkIds)}>Film {checkIds.length} · {opsMoney(filmPrice * checkIds.length)}</button>
+            </div>
+          </article>
+
+          <span className="sxq-hunt__arrow" aria-hidden="true">➜</span>
+
+          <article className="sxq-stage is-verdict">
+            <header><b>3</b><div><strong>Verdict</strong><small>File at 72%+: ceiling revealed. Gem = 82+ ceiling, Maybe = 77–81.</small></div></header>
+            <ul>
+              {gemVerdicts.length ? gemVerdicts.map(({ p, v }) => (
+                <li key={p.id} className={`sxq-gem is-${v.key}`}>
+                  <button type="button" onClick={() => onOpenProspect(p)}>
+                    <b>#{pubRankOf(p)}</b>
+                    <span>{p.firstName} {p.lastName}<em>Ceiling {v.est?.text || "—"}</em></span>
+                    <i><u className={`sxq-verdict is-${v.key}`}>{v.key === "gem" ? "◆ " : ""}{v.label}</u></i>
+                  </button>
+                </li>
+              )) : <li className="sxq-empty">No verdicts yet. Late files land here at 72%.</li>}
+            </ul>
+            <div className="sxq-stage__acts">
+              <button type="button" className="dkb-dock-btn is-go" disabled={bulkBusy || !gemsToStar.length} onClick={() => onBulk("shortlist", gemsToStar)}>★ Star {gemsToStar.length} gem{gemsToStar.length === 1 ? "" : "s"}</button>
+            </div>
+          </article>
+        </div>
+      </section>
+
+      <div className="sxq-lower">
+        <section className="sxq-block sxq-block--map">
+          <header className="sxq-block__head"><h3>Regions</h3><span>A coverage crew sweeps a region for 28 days · +6% to every file there</span></header>
+          <div className="sxq-regions">
+            {regions.map((r) => (
+              <article key={r.slug} className={`sxq-region${r.dep ? " is-live" : ""}`}>
+                <div className="sxq-radar" style={{ "--p": r.avg }}>
+                  <i aria-hidden="true" />
+                  <b>{r.avg}%</b><small>avg file</small>
+                </div>
+                <div className="sxq-region__body">
+                  <header>
+                    <strong>{r.name}</strong>
+                    <span className={`sxq-lamp${r.dep ? " is-on" : ""}`}>{r.dep ? `Crew live · ${r.daysLeft}d` : "No crew"}</span>
+                  </header>
+                  <p className="sxq-region__facts"><b>{r.list.length}</b> prospects · <b>{r.top.length}</b> in top 64 · <b>{r.ready}</b> read</p>
+                  <p className="sxq-region__scout">{r.scout ? <>Region scout: <b>{r.scout.name}</b></> : <>No region scout</>}</p>
+                  <ul className="sxq-region__best">
+                    {r.best.map((p) => (
+                      <li key={p.id}><button type="button" onClick={() => onOpenProspect(p)}><b>#{rankOf(p)}</b> {p.lastName} <em>{fileOf(p)}%</em></button></li>
+                    ))}
+                  </ul>
+                  <div className="sxq-region__acts">
+                    <button type="button" className="dkb-dock-btn is-go" disabled={deployBusy || !r.list.length || r.price > left} onClick={() => onDeploy({ kind: "region", id: r.slug, label: r.name })}>
+                      {r.dep ? "Re-sweep" : "Send crew"} · {opsMoney(r.price)}
+                    </button>
+                    <button type="button" className="dkb-dock-btn is-blue" disabled={bulkBusy || !r.unassignedTop.length} onClick={() => onBulk("assign", r.unassignedTop.map((p) => p.id))}>
+                      Assign top {r.unassignedTop.length || 0}
+                    </button>
+                    <button type="button" className="dkb-dock-btn" disabled={bulkBusy || !r.top.length} onClick={() => onBulk("scout", r.top.slice(0, 6).map((p) => p.id))}>
+                      Visit top {Math.min(6, r.top.length)}
+                    </button>
+                  </div>
+                </div>
+              </article>
+            ))}
+          </div>
+        </section>
+
+        <section className="sxq-block sxq-block--bench">
+          <header className="sxq-block__head"><h3>Scout bench</h3><span>Even out the load: a busy scout reads slowly</span></header>
+          <ul className="sxq-bench">
+            {scoutCards.length ? scoutCards.map(({ sc, open }) => {
+              const load = Number(sc.workload) || 0;
+              const heavy = load >= Math.max(20, maxLoad * 0.8);
+              return (
+                <li key={sc.id} className={`sxq-scout${heavy ? " is-heavy" : ""}`}>
+                  <span className="sxq-scout__badge">{String(sc.name || sc.title || "?").split(" ").map((x) => x[0]).join("").slice(0, 2)}</span>
+                  <div className="sxq-scout__id">
+                    <strong>{sc.name || sc.title}</strong>
+                    <small>{sc.region} · {sc.scout_tier || "Scout"}</small>
+                  </div>
+                  <span className="sxq-scout__q" title="Scout quality"><b>{sc.quality || "—"}</b><small>skill</small></span>
+                  <div className="sxq-scout__load">
+                    <i><s style={{ width: `${(load / maxLoad) * 100}%` }} /></i>
+                    <small>{load} files · ~{sc.speed_days_to_72 || "—"}d to 72%</small>
+                  </div>
+                  <button type="button" className="dkb-dock-btn" disabled={bulkBusy || !open.length} onClick={() => onBulk("assign", open.map((p) => p.id))} title={open.length ? `Give him his region's top ${open.length} unscouted files` : "No open files in his region"}>
+                    {open.length ? `+${open.length}` : "—"}
+                  </button>
+                </li>
+              );
+            }) : <li className="sxq-empty">Loading your staff…</li>}
+          </ul>
+          <button type="button" className="dkb-dock-btn is-blue sxq-fill" onClick={() => onAuto?.({ action: "fill" })}>Fill every open slot now</button>
+
+          <div className="sxq-menu" aria-label="Price list">
+            <em>Price list</em>
+            <ul>
+              <li><span>Assign / shortlist</span><i /><b>Free</b><small>grows daily</small></li>
+              <li><span>Scout visit</span><i /><b>{opsMoney(visitPrice)}</b><small>+10% file</small></li>
+              <li><span>Film study</span><i /><b>{opsMoney(filmPrice)}</b><small>+12% file</small></li>
+              <li><span>Coverage crew</span><i /><b>{opsMoney(48000)}/wk</b><small>per region</small></li>
+            </ul>
+          </div>
+        </section>
+
+        <section className="sxq-block sxq-block--wire">
+          <header className="sxq-block__head"><h3>Scout wire</h3><span>What your scouting has turned up</span></header>
+          <ul className="sxq-wire">
+            {log.length ? log.slice(0, 14).map((row, i) => (
+              <li key={`${row.cursor}-${i}`} className={`is-${row.kind}`}>
+                <time>{String(row.date || "").slice(5) || "—"}</time>
+                <span>{row.text}</span>
+                {row.cost ? <b>−{opsMoney(row.cost)}</b> : null}
+              </li>
+            )) : (
+              <li className="sxq-empty">
+                {Array.isArray(d.log) ? "Nothing yet. Assign a scout or send a visit, then sim a few days." : "The results feed appears after the game server restarts with the new build."}
+              </li>
+            )}
+          </ul>
+        </section>
+      </div>
     </div>
   );
 }
@@ -3711,6 +4010,31 @@ export default function DraftClass() {
       if (!live) return;
       const d = res?.data || {};
       setScoutDesk(d);
+      // Server is the source of truth for stars and scout assignments: rebuild them on
+      // every desk load so they survive leaving the screen, and so a rejected
+      // assignment (slot cap) doesn't keep showing "scout on file".
+      const pm = d.prospect_meta;
+      if (pm && typeof pm === "object") {
+        setScoutingStore((prev) => {
+          const next = { ...prev };
+          Object.keys(next).forEach((id) => {
+            const m = next[id];
+            if (!pm[id] && m && (m.watchlist || m.assignedScout || m.target || m.doNotDraft)) {
+              next[id] = { ...m, watchlist: false, assignedScout: null, target: false, doNotDraft: false };
+            }
+          });
+          Object.entries(pm).forEach(([id, m]) => {
+            next[id] = {
+              ...getScoutingMeta(next, id),
+              watchlist: Boolean(m?.watchlist),
+              assignedScout: m?.assigned_scout || null,
+              target: Boolean(m?.target),
+              doNotDraft: Boolean(m?.do_not_draft),
+            };
+          });
+          return next;
+        });
+      }
       const costs = d.action_costs || {};
       const priceOf = (k) => Number(costs?.[k]?.normal ?? costs?.[k]) || null;
       scoutBudgetRef.current = {
@@ -3896,8 +4220,8 @@ export default function DraftClass() {
         return pool.slice().sort((x, y) => (y.quality - x.quality) || (x.load - y.load))[0]?.id || "auto";
       };
       // Older API builds don't know the bulk forms: fall back to one call per prospect.
-      const post = async (body) => {
-        try { return await api.post(SCOUTING_ENDPOINTS.focus, body); }
+      const post = async (body, path = SCOUTING_ENDPOINTS.focus) => {
+        try { return await api.post(path, body); }
         catch (e) {
           const d = e?.response?.data;
           if (d) return { data: { ok: false, message: d.detail || d.message || e.message } };
@@ -3939,6 +4263,13 @@ export default function DraftClass() {
           ? await perProspect((pid) => patchScoutingMeta(pid, { assigned_scout: picks[pid] }))
           : await post({ context: { meta_only: true, meta_patch: { assigned_scout: "auto" }, prospect_ids: list } });
         if (legacyMiss(res?.data)) res = await perProspect((pid) => patchScoutingMeta(pid, { assigned_scout: picks[pid] }));
+      } else if (kind === "film") {
+        // Film study is single-target server-side (needs a scout or a shortlist star).
+        res = list.length === 1
+          ? { data: await runProspectScoutAction(list[0], "film_study", { intensity: "normal" }) }
+          : await perProspect((pid) => runProspectScoutAction(pid, "film_study", { intensity: "normal" }));
+      } else if (kind === "trip") {
+        res = await post({ action: list[0], target_id: list[1] || null, intensity: "normal" }, SCOUTING_ENDPOINTS.assign);
       } else {
         res = list.length === 1
           ? { data: await runProspectScoutAction(list[0], "player_focus", { intensity: "normal" }) }

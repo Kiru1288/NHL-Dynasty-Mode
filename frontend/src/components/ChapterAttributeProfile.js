@@ -1,5 +1,21 @@
 import React from "react";
-import { chapterAttributeRows, chapterNumericValue } from "../utils/chapterAttributes";
+import {
+  chapterAttributeRows,
+  chapterNumericValue,
+  SKATER_CHAPTER_ORDER,
+  GOALIE_CHAPTER_ORDER,
+} from "../utils/chapterAttributes";
+
+const LABEL_TO_KEY = new Map([...SKATER_CHAPTER_ORDER, ...GOALIE_CHAPTER_ORDER].map(([label, key]) => [label, key]));
+
+/** Sub-ratings behind each headline chapter (ratings model v2: chapter = weighted average of these). */
+function readBreakdown(player) {
+  const prof = player?.chapter_profile || player?.chapterProfile || player?.dossier?.chapter_profile || null;
+  const blocks = Array.isArray(prof?.breakdown) ? prof.breakdown : [];
+  const byChapter = new Map(blocks.map((b) => [String(b.chapter), b]));
+  const extras = Array.isArray(prof?.extras) ? prof.extras.filter((e) => Array.isArray(e?.rows) && e.rows.length) : [];
+  return { byChapter, extras };
+}
 
 function toneForValue(value) {
   const n = chapterNumericValue(value);
@@ -18,13 +34,66 @@ function formatValue(value) {
   return n != null ? String(n) : "—";
 }
 
+function subTone(v) {
+  if (!Number.isFinite(v)) return "neutral";
+  if (v >= 85) return "good";
+  if (v >= 72) return "neutral";
+  if (v >= 58) return "mid";
+  return "warn";
+}
+
+function SubRow({ row }) {
+  const v = Number(row?.v);
+  const pct = Number.isFinite(v) ? Math.max(0, Math.min(100, v)) : 0;
+  return (
+    <div className="chapter-sub__row">
+      <span title={row.label}>{row.label}</span>
+      <i className="chapter-sub__track" aria-hidden="true">
+        <s className={`is-${subTone(v)}`} style={{ width: `${pct}%` }} />
+      </i>
+      <b>{Number.isFinite(v) ? Math.round(v) : "—"}</b>
+    </div>
+  );
+}
+
+function SubCard({ title, value, sections, tone = "" }) {
+  return (
+    <article className={`chapter-card${tone ? ` is-${tone}` : ""}`}>
+      <header className="chapter-card__head">
+        <span>{title}</span>
+        {value != null ? <b>{value}</b> : null}
+      </header>
+      {sections.map((sec) => (
+        <div key={sec.title} className="chapter-sub__section">
+          {sections.length > 1 || sec.value != null ? (
+            <div className="chapter-sub__head">
+              <span>{sec.title}</span>
+              {sec.value != null ? <b>{sec.value}</b> : null}
+            </div>
+          ) : null}
+          {(sec.rows || []).map((r) => <SubRow key={r.id} row={r} />)}
+        </div>
+      ))}
+    </article>
+  );
+}
+
 export default function ChapterAttributeProfile({ player, compact = false, className = "" }) {
   const rows = chapterAttributeRows(player);
   if (!rows.length) {
     return <p className="chapter-attribute-profile__empty">Chapter ratings are not available for this player.</p>;
   }
+  const { byChapter, extras } = compact ? { byChapter: new Map(), extras: [] } : readBreakdown(player);
+  const cards = [];
+  rows.forEach(([label, value]) => {
+    const key = LABEL_TO_KEY.get(label) || String(label).toLowerCase();
+    const block = byChapter.get(key);
+    if (block && Array.isArray(block.sections) && block.sections.length) {
+      cards.push({ key, title: label, value: formatValue(value), sections: block.sections });
+    }
+  });
 
-  return (
+  const core = (
     <div className={`chapter-attribute-profile ${compact ? "is-compact" : ""} ${className}`.trim()}>
       {rows.map(([label, value]) => {
         const numeric = chapterNumericValue(value);
@@ -41,6 +110,25 @@ export default function ChapterAttributeProfile({ player, compact = false, class
           </div>
         );
       })}
+    </div>
+  );
+  if (compact || (!cards.length && !extras.length)) return core;
+
+  return (
+    <div className="chapter-attr-v2">
+      {core}
+      <div className="chapter-attr-v2__label">
+        <span>Sub-ratings</span>
+        <em>Every headline rating is the weighted average of the ratings listed under it.</em>
+      </div>
+      <div className="chapter-subgrid">
+        {cards.map((c) => (
+          <SubCard key={c.key} title={c.title} value={c.value} sections={c.sections} />
+        ))}
+        {extras.map((panel) => (
+          <SubCard key={panel.title} title={panel.title} value={null} sections={[{ title: panel.title, rows: panel.rows }]} tone="extra" />
+        ))}
+      </div>
     </div>
   );
 }

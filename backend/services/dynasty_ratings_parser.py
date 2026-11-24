@@ -82,6 +82,21 @@ def normalize_player_name(name: str) -> str:
     return s
 
 
+def fold_transliteration(name: str) -> str:
+    """Collapse common Slavic romanizations so Artem matches Artyom.
+
+    Applied per token after normalize. ``yo``/``ye`` become ``e`` (Artyom → Artem,
+    Yegor → Egor). A trailing ``y`` becomes ``i`` (Dmitry → Dmitri, Alexey → Alexei).
+    """
+    parts = []
+    for tok in normalize_player_name(name).split():
+        t = tok.replace("yo", "e").replace("ye", "e")
+        if len(t) > 3 and t.endswith("y"):
+            t = t[:-1] + "i"
+        parts.append(t)
+    return " ".join(parts)
+
+
 def _team_abbr_from_header(header: str) -> str:
     key = normalize_player_name(header.replace(".", ""))
     abbr = TEAM_NAME_TO_ABBR.get(key)
@@ -143,11 +158,17 @@ def _parse_name_field(raw: str) -> Optional[Tuple[str, List[str], Optional[str]]
     keys: Set[str] = set()
     if primary:
         keys.add(normalize_player_name(primary))
+        folded = fold_transliteration(primary)
+        if folded:
+            keys.add(folded)
         parts = primary.split()
         if parts:
             keys.add(normalize_player_name(parts[-1]))
     for alias in aliases:
         keys.add(normalize_player_name(alias))
+        folded_alias = fold_transliteration(alias)
+        if folded_alias:
+            keys.add(folded_alias)
 
     if not primary or not keys:
         return None
@@ -188,13 +209,19 @@ class DynastyRatingsRegistry:
         full_key = normalize_player_name(full_name)
         last_key = normalize_player_name(last_name or (full_name.split()[-1] if full_name else ""))
 
+        folded_full = fold_transliteration(full_name) if full_key else ""
         if full_key:
             primary_hits = [
-                e for e in pool if normalize_player_name(e.raw_name) == full_key
+                e for e in pool
+                if normalize_player_name(e.raw_name) == full_key
+                or (folded_full and fold_transliteration(e.raw_name) == folded_full)
             ]
             if len(primary_hits) == 1:
                 return primary_hits[0]
-            key_hits = [e for e in pool if full_key in e.lookup_keys]
+            key_hits = [
+                e for e in pool
+                if full_key in e.lookup_keys or (folded_full and folded_full in e.lookup_keys)
+            ]
             if len(key_hits) == 1:
                 only = key_hits[0]
                 primary_norm = normalize_player_name(only.raw_name)
@@ -220,7 +247,10 @@ class DynastyRatingsRegistry:
                     entry_first = normalize_player_name(
                         (entry.raw_name or "").split()[0] if entry.raw_name else ""
                     )
-                    if entry_first == first_key:
+                    if entry_first == first_key or (
+                        fold_transliteration(entry_first) == fold_transliteration(first_key)
+                        and fold_transliteration(entry_first)
+                    ):
                         return entry
                 # Txt rows are often last-name only ("Peterka: 86 ovr"). Those never have a
                 # first name to compare, so accept them when the last name is unique on this team.
@@ -245,7 +275,7 @@ class DynastyRatingsRegistry:
             for alt_lvl in ("ahl", "prospect", "echl"):
                 alt_pool = list(self.by_team_level.get((abbr, alt_lvl), []))
                 for entry in alt_pool:
-                    if full_key in entry.lookup_keys:
+                    if full_key in entry.lookup_keys or (folded_full and folded_full in entry.lookup_keys):
                         return entry
         return None
 
@@ -264,13 +294,26 @@ class DynastyRatingsRegistry:
         taken = claimed or set()
         full_key = normalize_player_name(full_name)
         last_key = normalize_player_name(last_name or (full_name.split()[-1] if full_name else ""))
+        folded_full = fold_transliteration(full_name) if full_key else ""
         if full_key and " " in full_key:
             exact = [
-                e for e in self.by_name.get(full_key, [])
-                if id(e) not in taken and normalize_player_name(e.raw_name or "") == full_key
+                e for e in (self.by_name.get(full_key, []) + self.by_name.get(folded_full, []))
+                if id(e) not in taken
+                and (
+                    normalize_player_name(e.raw_name or "") == full_key
+                    or (folded_full and fold_transliteration(e.raw_name or "") == folded_full)
+                )
             ]
-            if len(exact) == 1:
-                return exact[0]
+            # by_name can list the same entry under both spellings.
+            seen_ids: Set[int] = set()
+            unique_exact = []
+            for e in exact:
+                if id(e) in seen_ids:
+                    continue
+                seen_ids.add(id(e))
+                unique_exact.append(e)
+            if len(unique_exact) == 1:
+                return unique_exact[0]
         if last_key:
             rows = [e for e in self.by_name.get(last_key, []) if id(e) not in taken]
             last_only = [e for e in rows if " " not in normalize_player_name(e.raw_name or "")]
@@ -502,6 +545,69 @@ def _chapter_values_flat(chapters: Dict[str, int]) -> bool:
     return len(vals) >= 3 and len(set(vals)) <= 1
 
 
+def repair_placeholder_dynasty_ratings(league: Any) -> int:
+    """Re-apply dynasty_ratings.txt when a name spelling miss left the 0.68 placeholder.
+
+    NHL.com uses Artem; the ratings file uses Artyom. The miss skips the 87 and
+    ``target_ovr_from_skater_stats`` returns 0.68 when that player also has no
+    stat row (injured / prior-season carry). Idempotent once the dynasty flag is set.
+    """
+    if league is None:
+        return 0
+    registry = load_dynasty_ratings_registry()
+    fixed = 0
+    pools = (
+        ("roster", "nhl"),
+        ("ahl_roster", "ahl"),
+        ("echl_roster", "echl"),
+        ("prospect_pool", "prospect"),
+    )
+    for team in list(getattr(league, "teams", None) or []):
+        abbr = _team_abbr_from_team_obj(team)
+        if not abbr:
+            continue
+        for attr, level in pools:
+            for player in list(getattr(team, attr, None) or []):
+                if getattr(player, "dynasty_ratings_import", False):
+                    continue
+                ident = getattr(player, "identity", None)
+                name = str(getattr(ident, "name", None) or getattr(player, "name", "") or "")
+                if not name.strip():
+                    continue
+                last = name.split()[-1]
+                entry = registry.match_player(abbr, level, name, last_name=last)
+                if entry is None and level != "nhl":
+                    entry = registry.match_player(abbr, "nhl", name, last_name=last)
+                if entry is None:
+                    continue
+                try:
+                    designed = int(entry.chapters.get("overall") or 0)
+                except (TypeError, ValueError):
+                    continue
+                note = str(getattr(player, "real_nhl_rating_note", "") or "")
+                current = 0
+                try:
+                    from app.sim_engine.entities.player import display_rating
+
+                    fn = getattr(player, "ovr", None)
+                    raw = fn() if callable(fn) else fn
+                    current = int(display_rating(raw))
+                except Exception:
+                    current = 0
+                placeholder = note.startswith("no_stats")
+                collapsed = 66 <= current <= 69 and designed >= current + 8
+                if not placeholder and not collapsed:
+                    continue
+                apply_dynasty_entry_to_player(
+                    player,
+                    entry,
+                    seed=getattr(player, "id", None) or getattr(player, "player_id", None),
+                    align_rounds=6,
+                )
+                fixed += 1
+    return fixed
+
+
 def ensure_dynasty_chapter_profile_on_player(
     player: Any,
     *,
@@ -571,6 +677,23 @@ def apply_dynasty_entry_to_player(
         regenerate=True,
     )
     sync_legacy_ratings_from_profile(player, overwrite=True)
+    # Ratings model v2: the dossier computes each chapter from its listed sub-ratings,
+    # so line those sub-ratings up with the designed chapters (glove/blocker/stick
+    # included) before OVR alignment. The chapters then read back as designed.
+    try:
+        from app.sim_engine.entities.ratings_model import (
+            _fill_new_goalie_keys,
+            align_ratings_to_chapters,
+            player_position,
+        )
+
+        _fill_new_goalie_keys(player.ratings, player_position(player), player)
+        align_ratings_to_chapters(
+            player,
+            {k: v for k, v in dict(entry.chapters).items() if k not in ("overall", "potential")},
+        )
+    except Exception:
+        _swallowed_log.debug("chapter alignment failed", exc_info=True)
     try:
         player._invalidate_ovr_memo()
     except Exception:

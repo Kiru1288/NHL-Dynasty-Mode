@@ -268,9 +268,11 @@ function AdvancingOverlay({ label = "Simulating league day…", canStop = false 
     let alive = true;
     const tick = async () => {
       const p = await getFranchiseAdvanceProgress();
-      if (alive && p && p.active) setProgress(p);
+      // Keep reading through the wrap-up (active=false, finalizing=true): stopping
+      // here froze the overlay on a mid-sim day until the request returned.
+      if (alive && p && (p.active || p.finalizing)) setProgress(p);
     };
-    const id = setInterval(tick, 800);
+    const id = setInterval(tick, 500);
     tick();
     return () => {
       alive = false;
@@ -288,11 +290,16 @@ function AdvancingOverlay({ label = "Simulating league day…", canStop = false 
   const done = Number(progress?.done) || 0;
   const pct = total > 0 ? Math.max(0, Math.min(100, Math.round((done / total) * 100))) : null;
   const when = formatSimDate(progress?.iso);
-  const detail = stopping
+  const finalizing = Boolean(progress && !progress.active && progress.finalizing);
+  const phase = String(progress?.phase || "");
+  const busyPhase = phase && phase !== "Games" ? ` · ${phase}…` : "";
+  const detail = stopping && !finalizing
     ? "Stopping after the current day…"
-    : progress && total > 0
-      ? `Day ${Math.min(done, total)} of ${total}${when ? ` · ${when}` : ""}`
-      : "League office is processing results";
+    : finalizing
+      ? `Wrapping up ${done} day${done === 1 ? "" : "s"}${busyPhase || " · saving results…"}`
+      : progress && total > 0
+        ? `Day ${Math.min(done, total)} of ${total}${when ? ` · ${when}` : ""}${busyPhase}`
+        : "League office is processing results";
 
   return (
     <div className="franchise-advancing-overlay" role="status" aria-live="polite" aria-busy="true">
@@ -303,7 +310,7 @@ function AdvancingOverlay({ label = "Simulating league day…", canStop = false 
           <span>{detail}</span>
           {canStop && pct !== null ? (
             <div className="franchise-advancing-bar" aria-hidden>
-              <div className="franchise-advancing-bar__fill" style={{ width: `${pct}%` }} />
+              <div className="franchise-advancing-bar__fill" style={{ width: `${finalizing ? 100 : pct}%` }} />
             </div>
           ) : null}
         </div>
@@ -448,8 +455,6 @@ function mergeFranchisePayload(prev, incoming) {
     }
     return applyLeanProgressFields(merged, incoming);
   }
-  const revisionChanged =
-    incoming?.stats_revision != null && incoming.stats_revision !== prior.stats_revision;
   const prospectRevChanged =
     incoming?.prospect_revision != null && incoming.prospect_revision !== prior.prospect_revision;
   const calendarChanged =
@@ -465,7 +470,7 @@ function mergeFranchisePayload(prev, incoming) {
     roster: incoming?.roster ?? prior.roster,
     lines: pickNewerLines(prior, incoming).lines,
     lines_revision: pickNewerLines(prior, incoming).rev,
-    roster_browser: incoming?.roster_browser ?? (revisionChanged ? undefined : prior.roster_browser),
+    roster_browser: incoming?.roster_browser ?? prior.roster_browser,
     draft_class_rankings: incoming?.draft_class_rankings ?? (draftStale ? undefined : prior.draft_class_rankings),
     draft_class_hud: incoming?.draft_class_hud ?? (draftStale ? undefined : prior.draft_class_hud),
     offseason_stage: incoming.offseason_stage ?? prior.offseason_stage,
@@ -716,6 +721,7 @@ export function GameUIProvider({ children }) {
   const [pendingMeetingPlayerId, setPendingMeetingPlayerId] = useState(null);
   const [pendingSocialNav, setPendingSocialNav] = useState(null);
   const [pendingPromiseNav, setPendingPromiseNav] = useState(null);
+  const [pendingTradeSeed, setPendingTradeSeed] = useState(null);
   const [hubWarmup, setHubWarmup] = useState(() => ({
     [HUB_WARMUP_STAGES.ENVIRONMENT]: "waiting",
     [HUB_WARMUP_STAGES.CRESTS]: "waiting",
@@ -1307,10 +1313,16 @@ export function GameUIProvider({ children }) {
         const stalled =
           status === "blocked"
           || (step?.bulk && completed <= 0 && Boolean(stopped) && stopped !== "count" && stopped !== "user_stop");
-        if (stalled || pausedForDesk) {
+        const stopMessage = step?.bulk ? String(step?.stop_message || "").trim() : "";
+        if (stopMessage && !stalled && !pausedForDesk) {
+          // Any other early stop (decision, injury call, storyline, safety limit) used
+          // to end the sim silently partway through.
+          setError(stopMessage);
+        } else if (stalled || pausedForDesk) {
           setError(
             String(
-              lastStep?.message
+              (stopMessage && resumable ? `${stopMessage} Press Continue on it to keep simming.` : stopMessage)
+              || lastStep?.message
               || step?.message
               || pending?.title
               || (pausedForDesk
@@ -1318,7 +1330,7 @@ export function GameUIProvider({ children }) {
                   ? "Sim stopped. A player on your team has demanded a trade."
                   : resumable
                     ? "Sim paused for an alert. Press Continue on it to keep simming."
-                    : "Sim paused. A player meeting, waiver, or press availability is waiting on the desk."
+                    : "Sim paused. A player meeting or waiver is waiting on the desk."
                 : "Sim stopped. Resolve the alert on the desk, then try again.")
             )
           );
@@ -1742,6 +1754,8 @@ export function GameUIProvider({ children }) {
       setPendingSocialNav,
       pendingPromiseNav,
       setPendingPromiseNav,
+      pendingTradeSeed,
+      setPendingTradeSeed,
       openDraftClassFromWjc,
       onResolveDecision,
       onResolveStorylineChoice,
@@ -1814,6 +1828,8 @@ export function GameUIProvider({ children }) {
       setPendingSocialNav,
       pendingPromiseNav,
       setPendingPromiseNav,
+      pendingTradeSeed,
+      setPendingTradeSeed,
       openDraftClassFromWjc,
       onResolveDecision,
       onResolveStorylineChoice,

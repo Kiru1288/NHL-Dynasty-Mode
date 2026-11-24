@@ -26,6 +26,56 @@ const CALM_MOODS = new Set(["calm", "quiet", "stable"]);
 
 
 
+
+/* ── Double Dash building blocks for League Operations ─────────────────── */
+function Panel({ kicker, title, right = null, className = "", children }) {
+  return (
+    <section className={`lo2-panel ${className}`}>
+      <header className="lo2-panel__head">
+        <div>
+          {kicker ? <span className="lo2-kicker">{kicker}</span> : null}
+          <h3>{title}</h3>
+        </div>
+        {right ? <div className="lo2-panel__right">{right}</div> : null}
+      </header>
+      <div className="lo2-panel__body">{children}</div>
+    </section>
+  );
+}
+
+function Tile({ label, value, sub = null, tone = "", meter = null }) {
+  return (
+    <div className={`lo2-tile${tone ? ` is-${tone}` : ""}`}>
+      <span className="lo2-tile__label">{label}</span>
+      <strong className="lo2-tile__value">{value}</strong>
+      {meter != null ? (
+        <span className="lo2-meter"><i style={{ width: `${Math.max(2, Math.min(100, meter))}%` }} /></span>
+      ) : null}
+      {sub ? <span className="lo2-tile__sub">{sub}</span> : null}
+    </div>
+  );
+}
+
+function moodTone(v) {
+  const s = String(v || "").toLowerCase();
+  if (/(angry|cold|loud|cautious|restless|hungry|pushy)/.test(s)) return "warn";
+  if (/(strong|calm|stable|quiet|happy|hot)/.test(s)) return "good";
+  return "";
+}
+
+function rankOf(teams, id, key) {
+  const list = [...asArray(teams)].sort((a, b) => num(b[key], 0) - num(a[key], 0));
+  const i = list.findIndex((t) => String(t.id) === String(id));
+  return i >= 0 ? i + 1 : null;
+}
+
+function riskTone(label) {
+  const s = String(label || "").toLowerCase();
+  if (s.includes("high") || s.includes("crit")) return "bad";
+  if (s.includes("med")) return "warn";
+  return "good";
+}
+
 function BoardWorkspace({ userTeamId }) {
   const [gov, setGov] = useState(null);
   const [err, setErr] = useState("");
@@ -53,164 +103,181 @@ function BoardWorkspace({ userTeamId }) {
   const exp = asObject(gov.expansion);
   const pending = asArray(exp.pending);
   const joined = asArray(exp.joined);
+  const meeting = asObject(gov.meeting);
+  const proposals = asArray(meeting.proposals);
+  const mods = asArray(gov.modifiers);
+  const onIce = asObject(gov.on_ice);
+  const fans = asObject(gov.fan_report);
   const valueChange = Number(impact.value_change_pct || 0);
+  const maxVal = Math.max(...values.map((v) => num(v.value_b, 0)), 1);
+  const myIdx = values.findIndex((v) => String(v.team_id) === String(userTeamId));
+  const myVal = myIdx >= 0 ? values[myIdx] : null;
+  const fanVal = num(fans.value, 0);
+  const meetingStatus = String(meeting.status || "none");
+  const meetingLabel = meetingStatus === "none" ? "Not in session" : meetingStatus.replace(/_/g, " ");
+  const pct = (v) => `${num(v, 0) >= 0 ? "+" : ""}${num(v, 0).toFixed(1)}%`;
+
   return (
-    <div className="lo-board lo-enter">
-      <div className="lo-board-col">
-        <section className="lo-board-panel">
-          <h3 className="lo-section-title">Rules in force ({rules.length})</h3>
-          {rules.length ? (
-            <div className="lo-table-wrap" style={{ height: "auto", maxHeight: 320 }}>
-              <table className="lo-table">
-                <thead>
-                  <tr>
-                    <th style={{ width: "10%" }}>Year</th>
-                    <th style={{ width: "34%" }}>Rule</th>
-                    <th style={{ width: "18%" }}>Area</th>
-                    <th>Effect</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {rules.map((r) => (
-                    <tr key={r.rule_id}>
-                      <td>{r.season}</td>
-                      <td title={r.summary}>{r.title}</td>
-                      <td>{r.category_label}</td>
-                      <td className="lo-board-effects">{asArray(r.effects).map((e) => `${e.label} ${e.text}`).join(" · ")}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+    <div className="lo2-board lo-enter">
+      <section className="lo2-hero">
+        <div className="lo2-hero__main">
+          <span className="lo2-kicker">Your franchise · Board of Governors</span>
+          <strong>{impact.franchise_value_b != null ? `$${Number(impact.franchise_value_b).toFixed(2)}B` : "—"}</strong>
+          <span className={`lo2-chip ${valueChange > 0 ? "is-good" : valueChange < 0 ? "is-bad" : ""}`}>
+            {pct(valueChange)} last offseason{myIdx >= 0 ? ` · #${myIdx + 1} of ${values.length} in value` : ""}
+          </span>
+        </div>
+        <div className="lo2-hero__tiles">
+          <Tile label="Annual revenue" value={impact.annual_revenue_m != null ? `$${Number(impact.annual_revenue_m).toFixed(1)}M` : "—"} />
+          <Tile label="Scouting budget" value={impact.scouting_budget ? `$${(Number(impact.scouting_budget) / 1e6).toFixed(2)}M` : "—"} sub="Funded by revenue" />
+          <Tile
+            label="Signing-bonus room"
+            value={impact.bonus_eligible ? `${Math.round(Number(impact.bonus_max_pct || 0) * 100)}%` : "Locked"}
+            sub={impact.bonus_eligible ? "of a deal can be bonus" : `Needs $${Number(impact.bonus_floor_m || 155).toFixed(0)}M revenue`}
+            tone={impact.bonus_eligible ? "good" : "bad"}
+          />
+          <Tile label="Fan confidence" value={fans.value != null ? Math.round(fanVal) : "—"} sub={fans.tier || null} meter={fans.value != null ? fanVal : null}
+            tone={fanVal >= 60 ? "good" : fanVal && fanVal < 45 ? "bad" : ""} />
+        </div>
+      </section>
+
+      <div className="lo2-cols-3">
+        <div className="lo2-col">
+          <Panel kicker="Governance" title="Next Board meeting" right={<span className="lo2-chip">{meetingLabel}</span>}>
+            <div className="lo2-tiles-2">
+              <Tile label="Proposals on the table" value={proposals.length} />
+              <Tile label="Lobby calls left" value={num(meeting.lobby_tokens, 0)} />
+              <Tile label="Rules in the catalog" value={num(gov.catalog_size, 0)} sub={`${num(gov.rules_never_proposed, 0)} never proposed`} />
+              <Tile label="Cap adjustment queued" value={num(gov.pending_cap_adjust_m, 0) ? `${num(gov.pending_cap_adjust_m, 0) > 0 ? "+" : ""}$${num(gov.pending_cap_adjust_m, 0).toFixed(2)}M` : "None"} />
             </div>
-          ) : (
-            <p className="lo-board-note">No Board rules yet. The Board meets every offseason, after Retirements.</p>
-          )}
-        </section>
-        <section className="lo-board-panel">
-          <h3 className="lo-section-title">Vote record</h3>
-          {hist.length ? (
-            <div className="lo-table-wrap" style={{ height: "auto", maxHeight: 300 }}>
-              <table className="lo-table">
-                <thead>
-                  <tr>
-                    <th style={{ width: "10%" }}>Year</th>
-                    <th style={{ width: "46%" }}>Proposal</th>
-                    <th style={{ width: "18%" }}>Result</th>
-                    <th>Your vote</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {hist.map((h) => (
-                    <tr key={h.proposal_id}>
-                      <td>{h.season}</td>
-                      <td>{h.title}</td>
-                      <td className={h.status === "passed" ? "lo-board-pass" : "lo-board-fail"}>
-                        {h.status === "passed" ? "Passed" : "Failed"} {h.yes}–{h.no}
-                      </td>
-                      <td>{h.user_vote}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          ) : (
-            <p className="lo-board-note">No votes yet.</p>
-          )}
-        </section>
-      </div>
-      <div className="lo-board-col">
-        <section className="lo-board-panel">
-          <h3 className="lo-section-title">How revenue reaches your club</h3>
-          <div className="lo-board-kv">
-            <span>Annual revenue</span>
-            <strong>{impact.annual_revenue_m != null ? `$${Number(impact.annual_revenue_m).toFixed(1)}M` : "—"}</strong>
-            <span>Franchise value</span>
-            <strong>{impact.franchise_value_b != null ? `$${Number(impact.franchise_value_b).toFixed(2)}B` : "—"}</strong>
-            <span>Value change (last offseason)</span>
-            <strong className={valueChange > 0 ? "up" : valueChange < 0 ? "down" : ""}>
-              {`${valueChange >= 0 ? "+" : ""}${valueChange.toFixed(1)}%`}
-            </strong>
-            <span>Scouting budget (revenue-funded)</span>
-            <strong>{impact.scouting_budget ? `$${(Number(impact.scouting_budget) / 1e6).toFixed(2)}M` : "—"}</strong>
-            <span>Signing-bonus room</span>
-            <strong className={impact.bonus_eligible ? "up" : "down"}>
-              {impact.bonus_eligible
-                ? `Up to ${Math.round(Number(impact.bonus_max_pct || 0) * 100)}% of a deal`
-                : `Locked: needs $${Number(impact.bonus_floor_m || 155).toFixed(0)}M revenue`}
-            </strong>
-            <span>Star revenue spike next season</span>
-            <strong>{impact.star_spike_next_m ? `+$${Number(impact.star_spike_next_m).toFixed(1)}M` : "—"}</strong>
-          </div>
-          <p className="lo-board-note" style={{ marginTop: 8 }}>
-            Some free agents only sign where they get a signing bonus, so clubs below the revenue floor can't land them.
-          </p>
-        </section>
-        <section className="lo-board-panel">
-          <h3 className="lo-section-title">Franchise values</h3>
-          <div className="lo-table-wrap" style={{ height: "auto", maxHeight: 360 }}>
-            <table className="lo-table">
-              <thead>
-                <tr>
-                  <th style={{ width: "34%" }}>Club</th>
-                  <th style={{ width: "18%" }}>Value</th>
-                  <th style={{ width: "16%" }}>Change</th>
-                  <th>Why</th>
-                </tr>
-              </thead>
-              <tbody>
-                {values.map((v) => (
-                  <tr key={v.team_id} className={String(v.team_id) === String(userTeamId) ? "user" : ""}>
-                    <td>
-                      {v.abbr} · {v.name}
-                    </td>
-                    <td>${Number(v.value_b).toFixed(2)}B</td>
-                    <td className={Number(v.change_pct) >= 0 ? "lo-board-pass" : "lo-board-fail"}>
-                      {`${Number(v.change_pct) >= 0 ? "+" : ""}${Number(v.change_pct || 0).toFixed(1)}%`}
-                    </td>
-                    <td className="lo-board-effects">{asArray(v.drivers).join(", ") || "—"}</td>
-                  </tr>
+            <p className="lo2-note">The 32 governors meet every offseason, right after Retirements. Proposals change the rulebook, the cap and the map; your fans' confidence sets how far your lobbying reaches.</p>
+            {proposals.length ? (
+              <ul className="lo2-list">
+                {proposals.slice(0, 4).map((p, i) => (
+                  <li key={p.proposal_id || i}><b>{p.title || p.kind}</b><span>{p.summary || p.category_label || ""}</span></li>
                 ))}
-              </tbody>
-            </table>
-          </div>
-        </section>
-        <section className="lo-board-panel">
-          <h3 className="lo-section-title">Relocation &amp; expansion</h3>
-          <ul className="lo-board-list">
-            {relocs.map((r) => (
-              <li key={`${r.season}-${r.team_id}`}>
-                <span>
-                  {r.season}: {r.from_city} → {r.to_city} ({r.to_abbr})
-                </span>
-                <span>
-                  {asArray(r.demands).length} trade request{asArray(r.demands).length === 1 ? "" : "s"}
-                </span>
-              </li>
-            ))}
-            {pending.map((p, i) => (
-              <li key={`pending-${i}`}>
-                <span>Approved: {asArray(p.cities).map((c) => c.city).join(" & ")}</span>
-                <span>
-                  Expansion draft: {p.draft_offseason || Number(p.start_season) - 1} Board meeting · joins{" "}
-                  {p.start_season}-{String((Number(p.start_season) + 1) % 100).padStart(2, "0")}
-                </span>
-              </li>
-            ))}
-            {joined.map((j) => (
-              <li key={`joined-${j.team_id}`}>
-                <span>
-                  {j.city} {j.name} ({j.abbr})
-                </span>
-                <span>Joined {j.season}</span>
-              </li>
-            ))}
-            {!relocs.length && !pending.length && !joined.length ? (
-              <li>
-                <span>No moves or new clubs yet.</span>
-              </li>
+              </ul>
             ) : null}
-          </ul>
-        </section>
+          </Panel>
+          <Panel kicker="Rulebook" title={`Rules in force · ${rules.length}`}>
+            {rules.length ? (
+              <ul className="lo2-rules">
+                {rules.map((r) => (
+                  <li key={r.rule_id}>
+                    <div><span className="lo2-chip">{r.season}</span><b>{r.title}</b></div>
+                    <em>{r.category_label}</em>
+                    <p>{asArray(r.effects).map((e) => `${e.label} ${e.text}`).join(" · ")}</p>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <div className="lo2-empty"><b>No Board rules yet</b><span>The first votes happen at the next offseason meeting.</span></div>
+            )}
+          </Panel>
+          <Panel kicker="History" title="Vote record">
+            {hist.length ? (
+              <ul className="lo2-votes">
+                {hist.slice(0, 12).map((h) => (
+                  <li key={h.proposal_id}>
+                    <span className="lo2-chip">{h.season}</span>
+                    <b>{h.title}</b>
+                    <span className={`lo2-chip ${h.status === "passed" ? "is-good" : "is-bad"}`}>{h.status === "passed" ? "Passed" : "Failed"} {h.yes}–{h.no}</span>
+                    <em>You: {h.user_vote || "—"}</em>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <div className="lo2-empty"><b>No votes yet</b><span>Every proposal you vote on is logged here with the final count.</span></div>
+            )}
+          </Panel>
+        </div>
+
+        <div className="lo2-col">
+          <Panel kicker="The building" title="Your fans" right={fans.delta != null ? <span className={`lo2-chip ${num(fans.delta, 0) >= 0 ? "is-good" : "is-bad"}`}>{num(fans.delta, 0) >= 0 ? "▲" : "▼"} {Math.abs(num(fans.delta, 0)).toFixed(1)} this week</span> : null}>
+            {asArray(fans.reasons).length ? (
+              <ul className="lo2-reasons">
+                {asArray(fans.reasons).map((r, i) => (
+                  <li key={i} className={`is-${r.tone || "mixed"}`}>{r.text}</li>
+                ))}
+              </ul>
+            ) : <p className="lo2-note">Fan data appears once the season is under way.</p>}
+            {asArray(fans.effects).length ? (
+              <>
+                <span className="lo2-kicker lo2-gap">What your fans are worth right now</span>
+                <div className="lo2-effects">
+                  {asArray(fans.effects).map((e, i) => (
+                    <div key={i} className={`lo2-effect is-${e.tone || "mixed"}`}><span>{e.label}</span><b>{e.text}</b></div>
+                  ))}
+                </div>
+              </>
+            ) : null}
+            {asArray(fans.how_to_raise).length ? (
+              <>
+                <span className="lo2-kicker lo2-gap">How to raise it</span>
+                <ul className="lo2-list is-tight">
+                  {asArray(fans.how_to_raise).slice(0, 4).map((t, i) => <li key={i}><span>{typeof t === "string" ? t : t.text}</span></li>)}
+                </ul>
+              </>
+            ) : null}
+          </Panel>
+          <Panel kicker="On the ice" title="Game rules in force">
+            <div className="lo2-tiles-3">
+              <Tile label="Points" value={onIce.points || "2-1-0"} />
+              <Tile label="Overtime" value={onIce.ot_minutes != null ? `${onIce.ot_minutes} min` : "5 min"} />
+              <Tile label="Shootout" value={onIce.shootout === false ? "Off" : "On"} />
+              <Tile label="Scoring" value={pct(onIce.scoring_pct)} sub="vs standard" />
+              <Tile label="Penalties" value={pct(onIce.penalty_pct)} sub="vs standard" />
+              <Tile label="Power play" value={pct(onIce.pp_pct)} sub="vs standard" />
+            </div>
+            {mods.length ? (
+              <>
+                <span className="lo2-kicker lo2-gap">League modifiers from passed rules</span>
+                <div className="lo2-effects">
+                  {mods.map((m) => (
+                    <div key={m.key} className={`lo2-effect is-${m.tone === "good" ? "pro" : m.tone === "bad" ? "con" : "mixed"}`}><span>{m.label}</span><b>{m.text}</b></div>
+                  ))}
+                </div>
+              </>
+            ) : <p className="lo2-note">No passed rule is changing the game yet. Everything above is the standard NHL rulebook.</p>}
+          </Panel>
+        </div>
+
+        <div className="lo2-col">
+          <Panel kicker="32 clubs" title="Franchise values" right={myVal ? <span className="lo2-chip is-gold">You · #{myIdx + 1}</span> : null}>
+            <ol className="lo2-bars">
+              {values.map((v, i) => {
+                const mine = String(v.team_id) === String(userTeamId);
+                const ch = num(v.change_pct, 0);
+                return (
+                  <li key={v.team_id} className={mine ? "is-mine" : ""} title={asArray(v.drivers).join(", ") || "Opening valuation"}>
+                    <span className="lo2-bars__rank">{i + 1}</span>
+                    <span className="lo2-bars__name">{v.abbr}</span>
+                    <span className="lo2-bars__track"><i style={{ width: `${(num(v.value_b, 0) / maxVal) * 100}%` }} /></span>
+                    <b>${num(v.value_b, 0).toFixed(2)}B</b>
+                    <em className={ch > 0 ? "up" : ch < 0 ? "down" : ""}>{ch === 0 ? "—" : pct(ch)}</em>
+                  </li>
+                );
+              })}
+            </ol>
+          </Panel>
+          <Panel kicker="The map" title="Relocation & expansion">
+            {relocs.length || pending.length || joined.length ? (
+              <ul className="lo2-list">
+                {relocs.map((r) => (
+                  <li key={`${r.season}-${r.team_id}`}><b>{r.season}: {r.from_city} → {r.to_city} ({r.to_abbr})</b><span>{asArray(r.demands).length} trade request{asArray(r.demands).length === 1 ? "" : "s"} after the move</span></li>
+                ))}
+                {pending.map((p, i) => (
+                  <li key={`pending-${i}`}><b>Approved: {asArray(p.cities).map((c) => c.city).join(" & ")}</b><span>Expansion draft at the {p.draft_offseason || Number(p.start_season) - 1} meeting · joins {p.start_season}-{String((Number(p.start_season) + 1) % 100).padStart(2, "0")}</span></li>
+                ))}
+                {joined.map((j) => (
+                  <li key={`joined-${j.team_id}`}><b>{j.city} {j.name} ({j.abbr})</b><span>Joined {j.season}</span></li>
+                ))}
+              </ul>
+            ) : (
+              <div className="lo2-empty"><b>The map hasn't changed</b><span>Struggling markets can be moved, and new cities can be added, by a Board vote.</span></div>
+            )}
+          </Panel>
+        </div>
       </div>
     </div>
   );
@@ -862,90 +929,69 @@ function YourImpactStrip({ user }) {
   );
 }
 
-function TeamDossier({ team }) {
+function TeamDossier({ team, teams = [] }) {
   const t = asObject(team);
   if (!Object.keys(t).length) {
     return (
-      <div className="lo-inspector lo-dossier lo-empty-panel">
-        <div className="lo-empty-panel-frame" aria-hidden="true" />
-        <span className="lo-inspector-kicker">Market Intelligence</span>
-        <h4>Select a franchise</h4>
-        <p className="lo-inspector-note">
-          Choose a club from the board to open revenue, market size, and relocation pressure.
-        </p>
+      <div className="lo2-dossier is-empty">
+        <span className="lo2-kicker">Market intelligence</span>
+        <h4>Pick a club</h4>
+        <p>Click any club to open its revenue, market and relocation file.</p>
       </div>
     );
   }
-
+  const all = asArray(teams);
   const yoy = num(t.revenue_yoy_delta, 0);
-  const yoyDir = t.revenue_yoy_direction || "flat";
-  const prior = Math.max(0, num(t.revenue, 0) - yoy);
   const attendance = num(t.attendance_rate, 0);
   const fan = num(t.fan_sentiment, 0);
   const profit = num(t.profit, 0);
   const tags = asArray(t.reason_tags);
+  const avgRev = all.length ? all.reduce((sum, x) => sum + num(x.revenue, 0), 0) / all.length : 0;
+  const revRank = rankOf(all, t.id, "revenue");
+  const vsAvg = avgRev ? ((num(t.revenue, 0) - avgRev) / avgRev) * 100 : 0;
+  const riskPct = Math.round(num(t.relocation_risk, 0) * 100);
   const ownership =
-    t.owner_mood
-    || t.ownership
+    t.owner_mood || t.ownership
     || (tags.find((tag) => /owner|boycott|patience/i.test(String(tag))) || null)
-    || (String(t.market_pressure || "") === "Owner" ? "Owner pressure" : null)
     || (fan < 42 ? "Fan unrest" : fan >= 68 ? "Hot gate" : "Steady");
-  const arena = t.reloc_reason || t.market_pressure || t.pressure || "Stable";
 
   return (
-    <div className="lo-inspector lo-dossier lo-enter-soft" key={t.id || t.abbreviation}>
-      <div className="lo-dossier-head">
-        <TeamLogo team={t} abbr={t.abbreviation || t.name} size={28} />
+    <div className="lo2-dossier lo-enter-soft" key={t.id || t.abbreviation}>
+      <header className="lo2-dossier__head">
+        <span className="lo2-dossier__logo"><TeamLogo team={t} abbr={t.abbreviation || t.name} size={40} /></span>
         <div>
-          <span className="lo-inspector-kicker">Market Dossier</span>
-          <h4>
-            {t.abbreviation || t.name}
-            <em>{t.market_tier || "Market"}</em>
-          </h4>
+          <span className="lo2-kicker">Market file</span>
+          <h4>{t.name || t.abbreviation}</h4>
+          <span className="lo2-chip">{t.market_tier || "—"} market</span>{" "}
+          <span className={`lo2-chip is-${riskTone(t.relocation_risk_label)}`}>{t.relocation_risk_label} risk</span>
         </div>
+      </header>
+      <div className="lo2-tiles-2">
+        <Tile label="Revenue" value={fmtMoneyM(t.revenue)} sub={revRank ? `#${revRank} of ${all.length}` : null} />
+        <Tile label="Profit" value={`${profit >= 0 ? "+" : "−"}${fmtMoneyM(Math.abs(profit))}`} tone={profit < 0 ? "bad" : "good"} />
+        <Tile label="vs last year" value={Math.abs(yoy) < 1 ? "Flat" : `${yoy >= 0 ? "+" : "−"}$${Math.abs(Math.round(yoy))}M`} tone={yoy > 0 ? "good" : yoy < 0 ? "bad" : ""} />
+        <Tile label="Attendance" value={attendance > 0 ? `${Math.round(attendance * 100)}%` : "—"} meter={attendance > 0 ? attendance * 100 : null} />
+        <Tile label="Fan rating" value={fanRatingLabel(t)} meter={fan || null} />
+        <Tile label="Ownership" value={ownership} />
       </div>
-      <div className="lo-dossier-hero">
-        <span>Revenue</span>
-        <b>{fmtMoneyM(t.revenue)}</b>
-        <em className={`lo-trend ${yoyDir === "up" || yoy > 0 ? "up" : yoyDir === "down" || yoy < 0 ? "down" : "flat"}`}>
-          {yoyDir === "flat" && Math.abs(yoy) < 1
-            ? "Flat YoY"
-            : `${yoy >= 0 ? "+" : ""}${Math.round(yoy)}M YoY`}
-        </em>
+      <div className="lo2-dossier__bar">
+        <span>Revenue vs league average</span>
+        <div className="lo2-diverge">
+          <i className={vsAvg >= 0 ? "pos" : "neg"} style={{ width: `${Math.min(50, Math.abs(vsAvg) / 2)}%` }} />
+        </div>
+        <b className={vsAvg >= 0 ? "up" : "down"}>{vsAvg >= 0 ? "+" : ""}{vsAvg.toFixed(0)}%</b>
       </div>
-      <div className="lo-inspector-rows">
-        <div className="lo-inspector-row">
-          <span>Prior revenue</span>
-          <b className="gold">{fmtMoneyM(prior)}</b>
-        </div>
-        <div className="lo-inspector-row">
-          <span>Profit</span>
-          <b className={`lo-trend ${profit > 0 ? "up" : profit < 0 ? "down" : "flat"}`}>
-            {profit >= 0 ? "+" : ""}{Math.round(profit)}M
-          </b>
-        </div>
-        <div className="lo-inspector-row">
-          <span>Attendance</span>
-          <b>{attendance > 0 ? `${Math.round(attendance * 100)}%` : "—"}</b>
-        </div>
-        <div className="lo-inspector-row"><span>Fan rating</span><b>{fanRatingLabel(t)}</b></div>
-        <div className="lo-inspector-row"><span>Arena pressure</span><b>{arena}</b></div>
-        <div className="lo-inspector-row"><span>Ownership</span><b>{ownership}</b></div>
-        <div className="lo-inspector-row">
-          <span>Relocation risk</span>
-          <b className={riskClass(t.relocation_risk_label)}>
-            {t.relocation_risk_label} · {Math.round(num(t.relocation_risk, 0) * 100)}%
-          </b>
-        </div>
+      <div className="lo2-dossier__bar">
+        <span>Relocation risk</span>
+        <span className="lo2-meter is-risk"><i style={{ width: `${Math.max(2, riskPct)}%` }} /></span>
+        <b>{riskPct}%</b>
       </div>
-      {tags.length ? (
-        <p className="lo-inspector-note">{clipWords(tags.slice(0, 2).join(" · "), 15)}</p>
-      ) : null}
-      {t.event ? (
-        <p className="lo-inspector-note">{clipWords(`${t.event.label} may shift local revenue outlook.`, 15)}</p>
-      ) : null}
-      {t.threatened ? (
-        <p className="lo-inspector-note">Relocation pressure elevated. Watch gate and arena.</p>
+      {(t.reloc_reason || tags.length || t.event) ? (
+        <ul className="lo2-list is-tight">
+          {t.reloc_reason ? <li><b>Pressure</b><span>{t.reloc_reason}</span></li> : null}
+          {tags.slice(0, 3).map((tag) => <li key={tag}><span>{tag}</span></li>)}
+          {t.event ? <li><b>Event</b><span>{t.event.label}</span></li> : null}
+        </ul>
       ) : null}
     </div>
   );
@@ -1008,7 +1054,7 @@ function IssueInspector({ issue }) {
   );
 }
 
-function OverviewWorkspace({ data, onOpenIssue }) {
+function OverviewWorkspace({ data, onOpenIssue, userTeamId }) {
   const confidence = asObject(data.confidence);
   const capChange = num(data.cap_change, 0);
   const drivers = asArray(data.cap_drivers);
@@ -1018,133 +1064,136 @@ function OverviewWorkspace({ data, onOpenIssue }) {
     data.league_revenue_b != null
       ? `$${num(data.league_revenue_b, 0).toFixed(2)}B`
       : fmtMoneyM(data.league_revenue);
-  const moods = unusualMoods(data.owner_mood);
-  const topIssues = asArray(data.active_issues).slice(0, 3);
-  const ownerMood = asObject(data.owner_mood);
+  const topIssues = asArray(data.active_issues).slice(0, 4);
+  const mood = asObject(data.owner_mood);
+  const teams = asArray(data.teams);
+  const me = teams.find((t) => String(t.id) === String(userTeamId)) || asObject(data.user_team);
+  const byRev = [...teams].sort((x, y) => num(y.revenue, 0) - num(x.revenue, 0));
+  const avgRev = teams.length ? teams.reduce((sum, t) => sum + num(t.revenue, 0), 0) / teams.length : 0;
+  const losing = teams.filter((t) => num(t.profit, 0) < 0).length;
+  const watch = teams.filter((t) => num(t.relocation_risk, 0) >= 0.35 || t.threatened).length;
+  const revRank = rankOf(teams, me.id, "revenue");
+  const susp = asArray(data.suspension_list);
 
   return (
-    <div className="lo-ov lo-enter">
-      {/* One hero: where the cap is going. Everything else is supporting fact. */}
-      <section className="lo-hero" aria-label="Salary cap outlook">
-        <div className="lo-hero__main">
-          <span className="lo-hero__label">Cap next season</span>
+    <div className="lo2-ov lo-enter">
+      <section className="lo2-hero">
+        <div className="lo2-hero__main">
+          <span className="lo2-kicker">Salary cap next season</span>
           <strong>{fmtCap(data.projected_salary_cap)}</strong>
-          <span className={`lo-hero__delta ${capChange < 0 ? "neg" : "pos"}`}>
-            {capChange >= 0 ? "+" : "−"}{fmtCap(Math.abs(capChange))} · {data.cap_change_type || "Flat cap"}
+          <span className={`lo2-chip ${capChange < 0 ? "is-bad" : "is-good"}`}>
+            {capChange >= 0 ? "▲ +" : "▼ −"}{fmtCap(Math.abs(capChange))} · {data.cap_change_type || "Flat cap"}
           </span>
         </div>
-        <dl className="lo-hero__facts">
-          <div><dt>Cap now</dt><dd>{fmtCap(data.salary_cap)}</dd></div>
-          <div><dt>League revenue</dt><dd>{revenueLabel}</dd></div>
-          <div><dt>Escrow</dt><dd>{escrowPct}%</dd></div>
-          <div><dt>Cap drivers lifting</dt><dd>{plusCount} of {Math.max(drivers.length, 1)}</dd></div>
-          <div>
-            <dt>Mood</dt>
-            <dd>
-              {ownerMood.players ? <>Players <b>{ownerMood.players}</b></> : null}
-              {ownerMood.players && ownerMood.fans ? " · " : null}
-              {ownerMood.fans ? <>Fans <b className="pos">{ownerMood.fans}</b></> : null}
-              {!ownerMood.players && !ownerMood.fans && moods.length === 0 ? "Stable" : null}
-            </dd>
+        <div className="lo2-hero__tiles">
+          <Tile label="Cap now" value={fmtCap(data.salary_cap)} />
+          <Tile label="League revenue" value={revenueLabel} />
+          <Tile label="Escrow collected" value={`${escrowPct}%`} meter={escrowPct} tone={escrowPct >= 100 ? "good" : ""} />
+          <Tile label="Cap drivers lifting" value={`${plusCount} of ${Math.max(drivers.length, 1)}`} tone={plusCount >= drivers.length / 2 ? "good" : "bad"} />
+        </div>
+      </section>
+
+      <div className="lo2-cols-ov">
+        <Panel kicker="Five-year outlook" title="Cap forecast" className="lo2-span-2" right={<span className="lo2-chip">{confidence.rangeLabel || "—"}</span>}>
+          <CapForecastChart
+            series={data.cap_forecast}
+            note={data.cap_forecast_note || "Projection sketch — current + next-year model, not full HRR accounting."}
+          />
+          <span className="lo2-kicker lo2-gap">What is pushing the cap</span>
+          <div className="lo2-drivers">
+            {drivers.map((d) => (
+              <span key={d.label} className={`lo2-chip ${d.sign === "+" ? "is-good" : "is-bad"}`}>{d.sign === "+" ? "▲" : "▼"} {d.label}</span>
+            ))}
           </div>
-        </dl>
-      </section>
+        </Panel>
 
-      <div className="lo-ov-grid">
-      <div className="lo-forecast">
-        <div className="lo-forecast-head">
-          <h2>Cap forecast</h2>
-          <div className="lo-confidence-text">{confidence.rangeLabel || "—"}</div>
-        </div>
-        <CapForecastChart
-          series={data.cap_forecast}
-          note={data.cap_forecast_note || "Projection sketch — current + next-year model, not full HRR accounting."}
-        />
-      </div>
+        <Panel kicker="At a glance" title="Your club" right={me && me.abbreviation ? <TeamLogo team={me} abbr={me.abbreviation} size={30} /> : null}>
+          <div className="lo2-tiles-2">
+            <Tile label="Revenue" value={fmtMoneyM(me.revenue)} sub={revRank ? `#${revRank} of ${teams.length}` : null} />
+            <Tile label="Profit" value={`${num(me.profit, 0) >= 0 ? "+" : "−"}${fmtMoneyM(Math.abs(num(me.profit, 0)))}`} tone={num(me.profit, 0) < 0 ? "bad" : "good"} />
+            <Tile label="Fan rating" value={fanRatingLabel(me)} />
+            <Tile label="Relocation risk" value={me.relocation_risk_label || "Low"} tone={riskTone(me.relocation_risk_label)} />
+          </div>
+          <div className="lo2-dossier__bar">
+            <span>Revenue vs league average ({fmtMoneyM(avgRev)})</span>
+            <div className="lo2-diverge">
+              <i className={num(me.revenue, 0) >= avgRev ? "pos" : "neg"} style={{ width: `${Math.min(50, Math.abs(((num(me.revenue, 0) - avgRev) / Math.max(1, avgRev)) * 100) / 2)}%` }} />
+            </div>
+          </div>
+        </Panel>
 
-      <section className="lo-suspensions" aria-label="League suspension list">
-        <h3 className="lo-priority-title">Suspension list</h3>
-        {asArray(data.suspension_list).length ? (
-          <table className="lo-susp-table">
-            <thead>
-              <tr>
-                <th>Player</th>
-                <th>Team</th>
-                <th>Category</th>
-                <th>Reason</th>
-                <th>Status</th>
-                <th>Games</th>
-              </tr>
-            </thead>
-            <tbody>
-              {asArray(data.suspension_list).map((row) => (
-                <tr key={String(row.incident_id || row.player_id)}>
-                  <td>{String(row.player_name || row.player_id || "—")}</td>
-                  <td>{String(row.team_abbr || row.team_id || "—")}</td>
-                  <td>{String(row.category || "—")}</td>
-                  <td>{String(row.reason || "—")}</td>
-                  <td>{String(row.status || "—")}</td>
-                  <td>
-                    {Number(row.games_remaining) > 0
-                      ? `${Number(row.games_remaining)} left (${Number(row.games_initial) || "—"} total)`
-                      : "—"}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        ) : (
-          <p className="lo-muted">No active league or team discipline.</p>
-        )}
-      </section>
-
-      <div className="lo-priority">
-        <h3 className="lo-priority-title">Decisions on the table</h3>
-        <div className="lo-priority-list">
+        <Panel kicker="Bargaining table" title="Decisions on the table" className="lo2-span-2">
           {topIssues.length ? (
-            topIssues.map((issue) => {
-              const id = issue.id || issue.name;
-              const owners = num(issue.owner_support, 0);
-              const players = num(issue.player_support, 0);
-              const leader =
-                owners === players
-                  ? "Even"
-                  : owners > players
-                    ? "Owners lead"
-                    : "Players lead";
-              const consequence = issueConsequence(issue);
-              const prefix = `${issue.name}: `;
-              const detail = consequence.startsWith(prefix)
-                ? consequence.slice(prefix.length)
-                : consequence;
-              return (
-                <button
-                  key={id}
-                  type="button"
-                  className="lo-priority-card"
-                  onClick={() => onOpenIssue(issue)}
-                >
-                  <strong>{issue.name}</strong>
-                  <div className="lo-priority-meta">
-                    <span>{issueDeadline(issue)}</span>
-                    <span>{leader}</span>
-                  </div>
-                  <p>{detail}</p>
-                  <span className={`state ${stateClass(issue.action_state)}`}>{issue.action_state}</span>
-                  {(owners > 0 || players > 0) ? (
-                    <div className="lo-priority-balance" aria-hidden="true">
-                      <i className="owners" style={{ width: `${Math.min(100, owners)}%` }} />
-                      <i className="players" style={{ width: `${Math.min(100, players)}%` }} />
+            <div className="lo2-issues">
+              {topIssues.map((issue) => {
+                const owners = num(issue.owner_support, 0);
+                const players = num(issue.player_support, 0);
+                const leader = owners === players ? "Even" : owners > players ? "Owners lead" : "Players lead";
+                const consequence = issueConsequence(issue);
+                const prefix = `${issue.name}: `;
+                const detail = consequence.startsWith(prefix) ? consequence.slice(prefix.length) : consequence;
+                return (
+                  <button key={issue.id || issue.name} type="button" className="lo2-issue" onClick={() => onOpenIssue(issue)}>
+                    <div className="lo2-issue__top">
+                      <b>{issue.name}</b>
+                      <span className={`lo2-chip ${issue.action_state === "Vote Required" ? "is-bad" : issue.action_state === "Stable" ? "is-good" : "is-warn"}`}>{issue.action_state}</span>
                     </div>
-                  ) : null}
-                </button>
-              );
-            })
+                    <p>{detail}</p>
+                    {(owners > 0 || players > 0) ? (
+                      <div className="lo2-tug">
+                        <span>Owners {owners}%</span>
+                        <div className="lo2-tug__bar">
+                          <i className="own" style={{ width: `${(owners / Math.max(1, owners + players)) * 100}%` }} />
+                          <i className="ply" style={{ width: `${(players / Math.max(1, owners + players)) * 100}%` }} />
+                        </div>
+                        <span>{players}% Players</span>
+                      </div>
+                    ) : null}
+                    <div className="lo2-issue__meta"><span>{issueDeadline(issue)}</span><span>{leader}</span><span>Open in CBA ▶</span></div>
+                  </button>
+                );
+              })}
+            </div>
           ) : (
-            <div className="lo-empty">No priority decisions</div>
+            <div className="lo2-empty"><b>Nothing on the table</b><span>CBA issues show up here when owners and players open talks.</span></div>
           )}
-        </div>
-      </div>
+        </Panel>
+
+        <Panel kicker="League pulse" title="Mood & money">
+          <div className="lo2-tiles-2">
+            {[["Owners", mood.owners], ["Players", mood.players], ["Fans", mood.fans], ["Media", mood.media]].map(([k, v]) => (
+              <Tile key={k} label={k} value={v || "—"} tone={moodTone(v)} />
+            ))}
+          </div>
+          <ul className="lo2-list is-tight lo2-gap">
+            <li><b>Top earner</b><span>{byRev[0] ? `${byRev[0].abbreviation} · ${fmtMoneyM(byRev[0].revenue)}` : "—"}</span></li>
+            <li><b>Lowest earner</b><span>{byRev.length ? `${byRev[byRev.length - 1].abbreviation} · ${fmtMoneyM(byRev[byRev.length - 1].revenue)}` : "—"}</span></li>
+            <li><b>Clubs losing money</b><span>{losing} of {teams.length}</span></li>
+            <li><b>On relocation watch</b><span>{watch}</span></li>
+          </ul>
+        </Panel>
+
+        <Panel kicker="Discipline" title={`Suspensions · ${susp.length}`} className="lo2-span-3">
+          {susp.length ? (
+            <div className="lo2-susp">
+              {susp.map((row) => {
+                const left = num(row.games_remaining, 0);
+                const tot = Math.max(left, num(row.games_initial, 0));
+                return (
+                  <div key={String(row.incident_id || row.player_id)} className="lo2-susp__row">
+                    <b>{String(row.player_name || row.player_id || "—")}</b>
+                    <span className="lo2-chip">{String(row.team_abbr || row.team_id || "—")}</span>
+                    <span>{String(row.category || "—")} · {String(row.reason || "—")}</span>
+                    <span className="lo2-meter is-risk"><i style={{ width: `${tot ? (left / tot) * 100 : 0}%` }} /></span>
+                    <em>{left > 0 ? `${left} of ${tot} games left` : String(row.status || "—")}</em>
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="lo2-empty"><b>Clean sheet</b><span>No active league or team discipline right now.</span></div>
+          )}
+        </Panel>
       </div>
     </div>
   );
@@ -1295,8 +1344,22 @@ function MarketsWorkspace({
     </button>
   );
 
+  const avgRev = allTeams.length ? allTeams.reduce((sum, t) => sum + num(t.revenue, 0), 0) / allTeams.length : 0;
+  const maxRev = Math.max(...allTeams.map((t) => num(t.revenue, 0)), 1);
+  const riser = [...allTeams].sort((a, b) => num(b.revenue_yoy_delta, 0) - num(a.revenue_yoy_delta, 0))[0];
+  const topEarner = [...allTeams].sort((a, b) => num(b.revenue, 0) - num(a.revenue, 0))[0];
+  const totalProfit = allTeams.reduce((sum, t) => sum + num(t.profit, 0), 0);
+  const shown = selected || allTeams.find((t) => String(t.id) === String(userTeamId)) || null;
+
   return (
-    <div className="lo-markets lo-enter">
+    <div className="lo-markets lo2-mk lo-enter">
+      <div className="lo2-strip">
+        <Tile label="League average revenue" value={fmtMoneyM(avgRev)} />
+        <Tile label="Top earner" value={topEarner ? `${topEarner.abbreviation} · ${fmtMoneyM(topEarner.revenue)}` : "—"} />
+        <Tile label="Combined profit" value={`${totalProfit >= 0 ? "+" : "−"}${fmtMoneyM(Math.abs(totalProfit))}`} tone={totalProfit >= 0 ? "good" : "bad"} />
+        <Tile label="Clubs losing money" value={filterCounts.losing} tone={filterCounts.losing ? "bad" : "good"} />
+        <Tile label="Biggest riser" value={riser && num(riser.revenue_yoy_delta, 0) > 0 ? `${riser.abbreviation} +$${Math.round(num(riser.revenue_yoy_delta, 0))}M` : "No change yet"} sub={riser && num(riser.revenue_yoy_delta, 0) > 0 ? null : "Year-over-year moves appear after a full season"} />
+      </div>
       <div className="lo-markets-toolbar">
         <div className="lo-filters" role="tablist" aria-label="Market filters">
           {MARKET_FILTERS.map((f) => (
@@ -1325,6 +1388,7 @@ function MarketsWorkspace({
                 <th className="lo-col-trend">{sortLabel("trend", "vs last yr")}</th>
                 <th className="lo-col-profit">{sortLabel("profit", "Profit")}</th>
                 <th className="lo-col-market">{sortLabel("market", "Market")}</th>
+                <th className="lo-col-fan">Fans</th>
                 <th className="lo-col-risk">{sortLabel("risk", "Risk")}</th>
               </tr>
             </thead>
@@ -1366,21 +1430,27 @@ function MarketsWorkspace({
                           ) : null}
                         </div>
                       </td>
-                      <td className="lo-col-rev">{fmtMoneyM(t.revenue)}</td>
+                      <td className="lo-col-rev">
+                        <div className="lo2-revcell">
+                          <span className="lo2-revcell__bar"><i style={{ width: `${(num(t.revenue, 0) / maxRev) * 100}%` }} /></span>
+                          <b>{fmtMoneyM(t.revenue)}</b>
+                        </div>
+                      </td>
                       <td className={`lo-col-trend lo-trend ${trend.dir}`}>{trend.text}</td>
                       <td className={`lo-col-profit lo-trend ${num(t.profit, 0) < 0 ? "down" : "up"}`}>
                         {num(t.profit, 0) < 0 ? "-" : "+"}{fmtMoneyM(Math.abs(num(t.profit, 0)))}
                       </td>
                       <td className="lo-col-market">{t.market_tier || "—"}</td>
-                      <td className={`lo-col-risk ${riskClass(t.relocation_risk_label)}`}>
-                        {t.relocation_risk_label}
+                      <td className="lo-col-fan">{fanRatingLabel(t)}</td>
+                      <td className="lo-col-risk">
+                        <span className={`lo2-chip is-${riskTone(t.relocation_risk_label)}`}>{t.relocation_risk_label}</span>
                       </td>
                     </tr>
                   );
                 })
               ) : (
                 <tr>
-                  <td colSpan={6}>
+                  <td colSpan={7}>
                     <div className="lo-empty">No matching teams</div>
                   </td>
                 </tr>
@@ -1388,7 +1458,7 @@ function MarketsWorkspace({
             </tbody>
           </table>
         </div>
-        <TeamDossier team={selected} />
+        <TeamDossier team={shown} teams={allTeams} />
       </div>
     </div>
   );
@@ -1413,94 +1483,64 @@ function riskBucket(team) {
   return "stable";
 }
 
-function FranchiseRiskWorkspace({ teams, selectedTeamId, onSelectTeam, watchlist }) {
-  let pressured = asArray(teams).filter(hasMeaningfulPressure);
-
-  // Seed from backend relocation.watchlist when the hard filter would leave every column empty.
-  if (!pressured.length) {
-    const watchedIds = new Set(
-      asArray(watchlist)
-        .map((w) => String(w.id || w.abbreviation || ""))
-        .filter(Boolean)
-    );
-    if (watchedIds.size) {
-      pressured = asArray(teams).filter((t) => {
-        const id = String(t.id || "");
-        const abbr = String(t.abbreviation || "");
-        return watchedIds.has(id) || watchedIds.has(abbr) || num(t.relocation_risk, 0) >= 0.35;
-      });
-    }
-    if (!pressured.length) {
-      pressured = asArray(teams)
-        .slice()
-        .sort((a, b) => num(b.relocation_risk, 0) - num(a.relocation_risk, 0))
-        .slice(0, 5)
-        .filter((t) => num(t.relocation_risk, 0) >= 0.28);
-    }
-  }
-
-  const immediate = pressured.filter((t) => riskBucket(t) === "immediate");
-  const monitor = pressured.filter((t) => riskBucket(t) === "monitor");
-  const stable = pressured.filter((t) => riskBucket(t) === "stable");
-  const selected =
-    pressured.find((t) => t.id === selectedTeamId)
-    || asArray(teams).find((t) => t.id === selectedTeamId)
-    || null;
-
-  const emptyLabel = "No elevated risk";
-
-  const renderCards = (list) => (
-    list.length ? (
-      list.map((t) => (
-        <button
-          key={t.id}
-          type="button"
-          className={`lo-risk-card${selectedTeamId === t.id ? " selected" : ""}`}
-          onClick={() => onSelectTeam(t)}
-        >
-          <div className="lo-risk-card-top">
-            <TeamLogo team={t} abbr={t.abbreviation} size={20} />
-            <strong>{t.abbreviation}</strong>
-          </div>
-          <div className="lo-risk-card-meta">
-            <span className={riskClass(t.relocation_risk_label)}>{t.relocation_risk_label}</span>
-            <span>{t.reloc_reason || t.display_status}</span>
-          </div>
-          <div className="lo-risk-card-meta">
-            <span style={{ color: "var(--lo-gold)" }}>{fmtMoneyM(t.revenue)}</span>
-            <span>{Math.round(num(t.relocation_risk, 0) * 100)}%</span>
-          </div>
-        </button>
-      ))
-    ) : (
-      <div className="lo-inspector-empty">{emptyLabel}</div>
-    )
-  );
+function FranchiseRiskWorkspace({ teams, selectedTeamId, onSelectTeam, watchlist, leagueStatus }) {
+  const all = asArray(teams);
+  const ladder = [...all].sort((a, b) => num(b.relocation_risk, 0) - num(a.relocation_risk, 0));
+  const watched = new Set(asArray(watchlist).map((w) => String(w.id || w.abbreviation || "")));
+  const bucketOf = (t) => {
+    const b = riskBucket(t);
+    if (b === "stable" && (watched.has(String(t.id)) || num(t.relocation_risk, 0) >= 0.35)) return "watch";
+    return b;
+  };
+  const counts = { immediate: 0, monitor: 0, watch: 0, stable: 0 };
+  ladder.forEach((t) => { counts[bucketOf(t)] = (counts[bucketOf(t)] || 0) + 1; });
+  const selected = all.find((t) => t.id === selectedTeamId) || ladder[0] || null;
+  const LABEL = { immediate: "Immediate", monitor: "Monitor", watch: "Watch", stable: "Stable" };
 
   return (
-    <div className={`lo-risk lo-enter${selected ? " has-detail" : ""}`}>
-      <div className="lo-risk-col immediate">
-        <h3>Immediate</h3>
-        <div className="lo-risk-list">{renderCards(immediate)}</div>
+    <div className="lo2-risk lo-enter">
+      <div className="lo2-strip">
+        <Tile label="Immediate danger" value={counts.immediate} tone={counts.immediate ? "bad" : "good"} sub="Could be moved at the next Board meeting" />
+        <Tile label="Monitor" value={counts.monitor} tone={counts.monitor ? "warn" : "good"} sub="Revenue or owner pressure building" />
+        <Tile label="On the watch list" value={counts.watch} sub="Early warning signs" />
+        <Tile label="Stable markets" value={counts.stable} tone="good" />
+        <Tile label="League stability" value={leagueStatus || "Stable"} />
       </div>
-      <div className="lo-risk-col monitor">
-        <h3>Monitor</h3>
-        <div className="lo-risk-list">{renderCards(monitor)}</div>
-      </div>
-      <div className="lo-risk-col stable">
-        <h3>Stable</h3>
-        <div className="lo-risk-list">{renderCards(stable)}</div>
-      </div>
-      {selected ? <TeamDossier team={selected} /> : (
-        <div className="lo-inspector lo-empty-panel">
-          <div className="lo-empty-panel-frame" aria-hidden="true" />
-          <span className="lo-inspector-kicker">Risk Detail</span>
-          <h4>Select a club</h4>
-          <p className="lo-inspector-note">
-            Choose a franchise from the watch board to review revenue pressure and relocation risk.
-          </p>
+      <div className="lo2-split">
+        <Panel kicker="All 32 clubs" title="Relocation risk ladder" right={<span className="lo2-legend"><i className="is-bad" />Immediate <i className="is-warn" />Monitor <i className="is-watch" />Watch <i className="is-good" />Stable</span>}>
+          <ol className="lo2-ladder">
+            {ladder.map((t, i) => {
+              const b = bucketOf(t);
+              const pct = Math.round(num(t.relocation_risk, 0) * 100);
+              return (
+                <li key={t.id}>
+                  <button type="button" className={`lo2-ladder__row is-${b}${selected && selected.id === t.id ? " is-on" : ""}`} onClick={() => onSelectTeam(t)}>
+                    <span className="lo2-bars__rank">{i + 1}</span>
+                    <TeamLogo team={t} abbr={t.abbreviation} size={22} />
+                    <b>{t.abbreviation}</b>
+                    <span className="lo2-ladder__track"><i style={{ width: `${Math.max(2, pct)}%` }} /></span>
+                    <em>{pct}%</em>
+                    <span className={`lo2-chip is-${b === "immediate" ? "bad" : b === "monitor" ? "warn" : b === "watch" ? "watch" : "good"}`}>{LABEL[b]}</span>
+                    <span className="lo2-ladder__why">{t.reloc_reason || t.display_status || "—"}</span>
+                  </button>
+                </li>
+              );
+            })}
+          </ol>
+        </Panel>
+        <div className="lo2-col">
+          <TeamDossier team={selected} teams={all} />
+          <Panel kicker="How it works" title="What drives relocation risk">
+            <ul className="lo2-list is-tight">
+              <li><b>Revenue</b><span>Clubs near the bottom of league revenue, or losing money year after year.</span></li>
+              <li><b>Attendance</b><span>Empty seats and a cold fan base cut the gate and sponsorship.</span></li>
+              <li><b>Ownership</b><span>Impatient owners push the Board to approve a move.</span></li>
+              <li><b>Small market</b><span>Less TV and local money means less margin for bad years.</span></li>
+            </ul>
+            <p className="lo2-note">A club in Immediate danger can be put to a relocation vote at the next offseason Board meeting.</p>
+          </Panel>
         </div>
-      )}
+      </div>
     </div>
   );
 }
@@ -1614,7 +1654,7 @@ export default function LeagueOperations() {
   const leagueStatus = data.league_status || "Stable";
 
   return (
-    <div className="game-screen hub-screen calendar-screen cal-fr lo-screen">
+    <div className="game-screen hub-screen calendar-screen cal-fr lo-screen lo2-screen">
       <InlineStyles />
 
       <header className="lo-header">
@@ -1657,6 +1697,7 @@ export default function LeagueOperations() {
           {workspace === "overview" ? (
             <OverviewWorkspace
               data={data}
+              userTeamId={userTeamId}
               onOpenIssue={(issue) => {
                 setSelectedIssueId(issue.id || issue.name);
                 setWorkspace("cba");
@@ -1688,6 +1729,7 @@ export default function LeagueOperations() {
             <FranchiseRiskWorkspace
               teams={sortedTeams}
               watchlist={asArray(asObject(data.relocation).watchlist)}
+              leagueStatus={leagueStatus}
               selectedTeamId={selectedTeamId}
               onSelectTeam={(t) => setSelectedTeamId(t.id)}
             />

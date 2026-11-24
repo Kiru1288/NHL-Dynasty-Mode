@@ -1,12 +1,14 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useGameUI } from "../../game/GameUIContext";
+import { SCREENS } from "../../game/constants";
 import {
   acceptEntryDraftTrade,
   completeEntryDraft,
   getDraftProspectProfile,
   getEntryDraftState,
   quoteEntryDraftPickTrade,
+  setProspectShortlist,
   simEntryDraftToUserPick,
   tradeForEntryDraftPick,
   startEntryDraft,
@@ -888,6 +890,53 @@ function potVal(p) {
 /* Small presentational pieces                                         */
 /* ------------------------------------------------------------------ */
 
+/* ---------- QoL helpers shared by the board, war room and log ---------- */
+const ED_PREF_KEY = "edraft:board-prefs";
+function readBoardPrefs() {
+  try {
+    const raw = JSON.parse(window.localStorage.getItem(ED_PREF_KEY) || "{}");
+    return raw && typeof raw === "object" ? raw : {};
+  } catch (e) {
+    return {};
+  }
+}
+function writeBoardPrefs(patch) {
+  try {
+    window.localStorage.setItem(ED_PREF_KEY, JSON.stringify({ ...readBoardPrefs(), ...patch }));
+  } catch (e) {
+    /* storage unavailable: preferences just don't persist */
+  }
+}
+function posGroupOf(pos) {
+  const p = String(pos || "").toUpperCase();
+  if (p === "LW" || p === "RW" || p === "W") return "W";
+  if (p === "LD" || p === "RD") return "D";
+  return p;
+}
+/** Team-need positions as groups (C / W / D / G) from draft.team_needs. */
+function needGroups(needs) {
+  const out = new Set();
+  safeArray(needs).forEach((n) => {
+    const label = String(typeof n === "string" ? n : n?.position || n?.pos || n?.label || n?.need || "").toUpperCase();
+    if (/GOAL|\bG\b/.test(label)) out.add("G");
+    if (/DEF|\bD\b|LD|RD/.test(label)) out.add("D");
+    if (/CENT|\bC\b/.test(label)) out.add("C");
+    if (/WING|\bW\b|LW|RW/.test(label)) out.add("W");
+  });
+  return out;
+}
+/** How far a prospect has slid past his public board slot. */
+function fellBy(p, overallNow) {
+  const rank = getRank(p);
+  const now = Number(overallNow || 0);
+  return rank != null && now ? now - rank : 0;
+}
+function isStarred(p, overrides) {
+  const id = String(getId(p) || "");
+  if (overrides && Object.prototype.hasOwnProperty.call(overrides, id)) return Boolean(overrides[id]);
+  return Boolean(p?.watchlist || p?.target);
+}
+
 function TeamLogo({ teamId, teamName, size = "md" }) {
   const src = getTeamLogoSrc({ team_id: teamId, name: teamName });
   if (!src) {
@@ -918,7 +967,7 @@ function ProspectFlag({ country, code, width = 18 }) {
 
 function PickBadge({ tag, tone, className = "" }) {
   if (!tag) return null;
-  return <span className={`${PREFIX}-text-pop tone-${tone || "default"}${className ? ` ${className}` : ""}`}>{tag}</span>;
+  return <span className={`${PREFIX}-text-pop ${PREFIX}-tag tone-${tone || "default"}${className ? ` ${className}` : ""}`}>{tag}</span>;
 }
 
 function pickOvrPopTone(tone) {
@@ -930,57 +979,794 @@ function pickOvrPopTone(tone) {
   return "cyan";
 }
 
-function LastPickSpotlight({ pick, onOpen }) {
-  if (!pick) return null;
-  const { tag, tone } = getPickDisplayTag(pick);
-  const movement = describePickMovement(pick);
-  const ovr = revealedOvrValue(pick) ?? resolveCurrentOvrLabel(pick);
-  const pub = getPublicRankAtPick(pick);
-  const name = pick.prospect_name || getPlayerName(pick);
-  const pos = pick.position || getPlayerPosition(pick);
-  const ovrTone = pickOvrPopTone(tone);
+/* ───────────── Hero: the one thing that matters right now ─────────────
+   Who's on the clock, what just happened (or your best options when it's
+   your pick), how far away your next pick is, and the main actions. */
+function DraftHero({
+  draft,
+  overallNow,
+  currentRound,
+  isUserPick,
+  lastPick,
+  available,
+  draftOrder,
+  userTeamId,
+  needs,
+  loading,
+  loadingOp,
+  tradeOffers,
+  stageProspect,
+  onOpenPick,
+  onOpenProspect,
+  onSimPick,
+  onSimToUser,
+  onOpenBoard,
+  onMakeSelection,
+  onDraftProspect,
+  onTradeDown,
+  onComplete,
+}) {
+  const next = useMemo(() => {
+    const now = Number(overallNow || 0);
+    const slot = safeArray(draftOrder).find(
+      (s) => String(s?.team_id || "") === String(userTeamId) && Number(s?.overall_pick || 0) >= now && !s?.selected_prospect_id
+    );
+    const n = slot ? Number(slot.overall_pick) : null;
+    return n ? { pick: n, away: Math.max(0, n - now) } : null;
+  }, [draftOrder, userTeamId, overallNow]);
+  const needSet = useMemo(() => needGroups(needs), [needs]);
+  const options = useMemo(() => {
+    if (!isUserPick) return [];
+    return safeArray(available)
+      .slice()
+      .sort((a, b) => (getTeamRank(a) ?? getRank(a) ?? 9999) - (getTeamRank(b) ?? getRank(b) ?? 9999))
+      .slice(0, 3);
+  }, [available, isUserPick]);
+  const dockProspect = resolveAvailableProspect(stageProspect, available);
+  const lp = lastPick;
+  const lpTag = lp ? getPickDisplayTag(lp) : null;
+  const lpMove = lp ? describePickMovement(lp) : null;
+  const lpOvr = lp ? (revealedOvrValue(lp) ?? resolveCurrentOvrLabel(lp)) : null;
+  const lpPot = lp ? roundInt(lp?.drafted_potential ?? lp?.ceiling_grade) : null;
+  const teamName = draft.current_team_name || "Team";
+  const via = draft.is_traded_pick && (draft.via_team_name || draft.via_team_id) ? teamAbbrev(draft.via_team_id, draft.via_team_name) : null;
 
-  const onKey = (e) => {
-    if (e.key === "Enter" || e.key === " ") {
-      e.preventDefault();
-      onOpen?.(pick);
+  return (
+    <section className={`${PREFIX}-hero${isUserPick ? " is-user" : ""}${loading ? " is-busy" : ""}`} aria-label="On the clock">
+      <div className={`${PREFIX}-hero-clock`}>
+        <div className={`${PREFIX}-hero-pick`}>
+          <small>Pick</small>
+          <b className={`${PREFIX}-tabular`}>{overallNow || "—"}</b>
+          <em>Round {Math.min(currentRound || 1, ROUNDS)}</em>
+        </div>
+        <span className={`${PREFIX}-hero-logo`}><TeamLogo teamId={draft.current_team_id} teamName={teamName} size="lg" /></span>
+        <div className={`${PREFIX}-hero-team`}>
+          <span className={`${PREFIX}-hero-state`}>
+            {isUserPick ? "You're on the clock" : loading ? "Making the pick" : "On the clock"}
+            {!isUserPick ? <i className={`${PREFIX}-hero-dots`} aria-hidden="true"><s /><s /><s /></i> : null}
+          </span>
+          <h2>{teamName}</h2>
+          <p>
+            {via ? <span className={`${PREFIX}-hero-via`}>Pick via {via}</span> : null}
+            {isUserPick ? "Draft a player, or trade the pick down." : "The CPU is deciding."}
+          </p>
+        </div>
+      </div>
+
+      <div className={`${PREFIX}-hero-mid`}>
+        {isUserPick ? (
+          <>
+            <p className={`${PREFIX}-hero-kicker`}>Top of your board</p>
+            <div className={`${PREFIX}-hero-options`}>
+              {options.map((p, i) => (
+                <div key={getId(p)} className={`${PREFIX}-hero-opt`}>
+                  <button type="button" className={`${PREFIX}-hero-opt-main`} onClick={() => onOpenProspect?.(p)} title="Open his file">
+                    <span className={`${PREFIX}-hero-opt-rank`}>{i + 1}</span>
+                    <span className={`${PREFIX}-hero-opt-id`}>
+                      <strong>{getPlayerName(p)}</strong>
+                      <em>
+                        {getPlayerPosition(p)}{getRank(p) != null ? ` · Board #${getRank(p)}` : ""}
+                        {needSet.has(posGroupOf(getPlayerPosition(p))) ? <i className={`${PREFIX}-badge is-need`}>Need</i> : null}
+                      </em>
+                    </span>
+                    <span className={`${PREFIX}-hero-stats`}>
+                      <span><small>OVR</small><b>{resolveCurrentOvrLabel(p) || "?"}</b></span>
+                      <span className="is-pot"><small>POT</small><b>{resolvePotentialOvrLabel(p) || "?"}</b></span>
+                    </span>
+                  </button>
+                  <button type="button" className={`${PREFIX}-hero-draft`} disabled={loading} onClick={() => onDraftProspect?.(p)}>Draft</button>
+                </div>
+              ))}
+              {!options.length ? <p className={`${PREFIX}-hero-empty`}>Your board is empty. Open the full board.</p> : null}
+            </div>
+          </>
+        ) : lp ? (
+          <button type="button" className={`${PREFIX}-hero-last`} onClick={() => onOpenPick?.(lp)} title="Open his file">
+            <p className={`${PREFIX}-hero-kicker`}>Just picked · #{lp.overall_pick} {teamAbbrev(lp.team_id, lp.team_name)}</p>
+            <span className={`${PREFIX}-hero-last-row`}>
+              <TeamLogo teamId={lp.team_id} teamName={lp.team_name} size="md" />
+              <span className={`${PREFIX}-hero-last-id`}>
+                <strong>{lp.prospect_name || getPlayerName(lp)}</strong>
+                <em>
+                  {[lp.position || getPlayerPosition(lp), lp.league, getPublicRankAtPick(lp) != null ? `Board #${getPublicRankAtPick(lp)}` : null].filter(Boolean).join(" · ")}
+                </em>
+              </span>
+              <span className={`${PREFIX}-hero-stats`}>
+                <span><small>OVR</small><b>{lpOvr || "—"}</b></span>
+                {lpPot != null ? <span className="is-pot"><small>POT</small><b>{lpPot}</b></span> : null}
+              </span>
+            </span>
+            {lpTag?.tag || lpMove?.label ? (
+              <span className={`${PREFIX}-hero-verdict`}>
+                {lpTag?.tag ? <PickBadge tag={lpTag.tag} tone={lpTag.tone} /> : null}
+                {lpMove?.label ? <span>{lpMove.label}</span> : null}
+              </span>
+            ) : null}
+          </button>
+        ) : (
+          <div className={`${PREFIX}-hero-last is-empty`}>
+            <p className={`${PREFIX}-hero-kicker`}>The draft is open</p>
+            <strong>First name of the night is coming up.</strong>
+          </div>
+        )}
+      </div>
+
+      <div className={`${PREFIX}-hero-side`}>
+        {!isUserPick ? (
+          <div className={`${PREFIX}-hero-next${next ? "" : " is-none"}`}>
+            <small>{next ? "Your next pick" : "No picks left"}</small>
+            <b>{next ? `#${next.pick}` : "—"}</b>
+            <span>{next ? `${next.away} pick${next.away === 1 ? "" : "s"} away` : "Trade for one below"}</span>
+          </div>
+        ) : null}
+        <div className={`${PREFIX}-hero-actions`}>
+          {isUserPick ? (
+            <>
+              <button type="button" className={`${PREFIX}-hero-btn is-primary`} disabled={loading} onClick={() => (dockProspect ? onDraftProspect?.(dockProspect) : onMakeSelection?.())}>
+                {dockProspect ? `Draft ${getPlayerName(dockProspect)}` : <>Make your pick <kbd>D</kbd></>}
+              </button>
+              <button type="button" className={`${PREFIX}-hero-btn`} disabled={loading} onClick={onOpenBoard}>Full board <kbd>B</kbd></button>
+              <button type="button" className={`${PREFIX}-hero-btn`} disabled={loading} onClick={onTradeDown}>
+                Trade down{tradeOffers?.length ? ` (${tradeOffers.length})` : ""}
+              </button>
+            </>
+          ) : (
+            <>
+              <button type="button" className={`${PREFIX}-hero-btn is-primary`} disabled={loading || !next} onClick={onSimToUser}>
+                {loadingOp === "simUser" ? LOADING_COPY.simUser : <>Sim to my pick <kbd>M</kbd></>}
+              </button>
+              <button type="button" className={`${PREFIX}-hero-btn`} disabled={loading} onClick={onSimPick}>
+                {loadingOp === "cpu" ? LOADING_COPY.cpu : <>Sim one pick <kbd>S</kbd></>}
+              </button>
+              <button type="button" className={`${PREFIX}-hero-btn`} disabled={loading} onClick={onOpenBoard}>Full board <kbd>B</kbd></button>
+            </>
+          )}
+        </div>
+        <button type="button" className={`${PREFIX}-hero-complete`} disabled={loading} onClick={onComplete}>
+          {loadingOp === "complete" ? LOADING_COPY.complete : "Sim the rest of the draft"}
+        </button>
+      </div>
+    </section>
+  );
+}
+
+/* ---------------------------------------------------------------------------
+   Draft film: the night as a reel of film cards. Every pick lands as a new
+   frame at the bottom and the reel rolls up. The live frame is "on the clock".
+   --------------------------------------------------------------------------- */
+function flagSrc(country, w = 320) {
+  const iso = resolveCountryCode(country);
+  return iso ? `https://flagcdn.com/w${w}/${iso.toLowerCase()}.png` : null;
+}
+
+function pickAge(p) {
+  const a = num(p?.age ?? p?.dossier?.age ?? p?.bio?.age);
+  return a != null ? Math.round(a) : null;
+}
+
+function pickStatCells(p) {
+  const st = resolveProductionStats(p, p?.dossier?.stats || p?.dossier?.production || {});
+  const goalie = /^G/i.test(String(p?.position || getPlayerPosition(p) || ""));
+  const cells = goalie
+    ? [["GP", st.games], ["W", st.wins], ["SV%", st.savePct], ["GAA", st.gaa]]
+    : [["GP", st.games], ["G", st.goals], ["A", st.assists], ["PTS", st.points]];
+  const out = cells.map(([k, v]) => [k, formatStatCell(k, v)]).filter(([, v]) => v != null);
+  return out.length >= 2 ? out : [];
+}
+
+function FilmFrame({ pick, isUser, isNew, isLatest, onOpen }) {
+  const { tag, tone } = getPickDisplayTag(pick);
+  const move = describePickMovement(pick);
+  const ovr = revealedOvrValue(pick) ?? resolveCurrentOvrLabel(pick);
+  const pot = roundInt(pick?.drafted_potential ?? pick?.ceiling_grade);
+  const pub = getPublicRankAtPick(pick);
+  const via = pick.is_traded && (pick.via_team_name || pick.via_team_id) ? teamAbbrev(pick.via_team_id, pick.via_team_name) : null;
+  const toneClass = /steal|value/i.test(String(tag || "")) ? " is-good" : /reach|early/i.test(String(tag || "")) ? " is-bad" : "";
+  const nat = pick.nationality || pick.country || pick.dossier?.nationality;
+  const flag = flagSrc(nat);
+  const age = pickAge(pick);
+  const stats = pickStatCells(pick);
+  const style = pick.player_type || pick.archetype || pick.dossier?.archetype;
+  const height = pick.height || pick.dossier?.height;
+  return (
+    <button
+      type="button"
+      className={`${PREFIX}-film-frame${isUser ? " is-user" : ""}${isNew ? " is-new" : ""}${isLatest ? " is-latest" : ""}${toneClass}`}
+      onClick={() => onOpen?.(pick)}
+      title="Open his file"
+    >
+      {flag ? <img className={`${PREFIX}-film-wm`} src={flag} alt="" aria-hidden="true" loading="lazy" onError={(e) => { e.currentTarget.style.display = "none"; }} /> : null}
+      <span className={`${PREFIX}-film-no`}>
+        <b className={`${PREFIX}-tabular`}>{pick.overall_pick}</b>
+        <small>R{pick.round || "?"}</small>
+      </span>
+      <span className={`${PREFIX}-film-team`}>
+        <TeamLogo teamId={pick.team_id} teamName={pick.team_name} size="md" />
+        <strong>{teamAbbrev(pick.team_id, pick.team_name)}</strong>
+        {via ? <em>via {via}</em> : null}
+      </span>
+      <span className={`${PREFIX}-film-flag`}>
+        {flag ? <img src={flag} alt={nat ? `${nat} flag` : ""} loading="lazy" onError={(e) => { e.currentTarget.style.visibility = "hidden"; }} /> : <i />}
+        {age != null ? <em>Age <b>{age}</b></em> : null}
+      </span>
+      <span className={`${PREFIX}-film-who`}>
+        <strong>{pick.prospect_name || getPlayerName(pick)}</strong>
+        <em>{[pick.position || getPlayerPosition(pick), height, pick.junior_team || pick.club, pick.league, pub != null ? `Board #${pub}` : null].filter(Boolean).join(" · ")}</em>
+        {style ? <span className={`${PREFIX}-film-style`}>{style}</span> : null}
+      </span>
+      {stats.length ? (
+        <span className={`${PREFIX}-film-line`}>
+          {stats.map(([k, v]) => <span key={k}><small>{k}</small><b>{v}</b></span>)}
+        </span>
+      ) : <span />}
+      <span className={`${PREFIX}-film-verdict`}>
+        {tag ? <PickBadge tag={tag} tone={tone} /> : null}
+        {move?.label ? <small>{move.label}</small> : null}
+      </span>
+      <span className={`${PREFIX}-hero-stats`}>
+        <span><small>OVR</small><b>{ovr || "—"}</b></span>
+        {pot != null ? <span className="is-pot"><small>POT</small><b>{pot}</b></span> : null}
+      </span>
+    </button>
+  );
+}
+
+function DraftFilm({
+  draft,
+  completed,
+  revealPick,
+  overallNow,
+  currentRound,
+  totalPicks,
+  isUserPick,
+  userTeamId,
+  upcoming,
+  available,
+  needs,
+  loading,
+  onOpenPick,
+  onOpenProspect,
+  onDraftProspect,
+  onOpenRoom,
+  children,
+}) {
+  const reelRef = useRef(null);
+  const stickRef = useRef(true);
+  const [stuck, setStuck] = useState(true);
+  const [mountMax] = useState(() => safeArray(completed).reduce((m, p) => Math.max(m, Number(p.overall_pick || 0)), 0));
+  const frames = useMemo(
+    () => safeArray(completed)
+      .slice()
+      .sort((a, b) => Number(a.overall_pick || 0) - Number(b.overall_pick || 0))
+      .map((p) => enrichPickFromBoard(p, draft) || p),
+    [completed, draft]
+  );
+  const needSet = useMemo(() => needGroups(needs), [needs]);
+  const options = useMemo(() => {
+    if (!isUserPick) return [];
+    return safeArray(available)
+      .slice()
+      .sort((a, b) => (getTeamRank(a) ?? getRank(a) ?? 9999) - (getTeamRank(b) ?? getRank(b) ?? 9999))
+      .slice(0, 3);
+  }, [available, isUserPick]);
+  const revealNo = revealPick ? Number(revealPick.overall_pick || 0) : null;
+
+  const toLive = useCallback((smooth = true) => {
+    const el = reelRef.current;
+    if (!el) return;
+    el.scrollTo({ top: el.scrollHeight, behavior: smooth && !prefersReducedMotion() ? "smooth" : "auto" });
+    stickRef.current = true;
+    setStuck(true);
+  }, []);
+  useEffect(() => { toLive(false); }, [toLive]);
+  useEffect(() => {
+    if (stickRef.current) {
+      const id = window.requestAnimationFrame(() => toLive(true));
+      return () => window.cancelAnimationFrame(id);
+    }
+    return undefined;
+  }, [frames.length, isUserPick, overallNow, toLive]);
+  const onScroll = () => {
+    const el = reelRef.current;
+    if (!el) return;
+    const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+    if (atBottom !== stickRef.current) {
+      stickRef.current = atBottom;
+      setStuck(atBottom);
     }
   };
 
+  const teamName = draft.current_team_name || "Team";
+  const via = draft.is_traded_pick && (draft.via_team_name || draft.via_team_id) ? teamAbbrev(draft.via_team_id, draft.via_team_name) : null;
+  const upNext = safeArray(upcoming)[0];
+
+  let lastRound = null;
   return (
-    <div
-      className={`${PREFIX}-pick-spotlight${tone && tone !== "default" ? ` tone-${tone}` : ""}`}
-      role="button"
-      tabIndex={0}
-      onClick={() => onOpen?.(pick)}
-      onKeyDown={onKey}
-      aria-label={`View ${name}, pick ${pick.overall_pick}`}
-    >
-      <div className={`${PREFIX}-pick-spotlight-pick`}>
-        <span>Pick</span>
-        <b className={`${PREFIX}-tabular`}>{pick.overall_pick ?? "—"}</b>
-      </div>
-      <div className={`${PREFIX}-pick-spotlight-main`}>
-        <p className={`${PREFIX}-pick-spotlight-kicker`}>Last selection</p>
-        <div className={`${PREFIX}-pick-spotlight-team`}>
-          <TeamLogo teamId={pick.team_id} teamName={pick.team_name} size="md" />
-          <h3>{pick.team_name}</h3>
-        </div>
-        <p className={`${PREFIX}-pick-spotlight-name`}>{name}</p>
-        <div className={`${PREFIX}-pick-spotlight-meta`}>
-          {pos ? <span>{pos}</span> : null}
-          {pick.league ? <span>{pick.league}</span> : null}
-          {pub != null ? <span>Board #{pub}</span> : null}
-          {movement?.label ? <span>{movement.label}</span> : null}
-        </div>
-      </div>
-      <div className={`${PREFIX}-pick-spotlight-side`}>
-        <span className={`${PREFIX}-haul-ovr ${PREFIX}-pick-spotlight-ovr ${PREFIX}-tabular ${PREFIX}-num-pop tone-${ovrTone}`}>
-          {ovr || "—"}
+    <section className={`${PREFIX}-film`} aria-label="Draft reel">
+      <header className={`${PREFIX}-film-head`}>
+        <h2>The reel</h2>
+        <span>
+          Round <b>{Math.min(currentRound || 1, ROUNDS)}</b> · Pick <b>{overallNow || "—"}</b> of {totalPicks}
         </span>
-        {tag ? <PickBadge tag={tag} tone={tone} className={`${PREFIX}-pick-spotlight-tag`} /> : null}
+        {!stuck ? (
+          <button type="button" className={`${PREFIX}-film-live`} onClick={() => toLive(true)}>Back to live ▼</button>
+        ) : null}
+      </header>
+      <div className={`${PREFIX}-film-reel`} ref={reelRef} onScroll={onScroll}>
+        <div className={`${PREFIX}-film-strip`}>
+          {!frames.length ? <p className={`${PREFIX}-film-blank`}>Lights down. The first card is coming.</p> : null}
+          {frames.map((p, idx) => {
+            const r = Number(p.round || 0);
+            const leader = r && r !== lastRound ? r : null;
+            lastRound = r || lastRound;
+            return (
+              <React.Fragment key={p.overall_pick}>
+                {leader ? <div className={`${PREFIX}-film-leader`}><span>Round {leader}</span></div> : null}
+                <FilmFrame
+                  pick={p}
+                  isUser={String(p.team_id) === String(userTeamId)}
+                  isLatest={idx === frames.length - 1}
+                  isNew={Number(p.overall_pick || 0) > mountMax || Number(p.overall_pick || 0) === revealNo}
+                  onOpen={onOpenPick}
+                />
+              </React.Fragment>
+            );
+          })}
+          {Number(currentRound || 0) && Number(currentRound) !== lastRound && Number(currentRound) <= ROUNDS ? (
+            <div className={`${PREFIX}-film-leader`}><span>Round {currentRound}</span></div>
+          ) : null}
+          <div className={`${PREFIX}-film-frame is-live${isUserPick ? " is-user" : ""}${loading ? " is-busy" : ""}`}>
+            <span className={`${PREFIX}-film-no`}>
+              <b className={`${PREFIX}-tabular`}>{overallNow || "—"}</b>
+              <small>R{Math.min(currentRound || 1, ROUNDS)}</small>
+            </span>
+            <span className={`${PREFIX}-film-live-team`}>
+              <span className={`${PREFIX}-hero-logo`}><TeamLogo teamId={draft.current_team_id} teamName={teamName} size="lg" /></span>
+              <span>
+                <span className={`${PREFIX}-hero-state`}>
+                  {isUserPick ? "You're on the clock" : loading ? "Card's in" : "On the clock"}
+                  {!isUserPick ? <i className={`${PREFIX}-hero-dots`} aria-hidden="true"><s /><s /><s /></i> : null}
+                </span>
+                <h3>{teamName}</h3>
+                <p>
+                  {via ? <span className={`${PREFIX}-hero-via`}>via {via}</span> : null}
+                  {isUserPick ? "Your call. These are the top 3 on your board." : upNext ? `Up next: #${upNext.overall_pick} ${teamAbbrev(upNext.team_id, upNext.team_name)}` : "Last pick of the night."}
+                </p>
+              </span>
+            </span>
+            {isUserPick ? (
+              <div className={`${PREFIX}-film-options`}>
+                <div className={`${PREFIX}-film-options-head`}>
+                  <span>Top 3 on your board</span>
+                  <button type="button" className={`${PREFIX}-film-room`} disabled={loading} onClick={() => onOpenRoom?.()} title="Open the draft room: every prospect with his dossier">
+                    <span aria-hidden="true">▤</span> Open draft room with dossiers
+                  </button>
+                </div>
+                {options.map((p, i) => (
+                  <div key={getId(p)} className={`${PREFIX}-hero-opt`}>
+                    <button type="button" className={`${PREFIX}-hero-opt-main`} onClick={() => onOpenProspect?.(p)} title="Open his file">
+                      <span className={`${PREFIX}-hero-opt-rank`}>{i + 1}</span>
+                      <span className={`${PREFIX}-hero-opt-id`}>
+                        <strong>{getPlayerName(p)}</strong>
+                        <em>
+                          {getPlayerPosition(p)}
+                          {getTeamRank(p) != null ? ` · Your #${getTeamRank(p)}` : ""}
+                          {getRank(p) != null ? ` · Public #${getRank(p)}` : ""}
+                          {needSet.has(posGroupOf(getPlayerPosition(p))) ? <i className={`${PREFIX}-badge is-need`}>Need</i> : null}
+                        </em>
+                      </span>
+                      <span className={`${PREFIX}-hero-stats`}>
+                        <span><small>OVR</small><b>{resolveCurrentOvrLabel(p) || "?"}</b></span>
+                        <span className="is-pot"><small>POT</small><b>{resolvePotentialOvrLabel(p) || "?"}</b></span>
+                      </span>
+                    </button>
+                    <button type="button" className={`${PREFIX}-hero-draft`} disabled={loading} onClick={() => onDraftProspect?.(p)}>Draft</button>
+                  </div>
+                ))}
+                {!options.length ? <p className={`${PREFIX}-hero-empty`}>Your board is empty. Open the full board.</p> : null}
+              </div>
+            ) : null}
+          </div>
+        </div>
       </div>
-    </div>
+      {children}
+    </section>
+  );
+}
+
+function DraftSide({
+  isUserPick,
+  loading,
+  loadingOp,
+  overallNow,
+  draftOrder,
+  completed,
+  upcoming,
+  userTeamId,
+  userPicks,
+  available,
+  needs,
+  tradeOffers,
+  stageProspect,
+  starOverrides,
+  onToggleStar,
+  onSimToUser,
+  onSimPick,
+  onOpenBoard,
+  onMakeSelection,
+  onDraftProspect,
+  onTradeDown,
+  onComplete,
+  onTrade,
+  onOpenHub,
+  onOpenProspect,
+  onOpenPick,
+  philosophy = null,
+}) {
+  const [tab, setTab] = useState(() => readBoardPrefs().sideTab || "board");
+  const pickTab = (t) => { setTab(t); writeBoardPrefs({ sideTab: t }); };
+  const now = Number(overallNow || 0);
+  const myRemaining = useMemo(
+    () => safeArray(draftOrder)
+      .filter((s) => String(s?.team_id || "") === String(userTeamId) && Number(s?.overall_pick || 0) >= now && !s?.selected_prospect_id)
+      .map((s) => ({ pick: Number(s.overall_pick), round: Number(s.round || 0) || null })),
+    [draftOrder, userTeamId, now]
+  );
+  const next = myRemaining[0] ? { pick: myRemaining[0].pick, away: Math.max(0, myRemaining[0].pick - now) } : null;
+  const deck = safeArray(upcoming).slice(0, 6);
+  const needSet = useMemo(() => needGroups(needs), [needs]);
+  const [boardSrc, setBoardSrc] = useState(() => readBoardPrefs().sideBoard || "mine");
+  const pickBoardSrc = (k) => { setBoardSrc(k); writeBoardPrefs({ sideBoard: k }); };
+  const hasMine = useMemo(() => safeArray(available).some((p) => getTeamRank(p) != null), [available]);
+  const top = useMemo(() => {
+    const pool = safeArray(available).slice();
+    const pub = (a, b) => (getRank(a) ?? 9999) - (getRank(b) ?? 9999);
+    const mine = (a, b) => (getTeamRank(a) ?? 9999) - (getTeamRank(b) ?? 9999) || pub(a, b);
+    if (boardSrc === "shortlist") return pool.filter((p) => isStarred(p, starOverrides) || p.target).sort(mine).slice(0, 25);
+    if (boardSrc === "mine" && hasMine) return pool.filter((p) => getTeamRank(p) != null).sort(mine).slice(0, 20);
+    return pool.sort(pub).slice(0, 20);
+  }, [available, boardSrc, hasMine, starOverrides]);
+  const useMine = boardSrc !== "public" && hasMine;
+  const hauls = useMemo(() => {
+    const cols = buildTeamHaulColumns(draftOrder, completed).filter((c) => c.picks.length);
+    const uid = String(userTeamId);
+    return cols.sort((a, b) => (String(b.team_id) === uid) - (String(a.team_id) === uid));
+  }, [draftOrder, completed, userTeamId]);
+  const nextSlotByTeam = useMemo(() => {
+    const m = new Map();
+    safeArray(draftOrder).forEach((s) => {
+      const id = String(s?.team_id || "");
+      if (!id || m.has(id) || s?.selected_prospect_id || Number(s?.overall_pick || 0) <= now) return;
+      m.set(id, s);
+    });
+    return m;
+  }, [draftOrder, now]);
+  const grade = useMemo(() => buildDraftGrade(userPicks), [userPicks]);
+  const filled = useMemo(() => new Set(safeArray(userPicks).map((p) => posGroupOf(p.position || getPlayerPosition(p)))), [userPicks]);
+  const dockProspect = resolveAvailableProspect(stageProspect, available);
+  const needRows = useMemo(
+    () => safeArray(needs)
+      .map((n) => ({ label: needLabel(n), priority: num(n?.priority), detail: n?.detail || n?.reason || "", group: [...needGroups([n])][0] || null }))
+      .filter((n) => n.label),
+    [needs]
+  );
+  const byBoard = useMemo(
+    () => safeArray(available).slice().sort((a, b) => (getRank(a) ?? 9999) - (getRank(b) ?? 9999)),
+    [available]
+  );
+  const likely = useMemo(() => {
+    if (!next || isUserPick) return [];
+    // Board order alone: players ranked past the picks still to come should survive to you.
+    return byBoard.slice(next.away, next.away + 5);
+  }, [byBoard, next, isUserPick]);
+  const targets = useMemo(
+    () => byBoard.filter((p) => isStarred(p, starOverrides) || p.target).slice(0, 6),
+    [byBoard, starOverrides]
+  );
+  const posMix = useMemo(() => {
+    const m = { C: 0, W: 0, D: 0, G: 0 };
+    safeArray(userPicks).forEach((p) => { const g = posGroupOf(p.position || getPlayerPosition(p)); if (g in m) m[g] += 1; });
+    return m;
+  }, [userPicks]);
+  const verdicts = useMemo(() => {
+    let good = 0; let bad = 0;
+    safeArray(userPicks).forEach((p) => {
+      const { tag } = getPickDisplayTag(p);
+      if (/steal|value/i.test(String(tag || ""))) good += 1;
+      else if (/reach|early/i.test(String(tag || ""))) bad += 1;
+    });
+    return { good, bad };
+  }, [userPicks]);
+
+  return (
+    <aside className={`${PREFIX}-side`} aria-label="Draft controls">
+      <div className={`${PREFIX}-side-ctrl${isUserPick ? " is-user" : ""}`}>
+        {isUserPick ? (
+          <div className={`${PREFIX}-hero-next is-up`}>
+            <small>You're on the clock</small>
+            <b>#{now || "—"}</b>
+            <span>Make it count</span>
+          </div>
+        ) : (
+          <div className={`${PREFIX}-hero-next${next ? "" : " is-none"}`}>
+            <small>{next ? "Your next pick" : "No picks left"}</small>
+            <b>{next ? `#${next.pick}` : "—"}</b>
+            <span>{next ? `${next.away} pick${next.away === 1 ? "" : "s"} away` : "Trade for one on deck"}</span>
+          </div>
+        )}
+        <div className={`${PREFIX}-hero-actions`}>
+          {isUserPick ? (
+            <>
+              <button type="button" className={`${PREFIX}-hero-btn is-primary`} disabled={loading} onClick={() => onMakeSelection?.()} title="Pick from the list with each prospect's dossier open">
+                <span className={`${PREFIX}-room-icon`} aria-hidden="true">▤</span> Open draft room <kbd>D</kbd>
+              </button>
+              {dockProspect ? (
+                <button type="button" className={`${PREFIX}-hero-btn is-go`} disabled={loading} onClick={() => onDraftProspect?.(dockProspect)}>
+                  Draft {getPlayerName(dockProspect)}
+                </button>
+              ) : null}
+              <button type="button" className={`${PREFIX}-hero-btn`} disabled={loading} onClick={onOpenBoard}>Full board <kbd>B</kbd></button>
+              <button type="button" className={`${PREFIX}-hero-btn`} disabled={loading} onClick={onTradeDown}>
+                Trade down{tradeOffers?.length ? ` (${tradeOffers.length})` : ""}
+              </button>
+            </>
+          ) : (
+            <>
+              <button type="button" className={`${PREFIX}-hero-btn is-primary`} disabled={loading || !next} onClick={onSimToUser}>
+                {loadingOp === "simUser" ? LOADING_COPY.simUser : <>Sim to my pick <kbd>M</kbd></>}
+              </button>
+              <button type="button" className={`${PREFIX}-hero-btn`} disabled={loading} onClick={onSimPick}>
+                {loadingOp === "cpu" ? LOADING_COPY.cpu : <>Sim one pick <kbd>S</kbd></>}
+              </button>
+              <button type="button" className={`${PREFIX}-hero-btn`} disabled={loading} onClick={onOpenBoard}>Full board <kbd>B</kbd></button>
+            </>
+          )}
+        </div>
+        <button type="button" className={`${PREFIX}-hero-complete`} disabled={loading} onClick={onComplete}>
+          {loadingOp === "complete" ? LOADING_COPY.complete : "Sim the rest of the draft"}
+        </button>
+      </div>
+
+      {deck.length ? (
+        <div className={`${PREFIX}-side-deck`}>
+          <h4>On deck</h4>
+          <div className={`${PREFIX}-side-deck-list`}>
+            {deck.map((s) => {
+              const isUser = String(s.team_id) === String(userTeamId);
+              const findTrade = !isUser && (onOpenHub || onTrade);
+              return (
+                <button
+                  type="button"
+                  key={s.overall_pick}
+                  className={`${PREFIX}-side-slot${isUser ? " is-user" : ""}`}
+                  disabled={!findTrade}
+                  onClick={findTrade ? () => (onOpenHub || onTrade)(s) : undefined}
+                  title={findTrade ? `Find a trade for pick #${s.overall_pick}` : s.team_name || ""}
+                >
+                  <b className={`${PREFIX}-tabular`}>{s.overall_pick}</b>
+                  <TeamLogo teamId={s.team_id} teamName={s.team_name} size="sm" />
+                  <strong>{isUser ? "You" : teamAbbrev(s.team_id, s.team_name)}</strong>
+                  {findTrade ? <em>Find</em> : null}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      ) : null}
+
+      <div className={`${PREFIX}-side-panel`}>
+        <div className={`${PREFIX}-side-tabs`} role="tablist">
+          {[["board", "Top of board"], ["hauls", "Club hauls"], ["desk", "Your desk"]].map(([k, label]) => (
+            <button key={k} type="button" role="tab" aria-selected={tab === k} className={tab === k ? "is-active" : ""} onClick={() => pickTab(k)}>
+              {label}
+            </button>
+          ))}
+        </div>
+        <div className={`${PREFIX}-side-body`}>
+          {tab === "board" ? (
+            <div className={`${PREFIX}-side-src`} role="tablist" aria-label="Which board">
+              {[["mine", "Your board"], ["public", "Public"], ["shortlist", "Shortlist"]].map(([k, label]) => (
+                <button key={k} type="button" className={boardSrc === k ? "is-active" : ""} onClick={() => pickBoardSrc(k)}>{label}</button>
+              ))}
+            </div>
+          ) : null}
+          {tab === "board" && boardSrc === "mine" && !hasMine ? <p className={`${PREFIX}-desk-note`}>Your scouts haven't ranked this class. Showing the public board.</p> : null}
+          {tab === "board" && boardSrc === "shortlist" && !top.length ? <p className={`${PREFIX}-side-empty`}>Nobody starred is left. Tap ★ on any row to shortlist him.</p> : null}
+          {tab === "board" ? (
+            top.map((p, i) => {
+              const starred = isStarred(p, starOverrides);
+              const fell = fellBy(p, now);
+              const nat = p.nationality || p.country || p.dossier?.nationality;
+              return (
+                <div key={getId(p)} className={`${PREFIX}-side-row`}>
+                  <button type="button" className={`${PREFIX}-side-row-main`} onClick={() => onOpenProspect?.(p)} title="Open his file">
+                    <span className={`${PREFIX}-side-rank`}>
+                      {(useMine ? getTeamRank(p) : getRank(p)) ?? i + 1}
+                      <small>{useMine ? (getRank(p) != null ? `Pub ${getRank(p)}` : "") : getTeamRank(p) != null ? `You ${getTeamRank(p)}` : ""}</small>
+                    </span>
+                    <span className={`${PREFIX}-side-id`}>
+                      <strong>{getPlayerName(p)}</strong>
+                      <em>
+                        {nat ? <ProspectFlag country={nat} width={14} /> : null}
+                        {getPlayerPosition(p)}
+                        {needSet.has(posGroupOf(getPlayerPosition(p))) ? <i className={`${PREFIX}-badge is-need`}>Need</i> : null}
+                        {fell >= 4 ? <i className={`${PREFIX}-badge is-fell`}>Fell {fell}</i> : null}
+                      </em>
+                    </span>
+                    <span className={`${PREFIX}-hero-stats is-sm`}>
+                      <span><small>OVR</small><b>{resolveCurrentOvrLabel(p) || "?"}</b></span>
+                      <span className="is-pot"><small>POT</small><b>{resolvePotentialOvrLabel(p) || "?"}</b></span>
+                    </span>
+                  </button>
+                  {onToggleStar ? (
+                    <button type="button" className={`${PREFIX}-side-star${starred ? " is-on" : ""}`} onClick={() => onToggleStar(p)} aria-label={starred ? "Remove from shortlist" : "Add to shortlist"} title={starred ? "On your shortlist" : "Add to shortlist"}>
+                      ★
+                    </button>
+                  ) : null}
+                  {isUserPick ? (
+                    <button type="button" className={`${PREFIX}-hero-draft is-sm`} disabled={loading} onClick={() => onDraftProspect?.(p)}>Draft</button>
+                  ) : null}
+                </div>
+              );
+            })
+          ) : null}
+          {tab === "hauls" ? (
+            hauls.length ? hauls.map((col) => {
+              const isUser = String(col.team_id) === String(userTeamId);
+              const slot = nextSlotByTeam.get(String(col.team_id));
+              return (
+                <div key={col.team_id} className={`${PREFIX}-side-haul${isUser ? " is-user" : ""}`}>
+                  <div className={`${PREFIX}-side-haul-head`}>
+                    <TeamLogo teamId={col.team_id} teamName={col.team_name} size="sm" />
+                    <strong>{isUser ? "Your haul" : teamAbbrev(col.team_id, col.team_name)}</strong>
+                    <span>{col.picks.length} pick{col.picks.length === 1 ? "" : "s"}</span>
+                    {slot && !isUser && (onOpenHub || onTrade) ? (
+                      <button type="button" className={`${PREFIX}-haul-trade`} onClick={() => (onOpenHub || onTrade)(slot)} title={`Find a trade for pick #${slot.overall_pick}`}>
+                        Find #{slot.overall_pick}
+                      </button>
+                    ) : null}
+                  </div>
+                  {col.picks.map((p) => {
+                    const { tag } = getPickDisplayTag(p);
+                    const tc = /steal|value/i.test(String(tag || "")) ? " is-good" : /reach|early/i.test(String(tag || "")) ? " is-bad" : "";
+                    return (
+                      <button type="button" key={p.overall_pick} className={`${PREFIX}-side-haul-pick${tc}`} onClick={() => onOpenPick?.(p)}>
+                        <b>#{p.overall_pick}</b>
+                        <strong>{p.prospect_name || getPlayerName(p)}</strong>
+                        <em>{p.position || getPlayerPosition(p)}</em>
+                        <span className={`${PREFIX}-side-ovr`}>{revealedOvrValue(p) ?? resolveCurrentOvrLabel(p) ?? "—"}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              );
+            }) : <p className={`${PREFIX}-side-empty`}>No cards in yet.</p>
+          ) : null}
+          {tab === "desk" ? (
+            <div className={`${PREFIX}-side-desk`}>
+              <section className={`${PREFIX}-desk-card is-grade`}>
+                <div className={`${PREFIX}-desk-grade`}>
+                  <small>Draft grade</small>
+                  <b>{grade || "—"}</b>
+                </div>
+                <div className={`${PREFIX}-desk-mix`}>
+                  {Object.entries(posMix).map(([k, v]) => (
+                    <span key={k} className={v ? "is-on" : ""}><b>{v}</b><small>{k}</small></span>
+                  ))}
+                </div>
+                <p>
+                  {safeArray(userPicks).length
+                    ? `${safeArray(userPicks).length} drafted · ${verdicts.good} value · ${verdicts.bad} reach`
+                    : "No cards in yet."}
+                  {philosophy?.label ? <> · <span className={`${PREFIX}-desk-phil`}>{philosophy.label}</span></> : null}
+                </p>
+              </section>
+
+              {safeArray(userPicks).length ? (
+                <section className={`${PREFIX}-desk-card`}>
+                  <h5>Your class</h5>
+                  {safeArray(userPicks).map((p) => {
+                    const { tag, tone } = getPickDisplayTag(p);
+                    return (
+                      <button type="button" key={p.overall_pick} className={`${PREFIX}-desk-pick`} onClick={() => onOpenPick?.(p)}>
+                        <b>#{p.overall_pick}</b>
+                        <span><strong>{p.prospect_name || getPlayerName(p)}</strong><em>{[p.position || getPlayerPosition(p), p.league].filter(Boolean).join(" · ")}</em></span>
+                        {tag ? <PickBadge tag={tag} tone={tone} /> : <i />}
+                        <span className={`${PREFIX}-hero-stats is-sm`}>
+                          <span><small>OVR</small><b>{revealedOvrValue(p) ?? resolveCurrentOvrLabel(p) ?? "—"}</b></span>
+                          <span className="is-pot"><small>POT</small><b>{roundInt(p?.drafted_potential ?? p?.ceiling_grade) ?? "—"}</b></span>
+                        </span>
+                      </button>
+                    );
+                  })}
+                </section>
+              ) : null}
+
+              <section className={`${PREFIX}-desk-card`}>
+                <h5>Picks left</h5>
+                <div className={`${PREFIX}-wr-mypicks`}>
+                  {myRemaining.length ? myRemaining.map((m) => (
+                    <span key={m.pick}>#{m.pick}{m.round ? <small>R{m.round}</small> : null}</span>
+                  )) : <em>None left. Trade for one on deck.</em>}
+                </div>
+              </section>
+
+              {needRows.length ? (
+                <section className={`${PREFIX}-desk-card`}>
+                  <h5>Organization needs</h5>
+                  {needRows.map((n) => {
+                    const done = n.group && filled.has(n.group);
+                    return (
+                      <div key={n.label} className={`${PREFIX}-desk-need${done ? " is-done" : ""}`}>
+                        <span className={`${PREFIX}-desk-need-top`}>
+                          <strong>{n.label}</strong>
+                          {done ? <i className={`${PREFIX}-badge is-fell`}>Filled</i> : null}
+                        </span>
+                        {n.priority != null ? <span className={`${PREFIX}-desk-bar`}><i style={{ width: `${Math.max(6, Math.min(100, n.priority * 100))}%` }} /></span> : null}
+                        {n.detail ? <em>{n.detail}</em> : null}
+                      </div>
+                    );
+                  })}
+                </section>
+              ) : null}
+
+              {likely.length ? (
+                <section className={`${PREFIX}-desk-card`}>
+                  <h5>Should be there at #{next.pick}</h5>
+                  <p className={`${PREFIX}-desk-note`}>By board order, with {next.away} picks still to go.</p>
+                  {likely.map((p) => (
+                    <button type="button" key={getId(p)} className={`${PREFIX}-desk-pick`} onClick={() => onOpenProspect?.(p)}>
+                      <b>#{getRank(p) ?? "?"}</b>
+                      <span><strong>{getPlayerName(p)}</strong><em>{getPlayerPosition(p)}{needSet.has(posGroupOf(getPlayerPosition(p))) ? " · fits a need" : ""}</em></span>
+                      <i />
+                      <span className={`${PREFIX}-hero-stats is-sm`}>
+                        <span><small>OVR</small><b>{resolveCurrentOvrLabel(p) || "?"}</b></span>
+                        <span className="is-pot"><small>POT</small><b>{resolvePotentialOvrLabel(p) || "?"}</b></span>
+                      </span>
+                    </button>
+                  ))}
+                </section>
+              ) : null}
+
+              <section className={`${PREFIX}-desk-card`}>
+                <h5>Your targets</h5>
+                {targets.length ? targets.map((p) => (
+                  <button type="button" key={getId(p)} className={`${PREFIX}-desk-pick`} onClick={() => onOpenProspect?.(p)}>
+                    <b>#{getRank(p) ?? "?"}</b>
+                    <span><strong>{getPlayerName(p)}</strong><em>{getPlayerPosition(p)} · still on the board</em></span>
+                    <i />
+                    <span className={`${PREFIX}-hero-stats is-sm`}>
+                      <span><small>OVR</small><b>{resolveCurrentOvrLabel(p) || "?"}</b></span>
+                      <span className="is-pot"><small>POT</small><b>{resolvePotentialOvrLabel(p) || "?"}</b></span>
+                    </span>
+                  </button>
+                )) : <p className={`${PREFIX}-desk-note`}>Star players on the board to track them here.</p>}
+              </section>
+            </div>
+          ) : null}
+        </div>
+      </div>
+    </aside>
   );
 }
 
@@ -1256,74 +2042,7 @@ function CommandBar({
   );
 }
 
-function DraftActionDock({
-  isUserPick,
-  draftDone,
-  loading,
-  loadingOp,
-  stageProspect,
-  available,
-  tradeOffers,
-  onSimPick,
-  onSimToUser,
-  onSimFullDraft,
-  onMakeSelection,
-  onDraftProspect,
-  onTradeDown,
-  onOpenBoard,
-}) {
-  const dockProspect = resolveAvailableProspect(stageProspect, available);
-  return (
-    <div className={`${PREFIX}-dock ${PREFIX}-dock--root`}>
-      <div className={`${PREFIX}-dock-actions`}>
-            {isUserPick ? (
-              <>
-                <button
-                  type="button"
-                  className="nhlcal-advance-button"
-                  disabled={loading}
-                  onClick={() => (dockProspect ? onDraftProspect?.(dockProspect) : onMakeSelection?.())}
-                >
-                  <Icon name="check" size={12} />
-                  {dockProspect ? `Draft ${getPlayerName(dockProspect)}` : "Select prospect"}
-                </button>
-                {dockProspect ? (
-                  <button type="button" className="nhlcal-advance-button-secondary" disabled={loading} onClick={onMakeSelection}>
-                    <Icon name="search" size={12} />
-                    Select prospect
-                  </button>
-                ) : null}
-                <button type="button" className="nhlcal-advance-button-secondary" disabled={loading} onClick={onTradeDown}>
-                  <Icon name="trade" size={12} />
-                  Trade down{tradeOffers?.length ? ` (${tradeOffers.length})` : ""}
-                </button>
-              </>
-            ) : (
-          <>
-            <button type="button" className="nhlcal-advance-button" disabled={loading || draftDone} onClick={onSimPick}>
-              <Icon name="sim" size={12} />
-              {loadingOp === "cpu" ? LOADING_COPY.cpu : "Sim pick"}
-            </button>
-            <button type="button" className="nhlcal-advance-button-secondary" disabled={loading || draftDone} onClick={onSimToUser}>
-              <Icon name="step" size={12} />
-              {loadingOp === "simUser" ? LOADING_COPY.simUser : "Sim to my pick"}
-            </button>
-            <button type="button" className="nhlcal-advance-button-secondary" disabled={loading || draftDone} onClick={onOpenBoard}>
-              <Icon name="search" size={12} />
-              Select prospect
-            </button>
-            <button type="button" className="nhlcal-advance-button-secondary edraft-btn--danger" disabled={loading || draftDone} onClick={onSimFullDraft}>
-              <Icon name="round" size={12} tone="danger" />
-              {loadingOp === "complete" ? LOADING_COPY.complete : "Complete draft"}
-            </button>
-          </>
-        )}
-      </div>
-    </div>
-  );
-}
-
-function OnDeckRail({ upcoming, userTeamId, onTrade }) {
+function OnDeckRail({ upcoming, userTeamId, onTrade, onOpenHub }) {
   const slots = safeArray(upcoming);
   if (!slots.length) return null;
   return (
@@ -1335,8 +2054,12 @@ function OnDeckRail({ upcoming, userTeamId, onTrade }) {
           return (
             <div
               key={slot.overall_pick}
-              className={`${PREFIX}-slot${isUser ? " is-user" : ""}${idx === 0 ? " is-next" : ""}`}
-              title={slot.team_name || ""}
+              className={`${PREFIX}-slot${isUser ? " is-user" : ""}${idx === 0 ? " is-next" : ""}${!isUser && onTrade ? " is-tradeable" : ""}`}
+              title={!isUser && onTrade ? `Trade for pick #${slot.overall_pick} (${slot.team_name || ""})` : slot.team_name || ""}
+              role={!isUser && onTrade ? "button" : undefined}
+              tabIndex={!isUser && onTrade ? 0 : undefined}
+              onClick={!isUser && (onOpenHub || onTrade) ? () => (onOpenHub || onTrade)(slot) : undefined}
+              onKeyDown={!isUser && (onOpenHub || onTrade) ? (e) => { if (e.key === "Enter") (onOpenHub || onTrade)(slot); } : undefined}
             >
               <span className={`${PREFIX}-slot-num ${PREFIX}-tabular`}>{slot.overall_pick}</span>
               <TeamLogo teamId={slot.team_id} teamName={slot.team_name} size="sm" />
@@ -1346,16 +2069,20 @@ function OnDeckRail({ upcoming, userTeamId, onTrade }) {
                   <span className={`${PREFIX}-slot-via`}>via {teamAbbrev(slot.via_team_id, slot.via_team_name)}</span>
                 ) : null}
               </span>
-              {!isUser && onTrade ? (
-                <button
-                  type="button"
-                  className={`${PREFIX}-slot-trade`}
-                  onClick={() => onTrade(slot)}
-                  title={`Trade for pick #${slot.overall_pick}`}
-                  aria-label={`Trade for pick #${slot.overall_pick}`}
-                >
-                  ⇄
-                </button>
+              {!isUser && (onTrade || onOpenHub) ? (
+                <span className={`${PREFIX}-slot-actions`}>
+                  {onOpenHub || onTrade ? (
+                    <button
+                      type="button"
+                      className={`${PREFIX}-slot-hub`}
+                      onClick={(e) => { e.stopPropagation(); (onOpenHub || onTrade)(slot); }}
+                      title={`Find a trade for pick #${slot.overall_pick}`}
+                      aria-label={`Find a trade for pick #${slot.overall_pick}`}
+                    >
+                      Find
+                    </button>
+                  ) : null}
+                </span>
               ) : null}
             </div>
           );
@@ -1444,8 +2171,8 @@ function DraftedOvrChip({ pick }) {
   const pot = roundInt(pick?.drafted_potential ?? pick?.ceiling_grade);
   return (
     <span className={`${PREFIX}-log-ovr`} title="Overall now / projected peak">
-      <b className={`${PREFIX}-tabular ${PREFIX}-num-pop tone-cyan`}>{ovr}</b>
-      {pot != null ? <i className={`${PREFIX}-tabular ${PREFIX}-num-pop tone-gold`}>{pot}</i> : null}
+      <span className={`${PREFIX}-log-stat`}><small>OVR</small><b className={`${PREFIX}-tabular`}>{ovr}</b></span>
+      {pot != null ? <span className={`${PREFIX}-log-stat is-pot`}><small>POT</small><b className={`${PREFIX}-tabular`}>{pot}</b></span> : null}
     </span>
   );
 }
@@ -1492,11 +2219,19 @@ function LeftPane({ completed, selectedPick, onSelectPick, userTeamId, tweets, f
   const [pane, setPane] = useState(shortlistRows.length ? "shortlist" : "log");
   const [filter, setFilter] = useState("all");
   const [search, setSearch] = useState("");
+  const [roundFilter, setRoundFilter] = useState(null);
+  const [teamFilter, setTeamFilter] = useState(null);
   const rows = safeArray(completed);
+  const roundsPresent = useMemo(
+    () => [...new Set(rows.map((p) => Number(p.round)).filter(Boolean))].sort((a, b) => a - b),
+    [rows]
+  );
 
   const filtered = useMemo(() => {
     let list = rows.slice().reverse();
     if (filter === "mine") list = list.filter((p) => String(p.team_id) === String(userTeamId));
+    if (roundFilter) list = list.filter((p) => Number(p.round) === roundFilter);
+    if (teamFilter) list = list.filter((p) => String(p.team_id) === String(teamFilter.id));
     if (search.trim()) {
       const q = search.trim().toLowerCase();
       list = list.filter((p) => {
@@ -1506,7 +2241,7 @@ function LeftPane({ completed, selectedPick, onSelectPick, userTeamId, tweets, f
       });
     }
     return list;
-  }, [rows, filter, search, userTeamId]);
+  }, [rows, filter, search, userTeamId, roundFilter, teamFilter]);
 
   const grouped = useMemo(() => {
     const out = [];
@@ -1565,6 +2300,21 @@ function LeftPane({ completed, selectedPick, onSelectPick, userTeamId, tweets, f
             </div>
           ) : null}
 
+          {roundsPresent.length > 1 || teamFilter ? (
+            <div className={`${PREFIX}-log-chips`}>
+              {roundsPresent.length > 1 ? roundsPresent.map((r) => (
+                <button key={r} type="button" className={roundFilter === r ? "is-active" : ""} onClick={() => setRoundFilter((v) => (v === r ? null : r))}>
+                  R{r}
+                </button>
+              )) : null}
+              {teamFilter ? (
+                <button type="button" className="is-team" onClick={() => setTeamFilter(null)} title="Show every team">
+                  {teamFilter.abbr} ×
+                </button>
+              ) : null}
+            </div>
+          ) : null}
+
           <div className={`${PREFIX}-scroll`}>
             {!rows.length ? (
               <p className={`${PREFIX}-empty`}>No selections yet.</p>
@@ -1587,7 +2337,18 @@ function LeftPane({ completed, selectedPick, onSelectPick, userTeamId, tweets, f
                     aria-label={`View ${p.prospect_name || getPlayerName(p)} draft card`}
                   >
                     <span className={`${PREFIX}-log-num ${PREFIX}-tabular`}>{p.overall_pick}</span>
-                    <TeamLogo teamId={p.team_id} teamName={p.team_name} size="sm" />
+                    <span
+                      className={`${PREFIX}-log-logo`}
+                      role="button"
+                      tabIndex={-1}
+                      title={`Only show ${teamAbbrev(p.team_id, p.team_name)} picks`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setTeamFilter({ id: p.team_id, abbr: teamAbbrev(p.team_id, p.team_name) });
+                      }}
+                    >
+                      <TeamLogo teamId={p.team_id} teamName={p.team_name} size="sm" />
+                    </span>
                     <span className={`${PREFIX}-log-body`}>
                       <strong>{p.prospect_name || getPlayerName(p)}</strong>
                       <span>
@@ -1637,34 +2398,42 @@ function BoardPane({
   onDraftProspect,
   hideHead = false,
   rich = false,
+  starOverrides = null,
+  onToggleStar = null,
+  needs = null,
+  overallNow = null,
 }) {
+  const prefs = useMemo(() => readBoardPrefs(), []);
   const [search, setSearch] = useState("");
-  const [posFilter, setPosFilter] = useState("all");
-  const [sortBy, setSortBy] = useState("backend");
+  const [posFilter, setPosFilterRaw] = useState(prefs.pos || "all");
+  const [sortBy, setSortByRaw] = useState(prefs.sort || "backend");
+  const setPosFilter = (v) => { setPosFilterRaw(v); writeBoardPrefs({ pos: v }); };
+  const setSortBy = (v) => { setSortByRaw(v); writeBoardPrefs({ sort: v }); };
   const listRef = useRef(null);
+  const needSet = useMemo(() => needGroups(needs), [needs]);
 
   const filtered = useMemo(() => {
     let rows = safeArray(available).slice();
 
     if (posFilter === "SL") {
-      rows = rows.filter((p) => p?.watchlist || p?.target);
+      rows = rows.filter((p) => isStarred(p, starOverrides));
+    } else if (posFilter === "NEED") {
+      rows = rows.filter((p) => needSet.has(posGroupOf(getPlayerPosition(p))));
     } else if (posFilter !== "all") {
-      rows = rows.filter((p) => {
-        const pos = getPlayerPosition(p);
-        if (posFilter === "W") return ["LW", "RW", "W"].includes(pos);
-        return pos === posFilter;
-      });
+      rows = rows.filter((p) => posGroupOf(getPlayerPosition(p)) === posFilter);
     }
     if (search.trim()) {
       const q = search.trim().toLowerCase();
-      rows = rows.filter((p) => String(getPlayerName(p) || "").toLowerCase().includes(q));
+      rows = rows.filter((p) => [getPlayerName(p), p?.team, p?.club, p?.league, p?.junior_league, p?.dossier?.club]
+        .some((v) => String(v || "").toLowerCase().includes(q)));
     }
     if (sortBy === "public") rows.sort((a, b) => (getRank(a) ?? 9999) - (getRank(b) ?? 9999));
     else if (sortBy === "team") rows.sort((a, b) => (getTeamRank(a) ?? 9999) - (getTeamRank(b) ?? 9999));
     else if (sortBy === "position") rows.sort((a, b) => String(getPlayerPosition(a)).localeCompare(String(getPlayerPosition(b))));
     else if (sortBy === "confidence") rows.sort((a, b) => (getConfidence(b) ?? -1) - (getConfidence(a) ?? -1));
+    else if (sortBy === "fell") rows.sort((a, b) => fellBy(b, overallNow) - fellBy(a, overallNow));
     return rows;
-  }, [available, posFilter, search, sortBy]);
+  }, [available, posFilter, search, sortBy, starOverrides, needSet, overallNow]);
 
   useEffect(() => {
     if (!listRef.current || !selectedId) return;
@@ -1694,16 +2463,6 @@ function BoardPane({
         </div>
       )}
 
-      {rich ? (
-        <div className={`${PREFIX}-board-summary`} aria-label="Board snapshot">
-          <span><strong>{safeArray(available).length}</strong> on public board</span>
-          <span><strong>{filtered.length}</strong> in view</span>
-          <span>C <strong>{posCounts.C}</strong></span>
-          <span>W <strong>{posCounts.W}</strong></span>
-          <span>D <strong>{posCounts.D}</strong></span>
-          <span>G <strong>{posCounts.G}</strong></span>
-        </div>
-      ) : null}
 
       <div className={`${PREFIX}-board-tools${richClass}`}>
         <label className={`${PREFIX}-field`}>
@@ -1719,35 +2478,41 @@ function BoardPane({
         </label>
 
         <div className={`${PREFIX}-seg`}>
-          {["all", "SL", "C", "W", "D", "G"].map((f) => (
-            <button key={f} type="button" className={`${posFilter === f ? "is-active" : ""}${f === "SL" ? " is-shortlist" : ""}`} onClick={() => setPosFilter(f)}>
-              {f === "all" ? "All" : f === "SL" ? `★ Shortlist ${safeArray(available).filter((x) => x?.watchlist || x?.target).length}` : f}
-            </button>
-          ))}
+          {["all", "SL", ...(needSet.size ? ["NEED"] : []), "C", "W", "D", "G"].map((f) => {
+            const count = f === "all" ? safeArray(available).length
+              : f === "SL" ? safeArray(available).filter((x) => isStarred(x, starOverrides)).length
+              : f === "NEED" ? safeArray(available).filter((x) => needSet.has(posGroupOf(getPlayerPosition(x)))).length
+              : posCounts[f];
+            const label = f === "all" ? "All" : f === "SL" ? "★ Shortlist" : f === "NEED" ? "Needs" : f;
+            return (
+              <button key={f} type="button" className={`${posFilter === f ? "is-active" : ""}${f === "SL" ? " is-shortlist" : ""}${f === "NEED" ? " is-need" : ""}`} onClick={() => setPosFilter(f)}>
+                {label} <small>{count}</small>
+              </button>
+            );
+          })}
         </div>
 
-        <div className={`${PREFIX}-board-tools-row`}>
-          <select className={`${PREFIX}-select`} value={sortBy} onChange={(e) => setSortBy(e.target.value)} aria-label="Sort board">
-            <option value="backend">Board order</option>
-            <option value="public">Public rank</option>
-            <option value="team">Your rank</option>
-            <option value="position">Position</option>
-            <option value="confidence">Confidence</option>
-          </select>
-        </div>
+        <select className={`${PREFIX}-select`} value={sortBy} onChange={(e) => setSortBy(e.target.value)} aria-label="Sort board">
+          <option value="backend">Board order</option>
+          <option value="public">Public rank</option>
+          <option value="team">Your rank</option>
+          <option value="fell">Fallen furthest</option>
+          <option value="position">Position</option>
+          <option value="confidence">How sure</option>
+        </select>
       </div>
 
       <div className={`${PREFIX}-board-cols${isUserPick ? " is-user-pick" : ""}${richClass}`} aria-hidden="true">
         {rich ? (
           <>
-            <span>Brd</span>
+            <span>Board</span>
             <span>Prospect</span>
             <span>Pos</span>
             <span>Age</span>
-            <span>You</span>
+            <span title="Where your scouts rank him">Your rank</span>
             <span>OVR · Pot</span>
             <span>Stock</span>
-            <span>Sure?</span>
+            <span title="Shown only when the read is shaky">Read</span>
             <span>Risk</span>
             {isUserPick ? <span>Draft</span> : null}
           </>
@@ -1807,8 +2572,12 @@ function BoardPane({
                       <span className={`${PREFIX}-board-name-cell`}>
                         <ProspectFlag country={nat} code={natCode} width={22} />
                         <span>
-                          <strong>{p?.watchlist ? <i className={`${PREFIX}-star`} title="On your shortlist">★</i> : null}{getPlayerName(p)}{p?.target ? <i className={`${PREFIX}-target`}>TARGET</i> : null}</strong>
-                          {subline ? <span className={`${PREFIX}-board-sub`}>{subline}</span> : null}
+                          <strong>{getPlayerName(p)}{p?.target ? <i className={`${PREFIX}-target`}>TARGET</i> : null}</strong>
+                          <span className={`${PREFIX}-board-sub`}>
+                            {subline || null}
+                            {needSet.has(posGroupOf(getPlayerPosition(p))) ? <i className={`${PREFIX}-badge is-need`}>Need</i> : null}
+                            {fellBy(p, overallNow) >= 5 ? <i className={`${PREFIX}-badge is-fell`}>Fell {fellBy(p, overallNow)}</i> : null}
+                          </span>
                         </span>
                       </span>
                     ) : (
@@ -1841,7 +2610,7 @@ function BoardPane({
                     className={`${PREFIX}-board-stock ${PREFIX}-tabular${softConf ? " is-soft" : ""}`}
                     title={confTitle || undefined}
                   >
-                    <CertaintyChip certainty={cert.ovr} />
+                    {cert.ovr < 75 ? <CertaintyChip certainty={cert.ovr} /> : null}
                   </span>
                   {rich ? (
                     <span className={`${PREFIX}-board-risk${riskHigh ? " is-high" : ""}`} title="Bust / risk read">
@@ -1849,6 +2618,20 @@ function BoardPane({
                     </span>
                   ) : null}
                 </button>
+                {onToggleStar ? (
+                  <button
+                    type="button"
+                    className={`${PREFIX}-board-star-btn${isStarred(p, starOverrides) ? " is-on" : ""}`}
+                    title={isStarred(p, starOverrides) ? "Remove from shortlist" : "Add to shortlist"}
+                    aria-label={isStarred(p, starOverrides) ? `Unstar ${getPlayerName(p)}` : `Star ${getPlayerName(p)}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onToggleStar(p);
+                    }}
+                  >
+                    ★
+                  </button>
+                ) : null}
                 {isUserPick && onDraftProspect ? (
                   <button
                     type="button"
@@ -1880,7 +2663,20 @@ function TeamHaulBoard({
   selectedPick,
   onSelectPick,
   floor = false,
+  overallNow = null,
+  onTrade = null,
 }) {
+  const nextSlotByTeam = useMemo(() => {
+    const out = new Map();
+    const now = Number(overallNow || 0);
+    safeArray(draftOrder).forEach((slot) => {
+      const n = Number(slot?.overall_pick || 0);
+      const tid = String(slot?.team_id || "");
+      if (!tid || !n || n < now || slot?.selected_prospect_id || slot?.resolved) return;
+      if (!out.has(tid)) out.set(tid, slot);
+    });
+    return out;
+  }, [draftOrder, overallNow]);
   const cols = useMemo(
     () => buildTeamHaulColumns(draftOrder, completed),
     [draftOrder, completed]
@@ -1894,9 +2690,22 @@ function TeamHaulBoard({
     });
     return max;
   }, [completed]);
+  const withPicks = floor ? cols.filter((c) => c.picks.length) : cols;
+  const waiting = floor ? cols.filter((c) => !c.picks.length) : [];
   return (
+    <>
+    {floor ? (
+      <div className={`${PREFIX}-haul-title`}>
+        <h3>Every club's haul</h3>
+        <span className={`${PREFIX}-haul-legend`}>
+          <i className="is-good" />Steal / value
+          <i className="is-mid" />Expected
+          <i className="is-bad" />Early / reach
+        </span>
+      </div>
+    ) : null}
     <div className={`${PREFIX}-haul${floor ? ` ${PREFIX}-haul--floor` : ""}`} role="list" aria-label="Drafted players by team">
-      {cols.map((col) => {
+      {withPicks.map((col) => {
         const isUser = String(col.team_id) === String(userTeamId);
         const isClock = clockTeamId && String(col.team_id) === String(clockTeamId);
         return (
@@ -1909,8 +2718,21 @@ function TeamHaulBoard({
               <TeamLogo teamId={col.team_id} teamName={col.team_name} size="sm" />
               <div>
                 <strong>{teamAbbrev(col.team_id, col.team_name)}</strong>
-                <span>{col.picks.length} selected</span>
+                <span>
+                  {col.picks.length ? `${col.picks.length} pick${col.picks.length === 1 ? "" : "s"}` : "No picks yet"}
+                  {(isUser || !onTrade) && nextSlotByTeam.get(String(col.team_id)) ? ` · next #${nextSlotByTeam.get(String(col.team_id)).overall_pick}` : ""}
+                </span>
               </div>
+              {floor && onTrade && !isUser && nextSlotByTeam.get(String(col.team_id)) ? (
+                <button
+                  type="button"
+                  className={`${PREFIX}-haul-trade`}
+                  title={`Trade for their next pick, #${nextSlotByTeam.get(String(col.team_id)).overall_pick}`}
+                  onClick={() => onTrade(nextSlotByTeam.get(String(col.team_id)))}
+                >
+                  Trade #{nextSlotByTeam.get(String(col.team_id)).overall_pick}
+                </button>
+              ) : null}
             </div>
             <div className={`${PREFIX}-haul-list`}>
               {!col.picks.length ? (
@@ -1953,6 +2775,32 @@ function TeamHaulBoard({
         );
       })}
     </div>
+    {waiting.length ? (
+      <div className={`${PREFIX}-haul-waiting`}>
+        <span className={`${PREFIX}-haul-waiting-label`}>Yet to pick</span>
+        {waiting.map((col) => {
+          const slot = nextSlotByTeam.get(String(col.team_id));
+          const isUser = String(col.team_id) === String(userTeamId);
+          const isClock = clockTeamId && String(col.team_id) === String(clockTeamId);
+          const canTrade = Boolean(onTrade && slot && !isUser);
+          return (
+            <button
+              type="button"
+              key={col.team_id}
+              className={`${PREFIX}-haul-chip${isUser ? " is-user" : ""}${isClock ? " is-clock" : ""}`}
+              disabled={!canTrade}
+              title={canTrade ? `Trade for ${teamAbbrev(col.team_id, col.team_name)}'s pick #${slot.overall_pick}` : col.team_name}
+              onClick={canTrade ? () => onTrade(slot) : undefined}
+            >
+              <TeamLogo teamId={col.team_id} teamName={col.team_name} size="sm" />
+              <strong>{teamAbbrev(col.team_id, col.team_name)}</strong>
+              {slot ? <em>#{slot.overall_pick}</em> : null}
+            </button>
+          );
+        })}
+      </div>
+    ) : null}
+    </>
   );
 }
 
@@ -1984,7 +2832,16 @@ function warRoomNote(p) {
   return league ? `Tracked in ${league}` : "Scouts split";
 }
 
-function WarRoomDesk({ available, completed, draftOrder, userTeamId, overallNow, clockTeamName, onOpenProspect, totalPicks, completedCount }) {
+function WarRoomDesk({ available, completed, draftOrder, userTeamId, overallNow, clockTeamName, onOpenProspect, totalPicks, completedCount, needs = null, userPicks = [], starOverrides = null, onToggleStar = null }) {
+  const needSet = useMemo(() => needGroups(needs), [needs]);
+  const myRemaining = useMemo(() => {
+    const now = Number(overallNow || 0);
+    return safeArray(draftOrder)
+      .filter((sl) => String(sl?.team_id || "") === String(userTeamId) && Number(sl?.overall_pick || 0) >= now && !sl?.selected_prospect_id)
+      .map((sl) => ({ pick: Number(sl.overall_pick), round: Number(sl.round || 0) || null, via: sl.is_traded ? teamAbbrev(sl.via_team_id, sl.via_team_name) : null }));
+  }, [draftOrder, userTeamId, overallNow]);
+  const grade = useMemo(() => buildDraftGrade(userPicks), [userPicks]);
+  const filled = useMemo(() => new Set(safeArray(userPicks).map((p) => posGroupOf(p.position || getPlayerPosition(p)))), [userPicks]);
   const top = useMemo(
     () =>
       safeArray(available)
@@ -2061,7 +2918,6 @@ function WarRoomDesk({ available, completed, draftOrder, userTeamId, overallNow,
             const tag = warRoomTag(p, overallNow, p === biggest);
             const pot = resolvePotentialOvrLabel(p);
             const ovr = resolveCurrentOvrLabel(p);
-            const potN = num(String(pot || "").replace(/[^\d.]/g, ""));
             const stock = normalizeStockLabel(p);
             const nat = p.nationality || p.country || p.dossier?.nationality;
             return (
@@ -2072,7 +2928,7 @@ function WarRoomDesk({ available, completed, draftOrder, userTeamId, overallNow,
                 style={{ "--tilt": `${[-1.2, 0.8, -0.5, 1.1, -0.9, 0.6, -1.0, 0.9, -0.4, 1.2][i] || 0}deg`, "--i": i }}
                 onClick={() => onOpenProspect?.(p)}
               >
-                <span className={`${PREFIX}-wr-sticky tone-${tag.tone}`}>{tag.label}</span>
+                {tag.label !== "Watch" ? <span className={`${PREFIX}-wr-sticky tone-${tag.tone}`}>{tag.label}</span> : null}
                 <span className={`${PREFIX}-wr-rank`}>#{getRank(p) ?? i + 1}</span>
                 <strong className={`${PREFIX}-wr-name`}>{getPlayerName(p)}</strong>
                 <span className={`${PREFIX}-wr-meta`}>
@@ -2080,37 +2936,55 @@ function WarRoomDesk({ available, completed, draftOrder, userTeamId, overallNow,
                   {getPlayerPosition(p)}
                   {stock === "Rising" ? <em className="up">▲</em> : stock === "Falling" ? <em className="down">▼</em> : null}
                 </span>
-                <span className={`${PREFIX}-wr-heat`} title={`Potential ${pot || "?"}`}>
-                  <i style={{ width: `${potN ? Math.max(8, Math.min(100, (potN - 60) * 2.6)) : 30}%` }} />
+                <span className={`${PREFIX}-wr-nums`}>
+                  <span><small>OVR</small><b>{ovr || "?"}</b></span>
+                  <span className="is-pot"><small>POT</small><b>{pot || "?"}</b></span>
                 </span>
-                <span className={`${PREFIX}-wr-nums`}>{[ovr, pot].filter(Boolean).join(" · ") || "—"}</span>
-                <span className={`${PREFIX}-wr-note`}>{warRoomNote(p)}</span>
+                <span className={`${PREFIX}-wr-note`}>
+                  {warRoomNote(p)}
+                  {needSet.has(posGroupOf(getPlayerPosition(p))) ? <i className={`${PREFIX}-badge is-need`}>Need</i> : null}
+                </span>
+                {onToggleStar ? (
+                  <span
+                    role="button"
+                    tabIndex={0}
+                    className={`${PREFIX}-wr-star${isStarred(p, starOverrides) ? " is-on" : ""}`}
+                    title={isStarred(p, starOverrides) ? "Remove from shortlist" : "Add to shortlist"}
+                    onClick={(e) => { e.stopPropagation(); onToggleStar(p); }}
+                    onKeyDown={(e) => { if (e.key === "Enter") { e.stopPropagation(); onToggleStar(p); } }}
+                  >
+                    ★
+                  </span>
+                ) : null}
               </button>
             );
           })}
         </div>
       </div>
       <aside className={`${PREFIX}-wr-board`}>
-        <p className={`${PREFIX}-wr-kicker`}>Whiteboard</p>
-        {nextUser ? (
-          <p className={`${PREFIX}-wr-line is-you`}>
-            Your next pick: <b>#{nextUser.pick}</b>
-            {nextUser.away ? ` · ${nextUser.away} away` : " · you're up"}
-          </p>
+        <p className={`${PREFIX}-wr-kicker`}>Your desk</p>
+        {myRemaining.length ? (
+          <div className={`${PREFIX}-wr-mypicks`}>
+            {myRemaining.slice(0, 8).map((m) => (
+              <span key={m.pick} title={m.via ? `via ${m.via}` : undefined}>#{m.pick}{m.round ? <small>R{m.round}</small> : null}</span>
+            ))}
+            {myRemaining.length > 8 ? <span>+{myRemaining.length - 8}</span> : null}
+          </div>
         ) : null}
-        {run ? (
-          <p className={`${PREFIX}-wr-line`}>
-            <b>{WR_POS_NAME[run.pos].replace(/^./, (c) => c.toUpperCase())} run</b> — {run.n} of the last {recent.length}
-          </p>
-        ) : null}
-        {identity ? (
-          <p className={`${PREFIX}-wr-line`}>
-            Class: deep <b>{identity.deep}</b>, thin <b>{identity.thin}</b>
-          </p>
-        ) : null}
-        <p className={`${PREFIX}-wr-line`}>
-          <b>{Math.max(0, Number(totalPicks || 224) - Number(completedCount || 0))}</b> picks left · {safeArray(available).length} eligible players
-        </p>
+        <div className={`${PREFIX}-wr-facts`}>
+          {grade ? <p><small>Your draft</small><b className="is-grade">{grade}</b></p> : null}
+          {needSet.size ? (
+            <p>
+              <small>Needs</small>
+              {["C", "W", "D", "G"].filter((g) => needSet.has(g)).map((g) => (
+                <b key={g} className={filled.has(g) ? "is-done" : ""}>{g}{filled.has(g) ? " ✓" : ""}</b>
+              ))}
+            </p>
+          ) : null}
+          {run ? <p><small>Run</small><span>{run.n} {WR_POS_NAME[run.pos]} in the last {recent.length}</span></p> : null}
+          {identity ? <p><small>Class</small><span>deep {identity.deep}, thin {identity.thin}</span></p> : null}
+          <p><small>Left</small><span>{Math.max(0, Number(totalPicks || 224) - Number(completedCount || 0))} picks · {safeArray(available).length} players</span></p>
+        </div>
       </aside>
       <div className={`${PREFIX}-wr-ticker`} aria-label="Draft room chatter">
         <span className={`${PREFIX}-wr-ticker-flag`}>Floor</span>
@@ -2135,6 +3009,10 @@ function BoardPopup({
   onDraftProspect,
   onClose,
   ignoreEscape = false,
+  starOverrides = null,
+  onToggleStar = null,
+  needs = null,
+  overallNow = null,
 }) {
   useEffect(() => {
     if (!open) return undefined;
@@ -2152,7 +3030,7 @@ function BoardPopup({
         <header className={`${PREFIX}-sheet-head`}>
           <div>
             <h2>Best available</h2>
-            <p>Public board · scouting file · org ranks — no click required</p>
+            <p>{isUserPick ? `You're on the clock at #${overallNow || "—"}. Draft straight from the list.` : `Pick #${overallNow || "—"} · star the players you want to track.`}</p>
           </div>
           <button type="button" className="nhlcal-quick-link" onClick={onClose}>
             <Icon name="close" size={12} /> Close
@@ -2166,6 +3044,10 @@ function BoardPopup({
           rich
           onSelectProspect={onSelectProspect}
           onDraftProspect={onDraftProspect}
+          starOverrides={starOverrides}
+          onToggleStar={onToggleStar}
+          needs={needs}
+          overallNow={overallNow}
         />
       </div>
     </div>,
@@ -2355,7 +3237,7 @@ function StageDossier({
   ].filter(Boolean).join(" · ") || null;
   const hasMore = Boolean(
     archetypeBlurb || scoutReport || wjcBlock || playoff || projectionNotes.length || character?.interview_notes
-    || comparison?.name || comparison?.label || comparison?.blurb
+    || comparison?.name || comparison?.archetype || comparison?.blurb
     || (drafted && (prospect.pick_reason || getBackendWhyWorks(prospect) || getBackendWhyFails(prospect))),
   );
 
@@ -2445,13 +3327,17 @@ function StageDossier({
             </section>
           ) : null}
 
-          {comparison?.name || comparison?.label || comparison?.blurb ? (
+          {comparison && (comparison.name || comparison.archetype || comparison.blurb) ? (
             <section className={`${PREFIX}-sec`}>
-              <SectionHead title="Comparison" meta={comparison.archetype || null} icon="compare" />
+              <SectionHead title="Style match" meta={comparison.provisional ? "Early read" : null} icon="compare" />
               <p className={`${PREFIX}-report`}>
-                {comparison.name || comparison.label}
+                <b>{comparison.name || comparison.archetype}</b>
+                {comparison.name && comparison.archetype ? ` · ${comparison.archetype}` : ""}
                 {comparison.blurb ? ` — ${comparison.blurb}` : ""}
               </p>
+              {comparison.provisional ? (
+                <p className={`${PREFIX}-muted`}>Based on {safeArray(comparison.basis).join(" and ") || "size and position"} only. Scout him more for a real style read.</p>
+              ) : null}
             </section>
           ) : null}
 
@@ -2935,7 +3821,7 @@ function TradeDownOfferCard({ offer, expanded, onToggle, onAccept, accepting }) 
   const meter = offer.value_meter || {};
   const sendVal = meter.user_send_value ?? offer.on_clock_chart_value;
   const recvVal = meter.user_receive_value ?? offer.incoming_chart_value;
-  const styleClass = offer.offer_style === "desperate" ? " is-desperate" : offer.offer_style === "pay_up" ? " is-pay_up" : "";
+  const styleClass = offer.offer_style === "desperate" ? " is-desperate" : offer.offer_style === "pay_up" ? " is-pay_up" : offer.offer_style === "stretch" ? " is-stretch" : "";
   const intelLines = safeArray(offer.intel_lines);
   const partnerId = offer.from_team_id || offer.from_team_name;
 
@@ -2947,9 +3833,10 @@ function TradeDownOfferCard({ offer, expanded, onToggle, onAccept, accepting }) 
           <strong>{offer.team_name || offer.from_team_name || "Club"}</strong>
           <span>
             {[
+              offer.motive_label || offer.pitch_headline || null,
               offer.partner_overall_pick ? `Move to #${offer.partner_overall_pick}` : null,
               offer.slots_moved ? `+${offer.slots_moved} slots` : null,
-              offer.urgency_label || offer.urgency,
+              offer.value || null,
             ].filter(Boolean).join(" · ")}
           </span>
         </span>
@@ -3083,7 +3970,7 @@ function TradePanel({ draft, onClose, onAccept, accepting }) {
 /* CPU reveal + round recap                                            */
 /* ------------------------------------------------------------------ */
 
-function CpuReveal({ pick, onDone, fast }) {
+function CpuReveal({ pick, onDone, fast, silent = false }) {
   useEffect(() => {
     const r = Number(pick?.round) || 1;
     const pace = fast ? 400 : r === 1 ? 2200 : r <= 3 ? 1400 : 700;
@@ -3091,7 +3978,7 @@ function CpuReveal({ pick, onDone, fast }) {
     return () => window.clearTimeout(t);
   }, [pick, onDone, fast]);
 
-  if (!pick) return null;
+  if (!pick || silent) return null;
   const pub = getPublicRankAtPick(pick);
   const movement = describePickMovement(pick);
   const { tag, tone } = getPickDisplayTag(pick);
@@ -3959,7 +4846,7 @@ function RecapShow({ draft, completed, userPicks, draftOrder, userTeamId, franch
 /* ------------------------------------------------------------------ */
 
 export default function EntryDraftMenu({ franchiseState = {}, eventData = {}, onContinue, onBack }) {
-  const { mergeFranchiseState } = useGameUI();
+  const { mergeFranchiseState, setScreen, setPendingTradeSeed } = useGameUI();
 
   const rawDraft = liveDraftData(franchiseState, eventData);
   const [draft, setDraft] = useState(rawDraft || {});
@@ -4130,6 +5017,31 @@ export default function EntryDraftMenu({ franchiseState = {}, eventData = {}, on
     else if (res?.recap) setDraft((d) => ({ ...d, recap: res.recap }));
   }, [mergeFranchiseState]);
 
+  const openPickInTradeHub = useCallback((slot) => {
+    const partnerId = String(slot?.team_id || "");
+    const pickId = String(slot?.pick_id || "");
+    if (!partnerId || !pickId) return;
+    setPendingTradeSeed({
+      partnerId,
+      pick: {
+        pick_id: pickId,
+        id: pickId,
+        year: slot.year || slot.draft_year || draft?.draft_year,
+        round: slot.round,
+        display: slot.display || `#${slot.overall_pick} (${slot.team_name || partnerId})`,
+        overall_pick: slot.overall_pick,
+        original_team_id: slot.original_team_id || slot.via_team_id || partnerId,
+      },
+      finder: {
+        mode: "buy",
+        assetType: "pick",
+        assetId: pickId,
+        targetTeamId: partnerId,
+      },
+    });
+    setScreen(SCREENS.TRADE);
+  }, [draft?.draft_year, setPendingTradeSeed, setScreen]);
+
   const [tradeUp, setTradeUp] = useState(null);
   const openTradeUp = useCallback(async (slot) => {
     if (!slot?.overall_pick) return;
@@ -4144,9 +5056,12 @@ export default function EntryDraftMenu({ franchiseState = {}, eventData = {}, on
   const confirmTradeUp = useCallback(async () => {
     const q = tradeUp?.quote;
     if (!q?.ok) return;
+    const opts = safeArray(q.options);
+    const chosen = opts[tradeUp?.optIdx || 0] || null;
+    const giveIds = chosen ? chosen.give_pick_ids : q.give_pick_ids;
     setTradeUp((t) => ({ ...t, busy: true }));
     try {
-      const res = await tradeForEntryDraftPick(q.target_overall, q.give_pick_ids);
+      const res = await tradeForEntryDraftPick(q.target_overall, giveIds);
       applyResponse(res);
       setTradeUp(null);
     } catch (err) {
@@ -4487,7 +5402,17 @@ export default function EntryDraftMenu({ franchiseState = {}, eventData = {}, on
     setSelectedAvailable(null);
     setConfirmDialog({
       title: "Are you sure?",
-      message: `Select ${name} with the ${pickLabel} pick? This can't be undone.`,
+      message: [
+        `Select ${name} with the ${pickLabel} pick? This can't be undone.`,
+        [
+          getPlayerPosition(prospect),
+          resolveCurrentOvrLabel(prospect) ? `OVR ${resolveCurrentOvrLabel(prospect)}` : null,
+          resolvePotentialOvrLabel(prospect) ? `POT ${resolvePotentialOvrLabel(prospect)}` : null,
+          getRank(prospect) != null ? `Board #${getRank(prospect)}` : null,
+          getTeamRank(prospect) != null ? `Your rank #${getTeamRank(prospect)}` : null,
+          needGroups(needs).has(posGroupOf(getPlayerPosition(prospect))) ? "Fills a need" : null,
+        ].filter(Boolean).join(" · "),
+      ].filter(Boolean).join("\n"),
       confirmLabel: `Draft ${name}`,
       onConfirm: () => {
         setConfirmDialog(null);
@@ -4511,7 +5436,71 @@ export default function EntryDraftMenu({ franchiseState = {}, eventData = {}, on
     reportOpen,
     boardOpen,
     selectedAvailable,
+    needs,
   ]);
+
+  /* ---------- QoL: shortlist stars, "your target is gone" toast, keyboard ---------- */
+  const [starOverrides, setStarOverrides] = useState({});
+  const toggleStar = useCallback(async (p) => {
+    const id = String(getId(p) || "");
+    if (!id) return;
+    const next = !isStarred(p, starOverrides);
+    setStarOverrides((o) => ({ ...o, [id]: next }));
+    if (next) shortlistSeenRef.current.set(id, { ...p, watchlist: true });
+    else shortlistSeenRef.current.delete(id);
+    try {
+      await setProspectShortlist(id, next);
+    } catch (err) {
+      setStarOverrides((o) => ({ ...o, [id]: !next }));
+      setError(err?.response?.data?.detail || err?.message || "Could not update your shortlist");
+    }
+  }, [starOverrides]);
+
+  const [toasts, setToasts] = useState([]);
+  const seenPickCountRef = useRef(completed.length);
+  useEffect(() => {
+    const before = seenPickCountRef.current;
+    seenPickCountRef.current = completed.length;
+    if (completed.length <= before) return;
+    const fresh = completed
+      .slice()
+      .sort((a, b) => Number(a.overall_pick || 0) - Number(b.overall_pick || 0))
+      .slice(before);
+    const hits = fresh.filter((c) => {
+      const id = String(c?.prospect_id || c?.selected_prospect_id || "");
+      if (!id || String(c.team_id) === uid) return false;
+      if (Object.prototype.hasOwnProperty.call(starOverrides, id)) return Boolean(starOverrides[id]);
+      return shortlistSeenRef.current.has(id);
+    });
+    if (!hits.length) return;
+    const add = hits.map((c) => ({
+      id: `${c.overall_pick}-${Date.now()}`,
+      text: `★ ${c.prospect_name || getPlayerName(c)} went #${c.overall_pick} to ${teamAbbrev(c.team_id, c.team_name)}`,
+      pick: c,
+    }));
+    setToasts((t) => [...t, ...add].slice(-4));
+    const ids = add.map((a) => a.id);
+    const timer = setTimeout(() => setToasts((t) => t.filter((x) => !ids.includes(x.id))), 7000);
+    return () => clearTimeout(timer);
+  }, [completed, uid, starOverrides]);
+
+  useEffect(() => {
+    if (stage !== "live") return undefined;
+    const onKey = (e) => {
+      const tag = String(e.target?.tagName || "").toLowerCase();
+      if (tag === "input" || tag === "textarea" || tag === "select" || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (confirmDialog || userModalOpen || tradePanelOpen || tradeUp || selectedCompletedPick || reportOpen) return;
+      const k = e.key.toLowerCase();
+      if (k === "b") { e.preventDefault(); setBoardOpen(true); return; }
+      if (boardOpen) return;
+      if (draftDone || loading) return;
+      if ((k === "s" || k === " ") && !isUserPick) { e.preventDefault(); simCurrentPick(); }
+      else if (k === "m" && !isUserPick) { e.preventDefault(); simToUser(); }
+      else if (k === "d" && isUserPick) { e.preventDefault(); openDraftModal(); }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [stage, confirmDialog, userModalOpen, tradePanelOpen, tradeUp, selectedCompletedPick, reportOpen, boardOpen, draftDone, loading, isUserPick, simCurrentPick, simToUser, openDraftModal]);
 
   const classPool = [...available, ...safeArray(completed)];
 
@@ -4562,7 +5551,8 @@ export default function EntryDraftMenu({ franchiseState = {}, eventData = {}, on
 
       {stage === "live" ? (
         <>
-          <OnDeckRail upcoming={upcomingPicks} userTeamId={uid} onTrade={openTradeUp} />
+          {draftDone ? <OnDeckRail upcoming={upcomingPicks} userTeamId={uid} onTrade={openTradeUp}
+                onOpenHub={openPickInTradeHub} /> : null}
           {tradeUp ? (
             <div className={`${PREFIX}-tradeup`} role="dialog" aria-label="Trade for a pick">
               <div className={`${PREFIX}-tradeup__card`}>
@@ -4577,12 +5567,34 @@ export default function EntryDraftMenu({ franchiseState = {}, eventData = {}, on
                 {tradeUp.error ? <p className={`${PREFIX}-tradeup__err`}>{tradeUp.error}</p> : null}
                 {tradeUp.quote && tradeUp.quote.ok ? (
                   <>
-                    <p>{tradeUp.quote.partner_abbr} will move pick #{tradeUp.quote.target_overall} for:</p>
-                    <ul>
-                      {safeArray(tradeUp.quote.give).map((g) => (
-                        <li key={g.pick_id}>{g.label}</li>
-                      ))}
-                    </ul>
+                    <p>
+                      {tradeUp.quote.partner_abbr} will move pick #{tradeUp.quote.target_overall} for
+                      {safeArray(tradeUp.quote.options).length > 1 ? " any of these — pick one:" : ":"}
+                    </p>
+                    {safeArray(tradeUp.quote.options).length ? (
+                      <div className={`${PREFIX}-tradeup__opts`} role="radiogroup">
+                        {safeArray(tradeUp.quote.options).map((o, i) => (
+                          <button
+                            type="button"
+                            key={o.give_pick_ids.join(".")}
+                            role="radio"
+                            aria-checked={(tradeUp.optIdx || 0) === i}
+                            className={`${PREFIX}-tradeup__opt${(tradeUp.optIdx || 0) === i ? " is-on" : ""}`}
+                            onClick={() => setTradeUp((t) => ({ ...t, optIdx: i }))}
+                          >
+                            <em>{o.label}</em>
+                            <span>{safeArray(o.give).map((g) => g.label).join(" + ")}</span>
+                            {o.interest != null ? <i>GM {Math.round(Number(o.interest) * 100)}%</i> : null}
+                          </button>
+                        ))}
+                      </div>
+                    ) : (
+                      <ul>
+                        {safeArray(tradeUp.quote.give).map((g) => (
+                          <li key={g.pick_id}>{g.label}</li>
+                        ))}
+                      </ul>
+                    )}
                     <div className={`${PREFIX}-tradeup__actions`}>
                       <button type="button" onClick={() => setTradeUp(null)}>Not now</button>
                       <button type="button" className="is-go" disabled={tradeUp.busy} onClick={confirmTradeUp}>
@@ -4599,16 +5611,101 @@ export default function EntryDraftMenu({ franchiseState = {}, eventData = {}, on
           {batchMeta ? (
             <div className={`${PREFIX}-batch-banner`}>
               <span>Simulated <strong>{batchMeta.picks_made ?? 0}</strong> picks</span>
-              {batchMeta.biggest_steal?.prospect_name ? (
-                <span>Steal: <strong>{batchMeta.biggest_steal.prospect_name}</strong></span>
-              ) : null}
-              {batchMeta.biggest_reach?.prospect_name ? (
-                <span>Reach: <strong>{batchMeta.biggest_reach.prospect_name}</strong></span>
-              ) : null}
+              {["biggest_steal", "biggest_reach"].map((key) => {
+                const b = batchMeta[key];
+                if (!b?.prospect_name) return null;
+                const hit = completed.find((c) => (b.overall_pick && Number(c.overall_pick) === Number(b.overall_pick))
+                  || (c.prospect_name || getPlayerName(c)) === b.prospect_name);
+                return (
+                  <span key={key}>
+                    {key === "biggest_steal" ? "Steal" : "Reach"}:{" "}
+                    {hit ? (
+                      <button type="button" className={`${PREFIX}-link is-name`} onClick={() => { setSelectedCompletedPick(enrichPickFromBoard(hit, draft)); setSelectedAvailable(null); }}>
+                        {b.prospect_name}
+                      </button>
+                    ) : <strong>{b.prospect_name}</strong>}
+                  </span>
+                );
+              })}
               <button type="button" className={`${PREFIX}-link`} onClick={() => setBatchMeta(null)}>Dismiss</button>
             </div>
           ) : null}
 
+          {!draftDone ? (
+            <div className={`${PREFIX}-floor ${PREFIX}-floor--film`}>
+              <DraftFilm
+                draft={draft}
+                completed={completed}
+                revealPick={cpuReveal}
+                overallNow={overallNow}
+                currentRound={currentRound}
+                totalPicks={totalPicks}
+                isUserPick={isUserPick}
+                userTeamId={uid}
+                upcoming={upcomingPicks}
+                available={available}
+                needs={needs}
+                loading={loading}
+                onOpenPick={(p) => { setSelectedCompletedPick(enrichPickFromBoard(p, draft)); setSelectedAvailable(null); }}
+                onOpenProspect={(p) => { setSelectedAvailable(p); setSelectedCompletedPick(null); setBoardOpen(true); }}
+                onDraftProspect={promptDraftProspect}
+                onOpenRoom={openDraftModal}
+              >
+                {loading && !cpuReveal ? (
+                  <div className={`${PREFIX}-overlay-msg`}>{LOADING_COPY[loadingOp] || "Working…"}</div>
+                ) : null}
+                {cpuReveal ? (
+                  <CpuReveal
+                    silent
+                    pick={cpuReveal}
+                    fast={simMode === "fast"}
+                    onDone={() => {
+                      setCpuReveal(null);
+                      simLock.current = false;
+                      if (openUserAfterRevealRef.current) {
+                        openUserAfterRevealRef.current = false;
+                        userModalDismissedPickRef.current = null;
+                        setUserModalOpen(true);
+                      }
+                    }}
+                  />
+                ) : null}
+                {roundRecapView ? (
+                  <RoundRecapPanel recap={roundRecapView} onContinue={() => setRoundRecapView(null)} />
+                ) : null}
+                {error ? <p className={`${PREFIX}-error`}>{error}</p> : null}
+              </DraftFilm>
+              <DraftSide
+                isUserPick={isUserPick}
+                loading={loading}
+                loadingOp={loadingOp}
+                overallNow={overallNow}
+                draftOrder={draftOrder}
+                completed={completed}
+                upcoming={upcomingPicks}
+                userTeamId={uid}
+                userPicks={userPicks}
+                available={available}
+                needs={needs}
+                tradeOffers={tradeOffers}
+                stageProspect={stageProspect}
+                starOverrides={starOverrides}
+                onToggleStar={toggleStar}
+                onSimToUser={simToUser}
+                onSimPick={simCurrentPick}
+                onOpenBoard={() => setBoardOpen(true)}
+                onMakeSelection={openDraftModal}
+                onDraftProspect={promptDraftProspect}
+                onTradeDown={() => setTradePanelOpen(true)}
+                onComplete={requestSimFullDraft}
+                onTrade={openTradeUp}
+                onOpenHub={openPickInTradeHub}
+                onOpenProspect={(p) => { setSelectedAvailable(p); setSelectedCompletedPick(null); setBoardOpen(true); }}
+                onOpenPick={(p) => { setSelectedCompletedPick(enrichPickFromBoard(p, draft)); setSelectedAvailable(null); }}
+                philosophy={draft.team_philosophy}
+              />
+            </div>
+          ) : (
           <div className={`${PREFIX}-floor`}>
             <LeftPane
               completed={completed}
@@ -4653,37 +5750,30 @@ export default function EntryDraftMenu({ franchiseState = {}, eventData = {}, on
 
               {!draftDone ? (
                 <>
-                  <div className={`${PREFIX}-clockband${isUserPick ? " is-user" : ""}`}>
-                    <div className={`${PREFIX}-onclock-num ${PREFIX}-tabular`}>
-                      <small>Pick</small>
-                      {overallNow || "—"}
-                    </div>
-                    <TeamLogo teamId={draft.current_team_id} teamName={draft.current_team_name} size="lg" />
-                    <div className={`${PREFIX}-onclock-team`}>
-                      <span className={`${PREFIX}-onclock-state${isUserPick ? " is-user" : ""}`}>
-                        {isUserPick ? "Your pick" : "CPU selecting"}
-                      </span>
-                      <h2>{draft.current_team_name || "Team"}</h2>
-                      <div className={`${PREFIX}-onclock-meta`}>
-                        {draft.is_traded_pick && (draft.via_team_name || draft.via_team_id) ? (
-                          <span className={`${PREFIX}-onclock-via`}>
-                            via {teamAbbrev(draft.via_team_id, draft.via_team_name)}
-                          </span>
-                        ) : null}
-                      </div>
-                    </div>
-                    <span aria-hidden="true" />
-                  </div>
-
-                  {!cpuReveal && lastCompletedPick ? (
-                    <LastPickSpotlight
-                      pick={lastCompletedPick}
-                      onOpen={(p) => {
-                        setSelectedCompletedPick(enrichPickFromBoard(p, draft));
-                        setSelectedAvailable(null);
-                      }}
-                    />
-                  ) : null}
+                  <DraftHero
+                    draft={draft}
+                    overallNow={overallNow}
+                    currentRound={currentRound}
+                    isUserPick={isUserPick}
+                    lastPick={cpuReveal ? null : lastCompletedPick}
+                    available={available}
+                    draftOrder={draftOrder}
+                    userTeamId={uid}
+                    needs={needs}
+                    loading={loading}
+                    loadingOp={loadingOp}
+                    tradeOffers={tradeOffers}
+                    stageProspect={stageProspect}
+                    onOpenPick={(p) => { setSelectedCompletedPick(enrichPickFromBoard(p, draft)); setSelectedAvailable(null); }}
+                    onOpenProspect={(p) => { setSelectedAvailable(p); setSelectedCompletedPick(null); setBoardOpen(true); }}
+                    onSimPick={simCurrentPick}
+                    onSimToUser={simToUser}
+                    onOpenBoard={() => setBoardOpen(true)}
+                    onMakeSelection={openDraftModal}
+                    onDraftProspect={promptDraftProspect}
+                    onTradeDown={() => setTradePanelOpen(true)}
+                    onComplete={requestSimFullDraft}
+                  />
 
                   <WarRoomDesk
                     available={available}
@@ -4694,9 +5784,14 @@ export default function EntryDraftMenu({ franchiseState = {}, eventData = {}, on
                     clockTeamName={draft.current_team_name}
                     totalPicks={totalPicks}
                     completedCount={completed.length}
+                    needs={needs}
+                    userPicks={userPicks}
+                    starOverrides={starOverrides}
+                    onToggleStar={toggleStar}
                     onOpenProspect={(p) => {
                       setSelectedAvailable(p);
                       setSelectedCompletedPick(null);
+                      setBoardOpen(true);
                     }}
                   />
 
@@ -4705,6 +5800,9 @@ export default function EntryDraftMenu({ franchiseState = {}, eventData = {}, on
                     draftOrder={draftOrder}
                     completed={completed}
                     userTeamId={uid}
+                    overallNow={overallNow}
+                    onTrade={openTradeUp}
+                onOpenHub={openPickInTradeHub}
                     clockTeamId={draft.current_team_id}
                     selectedPick={selectedCompletedPick}
                     onSelectPick={(p) => {
@@ -4728,23 +5826,9 @@ export default function EntryDraftMenu({ franchiseState = {}, eventData = {}, on
               )}
             </section>
           </div>
+          )}
 
-          <DraftActionDock
-            isUserPick={isUserPick}
-            draftDone={draftDone}
-            loading={loading}
-            loadingOp={loadingOp}
-            stageProspect={stageProspect}
-            available={available}
-            tradeOffers={tradeOffers}
-            onSimPick={simCurrentPick}
-            onSimToUser={simToUser}
-            onSimFullDraft={requestSimFullDraft}
-            onMakeSelection={openDraftModal}
-            onDraftProspect={promptDraftProspect}
-            onTradeDown={() => setTradePanelOpen(true)}
-            onOpenBoard={() => setBoardOpen(true)}
-          />
+
         </>
       ) : null}
 
@@ -4773,6 +5857,10 @@ export default function EntryDraftMenu({ franchiseState = {}, eventData = {}, on
       <BoardPopup
         open={boardOpen && !draftDone}
         available={available}
+        starOverrides={starOverrides}
+        onToggleStar={toggleStar}
+        needs={needs}
+        overallNow={overallNow}
         selectedId={selectedAvailable ? getId(selectedAvailable) : null}
         isUserPick={isUserPick}
         ignoreEscape={Boolean(selectedAvailable)}
@@ -4822,6 +5910,24 @@ export default function EntryDraftMenu({ franchiseState = {}, eventData = {}, on
           onClose={() => setTradePanelOpen(false)}
           onAccept={acceptTradeOffer}
         />
+      ) : null}
+
+      {toasts.length ? (
+        <div className={`${PREFIX}-toasts`} aria-live="polite">
+          {toasts.map((t) => (
+            <button
+              type="button"
+              key={t.id}
+              className={`${PREFIX}-toast`}
+              onClick={() => {
+                setSelectedCompletedPick(enrichPickFromBoard(t.pick, draft));
+                setToasts((all) => all.filter((x) => x.id !== t.id));
+              }}
+            >
+              {t.text}
+            </button>
+          ))}
+        </div>
       ) : null}
 
       <ConfirmDialog

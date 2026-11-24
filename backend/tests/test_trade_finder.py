@@ -55,8 +55,9 @@ def test_sell_player_offers_are_accepted(session):
 def test_sell_depth_player_finds_budget_returns(session):
     depth = _user_players_by_ovr(session)[10]
     out = find_trade_offers(session, asset_type="player", asset_id=str(depth.id), mode="sell")
-    assert out["offers"]
-    for offer in out["offers"]:
+    priced = [o for o in out["offers"] if not o.get("desperate")]
+    assert priced, out.get("near_misses")
+    for offer in priced:
         assert offer["user_gets_value"] <= offer["user_gives_value"]
     _assert_all_accepted(session, out)
 

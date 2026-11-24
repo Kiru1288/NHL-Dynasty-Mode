@@ -7,7 +7,9 @@ import { getContractOffice, qualifyRfa, releaseRfaRights, buyoutContract, waiveC
 import { resolveFranchiseTeamLogo } from "../utils/teamLogos";
 import PlayerHeadshot from "../components/PlayerHeadshot";
 import { ensurePlayerHeadshotFields } from "../utils/playerHeadshots";
+import { flagApiUrl, resolveCountryCode } from "../utils/countryFlags";
 import CapContractNegotiation from "../components/contracts/CapContractNegotiation";
+import NegotiationRoom from "../components/contracts/NegotiationRoom";
 import CapGrowthPanel from "../components/contracts/CapGrowthPanel";
 
 const NHL_ROSTER_LIMIT = 23;
@@ -62,6 +64,7 @@ function buildRosterSlotSummary(franchiseState, snap, teamId) {
 
 const TABS = [
   { id: "ledger", label: "Contracts" },
+  { id: "assignments", label: "Waivers & call-ups" },
   { id: "rfa", label: "RFAs & offer sheets" },
   { id: "cap", label: "Cap breakdown" },
 ];
@@ -411,8 +414,8 @@ function ContractRosterMoves({ row, onMoved }) {
       let result = await moveRosterPlayer({ player_id: playerId, action });
       if (!result?.ok && result?.requires_waivers) {
         const ok = await gameConfirm(
-          `${row.name || "Player"} requires waivers to leave the NHL roster. Place on waivers and send down?`,
-          { title: "Waivers required", confirmLabel: "Place on waivers" }
+          `${row.name || "Player"} is waiver eligible. Sending him down puts him on waivers for 24 hours, and another club can claim him.`,
+          { title: "Waiver eligible", confirmLabel: "Place on waivers" }
         );
         if (!ok) {
           setError("Waivers required — move cancelled");
@@ -501,11 +504,20 @@ function buildContractPanelActions(row) {
   const apiActions = safeArray(row.available_actions).filter(
     (a) => a && a.enabled !== false && a.id !== "view_dossier",
   );
+  const plotEligible =
+    Boolean(row.can_buyout || row.can_waive || row.is_signed !== false) &&
+    Number(row.aav_m || row.cap_hit_m || row.current_cap_hit || 0) >= 0.9;
   if (apiActions.length) {
-    return apiActions.map((a) => ({
+    const mapped = apiActions.map((a) => ({
       id: mapContractActionId(a.id),
       label: safeText(a.label, "Action"),
     }));
+    // The server's action list never includes the plot; it was only ever added in the
+    // fallback branch, so it vanished whenever the API sent actions (always).
+    if (plotEligible && !mapped.some((a) => a.id === "cap-plot")) {
+      mapped.push({ id: "cap-plot", label: "Make the cap hit disappear…" });
+    }
+    return mapped;
   }
 
   const actions = [];
@@ -898,6 +910,330 @@ function OfficeTopBar({ team, snap, slotSummary, teamLogo, onBack }) {
   );
 }
 
+function assignStatLine(p) {
+  const st = p?.season_stats || p?.minor_season || {};
+  const gp = Number(st.gp ?? st.games ?? 0);
+  const goalie = String(p?.position || "").toUpperCase().startsWith("G");
+  let line = "No games yet";
+  if (gp > 0 && goalie) {
+    const sv = st.sv_pct ?? st.save_pct ?? st.sv;
+    const svTxt = sv == null || !Number.isFinite(Number(sv))
+      ? ""
+      : Number(sv) > 1
+        ? Number(sv).toFixed(1)
+        : Number(sv).toFixed(3);
+    line = `${gp} GP${svTxt ? ` · ${svTxt} SV%` : ""}`;
+  } else if (gp > 0) {
+    const g = Number(st.g ?? st.goals ?? 0);
+    const a = Number(st.a ?? st.assists ?? 0);
+    const pts = st.pts != null ? Number(st.pts) : g + a;
+    line = `${g}G ${a}A ${pts}P · ${gp} GP`;
+  }
+  const warRaw = st.war ?? p?.war;
+  const war = warRaw != null && Number.isFinite(Number(warRaw)) ? Number(warRaw) : null;
+  return { line, war };
+}
+
+function patchRosterBrowser(browser, teamId, moves) {
+  if (!browser || !moves?.length) return browser;
+  const wanted = new Map(moves.map((m) => [String(m.id), m.dest]));
+  const held = {};
+  const organizations = (browser.organizations || []).map((org) => {
+    const next = { ...org };
+    ["nhl", "ahl", "echl"].forEach((key) => {
+      next[key] = (org[key] || []).filter((p) => {
+        const pid = String(p.id || p.player_id || "");
+        if (!wanted.has(pid)) return true;
+        held[pid] = p;
+        return false;
+      });
+    });
+    return next;
+  });
+  const tid = String(teamId || "");
+  const org = organizations.find((o) => String(o.team_id) === tid) || organizations[0];
+  if (org) {
+    moves.forEach((m) => {
+      const player = held[String(m.id)];
+      if (!player || !m.dest || !Array.isArray(org[m.dest])) return;
+      org[m.dest] = [...org[m.dest], player];
+    });
+  }
+  return { ...browser, organizations };
+}
+
+function AssignmentDesk({ franchiseState, teamId, onMoved, setFranchiseState, hydrateFranchiseHeavyState }) {
+  const org = resolveUserOrganization(franchiseState, teamId);
+  const nhl = safeArray(org?.nhl);
+  const ahl = safeArray(org?.ahl);
+  const [picked, setPicked] = useState({});
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState("");
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    if (franchiseState?.roster_browser?.organizations?.length) return undefined;
+    hydrateFranchiseHeavyState?.({
+      includeRosterBrowser: true,
+      includeDraftClassRankings: false,
+      includeDraftClassHud: false,
+      forceRosterBrowser: true,
+    });
+    return undefined;
+  }, [franchiseState?.roster_browser, hydrateFranchiseHeavyState]);
+
+  const toggle = (id) => setPicked((prev) => ({ ...prev, [id]: !prev[id] }));
+  const chosenOf = (rows) => rows.filter((p) => picked[String(p.id || p.player_id)]);
+  const nhlCount = nhl.length;
+  const overLimit = nhlCount > NHL_ROSTER_LIMIT;
+  const rosterFull = nhlCount >= NHL_ROSTER_LIMIT;
+  const downPicked = chosenOf(nhl);
+  const upPicked = chosenOf(ahl);
+  const waiverBlocked = overLimit && downPicked.some((p) => p.waiver_exempt !== true);
+
+  const applyMoves = async (players, action) => {
+    const failed = [];
+    const done = [];
+    const needWaivers = [];
+    for (const p of players) {
+      const id = String(p.id || p.player_id);
+      const result = await moveRosterPlayer({ player_id: id, action });
+      if (!result?.ok && result?.requires_waivers) needWaivers.push(p);
+      else if (!result?.ok) failed.push(`${p.name || id}: ${result?.reason || "failed"}`);
+      else done.push({ player: p, result });
+    }
+    if (needWaivers.length) {
+      if (overLimit) {
+        failed.push("Waiver moves are locked while the NHL roster is over 23. Send an exempt player down first.");
+      } else {
+        const names = needWaivers.map((p) => p.name || "Player").join(", ");
+        const ok = await gameConfirm(
+          `${names} ${needWaivers.length === 1 ? "is" : "are"} waiver eligible. Sending ${needWaivers.length === 1 ? "him" : "them"} down puts ${needWaivers.length === 1 ? "him" : "them"} on waivers. Another club can claim ${needWaivers.length === 1 ? "him" : "them"}.`,
+          { title: "Waiver eligible", confirmLabel: "Place on waivers" }
+        );
+        if (ok) {
+          for (const p of needWaivers) {
+            const id = String(p.id || p.player_id);
+            const result = await moveRosterPlayer({ player_id: id, action, confirm_waivers: true });
+            if (!result?.ok) failed.push(`${p.name || id}: ${result?.reason || "failed"}`);
+            else done.push({ player: p, result });
+          }
+        }
+      }
+    }
+    return { failed, done };
+  };
+
+  const publish = (entries) => {
+    const moves = entries.map(({ player, result }) => {
+      const id = String(player.id || player.player_id);
+      const moved = String(result?.moved || "");
+      const dest = moved.includes("to_nhl") ? "nhl" : moved.includes("to_ahl") ? "ahl" : null;
+      return { id, dest };
+    });
+    if (typeof setFranchiseState === "function") {
+      setFranchiseState((prev) => (
+        prev?.roster_browser
+          ? { ...prev, roster_browser: patchRosterBrowser(prev.roster_browser, teamId, moves) }
+          : prev
+      ));
+    }
+    hydrateFranchiseHeavyState?.({
+      includeRosterBrowser: true,
+      includeDraftClassRankings: false,
+      includeDraftClassHud: false,
+      forceRosterBrowser: true,
+    });
+    if (typeof onMoved === "function") onMoved();
+  };
+
+  const run = async (rows, action, doneLabel) => {
+    const chosen = chosenOf(rows);
+    if (!chosen.length) return;
+    if (action === "call_up_ahl" && rosterFull) {
+      setError("NHL roster is full (23). Send someone down, or swap, before calling anyone up.");
+      return;
+    }
+    if (action === "send_down_ahl" && waiverBlocked) {
+      setError("NHL roster is over 23. Waiver moves are locked until an exempt player is sent down.");
+      return;
+    }
+    setBusy(true);
+    setError("");
+    setNote("");
+    try {
+      const { failed, done } = await applyMoves(chosen, action);
+      if (done.length) setPicked({});
+      if (failed.length) setError(failed.join(" · "));
+      else if (!done.length) setError("Nobody moved.");
+      else setNote(`${doneLabel} finished.`);
+      if (done.length) publish(done);
+    } catch (err) {
+      setError(err?.message || "Move failed");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const swapSelected = async () => {
+    if (overLimit) {
+      setError("NHL roster is over 23. Send a player down before swapping.");
+      return;
+    }
+    if (!downPicked.length || downPicked.length !== upPicked.length) {
+      setError("Select the same number of NHL and AHL players to swap.");
+      return;
+    }
+    setBusy(true);
+    setError("");
+    setNote("");
+    try {
+      const sent = await applyMoves(downPicked, "send_down_ahl");
+      const room = sent.done.length;
+      const callUps = upPicked.slice(0, room);
+      const called = room ? await applyMoves(callUps, "call_up_ahl") : { failed: [], done: [] };
+      const failed = [...sent.failed, ...called.failed];
+      if (sent.done.length || called.done.length) setPicked({});
+      if (failed.length) setError(failed.join(" · "));
+      else if (!called.done.length) setError(sent.done.length ? "He left the NHL roster, but the call-up did not land." : "Nobody moved.");
+      else setNote(`Swapped ${called.done.length}.`);
+      if (sent.done.length || called.done.length) publish([...sent.done, ...called.done]);
+    } catch (err) {
+      setError(err?.message || "Swap failed");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const column = (title, rows) => (
+    <section className="cl-panel">
+      <header className="cl-panel__head">
+        <h3>{title}</h3>
+        <span className="cl-assign-count">{rows.length}</span>
+      </header>
+      <div className="cl-head cl-assign-head">
+        <span />
+        <span>Player</span>
+        <span>OVR</span>
+        <span>AAV</span>
+        <span>Term</span>
+        <span>Season</span>
+      </div>
+      {rows.map((p) => {
+        const id = String(p.id || p.player_id);
+        const on = Boolean(picked[id]);
+        const contract = p.contract || {};
+        const aav = safeNum(contract.aav ?? contract.cap_hit ?? p.aav_m ?? p.aav);
+        const years = safeNum(contract.years_remaining ?? p.years_remaining, 0);
+        const clause = safeText(contract.clause_display || contract.clause, "");
+        const showClause = clause && clause !== "None" && clause !== "—";
+        const iso = resolveCountryCode(p.nationality || p.nationality_code || p.country);
+        const flag = iso ? flagApiUrl(iso, 32) : "";
+        const stats = assignStatLine(p);
+        const ovr = Math.round(safeNum(p.ovr ?? p.overall));
+        return (
+          <div key={id} className={`cl-row cl-assign-row${on ? " is-on" : ""}`}>
+            <button
+              type="button"
+              className="dkb-check cl-assign-check"
+              role="checkbox"
+              aria-checked={on}
+              aria-label={on ? `Remove ${p.name || "player"}` : `Select ${p.name || "player"}`}
+              onClick={() => toggle(id)}
+            >
+              <i>{on ? "✓" : ""}</i>
+            </button>
+            <span className="cl-row__who">
+              <PlayerHeadshot player={buildHeadshotPlayer(p)} size="sm" className="cl-row__face" showFlag={false} />
+              <span className="cl-row__name">
+                <strong>
+                  {flag ? <img className="cl-assign-flag" src={flag} alt="" /> : null}
+                  {p.name || "Player"}
+                </strong>
+                <em>
+                  {p.position || "—"}
+                  {p.age ? ` · ${p.age}` : ""}
+                  {p.waiver_exempt ? " · exempt" : ""}
+                </em>
+              </span>
+            </span>
+            <span className={`cl-row__ovr tone-${ovrPopTone(ovr)}`}>{ovr || "—"}</span>
+            <span className="cl-row__aav">{aav ? formatMoneyM(aav) : "—"}</span>
+            <span className="cl-row__term">
+              <b>{years > 0 ? `${years} yr${years === 1 ? "" : "s"}` : "—"}</b>
+              {showClause ? <small>{clause}</small> : null}
+            </span>
+            <span className="cl-assign-stats">
+              <b>{stats.line}</b>
+              {stats.war != null ? <small>WAR {stats.war > 0 ? "+" : ""}{stats.war.toFixed(1)}</small> : <small>WAR —</small>}
+            </span>
+          </div>
+        );
+      })}
+      {!rows.length ? <p className="cl-empty">Nobody on this list.</p> : null}
+    </section>
+  );
+
+  return (
+    <div className="cl-assign">
+      {note ? <p className="cl-banner is-note" role="status">{note}</p> : null}
+      {error ? <p className="cl-banner is-error" role="alert">{error}</p> : null}
+      <div className="cl-assign-bar">
+        <span className={`cl-assign-limit${overLimit ? " is-over" : rosterFull ? " is-full" : ""}`} title={overLimit ? "Over the 23-man roster. Waiver moves and call-ups are locked." : rosterFull ? "NHL roster is full." : "Room on the NHL roster."}>
+          <i aria-hidden="true">{overLimit ? "!" : rosterFull ? "23" : "OK"}</i>
+          <span>
+            <strong>{nhlCount}/{NHL_ROSTER_LIMIT}</strong>
+            {overLimit ? " Over the roster limit" : rosterFull ? " Roster full" : " Under the limit"}
+          </span>
+        </span>
+        <button
+          type="button"
+          className="cl-assign-act is-down"
+          disabled={busy || !downPicked.length || waiverBlocked}
+          title={waiverBlocked ? "Over 23. Waiver moves are locked. Send an exempt player down." : "Send the checked NHL players to the AHL"}
+          onClick={(e) => { e.preventDefault(); e.stopPropagation(); run(nhl, "send_down_ahl", "Send down"); }}
+        >
+          <span className="pdx-move-card__arrow" aria-hidden="true">▼</span>
+          Send down{downPicked.length ? ` (${downPicked.length})` : ""}
+        </button>
+        <button
+          type="button"
+          className="cl-assign-swap"
+          disabled={busy || overLimit || !downPicked.length || downPicked.length !== upPicked.length}
+          title={overLimit ? "Send someone down before swapping." : "Swap the checked NHL and AHL players"}
+          aria-label="Swap"
+          onClick={(e) => { e.preventDefault(); e.stopPropagation(); swapSelected(); }}
+        >
+          <span>⇄</span>
+        </button>
+        <button
+          type="button"
+          className="cl-assign-act is-up"
+          disabled={busy || rosterFull || !upPicked.length}
+          title={rosterFull ? "NHL roster is full (23). Send someone down or swap." : "Call the checked AHL players up"}
+          onClick={(e) => { e.preventDefault(); e.stopPropagation(); run(ahl, "call_up_ahl", "Call up"); }}
+        >
+          <span className="pdx-move-card__arrow" aria-hidden="true">▲</span>
+          Call up{upPicked.length ? ` (${upPicked.length})` : ""}
+        </button>
+      </div>
+      {overLimit ? (
+        <p className="cl-banner is-error" role="alert">
+          The NHL roster is over 23. Call-ups, swaps, and waiver send-downs are locked. Send an exempt player down to get back under the limit.
+        </p>
+      ) : null}
+      <p className="cl-moves__meta">
+        Check players, then use the send-down, swap, or call-up icons. A swap needs the same number from each list. Waiver-eligible players stop for a warning, unless the roster is over 23, in which case those moves stay locked.
+      </p>
+      {column("NHL roster", nhl)}
+      {column("AHL roster", ahl)}
+      {!franchiseState?.roster_browser?.organizations?.length ? (
+        <p className="cl-empty">Pulling the NHL and AHL lists.</p>
+      ) : null}
+    </div>
+  );
+}
+
 export default function CapLedger() {
   const [plotPid, setPlotPid] = useState("");
   const {
@@ -906,8 +1242,8 @@ export default function CapLedger() {
     setCapLedgerTab,
     capLedgerTab,
     refreshFranchise,
-    
-    
+    setFranchiseState,
+    hydrateFranchiseHeavyState,
     pendingPromiseNav,
     setPendingPromiseNav,
   } = useGameUI();
@@ -1197,7 +1533,7 @@ export default function CapLedger() {
       {data && (!loading || negotiateRow) ? (
         <main className="cl-main">
           {tab === "ledger" ? (
-            <div className={`cl-split${negotiateRow ? " is-negotiating" : ""}`}>
+            <div className="cl-split">
               <LedgerTab
                 data={data}
                 onSelect={(row) => {
@@ -1207,7 +1543,11 @@ export default function CapLedger() {
                 selectedId={selected?.player_id || selected?.id}
               />
               {negotiateRow ? (
-                <section className="cl-nego" aria-label="Contract negotiation">
+                <NegotiationRoom
+                  kicker={`Extension · ${seasonLabel || "Contracts"}`}
+                  title={`Contract talks · ${String(negotiateRow.name || "Player")}`}
+                  onClose={() => !busy && setNegotiateRow(null)}
+                >
                   <CapContractNegotiation
                     row={negotiateRow}
                     capSnapshot={snap}
@@ -1273,19 +1613,28 @@ export default function CapLedger() {
                       }
                     }}
                   />
-                </section>
-              ) : (
-                <ContractActionPanel
-                  row={selected}
-                  onClose={() => setSelected(null)}
-                  onAction={handleAction}
-                  busy={busy}
-                  onOpenNegotiate={setNegotiateRow}
-                  onRosterMoved={() => loadData()}
-                  summary={boardSummary}
-                />
-              )}
+                </NegotiationRoom>
+              ) : null}
+              <ContractActionPanel
+                row={selected}
+                onClose={() => setSelected(null)}
+                onAction={handleAction}
+                busy={busy}
+                onOpenNegotiate={setNegotiateRow}
+                onRosterMoved={() => loadData()}
+                summary={boardSummary}
+              />
             </div>
+          ) : null}
+
+          {tab === "assignments" ? (
+            <AssignmentDesk
+              franchiseState={franchiseState}
+              teamId={data?.team_id || team?.id || franchiseState?.team?.id || franchiseState?.user_team_id}
+              setFranchiseState={setFranchiseState}
+              hydrateFranchiseHeavyState={hydrateFranchiseHeavyState}
+              onMoved={() => loadData({ silent: true })}
+            />
           ) : null}
 
           {tab === "rfa" ? (

@@ -61,7 +61,7 @@ STAGE_NEXT_EVENT: Dict[str, str] = {
 # un-hydrated forever, so every state fetch re-runs its side effects.
 STAGE_PAYLOAD_VERSION: Dict[str, int] = {
     "draft_review": 4,
-    "prospect_rights": 6,  # 6: real displayed potential (was 99 for everyone)
+    "prospect_rights": 7,  # 7: every rights-held prospect, not only the newest class (6: real POT)
     "re_sign": 7,
     "free_agency": 4,
 }
@@ -1525,6 +1525,15 @@ def _ensure_offseason_stage_hydrated(session: FranchiseSession) -> None:
     if phase != "offseason":
         return
     stage = str(getattr(session, "offseason_stage", "") or "awards")
+    if stage == "draft_review":
+        # Saves parked on the removed Draft Haul Review move on to Prospect Rights.
+        _mark_stage_completed(session, "draft_review")
+        session.offseason_stage = stage = "prospect_rights"
+        _mark_stage_entered(session, stage)
+        session.next_important_event = STAGE_NEXT_EVENT.get(stage, stage)
+        from services.franchise_sim import invalidate_session_payload_caches
+
+        invalidate_session_payload_caches(session, "offseason_prospect_rights")
     if stage == "next_season_reveal":
         return
     if _offseason_stage_ready(session, stage):
@@ -1794,6 +1803,12 @@ def continue_offseason(
 
     if idx + 1 < len(OFFSEASON_STAGES):
         next_stage = OFFSEASON_STAGES[idx + 1]
+        if next_stage == "draft_review":
+            # Draft Haul Review was removed: the draft goes straight to Prospect Rights.
+            _mark_stage_completed(session, current)
+            _mark_stage_entered(session, "draft_review")
+            current = "draft_review"
+            next_stage = "prospect_rights"
         _mark_stage_completed(session, current)
         session.offseason_stage = next_stage
         _mark_stage_entered(session, next_stage)
@@ -3582,7 +3597,14 @@ def _dev_season_stats(session: FranchiseSession, player: Any) -> Dict[str, Any]:
         "points": points,
         "league": league,
         "lines": [
-            {"league": line["league"], "gp": line["gp"], "points": line["points"], "source": line["source"]}
+            {
+                "league": line["league"],
+                "gp": line["gp"],
+                "goals": line["goals"],
+                "assists": line["assists"],
+                "points": line["points"],
+                "source": line["source"],
+            }
             for line in lines
         ],
         "ppg": round(points / float(gp), 2) if gp else 0.0,
@@ -4179,18 +4201,27 @@ def _dev_stamp_season_production(session: FranchiseSession, player: Any) -> None
     # point total is for the NHL scale only, and it left minor-league seasons
     # looking empty.
     if league and "NHL" not in league.upper() and int(gp) > 0:
+        # Copy only the minor-league line itself (e.g. the AHL ledger) onto the prospect
+        # line. Writing the merged NHL+AHL+junior total here fed it back into the next
+        # merge, so every development pass added the other leagues' games again
+        # (a USHL defenceman reached 1,329 GP).
         try:
+            src_line = None
+            for row in list(stats.get("lines") or []):
+                if str(row.get("league") or "") == league and str(row.get("source") or "") != "prospect":
+                    if src_line is None or int(row.get("gp") or 0) > int(src_line.get("gp") or 0):
+                        src_line = row
             existing = getattr(player, "_prospect_season_stats", None)
             have = int(existing.get("gp") or 0) if isinstance(existing, dict) else 0
-            if have < int(gp):
+            if src_line is not None and have < int(src_line.get("gp") or 0):
                 setattr(
                     player,
                     "_prospect_season_stats",
                     {
-                        "gp": int(gp),
-                        "goals": int(stats.get("goals") or 0),
-                        "assists": int(stats.get("assists") or 0),
-                        "points": int(stats.get("points") or 0),
+                        "gp": int(src_line.get("gp") or 0),
+                        "goals": int(src_line.get("goals") or 0),
+                        "assists": int(src_line.get("assists") or 0),
+                        "points": int(src_line.get("points") or 0),
                         "league": league,
                         "save_pct": stats.get("raw_save_pct") or stats.get("save_pct"),
                     },
@@ -6785,6 +6816,12 @@ def _run_draft_review(session: FranchiseSession) -> Dict[str, Any]:
 
     state = getattr(session, "draft_state", None) or {}
     completed = list(state.get("completed_picks") or state.get("draft_results") or [])
+    try:
+        from services.franchise_entry_draft import _refresh_drafted_ability
+
+        _refresh_drafted_ability(session, completed)
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
     user_id = str(session.user_team_id)
     user_picks = [p for p in completed if str(p.get("team_id")) == user_id]
     league = getattr(session.sim, "league", None)
@@ -6953,13 +6990,16 @@ def _run_prospect_rights_stage(session: FranchiseSession, *, force: bool = False
 
     team = session.team_by_id.get(session.user_team_id)
     if team is not None:
+        # Every unsigned prospect whose rights we hold belongs on the desk, not only this
+        # year's draft class. The sweep below used to run only on the light refresh, so the
+        # full stage showed just the newest draftees.
         for p in list(getattr(team, "prospect_pool", None) or []):
-            unsigned_kid = light and not getattr(p, "contract", None) and str(
+            unsigned_kid = not getattr(p, "contract", None) and str(
                 getattr(p, "signed_status", "unsigned") or "unsigned"
             ).lower() != "signed"
             if bool(getattr(p, "entry_level_contract_eligible", False)) or unsigned_kid:
                 add_to_reserve_list(team, p, added_season=season_year)
-        if light and league is not None:
+        if league is not None:
             # Drafted kids playing junior / college / Europe are the Rights Held list —
             # make sure every one of them can be signed from the desk.
             utid = str(session.user_team_id)
@@ -9932,7 +9972,7 @@ def slim_awards_payload_for_client(payload: Optional[Dict[str, Any]]) -> Dict[st
 def build_offseason_state_extras(session: FranchiseSession, *, lean: bool = False, hydrate_stages: bool = False) -> Dict[str, Any]:
     """Extra payload fields for build_state_payload."""
     _sync_phase_fields(session)
-    if hydrate_stages:
+    if hydrate_stages or str(getattr(session, "offseason_stage", "") or "") == "draft_review":
         _ensure_offseason_stage_hydrated(session)
     phase = str(session.phase)
     stage = getattr(session, "offseason_stage", None)

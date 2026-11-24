@@ -347,6 +347,7 @@ def shape_bootstrap_rights_prospect(player: Any, code: str = "", *, rebuild: boo
             pos = getattr(getattr(player, "identity", None), "position", None)
             if pos is not None:
                 new_r = build_role_shaped_ratings(position=pos, target_ovr=max(36.0, target99) / 99.0, rng=rng)
+                new_r.pop("_generated_profile", None)
                 if isinstance(new_r, dict) and new_r:
                     player.ratings = new_r
                     ratings = new_r
@@ -1138,7 +1139,9 @@ def bootstrap_full_league_hierarchy(
                 team.ahl_roster.append(dynasty_ahl[slot_idx])
                 slot_idx += 1
                 continue
-            lo, hi = (0.42, 0.62) if pos != Position.G else (0.48, 0.68)
+            # Ratings model v2: a real AHL spread (~53-71, bubble players near the NHL)
+            # instead of 42-61 spawns that the 60 OVR floor squashed onto 60-61.
+            lo, hi = (0.535, 0.72) if pos != Position.G else (0.56, 0.73)
             p = _spawn_player(rng, pos=pos, ovr_lo=lo, ovr_hi=hi, age_lo=20, age_hi=28, used_names=used_names, league_players=league_players, pool_context="ahl")
             # Generated AHL depth came out with potential ~= overall and could never grow.
             try:
@@ -1205,7 +1208,7 @@ def bootstrap_full_league_hierarchy(
         if fast_depth:
             generated_echl_budget = 0
         for pos in echl_slots[:generated_echl_budget]:
-            lo, hi = (0.36, 0.55) if pos != Position.G else (0.42, 0.60)
+            lo, hi = (0.455, 0.60) if pos != Position.G else (0.47, 0.62)
             p = _spawn_player(rng, pos=pos, ovr_lo=lo, ovr_hi=hi, age_lo=21, age_hi=30, used_names=used_names, league_players=league_players, pool_context="echl")
             p.context.current_team_id = f"ECHL_{tid}"
             _set_assignment(p, org_nhl_team_id=tid, level="echl", club=_team_label(team))
@@ -1224,7 +1227,8 @@ def bootstrap_full_league_hierarchy(
     league.free_agents = []
     for _ in range(ufa_pool_size):
         pos = rng.choice([Position.C, Position.LW, Position.RW, Position.D, Position.D, Position.G])
-        lo, hi = (0.38, 0.58) if pos != Position.G else (0.45, 0.62)
+        # Replacement-level spread (~50-67). The old 38-58 band sat under the 55 floor.
+        lo, hi = (0.505, 0.68) if pos != Position.G else (0.52, 0.69)
         age_lo, age_hi = (22, 34)
         p = _spawn_player(rng, pos=pos, ovr_lo=lo, ovr_hi=hi, age_lo=age_lo, age_hi=age_hi, used_names=used_names, league_players=league_players, pool_context="ufa")
         p.context.current_team_id = "UFA"
@@ -1498,6 +1502,7 @@ def _apply_shaped_player(
     target = max(0.36, min(0.92, rng_inst.uniform(lo, hi)))
     try:
         p.ratings = build_role_shaped_ratings(position=pos, target_ovr=target, rng=rng_inst)
+        p.ratings.pop("_generated_profile", None)
         # Stale ovr() memo would keep the pre-shape ~50 overall after ratings change.
         inval = getattr(p, "_invalidate_ovr_memo", None)
         if callable(inval):
@@ -1669,6 +1674,7 @@ def _assign_residual_dev_potential(
             if pos is not None:
                 keep_pot = ratings.get("dev_potential")
                 new_r = build_role_shaped_ratings(position=pos, target_ovr=target99 / 99.0, rng=rng)
+                new_r.pop("_generated_profile", None)
                 if isinstance(new_r, dict) and new_r:
                     player.ratings = new_r
                     ratings = new_r

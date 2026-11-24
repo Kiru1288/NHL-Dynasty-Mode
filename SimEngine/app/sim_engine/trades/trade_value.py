@@ -32,9 +32,9 @@ logger = logging.getLogger(__name__)
 
 # Bump when the talent curve / depth-star spread changes so Trade Hub caches rebuild
 # without requiring a new franchise save.
-TRADE_VALUE_FORMULA_VERSION = 19  # v19: performance-implied market OVR in talent anchor
+TRADE_VALUE_FORMULA_VERSION = 21  # v21: paid depth is a liability, not a pick
 # Soft ceiling used only for UI-relative clamps / legacy helpers — player totals are uncapped.
-TRADE_VALUE_SOFT_CEIL = 450.0
+TRADE_VALUE_SOFT_CEIL = 4000.0
 LEAGUE_MINIMUM_AAV_M = 0.775
 # Contract burden: value lost per $1M of overpay per remaining season.
 CONTRACT_BURDEN_PER_M_YEAR = 2.0
@@ -86,14 +86,13 @@ DEPTH_ROLE_MULT = {
 # bottom-six forward league-wide even when a weak team dresses him in its top six.
 DEPTH_TALENT_F = ((73.0, "fourth_line_f"), (76.5, "third_line_f"))
 DEPTH_TALENT_D = ((72.0, "extra_d"), (75.5, "third_pair_d"))
-# Role-fair AAV from the real market (v15.1): 3rd-line forwards sign for ~$3-4M,
-# 4th-liners ~$1.5M, third-pair D ~$3M. The old $2.2M / $1.2M bar turned ordinary
-# depth deals into negative-value contracts.
+# What the role is worth before the contract becomes the asset. Ordinary
+# multi-year money on a replaceable player is a liability, not a pick.
 DEPTH_ROLE_AAV_M = {
-    "third_line_f": 3.4,
-    "fourth_line_f": 1.6,
-    "third_pair_d": 3.0,
-    "extra_d": 1.4,
+    "third_line_f": 2.1,
+    "fourth_line_f": 1.05,
+    "third_pair_d": 1.9,
+    "extra_d": 0.95,
 }
 DEPTH_ROLE_LABEL = {
     "third_line_f": "Third-line role",
@@ -103,9 +102,9 @@ DEPTH_ROLE_LABEL = {
     "everyday": "Everyday NHLer",
 }
 DEPTH_ROLE_MAX_VAL_OVR = 81.0  # legit top-6 talent buried on a deep club is not "depth"
-ROLE_BURDEN_PER_M_YEAR = 2.0
-ROLE_BURDEN_TOLERANCE_M = 0.25
-ROLE_BURDEN_MAX = 28.0
+ROLE_BURDEN_PER_M_YEAR = 3.4
+ROLE_BURDEN_TOLERANCE_M = 0.15
+ROLE_BURDEN_MAX = 48.0
 
 
 def _clamp(x: float, lo: float = 0.0, hi: float = TRADE_VALUE_SOFT_CEIL) -> float:
@@ -113,17 +112,17 @@ def _clamp(x: float, lo: float = 0.0, hi: float = TRADE_VALUE_SOFT_CEIL) -> floa
 
 
 def player_value_tier(total: float) -> str:
-    """Tier bands on the uncapped scale (stars can exceed 100)."""
+    """Tier bands on the v20 scale. A true star is several times a first-liner."""
     v = float(total)
-    if v >= 120:
+    if v >= 280:
         return "Franchise"
-    if v >= 90:
+    if v >= 140:
         return "Elite"
-    if v >= 60:
+    if v >= 70:
         return "Top Asset"
-    if v >= 38:
+    if v >= 32:
         return "Useful"
-    if v >= 18:
+    if v >= 14:
         return "Depth"
     if v >= 0:
         return "Replacement"
@@ -213,10 +212,10 @@ def slot_curve_value(overall_slot: int) -> float:
     """
     slot = max(1, int(overall_slot))
     k = float(slot - 1)
-    # v15: lottery picks are priced like the stars they usually become —
-    # #1 ~160 · #3 ~135 · #5 ~115 · #10 ~79 · #16 ~53 · #24 ~35 · #32 ~26 · #48 ~18 · #80 ~12.
-    # Lottery and late firsts carry more weight than a replaceable everyday NHLer.
-    return _clamp(3.0 + 168.0 * math.exp(-0.088 * k) + 42.0 * math.exp(-0.010 * k), 3.0, 220.0)
+    # v20: a lottery pick is a real asset, not a superstar. #1 sits near an 84-85
+    # forward. Stacking more of them cannot climb the star curve (see package cap).
+    # #1 ~125 · #3 ~104 · #5 ~88 · #10 ~62 · #16 ~42 · #32 ~24.
+    return _clamp(4.0 + 92.0 * math.exp(-0.095 * k) + 29.0 * math.exp(-0.012 * k), 3.0, 140.0)
 
 
 def _known_pick_slot(pick_row: Dict[str, Any], ctx: Dict[str, Any]) -> Optional[int]:
@@ -662,28 +661,26 @@ def _trade_valuation_ovr(
 
 def _talent_base(ovr: float) -> float:
     """
-    Exponential ability curve (v15). Real NHL trade markets are winner-take-all: one star
-    is worth far more than several good players, so value roughly multiplies by ~1.16 per
-    OVR point above 80.
+    Steep ability curve (v20). Above the first line, each overall point multiplies
+    value. A star is not a sum of good players, and a superstar is not a sum of stars.
 
     Anchors (prime age, fair contract, before context):
-      70 4th line ~10 · 75 bottom-6 ~18 · 78 middle-6 ~30 · 80 top-6 ~38
-      83 1st line / top pair ~60 · 86 star ~94 · 88 elite ~126
-      90 superstar ~170 · 92 MVP-level ~230 · 94 generational ~310
+      70 fourth line ~8 · 75 bottom-six ~24 · 80 top-six ~40
+      83 first line / top pair ~77 · 86 star ~150 · 88 elite ~284
+      90 superstar ~539 · 92 MVP ~1022 · 94 generational ~1938
     """
     o = float(ovr or 0.0)
     if o <= 0:
         return 3.0
     if o < 70.0:
-        anchor = 3.0 + max(0.0, o - 60.0) * 0.45
+        anchor = 3.0 + max(0.0, o - 60.0) * 0.4
     elif o < 80.0:
-        # Everyday NHLers (fourth line through middle six) sit under a late first.
-        anchor = 6.0 + (o - 70.0) * 1.7
-    elif o < 92.0:
-        anchor = 32.0 * math.exp(0.155 * (o - 80.0))
+        anchor = 8.0 + (o - 70.0) * 3.2
+    elif o < 86.0:
+        anchor = 40.0 * math.exp(0.22 * (o - 80.0))
     else:
-        # Past MVP level the curve keeps climbing, but more gently.
-        anchor = 32.0 * math.exp(0.155 * 12.0) * math.exp(0.10 * (o - 92.0))
+        base86 = 40.0 * math.exp(0.22 * 6.0)
+        anchor = base86 * math.exp(0.32 * (o - 86.0))
     return max(3.0, float(anchor))
 
 
@@ -1056,7 +1053,9 @@ def _contract_burden(
     Scales with overpay dollars x remaining seasons so long albatross deals can
     push a mid-tier player below zero. `cap_hit` must already be net of retention.
     """
-    tolerance = max(0.75, expected_cap * 0.20)
+    # Depth contracts have almost no on-ice surplus, so the tolerance is tight.
+    # A star can be a little rich and still be an asset.
+    tolerance = 0.40 if expected_cap < 4.0 else max(0.75, expected_cap * 0.18)
     overpay = cap_hit - expected_cap - tolerance
     if overpay <= 0:
         return 0.0
@@ -1351,6 +1350,29 @@ def _everyday_replacement_mult(val_ovr: float) -> float:
     else:
         mult = 0.36 + max(0.0, o - 72.0) * 0.02
     return max(0.32, min(0.88, mult))
+
+
+def _replacement_contract_drag(val_ovr: float, cap_hit: float, years: int, age: int) -> float:
+    """Salary cost of a replaceable player (<= 0).
+
+    League-minimum extras stay near zero. A multi-year deal at ordinary depth
+    money is a negative asset: another club will not spend a pick to take it.
+    Stars (80+) are priced by the normal contract burden instead.
+    """
+    o = float(val_ovr or 0.0)
+    if o >= 80.0 or o <= 0.0:
+        return 0.0
+    fair = 0.85 + max(0.0, o - 70.0) * 0.16
+    if age >= 32:
+        fair *= 0.72
+    elif age >= 29:
+        fair *= 0.84
+    over = float(cap_hit or 0.0) - fair
+    if over <= 0.05:
+        return 0.0
+    term = max(1, int(years or 0))
+    age_mult = 1.4 if age >= 32 else 1.18 if age >= 29 else 1.0
+    return -min(55.0, over * term * 3.6 * age_mult)
 
 
 def _role_contract_burden(cap_hit: float, years: int, role_aav: float) -> float:
@@ -1944,6 +1966,18 @@ def _evaluate_player_asset_value_impl(
         components["everyday_mult"] = round(everyday, 3)
         if not depth_role:
             depth_role = "everyday"
+    # A replaceable body is a sweetener when he is cheap, and not a draft pick
+    # when he is merely "fine". Young cost-controlled players keep their price.
+    if (
+        total > 0
+        and not blue_chip
+        and val_ovr < 80.0
+        and not (age <= 24 and cap_hit <= 1.25)
+    ):
+        if cap_hit <= 1.25 and years <= 2:
+            total = min(total, 5.0)
+        else:
+            total = min(total, 1.5)
     role_adjust = float(total) - total_pre_role
     total_pre_floor = float(total)
     prospect_floor = prospect_floor_value(age, ovr, pot, _scouting_confidence(player))
@@ -2001,8 +2035,13 @@ def _evaluate_player_asset_value_impl(
         elif result_pct <= 0.425:
             total *= 0.84
     # Contract burden sits outside the context clamp so albatross deals go negative.
-    # Depth players are also measured against what their ROLE is worth.
-    total = max(PLAYER_VALUE_FLOOR, total + min(cap_dump_mod, role_burden))
+    # Depth players are also measured against what their ROLE is worth, and a
+    # replaceable contract can wipe the small on-ice price entirely.
+    replacement_drag = 0.0 if (is_prospect_val or blue_chip) else _replacement_contract_drag(
+        val_ovr, cap_hit, years, age,
+    )
+    components["replacement_drag"] = round(replacement_drag, 2)
+    total = max(PLAYER_VALUE_FLOOR, total + min(cap_dump_mod, role_burden, replacement_drag))
     tier = player_value_tier(total)
 
     explain: List[str] = []
@@ -2028,7 +2067,7 @@ def _evaluate_player_asset_value_impl(
         explain.append(f"Age {age} — decline years discount")
     if pos == "G":
         explain.append("Goalie market discount")
-    if cap_dump_mod < 0 and total < 0:
+    if total < 0 and (cap_dump_mod < 0 or role_burden < 0 or replacement_drag < 0):
         explain.append("Contract cost outweighs on-ice value")
     elif cap_dump_mod <= -3.0 or contract_mod <= -1.5:
         explain.append("Expensive contract for current production")
@@ -2537,6 +2576,21 @@ def evaluate_package_value(
     # middling pieces no longer add up to one star (roster spots and contracts are finite).
     out_total = effective_package_total([v.get("total", 0.0) for v in out_vals])
     in_total = effective_package_total([v.get("total", 0.0) for v in incoming_vals])
+    # Back-channel leverage (services.espionage): only in deals with the user's club.
+    esp = (context or {}).get("espionage_mults") or {}
+    esp_note = None
+    if esp:
+        uid = str((context or {}).get("user_team_id") or "")
+        parts = {str(t) for t in (getattr(package, "participating_team_ids", None) or [])}
+        if uid and uid in parts and tid != uid:
+            mo = float((esp.get("out") or {}).get(tid, 1.0) or 1.0)
+            mi = float((esp.get("in") or {}).get(tid, 1.0) or 1.0)
+            if mo != 1.0 and out_total > 0:
+                out_total = round(out_total * mo, 2)
+            if mi != 1.0 and in_total > 0:
+                in_total = round(in_total * mi, 2)
+            if mo != 1.0 or mi != 1.0:
+                esp_note = {"out_mult": mo, "in_mult": mi}
     net = in_total - out_total
 
     return {
@@ -2547,23 +2601,46 @@ def evaluate_package_value(
         "incoming_raw_total": round(raw_in, 2),
         "outgoing_raw_total": round(raw_out, 2),
         "net": round(net, 2),
+        **({"back_channel": esp_note} if esp_note else {}),
     }
 
 
-CONSOLIDATION_WEIGHTS = (1.0, 0.80, 0.64, 0.52, 0.42)
-CONSOLIDATION_TAIL = 0.35
+# Best piece is the deal. The next assets add a little, then stop.
+# Four middle-six forwards cannot be added into one star.
+CONSOLIDATION_WEIGHTS = (1.0, 0.42, 0.22, 0.12, 0.06)
+CONSOLIDATION_TAIL = 0.04
+# Extras may not raise a package more than 15% above its best positive piece.
+# Three first-overall picks stay under a true star.
+PACKAGE_HEADLINE_CAP = 1.15
 
 
 def effective_package_total(values: List[float]) -> float:
-    """Package worth with diminishing returns on extra pieces (best asset counts fully,
-    the 2nd at 80%, 3rd 64%, ...). Negative contracts always count in full."""
+    """Package worth. The headline asset counts fully. Extra pieces are heavily
+    discounted, then the whole package is capped just above that headline.
+    Negative contracts always count in full."""
     pos = sorted((float(v) for v in values if float(v) > 0), reverse=True)
     neg = sum(float(v) for v in values if float(v) < 0)
     total = 0.0
     for i, v in enumerate(pos):
         w = CONSOLIDATION_WEIGHTS[i] if i < len(CONSOLIDATION_WEIGHTS) else CONSOLIDATION_TAIL
         total += v * w
+    if pos:
+        total = min(total, pos[0] * PACKAGE_HEADLINE_CAP)
     return round(total + neg, 2)
+
+
+def fairness_size_scale(value_breakdown: Optional[Dict[str, Any]]) -> float:
+    """Fairness bands are absolute points. Scale them with the deal so a fair
+    star-for-star swap still clears, while a pile of lesser assets does not."""
+    size = 0.0
+    for row in (value_breakdown or {}).values():
+        if isinstance(row, dict):
+            size = max(
+                size,
+                float(row.get("incoming_total") or 0.0),
+                float(row.get("outgoing_total") or 0.0),
+            )
+    return max(1.0, size / 90.0)
 
 
 def pick_value_hint(row: Dict[str, Any], league: Any, team: Any, context: Optional[Dict[str, Any]] = None) -> float:

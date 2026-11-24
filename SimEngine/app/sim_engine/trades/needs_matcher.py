@@ -1071,9 +1071,13 @@ def build_package_for_plan(
             if row is not None:
                 plan.seller_pick = row
     elif plan.motive == "depth_add":
-        # Insurance depth for a mid/late pick (never a 1st).
+        # A pick buys useful cheap depth. A replacement body, or anyone whose
+        # contract has already eaten his value, is not acquired for a pick.
+        if value < 8.0:
+            plan.fail_reason = "depth_not_worth_a_pick"
+            return False
         row, _ = tools.pick_for_value(
-            league, plan.buyer, ctx=ctx, target=max(1.0, value), protect_first=True, no_first=True, acquirer=plan.seller,
+            league, plan.buyer, ctx=ctx, target=value, protect_first=True, no_first=True, acquirer=plan.seller,
         )
         if row is None:
             plan.fail_reason = "no_depth_pick"

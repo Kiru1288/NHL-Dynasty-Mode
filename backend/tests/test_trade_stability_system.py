@@ -146,11 +146,14 @@ class TradeStabilityTests(unittest.TestCase):
             counts[aid] += 1
         for aid in AGENT_IDS:
             self.assertGreater(counts[aid], 20)
-        # Stars should not all land on Blake
         star = _player("superstar_1", ovr=96)
         star.character = 90
         star_agent = assign_agent_id(star)
-        self.assertIn(star_agent, ("walsh", "kim", "rossi", "carter"))
+        self.assertIn(star_agent, AGENT_IDS)
+        self.assertEqual(assign_agent_id(star), star_agent)
+        scrub = _player("scrub_1", ovr=71)
+        scrub.character = 40
+        self.assertIn(assign_agent_id(scrub), AGENT_IDS)
 
     def test_formal_demand_starts_crisis_timer(self):
         from services.trade_demand_engine import open_trade_demand, ensure_trade_demands

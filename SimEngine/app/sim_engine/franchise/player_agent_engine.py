@@ -147,55 +147,12 @@ def get_agent_gm_relationship(session: Any, agent_id: str) -> Dict[str, Any]:
 
 
 def assign_agent_id(player: Any) -> str:
-    """Deterministic assignment weighted by star tier and character."""
+    """Even, deterministic draw. Rating and character do not pick the agent."""
     pid = _player_id(player)
     if not pid:
         return AGENT_IDS[0]
-
-    digest = hashlib.sha256(pid.encode("utf-8")).hexdigest()
-    roll = int(digest[:8], 16) / float(0xFFFFFFFF)
-
-    ovr = 74.0
-    raw_ovr = getattr(player, "ovr", None)
-    if callable(raw_ovr):
-        try:
-            ovr = float(raw_ovr())
-        except Exception:
-            ovr = 74.0
-    elif raw_ovr is not None:
-        try:
-            ovr = float(raw_ovr)
-        except Exception:
-            ovr = 74.0
-
-    character = 74
-    try:
-        from app.sim_engine.franchise.trade_stability_engine import _player_character_0_100  # noqa: WPS433
-
-        character = int(_player_character_0_100(player))
-    except Exception:
-        character = int(getattr(player, "character", 74) or 74)
-
-    # Elite professionals -> Walsh / Kim / Rossi; volatile low-character -> Carter / Blake
-    if ovr >= 90 and character >= 80:
-        pool = ("walsh", "kim", "rossi")
-        weights = (0.34, 0.36, 0.30)
-    elif ovr >= 86 and character >= 72:
-        pool = ("kim", "rossi", "walsh", "carter")
-        weights = (0.30, 0.28, 0.27, 0.15)
-    elif character < 65:
-        pool = ("blake", "carter", "kim", "rossi", "walsh")
-        weights = (0.30, 0.26, 0.18, 0.14, 0.12)
-    else:
-        pool = AGENT_IDS
-        weights = (0.20, 0.20, 0.20, 0.20, 0.20)
-
-    acc = 0.0
-    for aid, w in zip(pool, weights):
-        acc += w
-        if roll <= acc:
-            return aid
-    return pool[-1]
+    digest = hashlib.sha256(pid.encode("utf-8")).digest()
+    return AGENT_IDS[digest[0] % len(AGENT_IDS)]
 
 
 def ensure_player_agent(player: Any, session: Optional[Any] = None) -> Dict[str, Any]:
@@ -254,15 +211,31 @@ def agent_public_view(player: Any, session: Optional[Any] = None) -> Dict[str, A
 
 
 def assign_league_agents(session: Any) -> None:
-    """Ensure every NHL roster player has a persistent agent."""
+    """Ensure every NHL roster player has a persistent agent.
+
+    One pass replaces the old star/scrub weighting. After that, stored
+    profiles stay put so a player's agent does not change every day.
+    """
     league = getattr(getattr(session, "sim", None), "league", None)
     if league is None:
         return
+    reshuffle = getattr(session, "agent_assignment_version", None) != "even"
     for team in list(getattr(league, "teams", None) or []):
         for player in list(getattr(team, "roster", None) or []):
             if getattr(player, "retired", False):
                 continue
+            if reshuffle:
+                try:
+                    setattr(player, "agent_profile", None)
+                    setattr(player, "agent_id", None)
+                except Exception:
+                    _swallowed_log.debug("suppressed exception", exc_info=True)
             ensure_player_agent(player, session)
+    if reshuffle:
+        try:
+            session.agent_assignment_version = "even"
+        except Exception:
+            _swallowed_log.debug("suppressed exception", exc_info=True)
 
 
 def agent_patience_modifier(agent: Dict[str, Any], gm_rel: Dict[str, Any]) -> float:

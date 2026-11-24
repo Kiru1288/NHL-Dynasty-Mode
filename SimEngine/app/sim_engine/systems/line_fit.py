@@ -60,8 +60,46 @@ def _shoots(p: Any) -> str:
     return ""
 
 
+_GROUP_PREFIXES = ("pm_", "off_", "def_", "phy_", "skg_")
+_GROUP_CACHE: Dict[Any, tuple] = {}
+
+
+def _group_avgs(p: Any) -> tuple:
+    """pm/off/def/phy/skg averages in one pass over ratings (same values as five ``_avg`` calls).
+
+    Cached on the ratings' exact contents, so any rating change recomputes.
+    """
+    r = getattr(p, "ratings", None) or {}
+    try:
+        key = (id(r), len(r), hash(tuple(r.items())))
+    except TypeError:
+        key = None
+    if key is not None:
+        hit = _GROUP_CACHE.get(key)
+        if hit is not None:
+            return hit
+    sums = [0.0] * 5
+    counts = [0] * 5
+    for k, v in r.items():
+        ks = str(k)
+        for i, pre in enumerate(_GROUP_PREFIXES):
+            if ks.startswith(pre):
+                try:
+                    sums[i] += float(v)
+                    counts[i] += 1
+                except (TypeError, ValueError):
+                    pass
+                break
+    out = tuple((sums[i] / counts[i]) if counts[i] else 65.0 for i in range(5))
+    if key is not None:
+        if len(_GROUP_CACHE) > 40000:
+            _GROUP_CACHE.clear()
+        _GROUP_CACHE[key] = out
+    return out
+
+
 def profile(p: Any) -> Dict[str, Any]:
-    pm, sh, df, ph, sk = _avg(p, "pm_"), _avg(p, "off_"), _avg(p, "def_"), _avg(p, "phy_"), _avg(p, "skg_")
+    pm, sh, df, ph, sk = _group_avgs(p)
     tags: List[str] = []
     if pm >= 80:
         tags.append("elite playmaker")

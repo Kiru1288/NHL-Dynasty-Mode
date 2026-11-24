@@ -103,6 +103,9 @@ def absorb_box_book(session: Any) -> None:
     seasons = book.get("seasons") or {}
     if not isinstance(seasons, dict):
         return
+    # Called after every game: skip games already archived before building their
+    # name lists (each pass used to rebuild names for the whole season's book).
+    seen_now = set(_archive(session)["seen"])
     for bucket in seasons.values():
         if not isinstance(bucket, dict):
             continue
@@ -113,6 +116,11 @@ def absorb_box_book(session: Any) -> None:
         for gid, compact in games.items():
             if not isinstance(compact, dict):
                 continue
+            cid = str(compact.get("id") or gid)
+            if cid in seen_now:
+                continue
+            if compact.get("iso"):
+                seen_now.add(cid)
             names = _names_from_compact(compact, people if isinstance(people, dict) else {})
             _remember_game(session, {
                 "id": str(compact.get("id") or gid),

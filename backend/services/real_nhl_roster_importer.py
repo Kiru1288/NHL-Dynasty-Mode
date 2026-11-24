@@ -3290,6 +3290,16 @@ def build_real_nhl_league_players(
         setattr(league, "real_nhl_spotrac_contracts", contracts_by_team)
     except Exception:
         _swallowed_log.debug("suppressed exception", exc_info=True)
+    # Unmatched contracts were estimated from OVR. Put them on the real pay scale and
+    # make sure no club opens the season over the cap.
+    try:
+        from services.contract_economy import calibrate_estimated_contracts
+
+        _cal = calibrate_estimated_contracts(league, sy, rng=rng if rng is not None else None)
+        if int(_cal.get("repriced") or 0) > 200:
+            failures.append(f"Real contracts unavailable: {_cal['repriced']} contracts estimated from ratings")
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
     try:
         from services.contract_economy import repair_league_contract_terms
 

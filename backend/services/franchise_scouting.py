@@ -53,6 +53,12 @@ PASSIVE_REGION_DAILY = 0.10
 PASSIVE_TOP_RANK_DAILY = 0.06
 PASSIVE_TOP_RANK_CUTOFF = 120
 PASSIVE_MAX_WITHOUT_ACTION = 62.0
+#: League-wide word of mouth: every prospect's file creeps forward a little while the
+#: calendar runs, even with no scout on him. Rank-weighted, capped at a tier read.
+PASSIVE_BASELINE_DAILY_TOP = 0.18   # ranks 1-64
+PASSIVE_BASELINE_DAILY_MID = 0.10   # ranks 65-160
+PASSIVE_BASELINE_DAILY_REST = 0.06
+PASSIVE_BASELINE_CAP = 35.0
 PASSIVE_TARGET_CAP = 78.0
 PASSIVE_ASSIGN_KICKSTART = 3.0
 PASSIVE_FULL_FILE_DAYS = 14
@@ -206,6 +212,49 @@ ACTION_SCOUTED_GAIN: Dict[str, float] = {
     "private_workout": 15.0,
     "medical_review": 10.0,
     "film_study": FILM_STUDY_GAIN,
+    # Bulk trips (see SCOUTING_TRIPS): small gains across many files.
+    "board_tour": 3.0,
+    "showcase_circuit": 5.0,
+    "league_tour": 6.0,
+    "draft_range_trip": 8.0,
+    "position_sweep": 4.0,
+    "sleeper_hunt": 7.0,
+}
+
+#: Up-front bulk scouting trips. Flat crew cost + a little per file (capped), and a
+#: cap on how far a trip alone can push a file, so scouts and deep dives still matter.
+SCOUTING_TRIPS: Dict[str, Dict[str, Any]] = {
+    "board_tour": {
+        "label": "Board-wide tour",
+        "blurb": "Your whole staff hits the road. Every prospect on the board gets a look.",
+        "base": 140_000.0, "per": 80.0, "per_cap": 1000, "file_cap": 40.0,
+    },
+    "showcase_circuit": {
+        "label": "Showcase circuit",
+        "blurb": "Top Prospects Game, Hlinka Gretzky and U18s: the top 96 on the board.",
+        "base": 90_000.0, "per": 350.0, "per_cap": 96, "file_cap": 62.0, "top_n": 96,
+    },
+    "league_tour": {
+        "label": "League tour",
+        "blurb": "Two weeks in one league. Every draft-eligible player in it.",
+        "base": 55_000.0, "per": 300.0, "per_cap": 200, "file_cap": 62.0,
+    },
+    "draft_range_trip": {
+        "label": "Draft-range trip",
+        "blurb": "Cross-check the players you can actually pick at your two slots.",
+        "base": 45_000.0, "per": 1_100.0, "per_cap": 64, "file_cap": 78.0,
+    },
+    "position_sweep": {
+        "label": "Position sweep",
+        "blurb": "One position, every league. Good for filling a hole in the pipeline.",
+        "base": 60_000.0, "per": 220.0, "per_cap": 330, "file_cap": 55.0,
+    },
+    "sleeper_hunt": {
+        "label": "Sleeper hunt",
+        "blurb": "Ranked 100+ and barely scouted: dig for the late-round steal.",
+        "base": 65_000.0, "per": 180.0, "per_cap": 400, "file_cap": 45.0,
+        "min_rank": 100, "max_scouted": 25.0,
+    },
 }
 
 INTENSITY_MULT = {
@@ -235,6 +284,17 @@ POST_ROUTE_ACTION = {
 def _slug(value: str) -> str:
     s = re.sub(r"[^a-z0-9]+", "-", str(value or "").strip().lower())
     return s.strip("-") or "unknown"
+
+
+def _ledger_view(session: Any, state: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Recent budget movements, newest first. Deposits you can't explain are worth a look."""
+    cal = getattr(session, "nhl_calendar", None) or []
+    out = []
+    for row in reversed(list(state.get("budget_ledger") or [])[-12:]):
+        d = int(row.get("day") or 0)
+        iso = str(cal[d].get("iso") or "") if 0 <= d < len(cal) and isinstance(cal[d], dict) else ""
+        out.append({"date": iso, "label": str(row.get("label") or ""), "amount": int(row.get("amount") or 0)})
+    return out
 
 
 def _ensure_scouting_state(session: FranchiseSession) -> Dict[str, Any]:
@@ -838,8 +898,17 @@ def apply_passive_scouting_progress(session: FranchiseSession, *, days: int = 1)
         if current <= 0.0 and rank <= PASSIVE_TOP_RANK_CUTOFF:
             gain += PASSIVE_TOP_RANK_DAILY
 
-        if gain <= 0.0:
-            continue
+        # Nobody working the file: league chatter still moves it a little, to a tier read.
+        baseline_only = gain <= 0.0
+        if baseline_only:
+            if current >= PASSIVE_BASELINE_CAP:
+                continue
+            if rank <= 64:
+                gain = PASSIVE_BASELINE_DAILY_TOP
+            elif rank <= 160:
+                gain = PASSIVE_BASELINE_DAILY_MID
+            else:
+                gain = PASSIVE_BASELINE_DAILY_REST
 
         gain *= float(step_days) * offseason_gain_mult
         gain *= director_speed  # scouting director (league_operations staff)
@@ -854,6 +923,8 @@ def apply_passive_scouting_progress(session: FranchiseSession, *, days: int = 1)
         if overlay.get("auto_assigned") and not is_target and not on_watchlist:
             # Staff-run files reveal OVR + a solid ceiling read; a hand-run file goes deeper.
             cap = min(cap, AUTO_FILE_CAP)
+        if baseline_only:
+            cap = min(cap, PASSIVE_BASELINE_CAP)
         new_pct = min(cap, current + gain)
         if new_pct <= current + 0.005:
             continue
@@ -1389,6 +1460,24 @@ def get_scouting_state(session: FranchiseSession) -> Dict[str, Any]:
         if isinstance(ov, dict) and float(ov.get("scouted_percentage") or 0) >= DRAFT_OVR_REVEAL_THRESHOLD
     )
     full = sum(1 for ov in prospects.values() if isinstance(ov, dict) and float(ov.get("scouted_percentage") or 0) >= 100.0)
+    # Compact per-prospect flags so the client can rebuild stars / assignments on
+    # screen open (the light franchise payload only carries prospect_count).
+    _wl_ids = {str(x) for x in (state.get("watchlist") or [])}
+    prospect_meta: Dict[str, Dict[str, Any]] = {}
+    for _k, _ov in prospects.items():
+        if not isinstance(_ov, dict):
+            continue
+        _a = str(_ov.get("assigned_scout") or "").strip()
+        _w = bool(_ov.get("watchlist")) or str(_k) in _wl_ids
+        if _a or _w or _ov.get("target") or _ov.get("do_not_draft"):
+            prospect_meta[str(_k)] = {
+                "watchlist": _w,
+                "assigned_scout": _a or None,
+                "target": bool(_ov.get("target")),
+                "do_not_draft": bool(_ov.get("do_not_draft")),
+            }
+    for _k in _wl_ids:
+        prospect_meta.setdefault(_k, {"watchlist": True, "assigned_scout": None, "target": False, "do_not_draft": False})
 
     return {
         "date": _calendar_iso(session, cur),
@@ -1404,6 +1493,7 @@ def get_scouting_state(session: FranchiseSession) -> Dict[str, Any]:
         "budget": budget,
         "used_budget": used,
         "budget_remaining": max(0.0, budget - used),
+        "budget_ledger": _ledger_view(session, state),
         "action_costs": action_cost_table(state),
         "active_deployments": list(state.get("active_deployments") or []),
         "deployment_days": DEPLOYMENT_DAYS,
@@ -1423,8 +1513,10 @@ def get_scouting_state(session: FranchiseSession) -> Dict[str, Any]:
             for r, n in _region_counts(entries).items()
         },
         "budget_source": str(state.get("budget_source") or "default"),
+        "trips": scouting_trip_catalog(session).get("trips"),
         "log": list(state.get("log") or [])[-SCOUTING_LOG_MAX:],
         "auto_manage": bool(state.get("auto_manage")),
+        "prospect_meta": prospect_meta,
         "desk": {
             "projected_pick": pick,
             "draft_range": _draft_range_keys(entries, pick, max(1, len(getattr(session, "team_by_id", {}) or {}) or 32)),
@@ -1606,7 +1698,10 @@ def _estimate_cost(
     charged as sent, so a client could scout for $0). Bulk sweeps add a small
     per-prospect cost on top of the trip."""
     base = 18_000.0 + ACTION_SCOUTED_GAIN.get(action, 8.0) * 2_200.0
-    if action == "region_sweep":
+    trip = SCOUTING_TRIPS.get(action)
+    if trip is not None:
+        base = float(trip["base"]) + min(int(n_targets), int(trip["per_cap"])) * float(trip["per"])
+    elif action == "region_sweep":
         # Coverage is a flat crew cost plus a little per prospect, capped. It used to be
         # $1,500 per prospect uncapped: one North America sweep (~600 players) cost ~$960K.
         base = REGION_SWEEP_BASE + min(int(n_targets), REGION_SWEEP_PER_CAP) * REGION_SWEEP_PER_PROSPECT
@@ -1677,7 +1772,10 @@ def _apply_to_targets(
             if _slug(str(e.get("country") or "")) == country_id:
                 affected.append(str(e.get("key")))
 
-    if not affected and target_id and target_id in entry_by_key:
+    trip = SCOUTING_TRIPS.get(action)
+    if trip is not None:
+        affected = _trip_targets(session, state, action, trip, entries, body, month)
+    elif not affected and target_id and target_id in entry_by_key:
         affected = [target_id]
 
     # One-time deep dives: a second interview / medical / workout adds nothing.
@@ -1709,7 +1807,11 @@ def _apply_to_targets(
         if cancel:
             continue
         current = _scouted_pct(entry, overlay, month)
-        new_pct = min(100.0, current + gain)
+        if trip is not None:
+            # A trip only starts or deepens a file up to its own ceiling.
+            new_pct = max(current, min(float(trip["file_cap"]), current + gain))
+        else:
+            new_pct = min(100.0, current + gain)
         gains_out.append({
             "id": pid,
             "name": str(entry.get("name") or ""),
@@ -1766,6 +1868,114 @@ def _apply_to_targets(
             _register_coverage_deployment(state, session, kind="country", deploy_id=country_id)
 
     return affected, cost
+
+
+def _trip_targets(
+    session: FranchiseSession,
+    state: Mapping[str, Any],
+    action: str,
+    trip: Mapping[str, Any],
+    entries: List[Mapping[str, Any]],
+    body: Mapping[str, Any],
+    month: Optional[int],
+    pct_map: Optional[Dict[str, float]] = None,
+) -> List[str]:
+    """Prospects a bulk trip covers. Files already at the trip's ceiling are skipped
+    (and not charged for)."""
+    cap = float(trip["file_cap"])
+
+    def _pct(e: Mapping[str, Any]) -> float:
+        key = str(e.get("key") or "")
+        if pct_map is not None and key in pct_map:
+            return pct_map[key]
+        return _scouted_pct(e, _prospect_overlay(state, key), month)
+
+    target = str(body.get("target_id") or body.get("league") or body.get("position") or "").strip()
+    picked: List[Mapping[str, Any]] = []
+    if action == "board_tour":
+        picked = list(entries)
+    elif action == "showcase_circuit":
+        top_n = int(trip.get("top_n") or 96)
+        picked = [e for e in entries if 0 < int(e.get("rank") or 999) <= top_n]
+    elif action == "league_tour":
+        want = target.upper()
+        picked = [
+            e for e in entries
+            if want and want in (str(e.get("league_code") or "").upper(), str(e.get("league") or "").upper())
+        ]
+    elif action == "draft_range_trip":
+        pick = _projected_pick(session)
+        keys = set(_draft_range_keys(entries, pick, max(1, len(getattr(session, "team_by_id", {}) or {}) or 32)))
+        picked = [e for e in entries if str(e.get("key")) in keys]
+    elif action == "position_sweep":
+        want = target.upper()
+        groups = {"F": ("C", "LW", "RW", "F", "W"), "W": ("LW", "RW", "W"), "D": ("D", "LD", "RD"), "G": ("G",)}
+        allowed = groups.get(want, (want,))
+        picked = [e for e in entries if want and str(e.get("position") or "").upper() in allowed]
+    elif action == "sleeper_hunt":
+        min_rank = int(trip.get("min_rank") or 100)
+        max_sc = float(trip.get("max_scouted") or 25.0)
+        for e in entries:
+            if int(e.get("rank") or 999) < min_rank:
+                continue
+            if _pct(e) <= max_sc:
+                picked.append(e)
+    out: List[str] = []
+    for e in picked:
+        key = str(e.get("key") or "")
+        if not key:
+            continue
+        if _pct(e) >= cap:
+            continue
+        out.append(key)
+    return out
+
+
+def scouting_trip_catalog(session: FranchiseSession) -> Dict[str, Any]:
+    """Trips with live prices and how many files each would move today."""
+    state = _ensure_scouting_state(session)
+    entries = _draft_entries(session)
+    month = _draft_franchise_date_context(session).get("month")
+    leagues: Dict[str, int] = {}
+    league_label: Dict[str, str] = {}
+    pct_map: Dict[str, float] = {}
+    for e in entries:
+        code = str(e.get("league_code") or e.get("league") or "")
+        if code:
+            leagues[code] = leagues.get(code, 0) + 1
+            league_label.setdefault(code, str(e.get("league") or e.get("league_display") or code))
+        key = str(e.get("key") or "")
+        if key:
+            pct_map[key] = _scouted_pct(e, _prospect_overlay(state, key), month)
+    trips = []
+    for action, trip in SCOUTING_TRIPS.items():
+        options: List[Dict[str, Any]] = []
+        if action == "league_tour":
+            for code, n in sorted(leagues.items(), key=lambda kv: -kv[1]):
+                tgt = _trip_targets(session, state, action, trip, entries, {"target_id": code}, month, pct_map)
+                options.append({
+                    "id": code, "label": league_label.get(code, code), "prospects": n, "files": len(tgt),
+                    "cost": int(round(_estimate_cost({"intensity": "normal"}, action, state, n_targets=max(1, len(tgt))))),
+                })
+        elif action == "position_sweep":
+            for code, label in (("F", "Forwards"), ("D", "Defence"), ("G", "Goalies")):
+                tgt = _trip_targets(session, state, action, trip, entries, {"target_id": code}, month, pct_map)
+                options.append({
+                    "id": code, "label": label, "files": len(tgt),
+                    "cost": int(round(_estimate_cost({"intensity": "normal"}, action, state, n_targets=max(1, len(tgt))))),
+                })
+        tgt = [] if options else _trip_targets(session, state, action, trip, entries, {}, month, pct_map)
+        trips.append({
+            "id": action,
+            "label": trip["label"],
+            "blurb": trip["blurb"],
+            "gain": ACTION_SCOUTED_GAIN.get(action, 0.0),
+            "file_cap": trip["file_cap"],
+            "files": len(tgt),
+            "cost": int(round(_estimate_cost({"intensity": "normal"}, action, state, n_targets=max(1, len(tgt))))) if not options else None,
+            "options": options,
+        })
+    return {"trips": trips, "intensity_mult": dict(INTENSITY_MULT)}
 
 
 def _upsert_assignment(
@@ -2046,6 +2256,12 @@ def apply_scouting_command(
 
     affected, cost = _apply_to_targets(session, state, body, action)
     state["used_budget"] = used + cost
+    if cost > 0:
+        _led = state.setdefault("budget_ledger", [])
+        _led.append({"day": int(getattr(session, "calendar_cursor", 0) or 0),
+                     "label": str((SCOUTING_TRIPS.get(action) or {}).get("label") or action.replace("_", " ").title()),
+                     "amount": -int(round(cost))})
+        state["budget_ledger"] = _led[-40:]
     gains = list(state.pop("_last_gains", None) or [])
     unlocked = [g for g in gains if g.get("unlock")]
     label = action.replace("_", " ")
@@ -2053,6 +2269,8 @@ def apply_scouting_command(
         label = "Coverage deployed"
     elif action == "player_focus":
         label = "Scout visit"
+    elif action in SCOUTING_TRIPS:
+        label = str(SCOUTING_TRIPS[action]["label"])
     who = gains[0]["name"] if len(gains) == 1 else f"{len(gains)} prospects"
     avg_gain = round(sum(g["after"] - g["before"] for g in gains) / len(gains), 1) if gains else 0.0
     text = f"{label.capitalize()}: {who} (+{avg_gain}% file{' each' if len(gains) > 1 else ''})"

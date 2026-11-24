@@ -254,9 +254,13 @@ def apply_regression(player: Any, rng: Any) -> None:
         return
 
     skip = ("potential", "ceiling", "overall", "ovr")
+    try:
+        from app.sim_engine.entities.ratings_model import TRAIT_KEYS as _TK
+    except Exception:  # pragma: no cover
+        _TK = frozenset()
     for k in list(ratings.keys()):
         name = str(k).lower()
-        if any(token in name for token in skip):
+        if any(token in name for token in skip) or k in _TK or name.startswith("_"):
             continue
         try:
             ratings[k] = _clamp_rating(float(ratings[k]) - float(drop))

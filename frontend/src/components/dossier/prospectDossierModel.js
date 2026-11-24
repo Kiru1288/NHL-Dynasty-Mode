@@ -304,15 +304,45 @@ function chaptersOf(player, profile) {
     || null;
 }
 
+// "Fogged" files carry ranges (e.g. 80–96), which skillFromRaw shows as bands.
+// Only a truly hidden file locks the chapters.
 function chapterHidden(player, profile) {
   return Boolean(
     player?.chapterProfile?.hidden
     || player?.chapter_profile?.hidden
     || profile?.chapterProfileHidden
-    || profile?.chapter_profile?.hidden
-    || player?.chapter_profile?.fogged
-    || profile?.chapterProfileFogged,
+    || profile?.chapter_profile?.hidden,
   );
+}
+
+/** On-ice chapters only: Character is judged by its traits, not on the skill scale. */
+const ON_ICE = (s) => s.key !== "character";
+
+/** All genuinely bad character traits folded into one finding, so they take one slot. */
+function characterConcern(character, confidence) {
+  const bad = character.traits.filter((t) => (tierRank(t.tier) ?? 9) <= TIER_RANK.bad);
+  const awful = bad.filter((t) => (tierRank(t.tier) ?? 9) <= TIER_RANK.awful);
+  // With five traits, one or two low reads are ordinary variance. It takes the
+  // league-wide "disastrous attitude" flag (~8% of a class), three Bad traits, or two
+  // Awful ones (~3% between them).
+  if (!character.disaster && bad.length < 3 && awful.length < 2) return null;
+  const worst = [...awful, ...bad.filter((t) => !awful.includes(t))];
+  if (!worst.length) {
+    character.traits.filter((t) => (tierRank(t.tier) ?? 9) <= TIER_RANK.weak).forEach((t) => worst.push(t));
+  }
+  return {
+    key: "char-concern",
+    title: "Character",
+    label: "Character",
+    detail: worst.length ? worst.map((t) => `${t.label.toLowerCase()} ${t.tier.label.toLowerCase()}`).join(", ") : "attitude flagged league-wide",
+    evidence: worst.length ? worst.map((t) => `${t.label} ${t.tier.label.toLowerCase()}`).join(" · ") : "Disastrous attitude on file",
+    benchmark: "Character traits on file",
+    why: "habits that shape development",
+    confidence: confidence || null,
+    kind: "projection",
+    severity: character.disaster || awful.length >= 2 ? "Notable" : "Minor",
+    weight: character.disaster || awful.length >= 2 ? 60 : 35,
+  };
 }
 
 function readRaw(chapters, key) {
@@ -418,7 +448,8 @@ function wordTier(raw) {
   if (/\bgood\b/.test(s)) return skillTier(68);
   if (s.includes("average")) return skillTier(60);
   if (s.includes("weak") || s.includes("below")) return skillTier(52);
-  if (s.includes("bad") || s.includes("awful") || s.includes("poor")) return skillTier(40);
+  if (s.includes("awful")) return skillTier(38);
+  if (s.includes("bad") || s.includes("poor")) return skillTier(45);
   return null;
 }
 
@@ -439,7 +470,8 @@ function buildCharacter(profile, filePct) {
   });
   const flagged = traits.some((t) => (tierRank(t.tier) ?? 9) <= TIER_RANK.weak);
   const visible = traits.length > 0 && (filePct >= 36 || flagged);
-  return { traits, visible, flagged, unmodelled };
+  const disaster = Boolean(profile?.character_read?.character_concerns);
+  return { traits, visible, flagged, unmodelled, disaster };
 }
 
 function phrasePercentile(p) {
@@ -449,7 +481,7 @@ function phrasePercentile(p) {
 }
 
 function buildNotes(skills, character) {
-  const ranked = skills.filter((s) => !s.locked && (s.percentile != null || s.tier));
+  const ranked = skills.filter((s) => !s.locked && ON_ICE(s) && (s.percentile != null || s.tier));
   const byPct = (a, b) => (b.percentile ?? -1) - (a.percentile ?? -1);
   const strengths = [];
   ranked
@@ -479,19 +511,14 @@ function buildNotes(skills, character) {
       const detail = phrasePercentile(s.percentile);
       if (detail) concerns.push({ key: s.key, label: s.label, detail });
     });
-  character.traits
-    .filter((t) => (tierRank(t.tier) ?? 9) <= TIER_RANK.weak)
-    .forEach((t) => {
-      if (concerns.length >= 3) return;
-      if (concerns.some((c) => c.key === t.key)) return;
-      concerns.push({ key: t.key, label: t.label, detail: t.tier.label.toLowerCase() });
-    });
   ranked
     .filter((s) => (tierRank(s.tier) ?? 9) <= TIER_RANK.weak && !concerns.some((c) => c.key === s.key))
-    .slice(0, Math.max(0, 3 - concerns.length))
+    .slice(0, Math.max(0, 2 - concerns.length))
     .forEach((s) => {
       concerns.push({ key: `tier-${s.key}`, label: s.label, detail: s.tier.label.toLowerCase() });
     });
+  const charLine = characterConcern(character);
+  if (charLine && concerns.length < 3) concerns.push({ key: charLine.key, label: charLine.label, detail: charLine.detail });
 
   return {
     strengths: strengths.slice(0, 3),
@@ -843,7 +870,7 @@ function buildFindings({ skills, character, intel, peak, identity, display }) {
   const strengths = [];
   const concerns = [];
   skills.forEach((s) => {
-    if (s.locked || s.percentile == null) return;
+    if (s.locked || s.percentile == null || !ON_ICE(s)) return;
     const base = {
       key: s.key,
       title: s.label,
@@ -891,22 +918,10 @@ function buildFindings({ skills, character, intel, peak, identity, display }) {
     });
   }
 
-  character.traits
-    .filter((t) => (tierRank(t.tier) ?? 9) <= TIER_RANK.weak)
-    .forEach((t) => {
-      concerns.push({
-        key: `char-${t.key}`,
-        title: t.label,
-        evidence: `Scouted ${t.tier.label.toLowerCase()}`,
-        benchmark: "Character trait on file",
-        why: null,
-        confidence: intel?.confidence?.character?.level || null,
-        kind: "projection",
-        severity: (tierRank(t.tier) ?? 9) <= TIER_RANK.bad ? "Notable" : "Minor",
-        // An awful or bad modelled trait outranks a middling chapter.
-        weight: 90 - 10 * (tierRank(t.tier) ?? 0),
-      });
-    });
+  // Only genuinely bad character is a concern ("Weak" is the normal spread), and all of
+  // it shares one slot so on-ice evidence is not crowded out.
+  const charFinding = characterConcern(character, intel?.confidence?.character?.level);
+  if (charFinding) concerns.push(charFinding);
 
   if (intel?.confidence?.development?.level === "Wide" && !peak.hidden) {
     concerns.push({
@@ -1204,6 +1219,7 @@ export function __selfTest() {
     strengths: ["Shot tool — Shot grades 92 — World-Class", "Vision tool — Vision grades 87 — Elite"],
     concerns: [],
     character_read: {
+      character_concerns: true,
       headline: "Recognized leader",
       traits: [
         { label: "Work Ethic", tier: "Awful" },
@@ -1291,7 +1307,7 @@ export function __selfTest() {
   const intelProfile = {
     ...daltonProfile,
     userScoutPct: 80,
-    character_read: { traits: [{ label: "Coachability", tier: "Awful", modelled: true }, { label: "Locker Room Presence", tier: "Unknown", modelled: false }] },
+    character_read: { character_concerns: true, traits: [{ label: "Coachability", tier: "Awful", modelled: true }, { label: "Locker Room Presence", tier: "Unknown", modelled: false }] },
     intel: {
       confidence: { development: { level: "Wide", why: "Ceiling band is 9 points wide." }, translation: { level: "Reliable" }, character: { level: "Read" } },
       translation: { observed: { gp: 50, points: 80 }, nhle: 48, context_band: "Elite" },
@@ -1301,7 +1317,7 @@ export function __selfTest() {
   const filedPeers = peers.map((p, i) => ({ ...p, dossier: { ...daltonProfile, now_range: { low: 70 + i, high: 72 + i }, peak_range: { low: 84 + i, high: 90 + i } } }));
   const rich = buildProspectDossierModel({ ...dalton, dedicatedScoutingPct: 80 }, intelProfile, { allProspects: filedPeers, userScoutPct: 80 });
   if (!rich.findings.strengths.some((f) => f.key === "translation")) errors.push("intel: translation strength missing");
-  if (!rich.findings.concerns.some((f) => f.key === "char-coach")) errors.push("intel: modelled trait concern missing");
+  if (!rich.findings.concerns.some((f) => f.key === "char-concern")) errors.push("intel: modelled trait concern missing");
   if (!rich.character.unmodelled.includes("Locker Room")) errors.push("intel: unmodelled trait not reported");
   if (rich.findings.strengths.concat(rich.findings.concerns).some((f) => !f.evidence || !f.benchmark || !f.kind)) errors.push("intel: finding missing evidence");
   if (!rich.summary || /\(\s*[^)]*\(/.test(rich.summary)) errors.push(`intel: summary ${rich.summary}`);

@@ -1909,6 +1909,24 @@ def _phase_is_in_season(session: Any) -> bool:
     return phase in ("regular", "preseason", "playoffs", "playoff_ready")
 
 
+def _close_band_m(want_aav: float) -> float:
+    """How far under the ask still counts as the same offer.
+
+    On a league-minimum deal, $100k is a real slice of the contract. On an $8M
+    deal it is noise. The band is 2.5% of the ask, never under $80k and never
+    over $400k.
+    """
+    ask = max(0.5, float(want_aav or 0.0))
+    return max(0.08, min(0.40, ask * 0.025))
+
+
+def _money_phrase(gap_m: float) -> str:
+    mag = abs(float(gap_m or 0.0))
+    if mag < 1.0:
+        return f"${mag * 1000:.0f}k"
+    return f"${mag:.2f}M"
+
+
 def _agent_offer_dialogue(
     player: Any,
     *,
@@ -1919,6 +1937,9 @@ def _agent_offer_dialogue(
     accepted: bool,
     instant: bool,
     reason: str,
+    counter_aav: Optional[float] = None,
+    budged: bool = False,
+    held_firm: bool = False,
 ) -> str:
     """What the agent says about the offer on the table. Millions, not nickels."""
     name = "The agent"
@@ -1934,14 +1955,47 @@ def _agent_offer_dialogue(
         return f"{name}: {who} will sign this. Send the paperwork."
     if accepted:
         return f"{name}: {who} is taking this home. You'll have an answer in a day or two."
+    if "protection" in (reason or "").lower():
+        return f"{name}: {reason}. The money is not what is holding this up."
+    if not accepted and held_firm:
+        extra = ""
+        if years + 1 < want_years:
+            extra = f" He also wants {want_years} years, not {years}."
+        return f"{name}: This offer upset him. He is not coming off the ask.{extra}"
+    if years + 1 < want_years and gap_m > -0.5:
+        money = ""
+        if budged and counter_aav is not None:
+            money = f" On the dollars, he will come down to ${float(counter_aav):.2f}M."
+        return (
+            f"{name}: The money is in the conversation. The term is not. "
+            f"He wants {want_years} years, and you offered {years}.{money}"
+        )
+    if not accepted and budged and counter_aav is not None and gap_m < -0.05:
+        return (
+            f"{name}: He'll move. ${float(counter_aav):.2f}M AAV is the counter. "
+            f"Meet that and this can get done."
+        )
+    # A hundred thousand is the story only on a small contract. On a star deal, say so.
+    if abs(gap_m) <= 0.15 and not accepted:
+        side = "under" if gap_m < 0 else "over"
+        extra = f" {reason}." if reason else ""
+        return (
+            f"{name}: You're {_money_phrase(gap_m)} {side} the number. "
+            f"That does not decide a deal this size.{extra} Tell me about term, a clause, or a bonus."
+        )
+    if -0.75 < gap_m < -0.15:
+        return (
+            f"{name}: {_money_phrase(gap_m)} short of the ask. We can bridge that if the term is what he asked for."
+        )
     if gap_m <= -2.5:
         return (
-            f"{name}: You're millions under the ask. A hundred thousand doesn't move us. "
-            f"Come back with real money."
+            f"{name}: You're {_money_phrase(gap_m)} under the ask. That's the whole negotiation. "
+            f"Come back closer and we'll keep talking."
         )
     if gap_m <= -0.75:
         return (
-            f"{name}: That's still short by real money. We don't negotiate in hundred-thousand increments."
+            f"{name}: Still {_money_phrase(gap_m)} short. A hundred thousand won't close it, "
+            f"but we are not walking over nickels either."
         )
     if abs(gap_m) < 0.35:
         if stay_label == "High":
@@ -2614,7 +2668,7 @@ def generate_contract_terms(
         aav = _apply_bad_contract_premium(aav, fair, bad_type, rng)
         meta["bad_contract_type"] = bad_type
 
-    aav = max(LEAGUE_MINIMUM_AAV_M, round(aav, 3))
+    aav = max(LEAGUE_MINIMUM_AAV_M, round(min(aav, _max_contract_m(league)), 3))
     if max_aav_m is not None:
         ceiling = max(0.0, float(max_aav_m))
         if ceiling < LEAGUE_MINIMUM_AAV_M:
@@ -4395,7 +4449,9 @@ def expose_player_to_waivers(
     ok, block_reason = can_waive_or_bury(player)
     if not ok:
         return {"ok": False, "reason": block_reason}
-    if is_compliance_protected(player, team):
+    # The user can waive anyone who is legally eligible, including a star.
+    # CPU compliance passes still refuse to expose a core player.
+    if reason not in ("manual_waive", "send_down", "send_down_echl") and is_compliance_protected(player, team):
         return {"ok": False, "reason": "compliance_protected"}
     if is_waiver_exempt(player, team, league):
         return {"ok": False, "reason": "waiver_exempt_use_bury"}
@@ -5780,9 +5836,15 @@ def evaluate_contract_offer(
         accept_cut -= 3.0
     accept_cut = max(48.0, accept_cut)
     accepted = interest >= accept_cut and meets_floor
-    # A player who doesn't want to stay won't take less than his number.
-    if accepted and stay_label == "Low" and gap_m < 0:
+    close_band = _close_band_m(want_aav)
+    # A player who doesn't want to stay still signs inside the close band.
+    # A dollar under the ask used to end the talks.
+    if accepted and stay_label == "Low" and gap_m < -close_band:
         accepted = False
+    # Money at the ask does not buy a one-year deal when he asked for four or five.
+    # A real overpay (about 12% or $750k) can still shorten the term.
+    term_short = years < max(1, want_years - 1)
+    term_buyout = max(0.75, want_aav * 0.12)
     # His ask is his ask: meeting it (with acceptable term and the protection he
     # wants) gets a yes. Previously the at-ask anchor sat under the acceptance bar
     # and a +$750K rule rejected offers at, and even 20-40% over, the ask.
@@ -5802,7 +5864,7 @@ def evaluate_contract_offer(
     # when the fit is clearly bad.
     if (
         accepted
-        and aav_m < fit_ask - 0.005
+        and aav_m < fit_ask - close_band
         and not destination.get("own_club")
         and ovr >= 74
         and (destination.get("dealbreaker") or dest_score <= -6.0)
@@ -5810,7 +5872,7 @@ def evaluate_contract_offer(
         accepted = False
     if (
         not _hard_no
-        and aav_m >= fit_ask - 0.005
+        and aav_m >= fit_ask - close_band
         and _clause_ok
         and _term_ok
         and not bonus_short
@@ -5820,6 +5882,11 @@ def evaluate_contract_offer(
         interest = min(130.0, interest)
         meets_floor = True
         accepted = True
+    if accepted and term_short and gap_m < term_buyout:
+        accepted = False
+    clause_missing = preferred_clause != "None" and not _clause_ok
+    if accepted and clause_missing and gap_m < max(0.60, want_aav * 0.08):
+        accepted = False
 
     # Open market: he compares your offer with the best CPU bid on the board
     # (salary, term and fit), not just with his ask.
@@ -5845,14 +5912,20 @@ def evaluate_contract_offer(
         if standing and standing.get("rival"):
             market_rival = standing["rival"]
             market_ratio = float(standing.get("ratio") or 0.0)
-            if market_ratio < 1.0:
-                interest -= min(26.0, (1.0 - market_ratio) * 130.0)
-                if market_ratio < 0.985:
+            rival_aav = float(market_rival.get("aav_m") or 0.0)
+            short_m = rival_aav - aav_m
+            noise = _close_band_m(rival_aav or want_aav)
+            if short_m > noise:
+                interest -= min(16.0, ((short_m - noise) / max(0.4, rival_aav * 0.08)) * 10.0)
+                # Clearly beaten: about 7% or $450k, whichever is more. $100k is not that.
+                if short_m > max(0.45, rival_aav * 0.07):
                     accepted = False
                     outbid = True
                     beat_aav = standing.get("match_aav_m")
+            elif short_m > 0:
+                interest -= min(3.0, (short_m / max(0.05, noise)) * 2.0)
             else:
-                interest += min(5.0, (market_ratio - 1.0) * 50.0)
+                interest += min(5.0, max(0.0, -short_m) / max(0.5, rival_aav * 0.1) * 4.0)
             interest = max(0.0, interest)
 
     # Soft ceiling: the meter climbs slowly past 70, so overpaying has diminishing
@@ -5874,6 +5947,8 @@ def evaluate_contract_offer(
         )
     elif accepted and instant_accept:
         reason = "Accepted immediately"
+    elif accepted and str(context or "").lower() in ("re_sign", "extension", "rfa"):
+        reason = "He'll take it home and talk to his family. Answer in a day or two."
     elif accepted and market_rival is not None:
         reason = "Considering — weighing your offer against other clubs"
     elif accepted:
@@ -5883,7 +5958,7 @@ def evaluate_contract_offer(
     elif (
         not destination.get("own_club")
         and (destination.get("dealbreaker") or dest_score <= -6.0)
-        and aav_m < fit_ask - 0.005
+        and aav_m < fit_ask - close_band
     ):
         neg = [f for f in destination.get("factors") or [] if float(f.get("effect") or 0) < 0]
         reason = (
@@ -5909,13 +5984,28 @@ def evaluate_contract_offer(
         resolve_days = 0
 
     counter_years = max(years, want_years)
-    term_relief = 0.0
-    if counter_years > years:
-        term_relief = min(0.08, 0.02 * (counter_years - years) * (0.5 + security))
-    counter_base = want_aav
+    # He comes off the ask toward his floor. He holds the ask only when the
+    # offer is an insult, or he already does not want to be here and you are short.
+    lowball = aav_m < want_aav * 0.85 and (want_aav - aav_m) >= 0.25
+    held_firm = bool(lowball or (stay_label == "Low" and loyalty <= 0.38 and gap_m < -0.15))
+    room = max(0.0, want_aav - effective_min)
+    budged = False
+    if held_firm or room < 0.05:
+        counter_base = want_aav
+    else:
+        flex = 0.04 + 0.035 * max(0.0, min(1.0, float(loyalty)))
+        if stay_label == "High":
+            flex += 0.02
+        elif stay_label == "Medium":
+            flex += 0.01
+        move = min(room, max(0.10, want_aav * flex))
+        counter_base = want_aav - move
+        budged = move >= 0.05
     if not destination.get("own_club") and ovr >= 74 and (destination.get("dealbreaker") or dest_score <= -6.0):
-        counter_base = fit_ask
-    counter_aav = round(max(effective_min, counter_base * (1.0 - term_relief)), 3)
+        counter_base = max(counter_base, fit_ask)
+        budged = False
+        held_firm = True
+    counter_aav = round(max(effective_min, counter_base), 3)
     # Never counter above an offer that already meets his number (the old +2%
     # rule escalated forever: offer $2.54M vs a $2.12M ask -> counter $2.59M).
     if aav_m >= counter_aav:
@@ -5998,7 +6088,11 @@ def evaluate_contract_offer(
         cap_delta_m = None
 
     variance_raw = float(prof.get("variance") or 0.0)
-    if variance_raw >= 0.025:
+    if held_firm:
+        agent_mood = "He's dug in. This offer upset him."
+    elif budged:
+        agent_mood = "He'll move off the ask."
+    elif variance_raw >= 0.025:
         agent_mood = "Agent is firm on ask."
     elif variance_raw <= -0.025:
         agent_mood = "Agent seemed flexible."
@@ -6056,6 +6150,9 @@ def evaluate_contract_offer(
             accepted=bool(accepted),
             instant=bool(instant_accept),
             reason=reason,
+            counter_aav=counter_aav,
+            budged=budged,
+            held_firm=held_firm,
         ),
         "market_value_m": demand["market_value_m"],
         "best_rival_offer": (
@@ -6963,8 +7060,8 @@ def sign_minor_or_tryout_contract(
 # ---------------------------------------------------------------------------
 
 _FA_CONTEXTS = ("ufa", "free_agent", "fa", "free_agency")
-TALKS_MAX_REJECTIONS = 4
-TALKS_MAX_LOWBALLS = 3
+TALKS_MAX_REJECTIONS = 6
+TALKS_MAX_LOWBALLS = 4
 LOWBALL_RATIO = 0.85
 
 
@@ -7007,12 +7104,12 @@ def in_season_talks_reluctance(player: Any, season_year: int) -> float:
     prof = _player_negotiation_profile(player)
     ovr = _player_ovr(player)
     p = (
-        0.12
-        + (0.22 if ovr >= 86 else (0.08 if ovr >= 80 else 0.0))
-        + 0.15 * float(prof.get("gamble_pref") or 0.5)
+        0.08
+        + (0.14 if ovr >= 86 else (0.05 if ovr >= 80 else 0.0))
+        + 0.10 * float(prof.get("gamble_pref") or 0.5)
         - 0.18 * float(prof.get("loyalty") or 0.5)
     )
-    return max(0.04, min(0.50, p))
+    return max(0.04, min(0.35, p))
 
 
 def _negotiation_gate(
@@ -7091,7 +7188,7 @@ def _negotiation_gate(
                 want = float(compute_player_demand(player, team, league, context="re_sign").get("want_aav_m") or 0.0)
             except Exception:
                 want = 0.0
-            blow_away = round(want * 1.08, 2)
+            blow_away = round(want * 1.04, 2)
             if want <= 0 or aav_m < blow_away:
                 return {
                     "ok": False,
@@ -7600,12 +7697,24 @@ def sign_player_to_team(
 
     if not eval_result.get("accepted") and not offer.get("force"):
         interest = float(eval_result.get("interest") or 0)
-        status = "rejected" if interest < 40.0 and not eval_result.get("outbid") else "countered"
+        status = "rejected" if interest < 28.0 and not eval_result.get("outbid") else "countered"
         counter = eval_result.get("counter_offer") or {}
         _talks = _record_talks_round(session, player, team, aav_m, float(eval_result.get("want_aav_m") or 0.0))
-        if _talks.get("closed"):
-            status = "rejected"
-            eval_result = {**eval_result, "reason": f"{eval_result.get('reason') or 'No deal'} — he's ended talks for now"}
+        if _talks:
+            left = int(_talks.get("rounds_left") or 0)
+            spoken = str(eval_result.get("agent_dialogue") or "")
+            if _talks.get("closed"):
+                status = "rejected"
+                eval_result = {
+                    **eval_result,
+                    "reason": f"{eval_result.get('reason') or 'No deal'} — he's ended talks for now",
+                    "agent_dialogue": f"{spoken} That's the last conversation this window.".strip(),
+                }
+            elif left > 0 and spoken:
+                eval_result = {
+                    **eval_result,
+                    "agent_dialogue": f"{spoken} We can go back and forth {left} more time{'s' if left != 1 else ''}.",
+                }
         if session is not None and pid and status == "countered":
             neg_map = getattr(session, "resign_negotiations", {}) or {}
             entry = neg_map.get(pid) if isinstance(neg_map.get(pid), dict) else None
@@ -14703,3 +14812,132 @@ def run_cap_compliance_before_season(session: Any, *, allow_rebalance: bool = Fa
                 rebalance_team_cap_at_bootstrap(team, league, season_year, session.sim.rng)
                 actions.append({"team_id": _get(team, "team_id", ""), "action": "bootstrap_trim"})
     return {"actions": actions, "pipeline": pipeline, "roster_fill": fill}
+
+
+
+# ---------------------------------------------------------------------------
+# Max contract + realistic fallback pricing when real (Spotrac) contracts can't be fetched
+
+def _max_contract_m(league: Any, season_year: Optional[int] = None) -> float:
+    """CBA max: 20% of the upper limit. Generated deals were reaching $21-25M."""
+    try:
+        from app.sim_engine.economy.cap_engine import nhl_upper_limit_millions
+
+        sy = season_year if season_year is not None else _get(league, "season_year", None)
+        return round(0.20 * float(nhl_upper_limit_millions(int(sy) if sy else None, league)), 3)
+    except Exception:
+        return 19.1
+
+
+# OVR league percentile (0 = best) -> cap hit, shaped on the real 2025-26 NHL pay scale.
+_REAL_PAY_CURVE = [(0.0, 13.5), (0.01, 12.0), (0.03, 10.5), (0.06, 9.0), (0.10, 7.75), (0.15, 6.6),
+                   (0.22, 5.5), (0.30, 4.5), (0.40, 3.5), (0.50, 2.6), (0.60, 1.9), (0.70, 1.4),
+                   (0.80, 1.05), (1.0, 0.8)]  # at a $95.5M cap; scaled with the cap
+
+
+def _pay_from_percentile(pct: float) -> float:
+    pct = max(0.0, min(1.0, float(pct)))
+    for (p0, v0), (p1, v1) in zip(_REAL_PAY_CURVE, _REAL_PAY_CURVE[1:]):
+        if pct <= p1:
+            t = (pct - p0) / max(1e-9, p1 - p0)
+            return v0 + (v1 - v0) * t
+    return _REAL_PAY_CURVE[-1][1]
+
+
+def _contract_source(player: Any) -> str:
+    c = _get(player, "contract", None)
+    return str((c.get("source") if isinstance(c, dict) else getattr(c, "source", "")) or getattr(player, "contract_source", "") or "").lower()
+
+
+def _set_contract_aav(player: Any, aav: float) -> None:
+    aav = round(float(aav), 3)
+    c = _get(player, "contract", None)
+    keys = ("aav_m", "cap_hit_m", "salary_m", "base_salary_m")
+    if isinstance(c, dict):
+        for k in keys:
+            c[k] = aav
+        hits = c.get("season_cap_hits")
+        if isinstance(hits, list) and hits:
+            c["season_cap_hits"] = [aav for _ in hits]
+    elif c is not None:
+        for k in keys:
+            try:
+                setattr(c, k, aav)
+            except Exception:
+                pass
+    try:
+        player.cap_hit_m = aav
+        player.aav_m = aav
+    except Exception:
+        pass
+
+
+def calibrate_estimated_contracts(league: Any, season_year: int, *, rng: Optional[random.Random] = None) -> Dict[str, Any]:
+    """Re-price contracts that were estimated because the real contract couldn't be matched.
+
+    The old estimate priced straight off OVR, capped at $13M: every star landed on $13.00M
+    and whole rosters were jammed against the cap. This prices each estimated deal from the
+    player's league OVR rank on the real NHL pay scale (age-adjusted), then trims any club
+    that is still over the cap so it opens with a little room. Real, signed and ELC deals
+    are never touched.
+    """
+    rng = rng or random.Random(f"calibrate|{season_year}")
+    teams = list(_get(league, "teams", None) or [])
+    skaters: List[Tuple[float, Any]] = []
+    goalies: List[Tuple[float, Any]] = []
+    for t in teams:
+        for p in list(_get(t, "roster", None) or []):
+            (goalies if _player_pos(p) == "G" else skaters).append((_player_ovr(p), p))
+    if not skaters:
+        return {"repriced": 0}
+    max_m = _max_contract_m(league, season_year)
+    cap_scale = max(0.8, min(1.6, (max_m / 0.20) / 95.5))
+    repriced = 0
+    for pool, scale in ((skaters, 1.0), (goalies, 0.92)):
+        pool.sort(key=lambda x: -x[0])
+        n = max(1, len(pool) - 1)
+        for i, (ovr, p) in enumerate(pool):
+            if _contract_source(p) != "estimated":
+                continue
+            c = _get(p, "contract", None)
+            ctype = str((c.get("contract_type") if isinstance(c, dict) else getattr(c, "contract_type", "")) or "").upper()
+            if ctype == "ELC":
+                continue
+            age = _player_age(p)
+            aav = _pay_from_percentile(i / n) * scale * cap_scale
+            if age <= 24 and i / n > 0.06:
+                aav *= 0.82  # RFA / bridge years
+            elif age >= 35:
+                aav *= 0.72
+            elif age >= 32:
+                aav *= 0.9
+            aav *= rng.uniform(0.92, 1.08)
+            _set_contract_aav(p, max(LEAGUE_MINIMUM_AAV_M, min(max_m, aav)))
+            repriced += 1
+    trimmed = 0
+    for t in teams:
+        try:
+            snap = get_team_cap_snapshot_full(t, league, None, season_year=season_year)
+            upper = float(snap.get("upper_limit_m") or 0)
+            total = float(snap.get("total_cap_hit_m") or 0)
+        except Exception:
+            continue
+        room_target = rng.uniform(0.75, 5.5)
+        excess = total - (upper - room_target)
+        if upper <= 0 or excess <= 0:
+            continue
+        est = [p for p in list(_get(t, "roster", None) or []) + list(_get(t, "ahl_roster", None) or [])
+               if _contract_source(p) == "estimated"]
+        pool_m = sum(max(0.0, float(_get(p, "cap_hit_m", 0) or 0) - LEAGUE_MINIMUM_AAV_M) for p in est)
+        if pool_m <= 0:
+            continue
+        k = max(0.0, 1.0 - excess / pool_m)
+        for p in est:
+            cur = float(_get(p, "cap_hit_m", 0) or 0)
+            _set_contract_aav(p, LEAGUE_MINIMUM_AAV_M + max(0.0, cur - LEAGUE_MINIMUM_AAV_M) * k)
+        trimmed += 1
+        try:
+            sync_team_cap_fields(t, league)
+        except Exception:
+            pass
+    return {"repriced": repriced, "teams_trimmed": trimmed}

@@ -2423,6 +2423,18 @@ import React, {
       (enabled) => runCommand("staff management", ENDPOINTS.auto, { action: "toggle", enabled }),
       [runCommand]
     );
+
+    // Bulk scouting trips (board tour, league tour, showcase circuit...). Priced server-side.
+    const runTrip = useCallback(
+      (tripId, targetId, intensity, label) =>
+        runCommand(label || "scouting trip", ENDPOINTS.assign, {
+          action: tripId,
+          target_id: targetId || null,
+          intensity: intensity || "normal",
+          phase,
+        }),
+      [runCommand, phase]
+    );
   
     const runProspectAction = useCallback(
       (action) => {
@@ -2560,6 +2572,21 @@ import React, {
               tone="gold"
             />
           </section>
+
+          {safeArray(state.budget_ledger).length > 0 ? (
+            <section className="scout-ledger" aria-label="Budget ledger">
+              <span className="scout-ledger__lab">Budget ledger</span>
+              <ul>
+                {safeArray(state.budget_ledger).slice(0, 8).map((row, i) => (
+                  <li key={`${row.date}-${i}`} className={Number(row.amount) > 0 ? "is-in" : "is-out"}>
+                    <b>{Number(row.amount) > 0 ? "+" : "−"}{formatMoney(Math.abs(Number(row.amount) || 0))}</b>
+                    <span>{row.label}</span>
+                    {row.date ? <em>{String(row.date).slice(5)}</em> : null}
+                  </li>
+                ))}
+              </ul>
+            </section>
+          ) : null}
   
           {(toast.text || loadError || safeArray(meta.notes).length > 0) && (
             <section className="scout-alert-stack">
@@ -2617,6 +2644,7 @@ import React, {
                       onToggleWatch={toggleWatch}
                       onAutoFill={autoFillScouts}
                       onSetAutoManage={setAutoManage}
+                      onRunTrip={runTrip}
                     />
                   )}
 
@@ -2806,6 +2834,91 @@ import React, {
     );
   }
 
+  const TRIP_INTENSITY = [
+    { id: "light", label: "Light", mult: 0.72 },
+    { id: "normal", label: "Normal", mult: 1.0 },
+    { id: "heavy", label: "Heavy", mult: 1.32 },
+    { id: "all_in", label: "All-in", mult: 1.65 },
+  ];
+
+  function ScoutingTripsCard({ trips, budgetLeft, busyAction, onRunTrip }) {
+    const [intensity, setIntensity] = useState("normal");
+    const [choice, setChoice] = useState({});
+    if (!trips.length) return null;
+    const mult = (TRIP_INTENSITY.find((t) => t.id === intensity) || TRIP_INTENSITY[1]).mult;
+
+    return (
+      <section className="scout-card scout-trips">
+        <div className="scout-card-head">
+          <h3>Scouting trips</h3>
+          <span>One-off trips that move many files a little</span>
+        </div>
+        <div className="scout-trips-intensity" role="radiogroup" aria-label="Trip intensity">
+          {TRIP_INTENSITY.map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              className={cx("scout-trip-chip", intensity === t.id && "is-on")}
+              onClick={() => setIntensity(t.id)}
+            >
+              {t.label}
+            </button>
+          ))}
+          <small>{formatMoney(budgetLeft)} left</small>
+        </div>
+        <div className="scout-trips-grid">
+          {trips.map((trip) => {
+            const opts = safeArray(trip.options);
+            const pickedId = choice[trip.id] || (opts[0] && opts[0].id) || "";
+            const opt = opts.find((o) => String(o.id) === String(pickedId)) || null;
+            const files = opt ? numberOr(opt.files, 0) : numberOr(trip.files, 0);
+            const baseCost = opt ? numberOr(opt.cost, 0) : numberOr(trip.cost, 0);
+            const cost = Math.round(baseCost * mult);
+            const gain = Math.round(numberOr(trip.gain, 0) * mult * 10) / 10;
+            const tooPricey = cost > budgetLeft;
+            const disabled = Boolean(busyAction) || files <= 0 || tooPricey;
+            return (
+              <article key={trip.id} className="scout-trip">
+                <header>
+                  <strong>{trip.label}</strong>
+                  <span className="scout-trip-gain">+{gain}% / file</span>
+                </header>
+                <p>{trip.blurb}</p>
+                {opts.length ? (
+                  <select
+                    className="scout-trip-select"
+                    value={pickedId}
+                    onChange={(e) => setChoice((c) => ({ ...c, [trip.id]: e.target.value }))}
+                  >
+                    {opts.map((o) => (
+                      <option key={o.id} value={o.id}>
+                        {o.label} ({numberOr(o.files, 0)} files)
+                      </option>
+                    ))}
+                  </select>
+                ) : null}
+                <div className="scout-trip-foot">
+                  <small>
+                    {files > 0 ? `${files} files · up to ${Math.round(numberOr(trip.file_cap, 0))}%` : `Nothing left under ${Math.round(numberOr(trip.file_cap, 0))}%`}
+                  </small>
+                  <button
+                    type="button"
+                    className="nhlcal-advance-button-secondary"
+                    disabled={disabled}
+                    title={tooPricey ? "Not enough scouting budget" : ""}
+                    onClick={() => onRunTrip && onRunTrip(trip.id, opt ? opt.id : null, intensity, trip.label)}
+                  >
+                    {formatMoney(cost)}
+                  </button>
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      </section>
+    );
+  }
+
   function DeskView({
     state,
     prospects,
@@ -2816,6 +2929,7 @@ import React, {
     onToggleWatch,
     onAutoFill,
     onSetAutoManage,
+    onRunTrip,
   }) {
     const desk = safeObject(state.desk);
     const pick = numberOr(desk.projected_pick, 16);
@@ -2892,6 +3006,13 @@ import React, {
           <StatTile label="OVR revealed" value={numberOr(desk.files_revealed, 0)} sub="Files at 72%+" tone="green" />
           <StatTile label="Full files" value={numberOr(desk.files_full, 0)} sub="100% scouted" tone="blue" />
         </section>
+
+        <ScoutingTripsCard
+          trips={safeArray(state.trips)}
+          budgetLeft={numberOr(state.budget_remaining, 0)}
+          busyAction={busyAction}
+          onRunTrip={onRunTrip}
+        />
 
         <section className="scout-card">
           <div className="scout-card-head">
