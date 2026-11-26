@@ -97768,3 +97768,10 @@ html:not(#_) .eu-btn.is-go { background: var(--eu-green); color: #fff; text-shad
   html:not(#_) .eu-main--league, html:not(#_) .eu-wire { grid-template-columns: 1fr; }
   html:not(#_) .eu-leaguebar { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
+/* European sensation ("Panarin"): gold star treatment on the watch list, card and wire. */
+html:not(#_) .eu-chip.is-star { background: linear-gradient(135deg, #ffe27a, #ffb84d); }
+html:not(#_) .eu-wr.is-sensation { background: linear-gradient(90deg, #fff1a8, #fffaf0 60%) !important; border-color: var(--eu-ink); box-shadow: var(--eu-shadow-sm); }
+html:not(#_) .eu-news li.k-sensation { background: linear-gradient(90deg, #ffe27a, #fff6c9); border-width: 3px; }
+html:not(#_) .eu-story { display: flex; flex-direction: column; gap: 2px; padding: 9px 13px; border: 3px solid var(--eu-ink); border-radius: 14px; background: linear-gradient(135deg, #ffe27a, #ffb84d); box-shadow: var(--eu-shadow-sm); }
+html:not(#_) .eu-story b { font-family: var(--eu-display); font-weight: 400; font-size: 18px; }
+html:not(#_) .eu-story span { font-size: 13px; font-weight: 800; }

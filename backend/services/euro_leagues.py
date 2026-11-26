@@ -40,6 +40,10 @@ CORE_D_TOI = 21.5
 SKATER_TOI_PER_GAME = 300.0      # five skaters x 60 minutes
 FORM_SD = 2.2
 NEWS_CAP = 80
+# A "Panarin": an undrafted European nobody rated who explodes in one season.
+SENSATION_CHECKPOINTS = [((11, 15), 0.25), ((1, 10), 0.35), ((2, 20), 0.20)]  # the last 20% lands at season close
+SENSATION_DECISION = (6, 1)     # if nobody has signed him by June 1, the best NHL suitor does
+SENSATION_LEAGUE_WEIGHT = {"KHL": 3.0, "SHL": 2.0, "LIIGA": 1.5, "NL": 1.2, "CZE": 1.0, "DEL": 0.6}
 CAREER_CAP = 8
 
 # code -> league definition. ``core`` is (F, D, G) tracked players per club.
@@ -547,6 +551,7 @@ def _bootstrap(session: Any, st: Dict[str, Any]) -> None:
         if not getattr(p, "_euro_club", None):
             _set_club(p, None)
     st["bootstrapped"] = True
+    _pick_sensations(session, st, rng)
     refresh_signability_flags(session)
 
 
@@ -561,6 +566,14 @@ def _play_level(st: Dict[str, Any], p: Any) -> float:
     gap = max(0.0, min(15.0, _pot(p) - o))
     age = _age(p)
     youth = 0.35 if age <= 22 else (0.25 if age <= 25 else (0.12 if age <= 27 else 0.0))
+    sens = getattr(p, "_euro_sensation", None)
+    if isinstance(sens, dict) and int(sens.get("season") or 0) == int(st.get("season") or 0):
+        # He plays like the best player in his league from October on, whatever the card
+        # says, and no further: a league-leading year, not a video-game one.
+        code = clubs().get(getattr(p, "_euro_club", None) or "", {}).get("league", "SHL")
+        center = float(LEAGUES.get(code, LEAGUES["SHL"])["center"])
+        lvl = min(max(o + 2.0, center + 9.0), center + 11.5)
+        return lvl + _form(st, _pk(p)) * 0.4
     return o + gap * youth + _form(st, _pk(p))
 
 
@@ -667,10 +680,10 @@ def _play_game(st: Dict[str, Any], home: Dict[str, Any], away: Dict[str, Any], r
         assist_w: List[Tuple[Any, float]] = []
         for p in s["skaters"]:
             toi = CORE_D_TOI if _bucket(p) == "D" else CORE_F_TOI
-            fin = math.exp((s["lv"][_pk(p)] - 70.0) / 10.0)
+            fin = math.exp((s["lv"][_pk(p)] - 70.0) / 12.0)
             score_w.append((p, toi * fin * (0.26 if _bucket(p) == "D" else 1.0)))
             assist_w.append((p, toi * fin * (0.5 if _bucket(p) == "D" else 1.0)))
-        depth_fin = math.exp((depth_lv - 70.0) / 10.0)
+        depth_fin = math.exp((depth_lv - 70.0) / 12.0)
         score_w.append(("DEPTH", s["depth_toi"] * depth_fin * 0.78))
         assist_w.append(("DEPTH", s["depth_toi"] * depth_fin * 0.86))
         n_goals = s["goals"] - (1 if s.get("_ot_goal") is False and s is winner and ot else 0)
@@ -796,9 +809,12 @@ def sync_euro_to_date(session: Any, iso: Optional[str] = None, max_days: int = 4
             days += 1
         _install_season_lines(session, st)
     _track_departures(session, st, target)
+    _advance_sensations(session, st, target)
     _advance_playoffs(session, st, target)
     if not st.get("closed") and target >= _dt.date(season + 1, *SEASON_CLOSE):
         _close_season(session, st, target)
+    if st.get("closed"):
+        _resolve_sensation_market(session, st, target)
     refresh_signability_flags(session, target)
     return games
 
@@ -941,6 +957,202 @@ def _advance_playoffs(session: Any, st: Dict[str, Any], today: _dt.date) -> None
                           league=code)
 
 
+# ----------------------------------------------------------------- sensations ("Panarin")
+def _sensation_of(p: Any, season: int) -> Optional[Dict[str, Any]]:
+    sens = getattr(p, "_euro_sensation", None)
+    if isinstance(sens, dict) and int(sens.get("season") or 0) == int(season):
+        return sens
+    return None
+
+
+def _pick_sensations(session: Any, st: Dict[str, Any], rng: random.Random) -> List[Any]:
+    """Most seasons, one undrafted European nobody rated is about to explode.
+
+    He looks like an ordinary 64-74 import on a cheap deal that ends this spring.
+    By January he leads his league; by April he is an NHL top-six talent and
+    every club wants him."""
+    season = int(st["season"])
+    if any(_sensation_of(p, season) for p in _pool(session)):
+        return []
+    roll = rng.random()
+    n = 0 if roll < 0.15 else (1 if roll < 0.85 else 2)
+    cands = []
+    for p in _pool(session):
+        cid = getattr(p, "_euro_club", None)
+        if not cid or getattr(p, "_euro_ex_nhl", False) or getattr(p, "_euro_sensation", None):
+            continue
+        age, o = _age(p), _ovr(p)
+        if not (21 <= age <= 25 and 63.0 <= o <= 74.0) or _bucket(p) == "G":
+            continue
+        code = clubs()[cid]["league"]
+        w = SENSATION_LEAGUE_WEIGHT.get(code, 1.0) * (1.4 if age <= 23 else 1.0)
+        cands.append((p, w))
+    picked: List[Any] = []
+    for _ in range(n):
+        p = _pick(rng, [(q, w) for q, w in cands if q not in picked])
+        if p is None:
+            break
+        o = _ovr(p)
+        target = min(89.0, o + rng.uniform(10.0, 16.0))
+        p._euro_sensation = {
+            "season": season, "start_ovr": round(o), "start_pot": round(_pot(p)), "target_ovr": round(target, 1),
+            "target_pot": round(min(93.0, target + rng.uniform(2.0, 5.0)), 1), "done": [], "revealed": False,
+        }
+        # His deal runs out this spring, like Panarin's did: whoever spots him first can sign him.
+        c = _contract(p)
+        c["years_left"] = 1
+        c["out_clause"] = True
+        p._euro_contract = c
+        picked.append(p)
+        hist = list(st.get("sensations") or [])
+        hist.append({"season": season, "pid": _pk(p), "name": _name(p), "club": club_label(p._euro_club),
+                     "league": clubs()[p._euro_club]["league"], "start_ovr": round(o)})
+        st["sensations"] = hist[-20:]
+    return picked
+
+
+def _sensation_line(st: Dict[str, Any], p: Any) -> str:
+    r = (st.get("players") or {}).get(_pk(p)) or {}
+    if not r.get("gp"):
+        return ""
+    return f"{r['g']}-{r['a']}-{r['p']} in {r['gp']} GP"
+
+
+def _league_rank_points(st: Dict[str, Any], p: Any) -> int:
+    r = (st.get("players") or {}).get(_pk(p)) or {}
+    code = r.get("league")
+    pts = sorted((x["p"] for x in (st.get("players") or {}).values() if x.get("league") == code and x.get("bucket") != "G"), reverse=True)
+    try:
+        return pts.index(r.get("p")) + 1
+    except ValueError:
+        return 0
+
+
+def _advance_sensations(session: Any, st: Dict[str, Any], today: _dt.date) -> None:
+    season = int(st["season"])
+    for p in _pool(session):
+        sens = _sensation_of(p, season)
+        if not sens:
+            continue
+        start = float(sens["start_ovr"])
+        total = float(sens["target_ovr"]) - start
+        done = list(sens.get("done") or [])
+        for (m, d), share in SENSATION_CHECKPOINTS:
+            key = f"{m:02d}-{d:02d}"
+            when = _dt.date(season + (1 if m < 7 else 0), m, d)
+            if today < when or key in done:
+                continue
+            before = _ovr(p)
+            _raise(p, total * share)
+            after = _ovr(p)
+            _set_pot(p, max(_pot(p), after + 4.0))
+            done.append(key)
+            sens["done"] = done
+            nm, club = _name(p), club_label(getattr(p, "_euro_club", None))
+            code = clubs().get(getattr(p, "_euro_club", None) or "", {}).get("league", "")
+            lg = LEAGUES.get(code, {}).get("name", code)
+            line = _sensation_line(st, p)
+            rank = _league_rank_points(st, p)
+            iso = when.isoformat()
+            if len(done) == 1:
+                _news(st, iso, "sensation", f"Who is {nm}? The {club} forward has {line} and sits {('#' + str(rank)) if rank else 'near the top'} in {lg} scoring.", pid=_pk(p))
+            elif len(done) == 2:
+                sens["revealed"] = True
+                _news(st, iso, "sensation", f"{nm} is the story of the {lg}: {line}, #{rank} in scoring. Overall {sens['start_ovr']} → {round(after)}. His contract ends this spring.", pid=_pk(p))
+                _popup(session, f"euro_sensation:{season}:{_pk(p)}", {
+                    "kind": "euro_report", "gm_alert": True, "theme": "positive", "source_label": "European Scouting",
+                    "headline": f"Nobody drafted him. Now {nm} is tearing up the {lg}",
+                    "summary": (f"{nm} ({_age(p)}, {club}) has {line} and sits #{rank} in {lg} scoring. Your scouts now grade him "
+                                f"{round(after)} overall with a ceiling near {round(_pot(p))}, up from {sens['start_ovr']} in September. "
+                                "His deal ends this spring and he has an NHL out-clause. Every club will be calling."),
+                    "actions": [{"id": "open_europe", "label": "Scout him", "primary": True}],
+                })
+            else:
+                _news(st, iso, "sensation", f"{nm} keeps rolling: {line}. NHL scouts are at every {club} game.", pid=_pk(p))
+
+
+def _finish_sensation(session: Any, st: Dict[str, Any], p: Any, report: List[Dict[str, Any]]) -> None:
+    season = int(st["season"])
+    sens = _sensation_of(p, season)
+    if not sens:
+        return
+    before = _ovr(p)
+    _raise(p, max(0.0, float(sens["target_ovr"]) - before))
+    after = _ovr(p)
+    _set_pot(p, max(_pot(p), float(sens["target_pot"])))
+    p._euro_breakout = season
+    p._euro_sensation_hot = season
+    sens["final_ovr"] = round(after)
+    r = (st.get("players") or {}).get(_pk(p)) or {}
+    report.append({"pid": _pk(p), "fa_id": _pid_fa(p), "name": _name(p), "league": r.get("league"),
+                   "club": club_label(getattr(p, "_euro_club", None)), "age": _age(p), "before": int(sens["start_ovr"]),
+                   "after": round(after), "gain": round(after - float(sens["start_ovr"]), 1),
+                   "line": _sensation_line(st, p) or "a breakout season", "sensation": True})
+    code = r.get("league")
+    _news(st, _dt.date(season + 1, *SEASON_CLOSE).isoformat(), "sensation",
+          f"{_name(p)} finishes {_sensation_line(st, p)} in the {LEAGUES.get(code, {}).get('name', code)}. "
+          f"Overall {sens['start_ovr']} → {round(after)}. He's a free agent, and NHL clubs are lining up. He decides by June 1.", pid=_pk(p))
+
+
+def _sensation_ask(p: Any) -> Tuple[float, int]:
+    o = _ovr(p)
+    return round(max(1.5, min(9.5, 1.5 + (o - 74.0) * 0.55)), 2), 2
+
+
+def _resolve_sensation_market(session: Any, st: Dict[str, Any], today: _dt.date) -> None:
+    """June 1: a hot European nobody signed picks the best NHL suitor that can fit him."""
+    season = int(st["season"])
+    deadline = _dt.date(season + 1, *SENSATION_DECISION)
+    if today < deadline:
+        return
+    lg = _league_obj(session)
+    user_tid = str(getattr(session, "user_team_id", "") or "")
+    for p in list(_pool(session)):
+        if int(getattr(p, "_euro_sensation_hot", 0) or 0) != season or getattr(p, "_euro_market_done", 0) == season:
+            continue
+        p._euro_market_done = season
+        aav, years = _sensation_ask(p)
+        rivals = []
+        try:
+            from services.contract_economy import evaluate_team_position_needs  # type: ignore
+        except Exception:
+            evaluate_team_position_needs = None  # type: ignore
+        scored = []
+        for t in list(getattr(lg, "teams", None) or []):
+            tid = str(getattr(t, "team_id", "") or "")
+            if not tid or tid == user_tid:
+                continue
+            room = 0.0
+            if evaluate_team_position_needs is not None:
+                try:
+                    ctx = evaluate_team_position_needs(t, lg, getattr(session, "sim", None), season_year=season)
+                    room = max(float(ctx.get("cap_space_m", 0) or 0), float(ctx.get("spendable_cap_space_m", 0) or 0))
+                except Exception:
+                    room = 0.0
+            if room >= aav:
+                scored.append((room + _rng("suitor", season, tid).uniform(0, 4), tid))
+        scored.sort(reverse=True)
+        suitors = len(scored)
+        for _room, tid in scored[:4]:
+            rivals.append({"team_id": tid, "aav_m": aav, "years": years})
+        row = None
+        if rivals:
+            try:
+                from services.fa_market_engine import sign_with_best_cpu_rival
+
+                row = sign_with_best_cpu_rival(session, p, rivals)
+            except Exception:
+                _swallowed_log.debug("sensation signing failed", exc_info=True)
+        if row:
+            _news(st, today.isoformat(), "to_nhl",
+                  f"{_name(p)} picks the {row.get('team_name')} over {max(1, suitors - 1)} other suitors: ${aav}M × {years}.", pid=_pk(p))
+            _popup(session, f"euro_sensation_signed:{season}:{_pk(p)}", {
+                "kind": "breaking_news", "theme": "info", "source_label": "European Scouting",
+                "headline": f"{_name(p)} signs with the {row.get('team_name')}",
+                "summary": f"The European breakout of the year chose the {row.get('team_name')} (${aav}M × {years}).",
+            })
+
+
 # ----------------------------------------------------------------- season close
 def _expected_ppg(code: str, bucket: str, ovr: float, calib: Optional[Dict[str, Any]] = None) -> float:
     c = (calib or {}).get(f"{code}:{bucket}")
@@ -1037,6 +1249,9 @@ def _close_season(session: Any, st: Dict[str, Any], today: _dt.date) -> None:
         p = by_pid.get(pid)
         if p is None:
             continue
+        if _sensation_of(p, season):
+            _finish_sensation(session, st, p, report)
+            continue
         perf = performance_index(r, calib)
         if perf is None:
             continue
@@ -1099,7 +1314,7 @@ def _close_season(session: Any, st: Dict[str, Any], today: _dt.date) -> None:
     st["closed"] = True
     iso = today.isoformat()
     _news(st, iso, "season_close", f"European seasons are over. {expiring} players' contracts have expired, and NHL clubs can sign them now. NHL out-clauses open May 1.")
-    top = sorted([x for x in report if x["gain"] > 0], key=lambda x: -x["gain"])[:3]
+    top = sorted([x for x in report if x["gain"] > 0], key=lambda x: (not x.get("sensation"), -x["gain"]))[:3]
     if top or expiring:
         _popup(session, f"euro_close:{season}", {
             "kind": "euro_report", "gm_alert": True, "theme": "info", "source_label": "European Scouting",
@@ -1246,6 +1461,7 @@ def _rollover(session: Any, st: Dict[str, Any], new_season: int) -> None:
     for p in _pool(session):
         if not getattr(p, "_euro_club", None):
             _set_club(p, None)
+    _pick_sensations(session, st, rng)
     if moved or went:
         _news(st, iso, "window", f"Summer transfer window: {moved} European moves, {went} unsigned NHL free agents signed overseas.")
 
@@ -1267,6 +1483,8 @@ def _player_row_out(session: Any, st: Dict[str, Any], p: Any, today: Optional[_d
         "league_name": LEAGUES[code]["name"] if code else "Free agent",
         "years_left": int(c.get("years_left") or 0) if cid else 0, "out_clause": bool(c.get("out_clause")) if cid else False,
         "signable": ok, "status": why, "ex_nhl": bool(getattr(p, "_euro_ex_nhl", False)),
+        "sensation": bool((_sensation_of(p, int(st.get("season") or 0)) or {}).get("revealed"))
+        or int(getattr(p, "_euro_sensation_hot", 0) or 0) in (int(st.get("season") or 0), int(st.get("season") or 0) - 1),
         "breakout": int(getattr(p, "_euro_breakout", 0) or 0) in (int(st.get("season") or 0), int(st.get("season") or 0) - 1)
         and int(getattr(p, "_euro_breakout", 0) or 0) > 0,
         "gp": r.get("gp", 0), "g": r.get("g", 0), "a": r.get("a", 0), "p": r.get("p", 0), "pm": r.get("pm", 0),
@@ -1368,6 +1586,8 @@ def build_europe_payload(session: Any, league: str = "KHL", watch: str = "signab
             return bool(x["breakout"]) or (x["perf"] or 0) >= 0.35
         if watch_key == "ex_nhl":
             return x["ex_nhl"]
+        if watch_key == "sensation":
+            return x["sensation"]
         if watch_key == "young":
             return x["age"] <= 24 and x["pot"] >= 72
         if watch_key == "league":
@@ -1381,6 +1601,7 @@ def build_europe_payload(session: Any, league: str = "KHL", watch: str = "signab
         "outclause": sum(1 for x in pool_rows if x["out_clause"] and x["years_left"] > 0),
         "expiring": sum(1 for x in pool_rows if x["club_id"] is not None and x["years_left"] <= 1),
         "ex_nhl": sum(1 for x in pool_rows if x["ex_nhl"]),
+        "sensation": sum(1 for x in pool_rows if x["sensation"]),
         "players": len(pool_rows),
     }
     return {
@@ -1422,4 +1643,10 @@ def build_europe_player_payload(session: Any, pid: str) -> Dict[str, Any]:
                       "nhle82": nhle_per82(cur)})
     dev = [d for arch in (st.get("archive") or {}).values() for d in (arch.get("dev_report") or []) if d.get("pid") == k]
     dev += [d for d in (st.get("dev_report") or []) if d.get("pid") == k]
-    return {"ok": True, "player": row, "lines": lines, "development": dev[-6:]}
+    story = None
+    sens = getattr(p, "_euro_sensation", None)
+    if isinstance(sens, dict) and (sens.get("revealed") or sens.get("final_ovr")):
+        story = (f"Undrafted. {sens['start_ovr']} overall in September {sens['season']}, "
+                 + (f"{sens['final_ovr']} by April." if sens.get("final_ovr") else f"{row['ovr']} and climbing.")
+                 + (f" NHL clubs are lining up; he picks a team by June 1." if int(getattr(p, "_euro_sensation_hot", 0) or 0) else ""))
+    return {"ok": True, "player": row, "lines": lines, "development": dev[-6:], "story": story}
