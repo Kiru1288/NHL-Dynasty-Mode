@@ -12114,6 +12114,15 @@ def _record_storyline(session: FranchiseSession, event: Dict[str, Any]) -> None:
     ev = _normalize_storyline_payload(raw)
     if not ev.get("headline"):
         return
+    # Low-stakes notes (first goal of the season, "off-ice expenses"...) go to the wire,
+    # not the Stories tab.
+    try:
+        from services.drama_events import route_filler
+
+        if route_filler(session, ev):
+            return
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
     dq = getattr(session, "_storyline_dedupe", None)
     if dq is None:
         dq = []
@@ -15295,6 +15304,13 @@ def _sync_prospect_stats_to_calendar(session: FranchiseSession, *, force: bool =
         sync_echl_season(session, _scouting_calendar_iso(session))
     except Exception:
         _startup_log.exception("ECHL league sync failed")
+    # Locker-room and off-ice drama with real consequences.
+    try:
+        from services.drama_events import tick_drama
+
+        tick_drama(session)
+    except Exception:
+        _startup_log.exception("drama tick failed")
     # European leagues (KHL, SHL, Liiga, NL, DEL, Extraliga) on the same calendar.
     try:
         from services.euro_leagues import sync_euro_to_date
@@ -15719,6 +15735,12 @@ def _run_due_development_ticks(session: FranchiseSession) -> None:
             from services.echl_league import sync_echl_season
 
             sync_echl_season(session, _scouting_calendar_iso(session))
+        except Exception:
+            _swallowed_log.debug("suppressed exception", exc_info=True)
+        try:
+            from services.drama_events import tick_drama
+
+            tick_drama(session)
         except Exception:
             _swallowed_log.debug("suppressed exception", exc_info=True)
         try:
@@ -22957,6 +22979,13 @@ def _apply_storyline_event_choice(
     if isinstance(chosen.get("promise"), dict):
         try:
             effects.update(_attach_decision_promise(session, decision, chosen))
+        except Exception:
+            _swallowed_log.debug("suppressed exception", exc_info=True)
+    if str(ev.get("type") or "").startswith("drama_"):
+        try:
+            from services.drama_events import apply_drama_choice
+
+            effects.update(apply_drama_choice(session, ev, choice_id))
         except Exception:
             _swallowed_log.debug("suppressed exception", exc_info=True)
     label = str(chosen.get("label") or choice_id)
