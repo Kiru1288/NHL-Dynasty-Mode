@@ -1758,6 +1758,17 @@ def get_franchise_europe(league: str = "KHL", watch: str = "signable", x_franchi
     return json_safe(out)
 
 
+@app.get("/api/franchise/europe/ledger")
+def get_franchise_europe_ledger(league: str = "KHL", x_franchise_session: Optional[str] = Header(default=None)) -> dict[str, Any]:
+    from services.euro_leagues import build_euro_ledger_payload
+    from services.json_safe import json_safe
+
+    s = _session_or_404(x_franchise_session)
+    out = build_euro_ledger_payload(s, league=league)
+    save_session(s)
+    return json_safe(out)
+
+
 @app.get("/api/franchise/europe/player/{player_id}")
 def get_franchise_europe_player(player_id: str, x_franchise_session: Optional[str] = Header(default=None)) -> dict[str, Any]:
     from services.euro_leagues import build_europe_player_payload

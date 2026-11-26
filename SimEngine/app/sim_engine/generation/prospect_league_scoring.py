@@ -24,10 +24,10 @@ LEAGUE_SCORING_PROFILES: Dict[str, Dict[str, Any]] = {
     "CHL": {
         "difficulty": 0.62,
         "scoring_multiplier": 1.35,
-        "elite_ppg_target": (1.62, 2.15),
-        "star_ppg_target": (1.22, 1.70),
-        "average_ppg_target": (0.62, 1.00),
-        "overager_bonus": 1.18,
+        "elite_ppg_target": (1.45, 1.9),
+        "star_ppg_target": (1.0, 1.4),
+        "average_ppg_target": (0.34, 0.63),
+        "overager_bonus": 1.05,
         "boom_bust_bonus": 1.15,
         "character_concern_bonus": 1.10,
         "defensive_translation_penalty": 0.90,
@@ -38,10 +38,10 @@ LEAGUE_SCORING_PROFILES: Dict[str, Dict[str, Any]] = {
     "OHL": {
         "difficulty": 0.62,
         "scoring_multiplier": 1.37,
-        "elite_ppg_target": (1.65, 2.20),
-        "star_ppg_target": (1.25, 1.75),
-        "average_ppg_target": (0.65, 1.05),
-        "overager_bonus": 1.18,
+        "elite_ppg_target": (1.48, 1.95),
+        "star_ppg_target": (1.02, 1.44),
+        "average_ppg_target": (0.36, 0.65),
+        "overager_bonus": 1.05,
         "boom_bust_bonus": 1.15,
         "character_concern_bonus": 1.10,
         "defensive_translation_penalty": 0.90,
@@ -52,10 +52,10 @@ LEAGUE_SCORING_PROFILES: Dict[str, Dict[str, Any]] = {
     "WHL": {
         "difficulty": 0.66,
         "scoring_multiplier": 1.30,
-        "elite_ppg_target": (1.55, 2.10),
-        "star_ppg_target": (1.18, 1.68),
-        "average_ppg_target": (0.60, 0.98),
-        "overager_bonus": 1.16,
+        "elite_ppg_target": (1.42, 1.88),
+        "star_ppg_target": (0.98, 1.38),
+        "average_ppg_target": (0.34, 0.61),
+        "overager_bonus": 1.05,
         "boom_bust_bonus": 1.12,
         "character_concern_bonus": 1.08,
         "defensive_translation_penalty": 0.91,
@@ -66,10 +66,10 @@ LEAGUE_SCORING_PROFILES: Dict[str, Dict[str, Any]] = {
     "QMJHL": {
         "difficulty": 0.58,
         "scoring_multiplier": 1.38,
-        "elite_ppg_target": (1.70, 2.25),
-        "star_ppg_target": (1.28, 1.80),
-        "average_ppg_target": (0.68, 1.08),
-        "overager_bonus": 1.20,
+        "elite_ppg_target": (1.5, 1.98),
+        "star_ppg_target": (1.04, 1.46),
+        "average_ppg_target": (0.37, 0.66),
+        "overager_bonus": 1.06,
         "boom_bust_bonus": 1.18,
         "character_concern_bonus": 1.12,
         "defensive_translation_penalty": 0.88,
@@ -976,9 +976,9 @@ def _simulate_skater_games(
         boom_bust=_is_boom_bust(prospect),
         concerns=_has_character_concerns(prospect),
     )
-    if _player_age(prospect) >= 20:
+    if _player_age(prospect) == 20:
         profile = get_league_scoring_profile(league)
-        pts = max(0, int(round(pts * _safe_float(profile.get("overager_bonus"), 1.06) * rng.uniform(0.99, 1.03))))
+        pts = max(0, int(round(pts * _safe_float(profile.get("overager_bonus"), 1.04) * rng.uniform(0.99, 1.02))))
     _add_points(stats, pts, _season_goal_share(prospect, style), rng)
 
     # Spread the block's points over its games so recent-form / weekly heat stay realistic.
@@ -1003,6 +1003,50 @@ def _simulate_skater_games(
     stats["games_played"] = stats["gp"]
     stats["_recent_game_points"] = recent
     _recalc_skater_line_from_totals(stats)
+
+
+_PPG_HEAL_VERSION = 2
+
+
+def _heal_overscored_line(prospect: Any, actual: Dict[str, Any], target_ppg: float, season_year: Any) -> bool:
+    """Once per season line: points banked under the old stacked model (CHL lines at
+    2.5-3 P/GP) are scaled back to this player's real pace. Goals/assists keep their
+    split; nothing is touched when the line is already within reach of the target."""
+    tag = f"{_PPG_HEAL_VERSION}:{season_year}"
+    if getattr(prospect, "_ppg_heal_tag", None) == tag:
+        return False
+    try:
+        setattr(prospect, "_ppg_heal_tag", tag)
+    except Exception:
+        return False
+    gp = _safe_int(actual.get("gp"), 0)
+    pts = _safe_int(actual.get("points"), 0)
+    if gp < 6 or target_ppg <= 0:
+        return False
+    limit = max(target_ppg * 1.30 + 0.25, 1.5)
+    if pts / float(gp) <= limit:
+        return False  # ordinary lines regress on their own over the rest of the season
+    rng = _stable_rng(prospect, "ppgheal", season_year)
+    new_pts = int(round(gp * target_ppg * rng.uniform(0.96, 1.12)))
+    factor = new_pts / float(max(1, pts))
+    g = int(round(_safe_int(actual.get("goals"), 0) * factor))
+    actual["goals"] = g
+    actual["assists"] = max(0, new_pts - g)
+    actual["points"] = actual["goals"] + actual["assists"]
+    for k in ("pp_points", "pp_goals", "shots"):
+        if k in actual:
+            actual[k] = int(round(_safe_int(actual.get(k), 0) * (factor if k != "shots" else max(0.75, factor))))
+    _recalc_skater_line_from_totals(actual)
+    base = getattr(prospect, "_prospect_week_baseline", None)
+    if isinstance(base, dict):
+        base = dict(base)
+        for k in ("points", "goals", "assists"):
+            base[k] = int(round(_safe_int(base.get(k), 0) * factor))
+        try:
+            setattr(prospect, "_prospect_week_baseline", base)
+        except Exception:
+            pass
+    return True
 
 
 def _goalie_ability(prospect: Any) -> float:
@@ -1866,6 +1910,7 @@ def advance_prospect_stats_to_date(
             setattr(prospect, "_prospect_expected_ppg", float(target_ppg))
         except Exception:
             _swallowed_log.debug("suppressed exception", exc_info=True)
+        _heal_overscored_line(prospect, actual, target_ppg, season_year)
         _simulate_skater_games(prospect, league, playable_gp, rng, actual, target_ppg)
 
     actual["stat_source"] = "calendar_sim"
@@ -2364,8 +2409,10 @@ def calculate_prospect_ppg_scale(
     if _superstar and age <= 17:
         # Exceptional talents (McDavid / Bedard types) put up huge numbers at 15-16 in any league.
         base *= srng.uniform(1.15, 1.35)
-    elif age >= 19:
-        base *= srng.uniform(1.12, 1.22)
+    elif age >= 20:
+        base *= srng.uniform(1.10, 1.18)
+    elif age == 19:
+        base *= srng.uniform(1.06, 1.12)
     elif age <= 16:
         base *= srng.uniform(0.74, 0.84)
     elif age == 17:
@@ -2384,14 +2431,22 @@ def calculate_prospect_ppg_scale(
     star_lo = _safe_float((profile.get("star_ppg_target") or (1.0, 1.45))[0], 1.0)
     avg_hi = _safe_float((profile.get("average_ppg_target") or (0.45, 0.85))[1], 0.85)
     floor = max(0.06, avg_lo * 0.28) if defense else max(0.10, avg_lo * 0.50)
+    # Soft cap: usage, age, style and role bonuses multiply together. Past a star's
+    # pace each extra point of multiplier only counts half, so a pro-calibre overager
+    # on the top line no longer stacks to the ceiling (CHL lines hit 2.9 P/GP).
+    knee = star_lo
+    if base > knee:
+        base = knee + (base - knee) * 0.5
     ceiling = elite_hi * 1.02
     if key in ("QMJHL", "OHL", "CHL", "WHL"):
-        if offensive >= 0.80:
-            ceiling = max(ceiling, 2.40)
+        if _superstar:
+            ceiling = 2.45  # Bedard / McDavid seasons exist, but only for them
+        elif offensive >= 0.80:
+            ceiling = 2.05
         elif offensive >= 0.70:
-            ceiling = max(ceiling, 2.10)
+            ceiling = 1.85
         else:
-            ceiling = max(ceiling, 1.85)
+            ceiling = 1.70
     if defense:
         if style == "offensive_defenseman":
             ceiling = min(ceiling, elite_hi * 0.68)

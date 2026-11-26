@@ -649,6 +649,8 @@ def _play_game(st: Dict[str, Any], home: Dict[str, Any], away: Dict[str, Any], r
         opp_stat = opp["goals"] - (1 if (ot and opp is winner and not ot_goal) else 0)
         r["gf"] += stat_goals
         r["ga"] += opp_stat
+        r["sf"] = int(r.get("sf") or 0) + int(s.get("shots") or 0)
+        r["sa"] = int(r.get("sa") or 0) + int(opp.get("shots") or 0)
         if s is winner:
             if ot:
                 r["otw"] += 1
@@ -1621,6 +1623,71 @@ def build_europe_payload(session: Any, league: str = "KHL", watch: str = "signab
         "news": list(reversed(st.get("news") or []))[:30],
         "dev_report": (st.get("dev_report") or [])[:20],
     }
+
+
+def build_euro_ledger_payload(session: Any, league: str = "KHL") -> Dict[str, Any]:
+    """Stats Central: the AHL ledger shape (teams / skaters / goalies) for one European league."""
+    today = _today(session)
+    try:
+        sync_euro_to_date(session, today.isoformat() if today else None)
+    except Exception:
+        _swallowed_log.warning("euro sync failed", exc_info=True)
+    st = ensure_state(session, today)
+    code = str(league or "KHL").upper()
+    if code not in LEAGUES:
+        code = "KHL"
+    L = LEAGUES[code]
+    max_pts = 2.0 if L["points"] == "2pt" else 3.0
+    trows = []
+    for r in _sorted_table(st, code):
+        gp = max(1, int(r.get("gp") or 0))
+        last = list(r.get("last10") or [])
+        streak = ""
+        if last:
+            k = last[-1]
+            n = 0
+            for x in reversed(last):
+                if x != k:
+                    break
+                n += 1
+            streak = f"{'W' if k == 'W' else ('OT' if k == 'O' else 'L')}{n}"
+        sf, sa = int(r.get("sf") or 0), int(r.get("sa") or 0)
+        trows.append({
+            "team_id": r["club"], "name": r["name"], "parent_abbr": L["name"], "gp": r["gp"],
+            "w": r["w"] + r["otw"], "l": r["l"], "otl": r["otl"], "pts": r["pts"],
+            "pts_pct": round(r["pts"] / (max_pts * gp), 3), "gf": r["gf"], "ga": r["ga"], "diff": r["gf"] - r["ga"],
+            "shots": sf, "shots_against": sa,
+            "sh_pct": round(r["gf"] / max(1, sf) * 100, 1) if sf else 0.0,
+            "sv_pct": round(1 - r["ga"] / max(1, sa), 3) if sa else 0.0,
+            "last10": f"{last.count('W')}-{last.count('L')}-{last.count('O')}", "streak": streak, "user": False,
+        })
+    by_pid = {_pk(p): p for p in _pool(session)}
+    skaters, goalies = [], []
+    for r in (st.get("players") or {}).values():
+        if r.get("league") != code or not r.get("gp"):
+            continue
+        gp = max(1, r["gp"])
+        p = by_pid.get(r["pid"])
+        ok = bool(getattr(p, "_euro_signable_flag", False)) if p is not None else False
+        base = {"player_id": r.get("fa_id") or r["pid"], "name": r["name"], "team": club_label(r.get("club")),
+                "team_id": r.get("club"), "parent_abbr": L["name"], "age": r.get("age"),
+                "ovr": round(_ovr(p)) if p is not None else r.get("ovr_start"), "pot": round(_pot(p)) if p is not None else None,
+                "gp": r["gp"], "user_org": False, "signable": ok, "in_europe": p is not None}
+        if r.get("bucket") == "G":
+            sa = r.get("sa") or 0
+            goalies.append({**base, "pos": "G", "w": r["w"], "l": r["l"], "otl": r["otl"], "so": r["so"],
+                            "sv_pct": round(1 - r["ga"] / sa, 3) if sa else None,
+                            "gaa": round(r["ga"] * 3600 / max(1, r["toi_sec"]), 2)})
+        else:
+            skaters.append({**base, "pos": "D" if r.get("bucket") == "D" else "F", "g": r["g"], "a": r["a"], "p": r["p"],
+                            "pm": r["pm"], "pim": r["pim"], "sog": r["shots"], "toi": round(r["toi_sec"] / 60.0 / gp, 1),
+                            "ppg": round(r["p"] / gp, 2), "nhle82": nhle_per82(r)})
+    skaters.sort(key=lambda r: (r["p"], r["g"]), reverse=True)
+    goalies.sort(key=lambda r: (r["w"], r["sv_pct"] or 0), reverse=True)
+    return {"season": int(st["season"]), "league": code, "league_name": L["name"], "league_full": L["full"],
+            "leagues": [{"code": c, "name": LEAGUES[c]["name"]} for c in LEAGUE_ORDER],
+            "points_system": L["points"], "last_game_date": st.get("last_iso") or None,
+            "teams": trows, "skaters": skaters, "goalies": goalies}
 
 
 def build_europe_player_payload(session: Any, pid: str) -> Dict[str, Any]:
