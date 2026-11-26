@@ -1758,6 +1758,21 @@ def get_franchise_europe(league: str = "KHL", watch: str = "signable", x_franchi
     return json_safe(out)
 
 
+@app.get("/api/franchise/echl/ledger")
+def get_franchise_echl_ledger(season: Optional[int] = None, x_franchise_session: Optional[str] = Header(default=None)) -> dict[str, Any]:
+    from services.echl_league import build_echl_ledger_payload, sync_echl_season
+    from services.json_safe import json_safe
+
+    s = _session_or_404(x_franchise_session)
+    try:
+        sync_echl_season(s)
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
+    out = build_echl_ledger_payload(s, season)
+    save_session(s)
+    return json_safe(out)
+
+
 @app.get("/api/franchise/europe/ledger")
 def get_franchise_europe_ledger(league: str = "KHL", x_franchise_session: Optional[str] = Header(default=None)) -> dict[str, Any]:
     from services.euro_leagues import build_euro_ledger_payload

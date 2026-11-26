@@ -15288,6 +15288,13 @@ def _sync_prospect_stats_to_calendar(session: FranchiseSession, *, force: bool =
         sync_ahl_to_date(session, _scouting_calendar_iso(session))
     except Exception:
         _startup_log.exception("AHL league sync failed")
+    # ECHL: CHL age rule, full affiliate rosters, games and the season's ECHL story.
+    try:
+        from services.echl_league import sync_echl_season
+
+        sync_echl_season(session, _scouting_calendar_iso(session))
+    except Exception:
+        _startup_log.exception("ECHL league sync failed")
     # European leagues (KHL, SHL, Liiga, NL, DEL, Extraliga) on the same calendar.
     try:
         from services.euro_leagues import sync_euro_to_date
@@ -15706,6 +15713,12 @@ def _run_due_development_ticks(session: FranchiseSession) -> None:
             from services.ahl_league import sync_ahl_to_date
 
             sync_ahl_to_date(session, _scouting_calendar_iso(session))
+        except Exception:
+            _swallowed_log.debug("suppressed exception", exc_info=True)
+        try:
+            from services.echl_league import sync_echl_season
+
+            sync_echl_season(session, _scouting_calendar_iso(session))
         except Exception:
             _swallowed_log.debug("suppressed exception", exc_info=True)
         try:
@@ -16811,7 +16824,9 @@ def _iter_live_overall_players(session: FranchiseSession):
             _emit(p, "nhl")
         for p in list(getattr(tm, "ahl_roster", None) or []):
             _emit(p, "ahl")
-        for attr in ("echl_roster", "prospect_pool", "prospects"):
+        for p in list(getattr(tm, "echl_roster", None) or []):
+            _emit(p, "echl")
+        for attr in ("prospect_pool", "prospects"):
             for p in list(getattr(tm, attr, None) or []):
                 _emit(p, "prospect")
     for block in getattr(league, "development_leagues", None) or []:

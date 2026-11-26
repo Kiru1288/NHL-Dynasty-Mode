@@ -1743,7 +1743,9 @@ def advance_prospect_stats_to_date(
         rng = random.Random(int(seed) & 0xFFFFFFFF)
 
     key = normalize_prospect_league_key(league)
-    if key == "AHL" and getattr(prospect, "_ahl_ledger_owned", None) is not None:
+    if (key == "AHL" and getattr(prospect, "_ahl_ledger_owned", None) is not None) or (
+        key == "ECHL" and getattr(prospect, "_echl_ledger_owned", None) is not None
+    ):
         # The AHL game sim (backend services/ahl_league.py) plays real games for this player and
         # installs his line via apply_external_season_line — never model it a second time here.
         cached = getattr(prospect, "_prospect_season_stats", None)
@@ -2033,7 +2035,8 @@ def _live_minor_levels(league: Any) -> Dict[int, Tuple[Any, str]]:
             if not getattr(p, "retired", False) and getattr(p, "_ahl_ledger_owned", None) is None:
                 live[id(p)] = (p, "AHL")
         for p in getattr(tm, "echl_roster", None) or []:
-            if not getattr(p, "retired", False):
+            # ECHL game-sim players (services/echl_league.py) keep their own line too.
+            if not getattr(p, "retired", False) and getattr(p, "_echl_ledger_owned", None) is None:
                 live[id(p)] = (p, "ECHL")
     return live
 
@@ -2121,7 +2124,7 @@ def advance_all_development_league_stats(
                 continue
             if not _still_at_junior(p):
                 # AHL game-sim players: services/ahl_league.py files and reopens their stints.
-                if getattr(p, "_ahl_ledger_owned", None) is None:
+                if getattr(p, "_ahl_ledger_owned", None) is None and getattr(p, "_echl_ledger_owned", None) is None:
                     end_prospect_stint(p, reason="left_level")
                 continue
             rows.append((p, code))
