@@ -11974,9 +11974,9 @@ def _u_run_major_league_event_pass(session: Any, rng: random.Random, days: int =
     pool = [
         ("PLAYER_ARRESTED", 1.35),
         ("LEAGUE_SUSPENSION", 1.25),
-        ("PLAYER_BANNED", 0.35),
+        ("PLAYER_BANNED", 0.06),
         ("MAJOR_PUBLIC_ALTERCATION", 1.15 * (0.6 + vol / 100.0)),
-        ("GAMBLING_VIOLATION", 0.45 * (0.5 + money / 100.0)),
+        ("GAMBLING_VIOLATION", 0.08 * (0.5 + money / 100.0)),
         ("PLAYER_DEATH", 0.0),
     ]
     total = sum(weight for _, weight in pool)
@@ -11989,13 +11989,29 @@ def _u_run_major_league_event_pass(session: Any, rng: random.Random, days: int =
             event_type = key
             break
     mental = _u_mental_ovr(entity, player)
+
+    def _is_g(pl: Any) -> bool:
+        pos = getattr(getattr(pl, "identity", None), "position", None)
+        return str(getattr(pos, "value", pos) or "").upper().split(".")[-1] in ("G", "GOALIE")
+
+    if event_type in ("LEAGUE_SUSPENSION", "MAJOR_PUBLIC_ALTERCATION") and _is_g(player):
+        # On-ice discipline (head shots, boarding, line brawls) lands on skaters.
+        skaters = [(t, pl) for t, pl in nhl_players if not _is_g(pl)]
+        if skaters:
+            sk_risk = [_u_conduct_risk(ents.get(str(getattr(pl, "id", "") or "")) or {}, pl) for _, pl in skaters]
+            team_id, player = rng.choices(skaters, weights=sk_risk, k=1)[0]
+            player_id = str(getattr(player, "id", "") or "")
+            entity = ents.get(player_id) or {}
+            name = str(entity.get("player_name") or _u_name(player))
+            mental = _u_mental_ovr(entity, player)
     if event_type == "PLAYER_ARRESTED":
         headline = f"{name} arrested; league and team reviewing situation"
         summary = f"The club has confirmed that {name} was arrested. The player is away from team activities while the matter is reviewed."
         availability = _u_set_player_availability(session, player_id, status="investigative_leave", reason="Arrest / league review", days=rng.randint(5, 14))
-        ovr_delta, days = -max(8, min(18, 11 + (60 - mental) * 0.12)), rng.randint(60, 120)
+        ovr_delta, days = -max(3, min(6, 4 + (60 - mental) * 0.05)), rng.randint(30, 60)
     elif event_type == "LEAGUE_SUSPENSION":
-        games = rng.randint(2, 8)
+        # Most Player Safety bans are 1-3 games; 4-6 is rare and reserved for the worst.
+        games = rng.choices((1, 2, 3, 4, 5, 6), weights=(30, 30, 20, 10, 6, 4), k=1)[0]
         cause = rng.choice((
             "an illegal check to the head",
             "a boarding major",
@@ -12029,25 +12045,25 @@ def _u_run_major_league_event_pass(session: Any, rng: random.Random, days: int =
         headline = f"{name} suspended {games} games for {cause}{against}"
         summary = f"On {issued}, {name} was suspended {games} games for {cause}{against}."
         availability = _u_set_player_availability(session, player_id, status="suspended", reason=cause, games=games)
-        ovr_delta, days = -max(6, min(16, 8 + (58 - mental) * 0.10)), rng.randint(45, 90)
+        ovr_delta, days = -max(1, min(3, 1 + (58 - mental) * 0.04)), rng.randint(14, 28)
     elif event_type == "PLAYER_BANNED":
         days_banned = rng.randint(180, 365)
         headline = f"League imposes long-term ban on {name}"
         summary = f"The league has banned {name} from competition while a major disciplinary matter is resolved."
         availability = _u_set_player_availability(session, player_id, status="banned", reason="Long-term league ban", days=days_banned)
-        ovr_delta, days = -max(12, min(22, 15 + (55 - mental) * 0.12)), days_banned
+        ovr_delta, days = -max(6, min(10, 7 + (55 - mental) * 0.06)), days_banned
     elif event_type == "MAJOR_PUBLIC_ALTERCATION":
-        games = rng.randint(3, 8)
+        games = rng.randint(1, 3)
         headline = f"Major public altercation puts {name} under league review"
         summary = f"Video of a serious public altercation involving {name} has triggered immediate team and league discipline."
         availability = _u_set_player_availability(session, player_id, status="suspended", reason="Major public altercation", games=games)
-        ovr_delta, days = -max(7, min(16, 9 + (55 - mental) * 0.10)), rng.randint(30, 75)
+        ovr_delta, days = -max(2, min(4, 2 + (55 - mental) * 0.05)), rng.randint(21, 40)
     elif event_type == "GAMBLING_VIOLATION":
-        games = rng.randint(20, 50)
+        games = rng.randint(10, 25)
         headline = f"League announces major gambling-policy suspension for {name}"
         summary = f"A league investigation found a serious gambling-policy violation. {name} has been suspended for {games} games."
         availability = _u_set_player_availability(session, player_id, status="suspended", reason="Gambling-policy violation", games=games)
-        ovr_delta, days = -max(10, min(20, 13 + (55 - mental) * 0.11)), rng.randint(90, 180)
+        ovr_delta, days = -max(3, min(6, 4 + (55 - mental) * 0.05)), rng.randint(40, 80)
     else:
         headline = f"League mourns the death of {name}"
         summary = f"The organization and league have announced that {name} has died. The player is permanently removed from competition."
