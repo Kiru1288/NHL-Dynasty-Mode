@@ -12,6 +12,7 @@ import { flagApiUrl } from "../utils/countryFlags";
  */
 
 const WATCH_FILTERS = [
+  { key: "sensation", label: "★ Sensation", count: "sensation" },
   { key: "signable", label: "Signable now", count: "signable" },
   { key: "outclause", label: "NHL out-clause", count: "outclause" },
   { key: "expiring", label: "Deal ends this year", count: "expiring" },
@@ -193,9 +194,9 @@ function WatchList({ data, filter, setFilter, onOpen }) {
       <div className="eu-wtable">
         <div className="eu-wr eu-wr--head"><span>Player</span><span>Club</span><span>OVR</span><span>POT</span><span>This season</span><span>NHL pace</span><span>Contract</span></div>
         {shown.length ? shown.map((r) => (
-          <button key={r.pid} type="button" className={`eu-wr tone-${statusTone(r)}`} onClick={() => onOpen(r.pid)}>
+          <button key={r.pid} type="button" className={`eu-wr tone-${statusTone(r)}${r.sensation ? " is-sensation" : ""}`} onClick={() => onOpen(r.pid)}>
             <span className="eu-wr__who">
-              <strong>{r.name}{r.breakout ? <i className="eu-chip is-hot">Breakout</i> : null}{r.ex_nhl ? <i className="eu-chip">Ex-NHL</i> : null}</strong>
+              <strong>{r.name}{r.sensation ? <i className="eu-chip is-star">★ Sensation</i> : r.breakout ? <i className="eu-chip is-hot">Breakout</i> : null}{r.ex_nhl ? <i className="eu-chip">Ex-NHL</i> : null}</strong>
               <small>{r.pos} · {r.age} · {r.nat || "—"}</small>
             </span>
             <span className="eu-wr__club"><b>{r.club}</b><small>{r.league_name}</small></span>
@@ -264,6 +265,7 @@ function PlayerCard({ pid, onClose, onNegotiate }) {
                 <span>{p.club} · {p.league_name}{p.years_left ? ` · ${p.years_left} yr${p.years_left === 1 ? "" : "s"} left` : ""}{p.out_clause ? " · NHL out-clause" : ""}</span>
               </div>
             </header>
+            {data.story ? <div className="eu-story"><b>★ European sensation</b><span>{data.story}</span></div> : null}
             <div className={`eu-status eu-status--big tone-${statusTone(p)}`}>{p.status}</div>
             <table className="eu-career">
               <thead><tr><th>Season</th><th>Club</th><th>GP</th>{p.bucket === "G" ? <><th>W</th><th>SV%</th><th>SO</th></> : <><th>G</th><th>A</th><th>P</th><th>+/-</th><th>NHL pace</th></>}</tr></thead>
