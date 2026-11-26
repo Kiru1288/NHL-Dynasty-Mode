@@ -523,14 +523,14 @@ def conduct_spec(severity: str, rng: Optional[random.Random] = None) -> Tuple[in
     r = rng or random.Random()
     sev = str(severity or "minor").lower()
     if sev == "major":
-        games = r.randint(12, 22)
-        drop_pts = r.randint(18, 28)
+        games = r.randint(5, 15)
+        drop_pts = r.randint(4, 8)
     else:
         games = 0
         if sev == "moderate":
-            drop_pts = r.randint(5, 10)
+            drop_pts = r.randint(2, 4)
         else:
-            drop_pts = r.randint(2, 5)
+            drop_pts = r.randint(1, 2)
     return int(games), float(drop_pts)
 
 

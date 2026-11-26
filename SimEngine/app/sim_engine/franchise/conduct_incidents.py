@@ -91,11 +91,12 @@ OFF_ICE_FAMILY_LABELS: Dict[str, str] = {
 
 ON_ICE_SUSPENSION_REASONS: List[Tuple[str, str, Tuple[int, int], float]] = [
     # reason_id, public label, (min_games, max_games), roll weight
-    ("illegal_check_to_head", "Illegal check to the head", (2, 5), 0.28),
-    ("boarding", "Boarding", (1, 4), 0.30),
-    ("cross_checking", "Cross-checking", (1, 3), 0.26),
-    ("slew_footing", "Slew-footing", (2, 5), 0.14),
-    ("abuse_of_official", "Physical abuse of an official", (10, 20), 0.02),
+    # Real Player Safety: most bans are 1-3 games; long ones are rare repeat-offender cases.
+    ("illegal_check_to_head", "Illegal check to the head", (1, 3), 0.28),
+    ("boarding", "Boarding", (1, 2), 0.30),
+    ("cross_checking", "Cross-checking", (1, 2), 0.26),
+    ("slew_footing", "Slew-footing", (1, 3), 0.14),
+    ("abuse_of_official", "Physical abuse of an official", (6, 12), 0.005),
 ]
 
 REGISTRY_KEY = "conduct_incidents"
@@ -113,9 +114,9 @@ READINESS_DROP_BY_SEVERITY = {
 }
 
 SUSPENSION_GAMES_BY_SEVERITY = {
-    "minor": (0, 2),
-    "moderate": (0, 8),
-    "major": (8, 22),
+    "minor": (0, 1),
+    "moderate": (0, 4),
+    "major": (5, 15),
 }
 
 
@@ -1020,9 +1021,8 @@ def _on_ice_suspension_chance_base(player: Any, hpg: float) -> float:
     """
     hits = max(0.0, float(hpg))
     if _player_is_goalie(player):
-        if hits < 0.25:
-            return 0.0
-        return 0.001 / 82.0
+        # Goalies don't throw checks to the head; Player Safety doesn't suspend them for hits.
+        return 0.0
     if hits < 1.4:
         return 0.0
     mental = _rating_100(

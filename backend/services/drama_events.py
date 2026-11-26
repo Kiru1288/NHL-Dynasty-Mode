@@ -480,7 +480,7 @@ def _ev_gambling(session: Any, team: Any, p: Any, rng: random.Random, others: Li
     def impact(s: Any, t: Any, c: Dict[str, Any]) -> None:
         _psych(s, _tid(t), _pid(p), {"player_morale": -5, "media_pressure": 6})
         _temp_ovr(p, -2, 6, c["sid"], "probe")
-        guilty = rng.random() < 0.2
+        guilty = rng.random() < 0.15
         _followup(s, c["sid"], due_days=14, kind="gambling_verdict", pid=_pid(p), team_id=_tid(t), guilty=guilty)
     return {
         "type": "drama_gambling_probe", "category": "scandal", "severity": "high",
@@ -594,11 +594,109 @@ def _ev_partners_feud(session: Any, team: Any, p: Any, rng: random.Random, other
     }
 
 
+def _ev_storm(session: Any, team: Any, p: Any, rng: random.Random, others: List[Any]) -> Optional[Spec]:
+    place = rng.choice(["his hometown", "his cottage up north", "his brother's wedding", "a family funeral"])
+    return {
+        "type": "drama_stranded", "category": "personal_life", "severity": "low",
+        "headline": f"{_name(p)} stranded by a snowstorm",
+        "summary": f"Flights out of {place} are grounded and {_name(p)} won't make it back for the next game.",
+        "pids": [_pid(p)], "impact": lambda s, t, c: _scratch(p, 1),
+        "options": [
+            {"id": "dr_charter", "label": "Pay for a private charter", "effect_summary": "He makes it back (no missed game) · Trust in you +3",
+             "effects": {"gm_trust": 3, "player_morale": 2}, "act": lambda s, t, c: setattr(p, "_world_conduct_games_remaining", 0)},
+            {"id": "dr_wait", "label": "He'll be back when he's back", "effect_summary": "Misses 1 game", "effects": {}, "act": None},
+        ],
+        "default": "dr_wait", "cpu_weights": {"dr_charter": 3, "dr_wait": 7},
+    }
+
+
+def _ev_star_feud(session: Any, team: Any, p: Any, rng: random.Random, others: List[Any]) -> Optional[Spec]:
+    lg = _league(session)
+    rivals = [t for t in list(getattr(lg, "teams", None) or []) if _tid(t) != _tid(team)]
+    if not rivals:
+        return None
+    opp = rng.choice(rivals)
+    stars = sorted(list(getattr(opp, "roster", None) or []), key=_ovr, reverse=True)[:3]
+    if not stars:
+        return None
+    foe = rng.choice(stars)
+    return {
+        "type": "drama_star_feud", "category": "rivalry", "severity": "low",
+        "headline": f"{_name(p)} and {_name(foe)} trade shots in the media",
+        "summary": f"{_name(foe)} of the {_team_name(opp)} called {_name(p)} \"overrated\" on a podcast. {_last(p)} fired back. Circle the next meeting.",
+        "pids": [_pid(p)],
+        "impact": lambda s, t, c: _psych(s, _tid(t), _pid(p), {"player_confidence": 2, "media_pressure": 2}),
+        "options": [
+            {"id": "dr_fuel", "label": "Let him use it as fuel", "effect_summary": "+2 on the ice for 3 games · Media +2",
+             "effects": {"media_pressure": 2}, "act": lambda s, t, c: _temp_ovr(p, 2, 3, c["sid"], "motivated")},
+            {"id": "dr_calm", "label": "Tell him to drop it", "effect_summary": "Media -2 · Morale -1",
+             "effects": {"media_pressure": -2, "player_morale": -1}, "act": None},
+        ],
+        "default": "dr_fuel", "cpu_weights": {"dr_fuel": 6, "dr_calm": 4},
+    }
+
+
+def _ev_out_of_shape(session: Any, team: Any, p: Any, rng: random.Random, others: List[Any]) -> Optional[Spec]:
+    def impact(s: Any, t: Any, c: Dict[str, Any]) -> None:
+        _temp_ovr(p, -2, 6, c["sid"], "conditioning")
+        _psych(s, _tid(t), _pid(p), {"media_pressure": 1})
+    return {
+        "type": "drama_out_of_shape", "category": "locker_room", "severity": "low",
+        "headline": f"{_name(p)} fails the team's fitness test",
+        "summary": f"{_name(p)} reported heavy and failed the VO2 test. He's a step slow (-2 for about 6 games).",
+        "pids": [_pid(p)], "impact": impact,
+        "options": [
+            {"id": "dr_program", "label": "Put him on a strict conditioning plan", "effect_summary": "Penalty ends after 3 games · Morale -2",
+             "effects": {"player_morale": -2}, "act": lambda s, t, c: (_clear_temp(p, c["sid"]), _temp_ovr(p, -2, 3, c["sid"] + "b", "conditioning"))},
+            {"id": "dr_scratch_fit", "label": "Scratch him until he's in shape", "effect_summary": "Sits 2 games, then the penalty is gone · Morale -4",
+             "effects": {"player_morale": -4}, "act": lambda s, t, c: (_scratch(p, 2), _clear_temp(p, c["sid"]))},
+            {"id": "dr_play_through", "label": "He'll skate into shape", "effect_summary": "Penalty runs its course", "effects": {}, "act": None},
+        ],
+        "default": "dr_play_through", "cpu_weights": {"dr_program": 5, "dr_scratch_fit": 1, "dr_play_through": 4},
+    }
+
+
+def _ev_prank(session: Any, team: Any, p: Any, rng: random.Random, others: List[Any]) -> Optional[Spec]:
+    if not others:
+        return None
+    q = rng.choice(others)
+    prank = rng.choice(["filled his car with packing peanuts", "replaced his stick tape with pink", "hired a mariachi band for his morning skate",
+                        "put his face on every TV in the dressing room"])
+    return {
+        "type": "drama_prank", "category": "locker_room", "severity": "low",
+        "headline": f"{_name(p)}'s prank on {_name(q)} goes viral",
+        "summary": f"{_name(p)} {prank}, and the video has millions of views. The room hasn't laughed this hard all year.",
+        "pids": [_pid(p), _pid(q)],
+        "impact": lambda s, t, c: (_psych(s, _tid(t), "", {"team_morale": 2, "fan_confidence": 1}), _chem(t, p, q, 6.0)),
+        "options": [], "default": None, "cpu_weights": {},
+    }
+
+
+def _ev_business(session: Any, team: Any, p: Any, rng: random.Random, others: List[Any]) -> Optional[Spec]:
+    venture = rng.choice(["a crypto startup", "a podcast that tapes on game days", "a downtown restaurant", "an energy-drink brand"])
+    def impact(s: Any, t: Any, c: Dict[str, Any]) -> None:
+        _temp_ovr(p, -1, 8, c["sid"], "distracted")
+    return {
+        "type": "drama_business", "category": "business", "severity": "low",
+        "headline": f"{_name(p)}'s side business raises eyebrows",
+        "summary": f"{_name(p)} is spending his off-days on {venture}. Coaches think his focus has slipped (-1 for about 8 games).",
+        "pids": [_pid(p)], "impact": impact,
+        "options": [
+            {"id": "dr_focus", "label": "Ask him to put it on hold until summer", "effect_summary": "Penalty ends · Morale -2",
+             "effects": {"player_morale": -2}, "act": lambda s, t, c: _clear_temp(p, c["sid"])},
+            {"id": "dr_support_biz", "label": "Support it: life outside hockey", "effect_summary": "Morale +3 · Penalty stays",
+             "effects": {"player_morale": 3}, "act": None},
+        ],
+        "default": "dr_support_biz", "cpu_weights": {"dr_focus": 5, "dr_support_biz": 5},
+    }
+
+
 CATALOGUE: List[Tuple[Callable[..., Optional[Spec]], float]] = [
     (_ev_missed_flight, 1.2), (_ev_practice_fight, 1.0), (_ev_cheating, 0.6), (_ev_social_beef, 1.2),
     (_ev_curfew, 1.0), (_ev_bench_blowup, 0.9), (_ev_captain_callout, 0.8), (_ev_hazing, 0.6),
-    (_ev_gambling, 0.25), (_ev_rehab_party, 0.5), (_ev_family_emergency, 0.5), (_ev_good_deed, 0.9),
+    (_ev_gambling, 0.04), (_ev_rehab_party, 0.5), (_ev_family_emergency, 0.5), (_ev_good_deed, 0.9),
     (_ev_agent_rant, 0.7), (_ev_partners_feud, 0.6),
+    (_ev_storm, 0.6), (_ev_star_feud, 0.9), (_ev_out_of_shape, 0.8), (_ev_prank, 0.8), (_ev_business, 0.6),
 ]
 _BUILDERS = {fn.__name__: fn for fn, _ in CATALOGUE}
 
@@ -639,7 +737,7 @@ def _run_followups(session: Any) -> None:
                 continue
             user = _tid(team) == str(getattr(session, "user_team_id", "") or "")
             if f.get("guilty"):
-                games = _scratch(p, 10)
+                games = _scratch(p, 6)
                 _psych(session, _tid(team), _pid(p), {"player_morale": -8, "media_pressure": 5})
                 if f.get("backed"):
                     _psych(session, _tid(team), "", {"fan_confidence": -4})
@@ -799,6 +897,8 @@ _TYPE_TO_BUILDER = {
     "drama_gambling_probe": "_ev_gambling", "drama_rehab_party": "_ev_rehab_party",
     "drama_family_emergency": "_ev_family_emergency", "drama_good_deed": "_ev_good_deed",
     "drama_agent_rant": "_ev_agent_rant", "drama_partners_feud": "_ev_partners_feud",
+    "drama_stranded": "_ev_storm", "drama_star_feud": "_ev_star_feud", "drama_out_of_shape": "_ev_out_of_shape",
+    "drama_prank": "_ev_prank", "drama_business": "_ev_business",
 }
 
 
