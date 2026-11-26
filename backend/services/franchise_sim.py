@@ -15288,6 +15288,13 @@ def _sync_prospect_stats_to_calendar(session: FranchiseSession, *, force: bool =
         sync_ahl_to_date(session, _scouting_calendar_iso(session))
     except Exception:
         _startup_log.exception("AHL league sync failed")
+    # European leagues (KHL, SHL, Liiga, NL, DEL, Extraliga) on the same calendar.
+    try:
+        from services.euro_leagues import sync_euro_to_date
+
+        sync_euro_to_date(session)
+    except Exception:
+        _startup_log.exception("European league sync failed")
     try:
         from services.social_feed_engine import ensure_social_feed_current
 
@@ -15699,6 +15706,12 @@ def _run_due_development_ticks(session: FranchiseSession) -> None:
             from services.ahl_league import sync_ahl_to_date
 
             sync_ahl_to_date(session, _scouting_calendar_iso(session))
+        except Exception:
+            _swallowed_log.debug("suppressed exception", exc_info=True)
+        try:
+            from services.euro_leagues import sync_euro_to_date
+
+            sync_euro_to_date(session)
         except Exception:
             _swallowed_log.debug("suppressed exception", exc_info=True)
     _dt = _phase_mark(session, "dev: AHL sync", _dt)

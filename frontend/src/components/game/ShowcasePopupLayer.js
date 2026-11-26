@@ -1651,6 +1651,7 @@ export function ShowcasePopupLayer() {
     else if (act.id === "tradehub") setScreen?.(SCREENS.TRADE);
     else if (act.id === "lines") setScreen?.(SCREENS.EDIT_LINES);
     else if (act.id === "freeagency") setScreen?.(SCREENS.FREE_AGENCY);
+    else if (act.id === "open_europe") setScreen?.(SCREENS.EUROPE);
     else if (act.id === "standings") {
       setStatsCentralTab?.("standings");
       setScreen?.(SCREENS.STATS);

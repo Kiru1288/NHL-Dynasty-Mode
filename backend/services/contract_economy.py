@@ -13690,8 +13690,14 @@ def build_contract_office(session: Any) -> Dict[str, Any]:
                 is_overseas = pool_attr == "overseas_free_agents" or bool(
                     (getattr(p, "_franchise_assignment", None) or {}).get("overseas")
                 )
-                if is_overseas and not overseas_wire_open:
-                    continue
+                if is_overseas:
+                    # European club contracts decide it: expired deals and open out-clauses
+                    # are on the board any day; players under contract are not.
+                    if getattr(p, "_euro_club", None):
+                        if getattr(p, "_euro_signable_flag", True) is False:
+                            continue
+                    elif not overseas_wire_open:
+                        continue
                 # Exclusive home-team UFAs stay off the open board until FA opens.
                 if (not is_overseas) and bool(getattr(p, "ufa_exclusive", False)):
                     if awaiting_july1 or not fa_open:
@@ -13716,6 +13722,14 @@ def build_contract_office(session: Any) -> Dict[str, Any]:
                 try:
                     row = _build_free_agent_row(p, season_year, session)
                     row["fa_pool"] = "overseas" if is_overseas else "domestic"
+                    if is_overseas and getattr(p, "_euro_club", None) is not None:
+                        try:
+                            from services.euro_leagues import signability as _euro_sig
+
+                            _ok_e, _why_e = _euro_sig(session, p)
+                            row["euro_status"] = _why_e
+                        except Exception:
+                            _swallowed_log.debug("suppressed exception", exc_info=True)
                     if is_overseas:
                         overseas_free_agents.append(row)
                     else:
@@ -14165,6 +14179,8 @@ def handle_contract_action(session: Any, action: str, body: Dict[str, Any]) -> D
             result = {"ok": False, "reason": "Player not found"}
         elif owner_team is not None:
             result = {"ok": False, "reason": "Player already signed"}
+        elif any(q is player for q in (_get(league, "overseas_free_agents", None) or [])) and getattr(player, "_euro_signable_flag", True) is False:
+            result = {"ok": False, "reason": str(getattr(player, "_euro_block_reason", "") or "Under contract in Europe")}
         else:
             body.pop("force", None)
             body.setdefault("context", "ufa")

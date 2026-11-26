@@ -40,6 +40,7 @@ const TIPS = {
   [SCREENS.FRANCHISE_COMMAND]: "Franchise Command. Fifty sliders. Bend the league to your will.",
   [SCREENS.SETTINGS]: "Settings. Tweak the sim and the screen to your taste.",
   [SCREENS.AHL_CENTER]: "Your farm team. Call-ups and send-downs start here.",
+  [SCREENS.EUROPE]: "Europe! A big year overseas grows a player. Out-clauses open May 1.",
   [SCREENS.PROSPECT_SIGNING]: "Sign your draft picks before their rights run out!",
 };
 
