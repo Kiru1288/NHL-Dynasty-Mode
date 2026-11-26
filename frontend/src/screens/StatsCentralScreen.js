@@ -6,7 +6,7 @@ import React, {
   useRef,
   useState,
 } from "react";
-import { getAhlLedger, getEuropeLedger, getInternationalHub, getPlayoffStats, getProspectLedger, getStatsCentral, peekStatsCentral } from "../services/franchiseService";
+import { getAhlLedger, getEchlLedger, getEuropeLedger, getInternationalHub, getPlayoffStats, getProspectLedger, getStatsCentral, peekStatsCentral } from "../services/franchiseService";
 import InternationalTournamentMenu from "../events/internationalTournament/InternationalTournamentMenu";
 import { formatFranchiseApiError, isExpiredFranchiseSessionError } from "../services/api";
 import { useGameUI, useFranchiseState } from "../game/GameUIContext";
@@ -2092,7 +2092,7 @@ export function StatsCentralScreen() {
   const [league, setLeague] = useState(() => {
     try {
       const saved = window.sessionStorage.getItem("statsCentralLeague");
-      return saved === "ahl" || saved === "europe" ? saved : "nhl";
+      return saved === "ahl" || saved === "echl" || saved === "europe" ? saved : "nhl";
     } catch {
       return "nhl";
     }
@@ -2238,7 +2238,7 @@ export function StatsCentralScreen() {
 
           <div className="sc-hdr-v2__controls">
             <nav className="sc-mode-rail sc-league-rail" aria-label="League">
-              {[["nhl", "NHL"], ["ahl", "AHL"], ["europe", "Europe"]].map(([id, label]) => (
+              {[["nhl", "NHL"], ["ahl", "AHL"], ["echl", "ECHL"], ["europe", "Europe"]].map(([id, label]) => (
                 <button key={id} type="button" className={league === id ? "is-active" : ""} onClick={() => chooseLeague(id)}>
                   {label}
                 </button>
@@ -2272,6 +2272,7 @@ export function StatsCentralScreen() {
             .join(" ")}
         >
           {league === "ahl" ? <AhlStatsPage tab={tab} franchiseState={franchiseState} /> : null}
+          {league === "echl" ? <AhlStatsPage key="echl" tab={tab} franchiseState={franchiseState} echl /> : null}
           {league === "europe" ? <AhlStatsPage key="europe" tab={tab} franchiseState={franchiseState} euro /> : null}
 
           {league === "nhl" && tab === "team_stats" ? (
@@ -2305,7 +2306,7 @@ export function StatsCentralScreen() {
 /* =========================================================
    AHL — same tables as NHL Stats Central, base stats only
 ========================================================= */
-function AhlStatsPage({ tab, franchiseState, euro = false }) {
+function AhlStatsPage({ tab, franchiseState, euro = false, echl = false }) {
   const [d, setD] = useState(null);
   const [err, setErr] = useState("");
   const [scope, setScope] = useState(euro ? "all" : "mine");
@@ -2333,13 +2334,13 @@ function AhlStatsPage({ tab, franchiseState, euro = false }) {
 
   useEffect(() => {
     let active = true;
-    (euro ? getEuropeLedger(euroLeague) : getAhlLedger())
+    (euro ? getEuropeLedger(euroLeague) : echl ? getEchlLedger() : getAhlLedger())
       .then((res) => { if (active) { setD(res || null); setErr(""); } })
       .catch((e) => { if (active) setErr(e?.message || (euro ? "European stats unavailable" : "AHL stats unavailable")); });
     return () => { active = false; };
-  }, [franchiseState?.calendar_cursor, euro, euroLeague]);
+  }, [franchiseState?.calendar_cursor, euro, echl, euroLeague]);
 
-  const lgName = euro ? (d?.league_name || euroLeague) : "AHL";
+  const lgName = euro ? (d?.league_name || euroLeague) : echl ? "ECHL" : "AHL";
   if (!d) {
     return <div className="sc-tab-page"><div className="sc-empty">{err || `Loading ${euro ? "European" : "AHL"} stats…`}</div></div>;
   }
@@ -2423,7 +2424,7 @@ function AhlStatsPage({ tab, franchiseState, euro = false }) {
     tcol("L10", "last10", { left: true }), tcol("STRK", "streak", { left: true }),
   ];
   const mine = (d.teams || []).find((t) => t.user);
-  const through = d.last_game_date ? `Through ${d.last_game_date}` : euro ? "Season starts Sept 15" : "Season starts Oct 10";
+  const through = d.last_game_date ? `Through ${d.last_game_date}` : euro ? "Season starts Sept 15" : echl ? "Season starts Oct 17" : "Season starts Oct 10";
   const euroPicker = euro ? (
     <StatsChipGroup label="League" value={euroLeague} onChange={setEuroLeague} options={(d.leagues || []).map((x) => [x.code, x.name])} />
   ) : null;
@@ -2435,7 +2436,7 @@ function AhlStatsPage({ tab, franchiseState, euro = false }) {
           <header className="sc-player-table-header">
             <div>
               <span>{lgName} TEAM STATS</span>
-              <strong>{mine ? `${mine.name}: ${mine.w}-${mine.l}-${mine.otl}, ${mine.pts} pts` : euro ? `${d.league_full || lgName} Standings` : "AHL Standings"}</strong>
+              <strong>{mine ? `${mine.name}: ${mine.w}-${mine.l}-${mine.otl}, ${mine.pts} pts` : euro ? `${d.league_full || lgName} Standings` : `${lgName} Standings`}</strong>
               <em>{(d.teams || []).length} clubs · {euro && d.points_system === "3pt" ? "3 pts a regulation win · " : ""}{through}</em>
             </div>
             {euroPicker ? <div className="sc-overview-board-controls">{euroPicker}</div> : null}
@@ -2466,7 +2467,7 @@ function AhlStatsPage({ tab, franchiseState, euro = false }) {
         <header className="sc-player-table-header">
           <div>
             <span>{tab === "league_leaders" ? `${lgName} LEADERS` : `${lgName} PLAYER STATS`}</span>
-            <strong>{scope === "mine" ? "Our Affiliate" : scope === "signable" ? "Signable by NHL clubs" : `All ${lgName}`}</strong>
+            <strong>{scope === "mine" ? `Our ${lgName} affiliate` : scope === "signable" ? "Signable by NHL clubs" : `All ${lgName}`}</strong>
             <em>
               {tab === "league_leaders"
                 ? `Top ${Math.min(25, (view === "skaters" ? skaters : goalies).length)}`
@@ -2479,7 +2480,7 @@ function AhlStatsPage({ tab, franchiseState, euro = false }) {
               label="Scope"
               value={scope}
               onChange={setScope}
-              options={euro ? [["all", `All ${lgName}`], ["signable", "Signable by NHL"]] : [["mine", "Our affiliate"], ["all", "All AHL"]]}
+              options={euro ? [["all", `All ${lgName}`], ["signable", "Signable by NHL"]] : [["mine", "Our affiliate"], ["all", `All ${lgName}`]]}
             />
             <StatsChipGroup
               label="Group"

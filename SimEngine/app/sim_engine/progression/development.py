@@ -1058,6 +1058,8 @@ def _development_level(player: Any, bucket: str = "") -> str:
     name = str(bucket or "").lower()
     if name == "ahl":
         return "ahl"
+    if name == "echl":
+        return "echl"
     if name == "prospect":
         return "rights"
     if name == "nhl":
@@ -1070,6 +1072,8 @@ def _development_level(player: Any, bucket: str = "") -> str:
     if isinstance(assignment, dict):
         parts.append(str(assignment.get("league_code") or assignment.get("level") or ""))
     blob = " ".join(parts).upper()
+    if "ECHL" in blob:
+        return "echl"
     if "AHL" in blob:
         return "ahl"
     if any(token in blob for token in ("JUNIOR", "OHL", "WHL", "QMJHL", "NCAA", "USHL", "CHL", "EURO", "SHL", "LIIGA", "KHL", "RIGHTS")):
@@ -1266,17 +1270,26 @@ def _runway_development_floor(player: Any, age: int, gap: float, gp: int, level:
     Scales with games played, so it builds through the season and a healthy
     scratch earns less.
     """
-    if _is_goalie(player) or gap < 5.0 or age > 23 or gp < 10:
+    goalie = _is_goalie(player)
+    if goalie and level not in ("ahl", "echl"):
+        return 0.0
+    if gap < 5.0 or age > (25 if goalie else 23) or gp < (8 if goalie else 10):
         return 0.0
     if level == "ahl":
         per_gap, cap, full_gp = 0.26, 3.4, 45.0
+    elif level == "echl":
+        per_gap, cap, full_gp = 0.22, 3.0, 45.0
     else:
         per_gap, cap, full_gp = 0.22, 3.0, 50.0
+    if goalie:
+        # Goalies develop later and need starts: a starter's 30 games is a full year.
+        full_gp = 30.0
+        age = max(18, age - 2)
     age_w = 1.0 if age <= 20 else (0.9 if age == 21 else (0.8 if age == 22 else 0.65))
     share = max(0.0, min(1.0, float(gp) / full_gp))
     usage = 1.0
-    if level == "ahl":
-        # Top-six / top-four AHL minutes develop a kid faster than the fourth line.
+    if level in ("ahl", "echl"):
+        # Top-six / top-four minor-league minutes develop a kid faster than the fourth line.
         stats = getattr(player, "_prospect_season_stats", None)
         if isinstance(stats, dict):
             try:
@@ -1358,11 +1371,14 @@ def season_growth_context(player: Any, *, bucket: str = "") -> Dict[str, Any]:
                 gain = min(gain, 0.8)
             gain *= _junior_age_ppg_factor(age)
         gain = max(-1.0, min(6.0, gain))
-    elif level == "ahl":
+    elif level in ("ahl", "echl"):
         # The AHL is a development league and a place a journeyman can still
         # get better. A kid with room grows on a real season. An older player
         # grows when the year was actually productive. Neither grows on no games.
+        # ECHL: one level down, so the same overall should score more there.
         expected = 0.35 + max(0.0, ovr - 65.0) * 0.018
+        if level == "echl":
+            expected = 0.45 + max(0.0, ovr - 56.0) * 0.022
         if _is_defense(player):
             expected *= 0.62
         developing = age <= 24 and gap >= 6.0
@@ -1398,7 +1414,7 @@ def season_growth_context(player: Any, *, bucket: str = "") -> Dict[str, Any]:
             else:
                 gain = 0.0
                 reason = f"AHL year below the pace for this overall, {ppg:.2f} points per game"
-        _floor = _runway_development_floor(player, age, gap, gp, "ahl")
+        _floor = _runway_development_floor(player, age, gap, gp, level)
         if _floor > gain:
             gain = _floor
             reason = f"young AHL season with room to grow, {gp} games of development"
@@ -1505,7 +1521,7 @@ def season_growth_context(player: Any, *, bucket: str = "") -> Dict[str, Any]:
     if gain > 0.0:
         if _is_goalie(player):
             gain *= _cmd_knob("goalie_growth", 1.0)
-        elif level in ("rights", "ahl"):
+        elif level in ("rights", "ahl", "echl"):
             gain *= _cmd_knob("prospect_growth", 1.0)
         else:
             gain *= _cmd_knob("prog_growth", 1.0)
@@ -5141,7 +5157,7 @@ def prospect_year_payment(player: Any, phase: str = "NORMAL") -> float:
     """
     paid = float(prospect_year_cap(player, phase)) * _prospect_payment_multiplier(player)
     ctx = season_growth_context(player)
-    if ctx.get("level") in ("ahl", "rights") and ctx.get("has_line") and float(ctx.get("gain") or 0.0) > 0:
+    if ctx.get("level") in ("ahl", "echl", "rights") and ctx.get("has_line") and float(ctx.get("gain") or 0.0) > 0:
         paid = max(paid, float(ctx["gain"]) / 99.0)
     return float(paid)
 
@@ -5503,7 +5519,7 @@ def apply_prospect_potential_review(player: Any, rng: Any, season_id: Any) -> Di
     return res
 
 
-_LIVE_OVR_SEASON_CAP = {"nhl": 4, "ahl": 5, "prospect": 6}
+_LIVE_OVR_SEASON_CAP = {"nhl": 4, "ahl": 5, "echl": 5, "prospect": 6}
 
 
 def apply_live_overall_step(player: Any, *, season_id: Any, bucket: str, day: int = 0) -> int:

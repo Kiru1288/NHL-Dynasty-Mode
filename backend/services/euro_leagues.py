@@ -481,6 +481,17 @@ def _spawn(session: Any, rng: random.Random, code: str, bucket: str) -> Optional
     except Exception:
         _swallowed_log.debug("euro spawn failed", exc_info=True)
         return None
+    # The spawner overshoots outside junior; pin him into this league's band.
+    try:
+        from services.real_nhl_roster_importer import align_attribute_ovr_to_target
+        from app.sim_engine.entities.player import persist_recomputed_ovr
+
+        align_attribute_ovr_to_target(p, rng.triangular(lo - 1.0, hi - 1.0, (lo + hi) / 2.0 - 1.0) / 99.0, rounds=30)
+        persist_recomputed_ovr(p)
+        if hasattr(p, "_invalidate_ovr_memo"):
+            p._invalidate_ovr_memo()
+    except Exception:
+        _swallowed_log.debug("euro ovr pin failed", exc_info=True)
     o = int(round(_ovr(p)))
     roll = rng.random()
     if roll < 0.03:

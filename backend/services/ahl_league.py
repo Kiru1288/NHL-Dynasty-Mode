@@ -245,7 +245,7 @@ def auto_ahl_lines(team: Any) -> Dict[str, Any]:
     pool = sorted(_healthy(team), key=development_priority, reverse=True)
     fw = [p for p in pool if position_bucket(p) == "F"]
     dm = [p for p in pool if position_bucket(p) == "D"]
-    gk = sorted([p for p in pool if position_bucket(p) == "G"], key=player_ovr, reverse=True)
+    gk = sorted([p for p in pool if position_bucket(p) == "G"], key=development_priority, reverse=True)
 
     def take(cands: List[Any], prefer: Tuple[str, ...]) -> Any:
         for p in cands:
@@ -410,10 +410,11 @@ def _play_game(session: Any, st: Dict[str, Any], home: Any, away: Any, iso: str)
         skaters, goalies = _deployment(team, lines)
         if not skaters:
             return
+        # The lines' Starter slot starts (coach lines put the developing goalie there);
+        # the backup gets about one night in five.
         starter = goalies[0] if goalies else None
         if len(goalies) > 1:
-            ranked = sorted(goalies, key=player_ovr, reverse=True)
-            starter = ranked[0] if rng.random() < 0.85 else ranked[1]
+            starter = goalies[0] if rng.random() < 0.78 else goalies[1]
         sides.append({"team": team, "skaters": skaters, "goalie": starter, "strength": _strength(skaters)})
     h, a = sides
     for me, opp, home_adv in ((h, a, 1.04), (a, h, 1.0)):
@@ -630,9 +631,21 @@ def sync_ahl_to_date(session: Any, iso: Optional[str] = None, max_days: int = 40
     while cur <= end and days < max_days:
         d_iso = cur.isoformat()
         rng = _rng("ahlday", sy, d_iso)
-        order = sorted(teams, key=_tid)
-        rng.shuffle(order)
-        playing = [t for t in order if rng.random() < p_play]
+        # Clubs behind their pace play first; nobody passes the season length.
+        days_total = float(_season_days(sy))
+        pace = TARGET_GP * ((cur - season_start).days + 1) / days_total
+        gp_of = {_tid(t): int((st["teams"].get(_tid(t)) or {}).get("gp") or 0) for t in teams}
+        open_t = [t for t in sorted(teams, key=_tid) if gp_of[_tid(t)] < TARGET_GP]
+        owed = sum(TARGET_GP - gp_of[_tid(t)] for t in open_t)
+        days_left = max(1, (season_end - cur).days + 1)
+        k = int(round(owed / days_left + rng.gauss(0.0, 0.8)))
+        k = max(0, min(len(open_t), k))
+        if cur == season_end:
+            k = len(open_t)
+        k -= k % 2
+        ranked = sorted(open_t, key=lambda t: (gp_of[_tid(t)] - pace) + rng.random() * 1.5)
+        playing = ranked[:k]
+        rng.shuffle(playing)
         for i in range(0, len(playing) - 1, 2):
             home, away = playing[i], playing[i + 1]
             _play_game(session, st, home, away, d_iso)
