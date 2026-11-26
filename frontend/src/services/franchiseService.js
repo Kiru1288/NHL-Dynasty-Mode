@@ -257,6 +257,17 @@ export async function getTeamLinesView(teamId, level = "nhl") {
   return data;
 }
 
+/** European leagues hub: selected league view + NHL watch list. */
+export async function getEurope(league = "KHL", watch = "signable") {
+  const { data } = await api.get("/api/franchise/europe", { params: { league, watch } });
+  return data;
+}
+
+export async function getEuropePlayer(playerId) {
+  const { data } = await api.get(`/api/franchise/europe/player/${encodeURIComponent(playerId)}`);
+  return data;
+}
+
 export async function getAhlLines() {
   const { data } = await api.get("/api/franchise/ahl/lines");
   return data;

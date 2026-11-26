@@ -1472,6 +1472,20 @@ function offerSheetCompensation(tiers, aavM) {
   return hit ? hit.label || safeArray(hit.rounds).join(", ") : "No compensation";
 }
 
+/** Wire rows: domestic free agents plus European players NHL clubs can sign today. */
+function withOverseasRows(domestic, overseas) {
+  const out = [...safeArray(domestic)];
+  const seen = new Set(out.map((p) => String(p.player_id || p.id)));
+  for (const p of safeArray(overseas)) {
+    const id = String(p.player_id || p.id);
+    if (!seen.has(id)) {
+      seen.add(id);
+      out.push(p);
+    }
+  }
+  return out;
+}
+
 export function FreeAgencyEventMenu({
   franchiseState = {},
   eventData = {},
@@ -1508,7 +1522,7 @@ export function FreeAgencyEventMenu({
   const [rows, setRows] = React.useState(() => {
     const full =
       safeArray(initialMarket.free_agents).length > 0
-        ? safeArray(initialMarket.free_agents)
+        ? withOverseasRows(initialMarket.free_agents, initialMarket.overseas_free_agents)
         : safeArray(
             pickFranchiseData(franchiseState, eventData, ["free_agents", "offseason.free_agents"])
           );
@@ -1559,7 +1573,7 @@ export function FreeAgencyEventMenu({
         if (cancelled || !res) return;
         const next = applyMarketPayload(res);
         if (!next && safeArray(res?.free_agency_market?.free_agents).length) {
-          setRows(safeArray(res.free_agency_market.free_agents));
+          setRows(withOverseasRows(res.free_agency_market.free_agents, res.free_agency_market.overseas_free_agents));
         }
         if (res?.free_agency_market) {
           setMarket((prev) => ({ ...(prev || {}), ...res.free_agency_market }));
@@ -1748,6 +1762,18 @@ export function FreeAgencyEventMenu({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedId, offerAav, offerYears, offerNtcMode, offerNmc, offerBonus, contractCategory, nhlRoster, faMeetingRev]);
 
+  // Sent here from the European leagues screen: open that player's negotiation room.
+  React.useEffect(() => {
+    let want = null;
+    try { want = window.sessionStorage.getItem("nhl_fa_focus_player"); } catch (_) { want = null; }
+    if (!want || !Array.isArray(rows) || !rows.length) return;
+    const hit = rows.find((p) => String(p.player_id || p.id) === String(want));
+    if (!hit) return;
+    try { window.sessionStorage.removeItem("nhl_fa_focus_player"); } catch (_) { /* ignore */ }
+    setSelectedId(String(hit.player_id || hit.id));
+    setFaRoom(true);
+  }, [rows]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const filtered = React.useMemo(() => {
     let list = filter === "offersheet" ? [...sheetTargets] : [...rows];
     const q = search.trim().toLowerCase();
@@ -1856,10 +1882,10 @@ export function FreeAgencyEventMenu({
         cap_snapshot: officeSnap,
       }));
     }
-    const nextRows =
-      safeArray(result?.free_agents).length > 0
-        ? safeArray(result.free_agents)
-        : safeArray(nextMarket?.free_agents);
+    const nextRows = withOverseasRows(
+      safeArray(result?.free_agents).length > 0 ? result.free_agents : nextMarket?.free_agents,
+      nextMarket?.overseas_free_agents
+    );
     // Always sync the list when the desk returns an explicit free_agents array
     // (including empty after a refresh that still needs overseas top-up).
     if (Array.isArray(result?.free_agents) || Array.isArray(nextMarket?.free_agents)) {

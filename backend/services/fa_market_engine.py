@@ -246,6 +246,8 @@ def _iter_overseas_fa_pool(league: Any) -> List[Any]:
     for p in list(_get(league, "overseas_free_agents", None) or []):
         if getattr(p, "retired", False):
             continue
+        if getattr(p, "_euro_signable_flag", True) is False:
+            continue  # under contract with a European club
         pid = _player_id(p)
         key = pid or id(p)
         if key in seen:

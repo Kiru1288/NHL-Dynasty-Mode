@@ -1747,6 +1747,25 @@ def get_franchise_team_lines_view(
         raise HTTPException(status_code=404, detail=str(e))
 
 
+@app.get("/api/franchise/europe")
+def get_franchise_europe(league: str = "KHL", watch: str = "signable", x_franchise_session: Optional[str] = Header(default=None)) -> dict[str, Any]:
+    from services.euro_leagues import build_europe_payload
+    from services.json_safe import json_safe
+
+    s = _session_or_404(x_franchise_session)
+    out = build_europe_payload(s, league=league, watch=watch)
+    save_session(s)
+    return json_safe(out)
+
+
+@app.get("/api/franchise/europe/player/{player_id}")
+def get_franchise_europe_player(player_id: str, x_franchise_session: Optional[str] = Header(default=None)) -> dict[str, Any]:
+    from services.euro_leagues import build_europe_player_payload
+    from services.json_safe import json_safe
+
+    return json_safe(build_europe_player_payload(_session_or_404(x_franchise_session), player_id))
+
+
 @app.get("/api/franchise/ahl/lines")
 def get_franchise_ahl_lines(x_franchise_session: Optional[str] = Header(default=None)) -> dict[str, Any]:
     from services.ahl_league import build_ahl_lines_payload

@@ -1406,6 +1406,17 @@ import React, {
       enabled: true,
     },
     {
+      id: "europe",
+      label: "European Leagues",
+      eyebrow: "KHL · SHL · Liiga · NL · DEL",
+      description: "European standings, leaders and champions, plus the players you can sign from overseas.",
+      group: "frontOffice",
+      target: "europe",
+      type: "navigate",
+      screen: SCREENS.EUROPE,
+      enabled: true,
+    },
+    {
       id: "free-agency",
       label: "Free Agency",
       eyebrow: "Market Wire",
