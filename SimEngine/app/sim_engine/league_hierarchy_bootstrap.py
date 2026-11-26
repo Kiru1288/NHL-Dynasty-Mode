@@ -1831,6 +1831,47 @@ def _shape_draft_class_pipeline(
 
     chosen: List[tuple] = []
 
+    # Future-class kids were given their tier years ago (youth_pipeline): honour it, so
+    # the "Franchise" 15-year-old from the U15s becomes this class's franchise prospect.
+    pre_counts: Dict[str, int] = {}
+    _youth_meta = (getattr(league, "youth_class_meta", None) or {}).get(dy)
+    _pre_bands = {
+        "transcendent": (1.0, 1.0, 99, 99),
+        "franchise": (top_range[0], top_range[1], 93, 98),
+        "elite": (top_range[0] - 0.04, top_range[1] - 0.04, 89, 95),
+        "top": (top_range[0] - 0.07, top_range[1] - 0.07, 86, 92),
+        "round1_tail": (top_range[0] - 0.10, top_range[0] - 0.04, 84, 91),
+        "nhl_floor": (0.64, 0.71, 76, 82),
+    }
+    for _pp in list(draft_age):
+        _pt = str(getattr(_pp, "_preroll_tier", "") or "")
+        if int(getattr(_pp, "_youth_draft_year", 0) or 0) != dy or _pt not in _pre_bands:
+            continue
+        _lo, _hi, _plo, _phi = _pre_bands[_pt]
+        chosen.append((_pp, _pt, _lo, _hi, _plo, _phi))
+        pre_counts[_pt] = pre_counts.get(_pt, 0) + 1
+        if _pp in skaters:
+            skaters.remove(_pp)
+        if _pp in goalies:
+            goalies.remove(_pp)
+        if generational_goalie is _pp:
+            generational_goalie = None
+        if _pt == "transcendent":
+            for _k, _v in (("is_transcendent", True), ("transcendent_talent", True), ("aura_tier", "gold"),
+                           ("draft_hype_tier", "mythic"), ("tank_target", True), ("storyline_priority", "legendary"),
+                           ("pipeline_tier", "transcendent")):
+                setattr(_pp, _k, _v)
+            setattr(_pp, "backstory_key", rng.choice(_TRANSCENDENT_BACKSTORY_KEYS))
+    if _youth_meta is not None:
+        # The class's transcendent (or lack of one) was decided when it was built.
+        transcendent_roll = False
+        league.has_transcendent_talent = bool(pre_counts.get("transcendent"))
+        if _youth_meta.get("strength"):
+            league.draft_class_strength = str(_youth_meta["strength"])
+    n_franchise = max(0, int(n_franchise) - pre_counts.get("franchise", 0))
+    n_elite = max(0, int(n_elite) - pre_counts.get("elite", 0))
+    n_top = max(0, int(n_top) - pre_counts.get("top", 0))
+
     if transcendent_roll:
         tp = _next_skater(0.99)
         if tp is not None:
@@ -1884,14 +1925,14 @@ def _shape_draft_class_pipeline(
             break
         chosen.append((sp, "top", top_range[0] - 0.07, top_range[1] - 0.07, 86, 92))
 
-    n_round1_tail = int(depth_slots.get("round1_tail", 38))
+    n_round1_tail = max(0, int(depth_slots.get("round1_tail", 38)) - pre_counts.get("round1_tail", 0))
     for _ in range(n_round1_tail):
         sp = _next_skater(0.86)
         if sp is None:
             break
         chosen.append((sp, "round1_tail", top_range[0] - 0.10, top_range[0] - 0.04, 84, 91))
 
-    n_nhl_floor = int(depth_slots.get("nhl_floor", 16))
+    n_nhl_floor = max(0, int(depth_slots.get("nhl_floor", 16)) - pre_counts.get("nhl_floor", 0))
     for _ in range(n_nhl_floor):
         sp = _next_skater(0.78)
         if sp is None:
@@ -2492,6 +2533,15 @@ def prepare_draft_class_for_season(
     if not getattr(league, "_junior_dobs_reanchored", False):
         reanchor_generated_junior_dobs(league, season_year)
 
+    try:
+        # Future-class kids age a year; the ones turning 16 join junior clubs before the
+        # yearly intake, so the intake only tops up what they leave open.
+        from app.sim_engine.generation.youth_pipeline import age_pipeline, graduate_pipeline
+
+        age_pipeline(league, season_year)
+        out["youth_graduated"] = graduate_pipeline(league, season_year)
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
     out["junior_intake"] = replenish_junior_entry_class(
         league, rng, season_year=season_year
     )
@@ -2526,6 +2576,12 @@ def prepare_draft_class_for_season(
             league, rng, DRAFT_ELIGIBLE_TARGET - eligible
         )
 
+    try:
+        from app.sim_engine.generation.youth_pipeline import ensure_future_classes
+
+        out["future_classes"] = ensure_future_classes(league, season_year)
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
     try:
         setattr(league, "_draft_class_prepared_year", draft_year)
     except Exception:

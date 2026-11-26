@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { getGovernance, lobbyGovernance, setExpansionProtection, voteGovernance } from "../../services/franchiseService";
+import { getGovernance, getUpcomingFaClass, lobbyGovernance, setExpansionProtection, voteGovernance } from "../../services/franchiseService";
 import { getTeamLogoSrc, toLogoUrl } from "../../utils/teamLogos";
 import { pickFranchiseData } from "../shared/eventHelpers";
 
@@ -1152,6 +1152,158 @@ function Adjourned({ gov, proposals, onContinue, onFloor, setGov }) {
 
 /* ---------------------------------------------------------------- main */
 
+const FA_SORTS = { ovr: "OVR", age: "Age", est: "Est. AAV", cap: "Cap hit" };
+
+/** Every player whose deal ends this summer, league-wide: the class governors are about to bid on. */
+function FaClassView({ onBack }) {
+  const [data, setData] = useState(null);
+  const [err, setErr] = useState("");
+  const [status, setStatus] = useState("UFA");
+  const [pos, setPos] = useState("all");
+  const [sort, setSort] = useState("ovr");
+  const [q, setQ] = useState("");
+
+  useEffect(() => {
+    let live = true;
+    getUpcomingFaClass()
+      .then((d) => live && setData(d))
+      .catch((e) => live && setErr(e?.message || "Couldn't load the free-agent class."));
+    return () => { live = false; };
+  }, []);
+
+  const rows = useMemo(() => {
+    const all = asArray(data?.rows);
+    const needle = q.trim().toLowerCase();
+    const out = all.filter((r) => {
+      if (status === "yours" && !r.is_user) return false;
+      if ((status === "UFA" || status === "RFA") && r.status !== status) return false;
+      if (pos !== "all" && (pos === "F" ? !["C", "LW", "RW", "F"].includes(r.pos) : r.pos !== pos)) return false;
+      if (needle && !`${r.name} ${r.team_abbr} ${r.team_name}`.toLowerCase().includes(needle)) return false;
+      return true;
+    });
+    const key = { ovr: (r) => -num(r.ovr), age: (r) => num(r.age), est: (r) => -num(r.est_aav_m), cap: (r) => -num(r.cap_hit_m) }[sort];
+    return out.sort((a, b) => key(a) - key(b)).slice(0, 150);
+  }, [data, status, pos, sort, q]);
+
+  const top = asArray(data?.rows).filter((r) => r.status === "UFA").slice(0, 3);
+  return (
+    <div className={`${P}-fac`}>
+      <div className={`${P}-fac-hero`}>
+        <div className={`${P}-fac-title`}>
+          <span className={`${P}-fac-kicker`}>Upcoming free agents</span>
+          <div className={`${P}-intro-name`} role="heading" aria-level={2}>The class of {data?.season_year || "this summer"}</div>
+          <p className={`${P}-intro-sub`}>Every player whose contract ends this summer, across the league. RFAs stay with their club unless it walks away; UFAs can go anywhere.</p>
+        </div>
+        <div className={`${P}-fac-stats`}>
+          <div><b>{data ? data.ufa_count : "—"}</b><span>UFAs</span></div>
+          <div><b>{data ? data.rfa_count : "—"}</b><span>RFAs</span></div>
+          <div><b>{data ? data.elite_ufas : "—"}</b><span>85+ UFAs</span></div>
+          <div><b>{data ? money(data.cap_expiring_m) : "—"}</b><span>cap coming off</span></div>
+        </div>
+        <button type="button" className={`${P}-quiet`} onClick={onBack}>← Back</button>
+      </div>
+
+      {top.length ? (
+        <div className={`${P}-fac-marquee`}>
+          {top.map((r, i) => (
+            <div key={r.player_id} className={`${P}-fac-star`}>
+              <span className={`${P}-fac-rank`}>#{i + 1} UFA</span>
+              <Logo abbr={r.team_abbr} name={r.team_name} size={40} />
+              <div>
+                <strong>{r.name}</strong>
+                <small>{r.pos} · age {r.age} · {r.team_abbr}</small>
+              </div>
+              <b>{Math.round(num(r.ovr))}</b>
+              {r.est_aav_m != null ? <em>~{money(r.est_aav_m)}/yr</em> : null}
+            </div>
+          ))}
+        </div>
+      ) : null}
+
+      <div className={`${P}-fac-body`}>
+        <div className={`${P}-fac-table`}>
+          <div className={`${P}-fac-tools`}>
+            {[["UFA", `UFAs ${data?.ufa_count ?? ""}`], ["RFA", `RFAs ${data?.rfa_count ?? ""}`], ["all", "Everyone"], ["yours", `Yours ${asArray(data?.yours).length || ""}`]].map(([k, label]) => (
+              <button key={k} type="button" className={`${P}-fac-chip${status === k ? " is-on" : ""}`} onClick={() => setStatus(k)}>{label}</button>
+            ))}
+            <span className={`${P}-fac-sep`} />
+            {["all", "F", "D", "G"].map((k) => (
+              <button key={k} type="button" className={`${P}-fac-chip is-small${pos === k ? " is-on" : ""}`} onClick={() => setPos(k)}>{k === "all" ? "All" : k}</button>
+            ))}
+            <input className={`${P}-fac-search`} placeholder="Search player or team" value={q} onChange={(e) => setQ(e.target.value)} />
+          </div>
+          {err ? <p className={`${P}-error`}>{err}</p> : null}
+          {!data && !err ? <p className={`${P}-fac-empty`}>Reading every contract in the league…</p> : null}
+          {data ? (
+            <div className={`${P}-fac-scroll`}>
+              <table>
+                <thead>
+                  <tr>
+                    <th>Player</th>
+                    <th>Club</th>
+                    <th>Status</th>
+                    {Object.entries(FA_SORTS).map(([k, label]) => (
+                      <th key={k} className={`is-sort${sort === k ? " is-on" : ""}`} onClick={() => setSort(k)}>{label}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {rows.map((r) => (
+                    <tr key={r.player_id} className={r.is_user ? "is-me" : ""}>
+                      <td><strong>{r.name}</strong><small>{r.pos} · POT {Math.round(num(r.pot))}</small></td>
+                      <td><span className={`${P}-fac-club`}><Logo abbr={r.team_abbr} name={r.team_name} size={22} />{r.team_abbr}</span></td>
+                      <td><span className={`${P}-fac-tag is-${String(r.status).toLowerCase()}`}>{r.status}</span><small>{r.window}</small></td>
+                      <td className="is-num"><b>{Math.round(num(r.ovr))}</b></td>
+                      <td className="is-num">{r.age}</td>
+                      <td className="is-num">{r.est_aav_m != null ? money(r.est_aav_m) : "—"}</td>
+                      <td className="is-num">{money(r.cap_hit_m)}</td>
+                    </tr>
+                  ))}
+                  {!rows.length ? <tr><td colSpan={7} className={`${P}-fac-empty`}>Nobody matches.</td></tr> : null}
+                </tbody>
+              </table>
+            </div>
+          ) : null}
+        </div>
+        <aside className={`${P}-fac-side`}>
+          <div className={`${P}-card`}>
+            <h4>UFAs by position</h4>
+            <div className={`${P}-fac-pos`}>
+              {Object.entries(data?.ufa_by_pos || {}).map(([k, v]) => (
+                <div key={k}><b>{v}</b><span>{k}</span></div>
+              ))}
+            </div>
+          </div>
+          <div className={`${P}-card`}>
+            <h4>Most cap coming off</h4>
+            {asArray(data?.most_exposed).map((b) => (
+              <div key={b.team_id} className={`${P}-fac-team`}>
+                <Logo abbr={b.team_abbr} name={b.team_name} size={24} />
+                <span>{b.team_name || b.team_abbr}</span>
+                <b>{money(b.cap_m)}</b>
+                <small>{b.n} players</small>
+              </div>
+            ))}
+          </div>
+          {asArray(data?.yours).length ? (
+            <div className={`${P}-card`}>
+              <h4>Your decisions coming</h4>
+              {asArray(data.yours).slice(0, 8).map((r) => (
+                <div key={r.player_id} className={`${P}-fac-team`}>
+                  <span className={`${P}-fac-tag is-${String(r.status).toLowerCase()}`}>{r.status}</span>
+                  <span>{r.name}</span>
+                  <b>{Math.round(num(r.ovr))}</b>
+                  <small>~{r.est_aav_m != null ? money(r.est_aav_m) : "—"}</small>
+                </div>
+              ))}
+            </div>
+          ) : null}
+        </aside>
+      </div>
+    </div>
+  );
+}
+
 export default function BoardOfGovernorsMenu({ franchiseState = {}, eventData = {}, onContinue, onBack }) {
   const initial = pickFranchiseData(franchiseState, eventData, ["board_of_governors", "offseason.board_of_governors"]);
   const [gov, setGov] = useState(initial && typeof initial === "object" ? initial : null);
@@ -1288,6 +1440,13 @@ export default function BoardOfGovernorsMenu({ franchiseState = {}, eventData = 
         </div>
         <div className={`${P}-phase`}>{phaseLabel}</div>
         <div className={`${P}-top-right`}>
+          <button
+            type="button"
+            className={`${P}-fac-open${stage === "fa_class" ? " is-on" : ""}`}
+            onClick={() => setStage(stage === "fa_class" ? (allDone ? "adjourned" : "floor") : "fa_class")}
+          >
+            {stage === "fa_class" ? "Back to the meeting" : "Upcoming free agents"}
+          </button>
           <span className={tokens > 0 ? "is-on" : ""}>
             <b>{tokens}</b> lobbying call{tokens === 1 ? "" : "s"} left
           </span>
@@ -1357,6 +1516,8 @@ export default function BoardOfGovernorsMenu({ franchiseState = {}, eventData = 
           <RoomPanel proposal={current} />
         </div>
       ) : null}
+
+      {stage === "fa_class" ? <FaClassView onBack={() => setStage(allDone ? "adjourned" : "floor")} /> : null}
 
       {stage === "adjourned" ? (
         <Adjourned gov={gov || {}} proposals={proposals} onContinue={onContinue} onFloor={() => setStage("floor")} setGov={setGov} />

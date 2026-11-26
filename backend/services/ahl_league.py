@@ -183,29 +183,104 @@ def _player_row(st: Dict[str, Any], p: Any, team: Any) -> Dict[str, Any]:
 
 
 # ----------------------------------------------------------------- lines
+def _raw_pos(player: Any) -> str:
+    ident = getattr(player, "identity", None)
+    raw = getattr(getattr(ident, "position", None), "value", getattr(ident, "position", "")) if ident is not None else ""
+    return str(raw or getattr(player, "position", "") or "").upper().split(".")[-1]
+
+
+def _injured(player: Any) -> bool:
+    try:
+        from services.lineup_integrity import is_injured
+
+        return bool(is_injured(player))
+    except Exception:
+        return False
+
+
+def _age(player: Any) -> int:
+    ident = getattr(player, "identity", None)
+    try:
+        return int(getattr(ident, "age", 0) or getattr(player, "age", 0) or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _pot99(player: Any) -> float:
+    try:
+        from app.sim_engine.progression.potential import read_player_potential99
+
+        return float(read_player_potential99(player) or 0.0)
+    except Exception:
+        pot = getattr(player, "potential", None)
+        try:
+            pot = pot() if callable(pot) else pot
+            v = float(pot or 0.0)
+            return v * 99.0 if v <= 1.5 else v
+        except Exception:
+            return 0.0
+
+
+def development_priority(player: Any) -> float:
+    """How high an affiliate slots a player. The AHL is a development league:
+    an NHL club wants its 20-year-old with a big ceiling on the first line, not
+    behind a 29-year-old journeyman with two more overall points."""
+    ovr = player_ovr(player)
+    age = _age(player)
+    gap = max(0.0, _pot99(player) - ovr)
+    if age <= 0 or age > 23 or gap < 4.0:
+        return ovr
+    age_w = 1.0 if age <= 20 else (0.85 if age == 21 else (0.65 if age == 22 else 0.4))
+    return ovr + min(6.0, gap * 0.35) * age_w
+
+
+def _healthy(team: Any) -> List[Any]:
+    return [p for p in _ahl_players(team) if not _injured(p)]
+
+
 def auto_ahl_lines(team: Any) -> Dict[str, Any]:
+    """Coach's lines: healthy players only, prospects get the big minutes,
+    centres take the middle and wingers the wings when the roster has them."""
     lines = empty_lines()
-    pool = sorted(_ahl_players(team), key=player_ovr, reverse=True)
+    pool = sorted(_healthy(team), key=development_priority, reverse=True)
     fw = [p for p in pool if position_bucket(p) == "F"]
     dm = [p for p in pool if position_bucket(p) == "D"]
-    gk = [p for p in pool if position_bucket(p) == "G"]
-    for i, unit in enumerate(lines["forwards"]):
-        for j, slot in enumerate(unit["slots"].keys()):
-            k = i * 3 + j
-            unit["slots"][slot] = player_key(fw[k]) if k < len(fw) else ""
-    for i, unit in enumerate(lines["defense"]):
-        for j, slot in enumerate(unit["slots"].keys()):
-            k = i * 2 + j
-            unit["slots"][slot] = player_key(dm[k]) if k < len(dm) else ""
+    gk = sorted([p for p in pool if position_bucket(p) == "G"], key=player_ovr, reverse=True)
+
+    def take(cands: List[Any], prefer: Tuple[str, ...]) -> Any:
+        for p in cands:
+            if _raw_pos(p) in prefer:
+                cands.remove(p)
+                return p
+        return cands.pop(0) if cands else None
+
+    for unit in lines["forwards"]:
+        slots = unit["slots"]
+        c = take(fw, ("C",))
+        lw = take(fw, ("LW", "F", "W"))
+        rw = take(fw, ("RW", "F", "W"))
+        slots["C"] = player_key(c) if c is not None else ""
+        slots["LW"] = player_key(lw) if lw is not None else ""
+        slots["RW"] = player_key(rw) if rw is not None else ""
+    for unit in lines["defense"]:
+        ld = take(dm, ("LD",))
+        rd = take(dm, ("RD",))
+        unit["slots"]["LD"] = player_key(ld) if ld is not None else ""
+        unit["slots"]["RD"] = player_key(rd) if rd is not None else ""
     gslots = list(lines["goalies"][0]["slots"].keys())
     for j, slot in enumerate(gslots):
         lines["goalies"][0]["slots"][slot] = player_key(gk[j]) if j < len(gk) else ""
     return lines
 
 
-def _clean_lines(team: Any, lines: Any) -> Dict[str, Any]:
-    """Drop players no longer on the AHL roster; fill holes from healthy extras."""
+def _clean_lines(team: Any, lines: Any, *, healthy_only: bool = False) -> Dict[str, Any]:
+    """Drop players no longer on the AHL roster; fill holes from healthy extras.
+
+    ``healthy_only``: game night. An injured player sits and the next healthy
+    extra takes his minutes; the saved lines keep him for when he is back."""
     roster = {player_key(p): p for p in _ahl_players(team)}
+    if healthy_only:
+        roster = {k: p for k, p in roster.items() if not _injured(p)}
     base = empty_lines()
     if not isinstance(lines, dict):
         return auto_ahl_lines(team)
@@ -221,7 +296,11 @@ def _clean_lines(team: Any, lines: Any) -> Dict[str, Any]:
                     used.add(pid)
     want = {"forwards": "F", "defense": "D", "goalies": "G"}
     for group, bucket in want.items():
-        extras = sorted((p for k, p in roster.items() if k not in used and position_bucket(p) == bucket), key=player_ovr, reverse=True)
+        extras = sorted(
+            (p for k, p in roster.items() if k not in used and position_bucket(p) == bucket and not _injured(p)),
+            key=development_priority,
+            reverse=True,
+        )
         for unit in base[group]:
             for slot, pid in unit["slots"].items():
                 if not pid and extras:
@@ -327,7 +406,7 @@ def _play_game(session: Any, st: Dict[str, Any], home: Any, away: Any, iso: str)
     rng = _rng("ahlgame", save_id, st["season"], iso, _tid(home), _tid(away))
     sides = []
     for team in (home, away):
-        lines = team_ahl_lines(session, team)
+        lines = _clean_lines(team, team_ahl_lines(session, team), healthy_only=True)
         skaters, goalies = _deployment(team, lines)
         if not skaters:
             return
@@ -650,6 +729,10 @@ def build_ahl_lines_payload(session: Any) -> Dict[str, Any]:
             "nhl_id": getattr(p, "nhl_id", None) or getattr(ident, "nhl_id", None),
             "gp": r.get("gp", 0), "g": r.get("goals", 0), "a": r.get("assists", 0), "p": r.get("points", 0),
             "toi": round((r.get("toi_sec") or 0) / 60.0 / gp, 1) if r.get("gp") else 0,
+            "injured": _injured(p),
+            "injury_games_remaining": int(getattr(p, "_world_injury_games_remaining", 0) or 0),
+            "shoots": str(getattr(ident, "shoots", None) or getattr(p, "shoots", None) or getattr(ident, "handedness", "") or ""),
+            "dev_priority": round(development_priority(p), 1),
         })
         try:
             from app.sim_engine.generation.player_headshots import merge_headshot_into_row

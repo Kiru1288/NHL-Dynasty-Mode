@@ -22,7 +22,7 @@ logger = logging.getLogger(__name__)
 # Half-width of the displayed current-OVR band when a prospect is completely
 # unscouted. The gauge should read like a tight scouting disagreement (~5 points
 # wide), not a 30-point "we have no idea" range.
-OVR_BAND_MAX_HALF_SPAN = 7.5
+OVR_BAND_MAX_HALF_SPAN = 14.0
 
 
 def _stable_unit(*parts: Any) -> float:
@@ -1791,23 +1791,22 @@ def compute_ceiling_visibility(
     }
 
 
-def _peak_range_max_span(rank: int) -> float:
-    """Tight public ceiling bands — even spotlight picks stay readable."""
-    r = max(1, int(rank or 999))
-    if r <= 3:
-        return 5.0
-    if r <= 10:
+def _peak_range_max_span(rank: int, scout_pct: float = 0.0) -> float:
+    """Ceiling width follows the dedicated file. An unscouting board is a wide band."""
+    try:
+        scout = max(0.0, min(100.0, float(scout_pct or 0.0)))
+    except (TypeError, ValueError):
+        scout = 0.0
+    if scout >= 92.0:
+        return 2.5
+    if scout >= 72.0:
         return 6.0
-    if r <= 20:
-        return 5.0
-    if r <= 32:
-        return 4.0
-    if r <= 64:
-        return 3.0
-    return 2.5
+    if scout >= 40.0:
+        return 10.0
+    return 16.0
 
 
-def _enforce_peak_range_span(intel: Dict[str, Any], rank: int) -> Dict[str, Any]:
+def _enforce_peak_range_span(intel: Dict[str, Any], rank: int, scout_pct: float = 0.0) -> Dict[str, Any]:
     """Clamp potential/ceiling range width after other intel passes."""
     if not isinstance(intel, dict):
         return intel
@@ -1819,7 +1818,7 @@ def _enforce_peak_range_span(intel: Dict[str, Any], rank: int) -> Dict[str, Any]
         return intel
     if hi <= 0 or hi <= lo:
         return intel
-    max_span = _peak_range_max_span(rank)
+    max_span = _peak_range_max_span(rank, scout_pct)
     span = hi - lo
     if span <= max_span:
         return intel
@@ -1865,7 +1864,7 @@ def fog_public_chapter_profile(
         scout = float(scout_overlay_pct or 0.0)
     except (TypeError, ValueError):
         scout = 0.0
-    if scout >= 72.0:
+    if scout >= 92.0:
         return chapter_profile
     if ceiling_hidden and scout < 20.0:
         return {**chapter_profile, "chapters": {}, "fogged": True, "hidden": True}
@@ -1875,7 +1874,7 @@ def fog_public_chapter_profile(
         return {**chapter_profile, "chapters": {}, "fogged": True, "hidden": True}
     if r > 15 and scout < 35.0:
         return {**chapter_profile, "chapters": {}, "fogged": True, "hidden": True}
-    band = 10 if scout < 25 else 8 if scout < 45 else 6
+    band = 4 if scout >= 72 else 10 if scout < 25 else 8 if scout < 45 else 6
     if r > 32:
         band += 2
     fogged: Dict[str, Any] = {}
@@ -1900,14 +1899,15 @@ def compute_public_ovr_band(
     *,
     seed_key: str = "",
     reveal_threshold: float = 72.0,
+    exact_threshold: float = 92.0,
     max_span: float = OVR_BAND_MAX_HALF_SPAN,
 ) -> Dict[str, Any]:
-    """Public consensus OVR band, symmetric around a lightly biased center.
+    """Public OVR band. Exact only at ``exact_threshold`` (92%).
 
-    The band is deliberately tight (about `2 * max_span` wide when completely
-    unscouted, collapsing to an exact value at the reveal threshold). It is also
-    symmetric: an asymmetric band pulls the midpoint below the true overall, so
-    every prospect scouts low and fog alone manufactures "steals".
+    Below that the center is a per-prospect miss, large when the file is empty
+    and small once the staff has a real read. ``reveal_threshold`` (72%) is the
+    strong-read mark; it narrows the band and does not print the true overall.
+    The miss is symmetric around the truth so fog alone does not manufacture steals.
     """
     try:
         t = float(true_ovr or 0)
@@ -1917,15 +1917,19 @@ def compute_public_ovr_band(
         scout = float(scout_overlay_pct or 0.0)
     except (TypeError, ValueError):
         scout = 0.0
+    exact_at = max(float(reveal_threshold or 72.0), float(exact_threshold or 92.0))
     hsh = _stable_int(1000, seed_key or "pub", "ovr")
-    public_bias = ((hsh % 11) - 5) * 0.18
-    unknown = max(0.0, 1.0 - min(1.0, scout / max(1.0, reveal_threshold)))
-    center = t + public_bias * unknown
-    span = max(0.5, float(max_span) * unknown)
+    unknown = max(0.0, 1.0 - min(1.0, scout / max(1.0, exact_at)))
+    bias_mag = 8.0 * unknown
+    public_bias = ((hsh % 21) - 10) / 10.0 * bias_mag
+    center = t + public_bias
+    span = max(0.4, float(max_span) * unknown)
     lo = max(35.0, center - span)
     hi = min(99.0, center + span)
-    if scout >= reveal_threshold:
+    if scout >= exact_at:
         lo = hi = round(t, 1)
+        center = t
+        span = 0.0
     return {
         "low": round(lo, 1),
         "high": round(hi, 1),

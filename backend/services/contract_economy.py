@@ -1957,6 +1957,8 @@ def _agent_offer_dialogue(
         return f"{name}: {who} is taking this home. You'll have an answer in a day or two."
     if "protection" in (reason or "").lower():
         return f"{name}: {reason}. The money is not what is holding this up."
+    if not accepted and gap_m >= 0 and reason and "over his ask" in reason:
+        return f"{name}: It isn't the ask, it's the city. {reason}."
     if not accepted and held_firm:
         extra = ""
         if years + 1 < want_years:
@@ -2755,7 +2757,7 @@ def resolved_rights_status(player: Any, contract: Any = None) -> str:
     if "RFA" in stored:
         return "RFA"
     source = str(c.get("rights_source") or getattr(player, "rights_source", "") or "").lower()
-    if stored == "UFA" and source in ("spotrac", "capwages", "user"):
+    if stored == "UFA" and source in ("spotrac", "capwages", "user", "released"):
         return "UFA"
     if _player_age(player) < 27:
         return "RFA"
@@ -5671,15 +5673,19 @@ def evaluate_contract_offer(
             life = entity.get("life") or {}
             city_attachment = float(life.get("city_attachment") or 40)
             home_owned = bool(life.get("home_owned"))
-            relationship_component += (city_attachment - 50) * 0.08
-            if home_owned:
-                relationship_component += 4.0
-            gm_trust = float((entity.get("state") or {}).get("gm_trust", 55) or 55)
-            relationship_component += (gm_trust - 55.0) * 0.15
-            # GM meetings: what you told him ("you're a priority", "anchor below market")
-            # carries into talks with YOUR club. Ledger values sit on a 55 baseline.
             user_tid = str(getattr(session, "user_team_id", "") or "")
             own_ctx = str(context or "").lower() not in ("ufa", "free_agent", "fa", "free_agency")
+            # Roots in his current city only help the club he already plays for, and his
+            # trust in the GM only counts in talks with the user's club.
+            if own_ctx:
+                relationship_component += (city_attachment - 50) * 0.08
+                if home_owned:
+                    relationship_component += 4.0
+            if tid and tid == user_tid:
+                gm_trust = float((entity.get("state") or {}).get("gm_trust", 55) or 55)
+                relationship_component += (gm_trust - 55.0) * 0.15
+            # GM meetings: what you told him ("you're a priority", "anchor below market")
+            # carries into talks with YOUR club. Ledger values sit on a 55 baseline.
             if own_ctx and tid and tid == user_tid:
                 gr = entity.get("gm_relationship") or {}
                 goodwill = float(gr.get("negotiation_goodwill", 55) or 55) - 55.0
@@ -5735,7 +5741,10 @@ def evaluate_contract_offer(
         + (morale - 55.0) * 0.18
         + (importance - 0.5) * 10.0
     )
-    extra_relationship = max(-8.0, min(8.0, relationship_component - loyalty_part))
+    # GM meetings, recruiting pitches, agent trust, city ties and broken promises are
+    # designed as direct interest points (interest_adjustment: -18..+24). They used to
+    # be clipped to +-8, weighted 0.35 and squeezed under the +-6 "other" cap: +-2.8 at most.
+    extra_relationship = max(-18.0, min(24.0, relationship_component - loyalty_part))
 
     clause_component, clause_note = _clause_interest_component(
         preferred_clause,
@@ -5770,7 +5779,6 @@ def evaluate_contract_offer(
     other = (
         term_component * 0.35
         + fit_component * 0.25
-        + extra_relationship * 0.35
         + clause_component * 0.30
         + bonus_component * 0.40
         + variance_component * 0.20
@@ -5779,7 +5787,11 @@ def evaluate_contract_offer(
     )
     other = max(-6.0, min(6.0, other))
     # Own players: the fit already moved the stay band above, so only half again here.
-    interest = ask_anchor + salary_component + other + dest_score * (0.5 if destination.get("own_club") else 1.0)
+    interest = (
+        ask_anchor + salary_component + other
+        + extra_relationship * 0.75
+        + dest_score * (0.5 if destination.get("own_club") else 1.0)
+    )
     # Signing-bonus demand is a lever, not a wall: a shortfall costs interest,
     # and a clear salary overpay buys some of it back.
     bonus_short = False
@@ -5856,8 +5868,13 @@ def evaluate_contract_offer(
     _days_mkt = int(offer.get("days_on_market") or getattr(player, "days_on_market", 0) or 0)
     _hard_no = bool(destination.get("dealbreaker")) and not destination.get("own_club") and _days_mkt < 20
     if destination.get("dealbreaker"):
-        fit_premium = max(fit_premium, 0.15)
+        # Early in the market a dealbreaker city needs a real premium (30%); after
+        # three weeks unsigned it drops to 15%. Before, it was a flat no at any price:
+        # $22.7M against a $9.8M ask was refused with "not coming off the ask".
+        fit_premium = max(fit_premium, 0.30 if _hard_no else 0.15)
     fit_ask = want_aav * (1.0 + fit_premium)
+    if _hard_no and aav_m >= fit_ask - 1e-6:
+        _hard_no = False
     if _hard_no:
         accepted = False
     # Fringe players take any NHL job; real players hold out for the premium
@@ -5928,6 +5945,12 @@ def evaluate_contract_offer(
                 interest += min(5.0, max(0.0, -short_m) / max(0.5, rival_aav * 0.1) * 4.0)
             interest = max(0.0, interest)
 
+    # The meter must agree with the answer: the rival adjustment above moves interest
+    # after the decision was made.
+    if accepted and interest < accept_cut:
+        interest = accept_cut + 0.5
+    elif not accepted and interest >= accept_cut:
+        interest = accept_cut - 1.0
     # Soft ceiling: the meter climbs slowly past 70, so overpaying has diminishing
     # returns and a 100 is close to unreachable.
     if interest > 70.0:
@@ -5962,8 +5985,8 @@ def evaluate_contract_offer(
     ):
         neg = [f for f in destination.get("factors") or [] if float(f.get("effect") or 0) < 0]
         reason = (
-            f"{neg[0]['label']}: wants about {fit_premium * 100:.0f}% over his ask to sign here"
-            if neg else "Not sold on the fit: wants more money to sign here"
+            f"{neg[0]['label']}: wants about {fit_premium * 100:.0f}% over his ask (${fit_ask:.2f}M) to sign here"
+            if neg else f"Not sold on the fit: wants about ${fit_ask:.2f}M to sign here"
         )
     elif not meets_floor:
         reason = "Wants higher AAV"
@@ -5984,6 +6007,9 @@ def evaluate_contract_offer(
         resolve_days = 0
 
     counter_years = max(years, want_years)
+    if age >= 32:
+        # A veteran's own term rule rejects anything past want+2; never counter with it.
+        counter_years = min(counter_years, want_years + 1)
     # He comes off the ask toward his floor. He holds the ask only when the
     # offer is an insult, or he already does not want to be here and you are short.
     lowball = aav_m < want_aav * 0.85 and (want_aav - aav_m) >= 0.25
@@ -6004,7 +6030,7 @@ def evaluate_contract_offer(
     if not destination.get("own_club") and ovr >= 74 and (destination.get("dealbreaker") or dest_score <= -6.0):
         counter_base = max(counter_base, fit_ask)
         budged = False
-        held_firm = True
+        held_firm = aav_m < want_aav  # over his ask is not an insult, the city is the issue
     counter_aav = round(max(effective_min, counter_base), 3)
     # Never counter above an offer that already meets his number (the old +2%
     # rule escalated forever: offer $2.54M vs a $2.12M ask -> counter $2.59M).
@@ -7068,6 +7094,8 @@ LOWBALL_RATIO = 0.85
 def _talks_window(session: Any) -> str:
     phase = str(getattr(session, "phase", "") or "").lower()
     bucket = "off" if phase in ("offseason", "post_cup") else "season"
+    if bucket == "off" and str(getattr(session, "offseason_stage", "") or "") == "free_agency":
+        bucket = "fa"
     return f"{int(getattr(session, 'season_calendar_year', 0) or 0)}-{bucket}"
 
 
@@ -7298,6 +7326,7 @@ def sign_player_to_team(
         if isinstance(checked, dict) and checked.get("status") == "evaluated":
             return checked
         evaluation = evaluate_contract_offer(player, team, offer, league, context=_ctx or "ufa")
+        evaluation = _agent_poker_face(evaluation, offer.get("_session") or offer.get("_franchise_session"), player)
         reason = str((checked or {}).get("reason") or "")
         return {
             "ok": True,
@@ -8274,7 +8303,7 @@ def _offer_feedback_label(evaluation: Dict[str, Any], aav_m: float, years: int) 
     return "Below expectations"
 
 
-def qualify_rfa(team: Any, player_id: str, league: Any, season_year: int) -> Dict[str, Any]:
+def qualify_rfa(team: Any, player_id: str, league: Any, season_year: int, force: bool = False) -> Dict[str, Any]:
     entry = find_rfa_rights(team, player_id)
     if not entry:
         return {"ok": False, "reason": "RFA rights not found"}
@@ -8286,12 +8315,13 @@ def qualify_rfa(team: Any, player_id: str, league: Any, season_year: int) -> Dic
     # A qualifying offer becomes a real contract, so it consumes a contract slot — the
     # player is currently held in rfa_rights (off-roster) and re-enters the 50-contract
     # count once signed. Validate the slot before the cap so a full org is told why.
-    slot_check = validate_contract_slots(team, league, additional=1)
-    if not slot_check.get("ok"):
-        return {"ok": False, "reason": slot_check.get("reason"), "contract_slots": slot_check}
-    check = _validate_sign_cap(team, qo, league)
-    if not check.get("ok"):
-        return {"ok": False, "reason": check.get("reason")}
+    if not force:
+        slot_check = validate_contract_slots(team, league, additional=1)
+        if not slot_check.get("ok"):
+            return {"ok": False, "reason": slot_check.get("reason"), "contract_slots": slot_check}
+        check = _validate_sign_cap(team, qo, league)
+        if not check.get("ok"):
+            return {"ok": False, "reason": check.get("reason")}
 
     contract = normalize_contract_dict({
         "type": "STANDARD",
@@ -8353,6 +8383,7 @@ def release_rfa_rights(team: Any, player_id: str, league: Any, session: Any = No
         _clear_expired_contract(player)
         try:
             player.rights_status = "UFA"
+            player.rights_source = "released"  # a walked RFA is a real UFA; don't reclaim him
             player.pending_july1_expiry = False
         except Exception:
             _swallowed_log.debug("suppressed exception", exc_info=True)
@@ -10730,10 +10761,20 @@ def _rfa_release_or_qualify(
     """
     settle = bool(final) or (fa_day is not None and int(fa_day) >= 6)
     non_tender = ovr < 78 and float(qo) > max(float(market), LEAGUE_MINIMUM_AAV_M) * 1.05
-    if settle and reason in ("no_room", "sign_failed", "qo_failed", "no_agreement") and not non_tender:
+    if not settle and not non_tender:
+        # Before the window closes a club never lets a real RFA walk: it keeps his rights
+        # and tries again (released early, a 91-overall 22-year-old hit the open market as a UFA).
+        return "deferred"
+    if settle and not non_tender:
         qo_result = qualify_rfa(team, pid, league, season_year)
         if qo_result.get("ok"):
             return "qualified"
+        if ovr >= 82:
+            # A club never lets a top young player walk over a cap or slot squeeze; the
+            # offseason allows a 10% overage and the QO is tendered anyway.
+            qo_result = qualify_rfa(team, pid, league, season_year, force=True)
+            if qo_result.get("ok"):
+                return "qualified"
     release_rfa_rights(team, pid, league, session=None)
     return "released"
 
@@ -11149,6 +11190,17 @@ def run_cpu_own_ufa_resign(session: Any) -> Dict[str, Any]:
                 })
                 continue
 
+            if unaffordable and cap_space < LEAGUE_MINIMUM_AAV_M * 1.5:
+                # Capped out: an opening offer at the league minimum can't land a star.
+                try:
+                    setattr(player, "ufa_exclusive", False)
+                except Exception:
+                    _swallowed_log.debug("suppressed exception", exc_info=True)
+                walked.append({
+                    "team_id": tid, "player_id": pid, "overall": round(ovr),
+                    "position": pos, "reason": "no_room",
+                })
+                continue
             if unaffordable:
                 # Offer what space allows; player may still reject via negotiation.
                 years = min(years, 2 if ovr < 90 else 3)
@@ -11218,6 +11270,20 @@ def run_cpu_own_ufa_resign(session: Any) -> Dict[str, Any]:
                 else:
                     walk_p = 0.46
                 walk_p -= (loyalty - 0.5) * 0.16
+                # His own mood and stage of career, not just a coin: unhappy players
+                # test the market, veterans near the end stay put.
+                try:
+                    _morale = float(getattr(player, "morale", None) or getattr(player, "happiness", 65) or 65)
+                except (TypeError, ValueError):
+                    _morale = 65.0
+                if _morale < 45:
+                    walk_p += 0.15
+                elif _morale > 75:
+                    walk_p -= 0.08
+                if _player_age(player) >= 33:
+                    walk_p -= 0.10
+                elif _player_age(player) <= 26:
+                    walk_p += 0.05
                 if window in ("contender", "contend", "win_now", "win-now", "cup_contender"):
                     walk_p *= 0.75
                 if overload:
@@ -11252,6 +11318,17 @@ def run_cpu_own_ufa_resign(session: Any) -> Dict[str, Any]:
                 })
                 continue
 
+            if float(final_aav) > cap_space + 0.01:
+                # Forced signings skip cap validation; check the agreed number here.
+                try:
+                    setattr(player, "ufa_exclusive", False)
+                except Exception:
+                    _swallowed_log.debug("suppressed exception", exc_info=True)
+                walked.append({
+                    "team_id": tid, "player_id": pid, "overall": round(ovr),
+                    "position": pos, "reason": "no_room",
+                })
+                continue
             # Honour the negotiated outcome — do not force-sign a rejected deal.
             result = sign_player_to_team(
                 player, team, league, season_year,
@@ -11285,6 +11362,11 @@ def run_cpu_own_ufa_resign(session: Any) -> Dict[str, Any]:
                 "overall": round(ovr), "position": pos,
                 "aav_m": final_aav, "years": final_years,
             })
+            try:
+                # Needs change after every signing: two re-signed centres fill the hole.
+                ctx = evaluate_team_position_needs(team, league, sim, season_year=season_year)
+            except Exception:
+                _swallowed_log.debug("suppressed exception", exc_info=True)
 
     try:
         league.free_agents = fa_pool
@@ -12870,6 +12952,14 @@ def build_own_ufa_resign_row(player: Any, team: Any, season_year: int, league: A
     years = 3 if ovr >= 86 else (2 if ovr >= 78 else 1)
     if age >= 34:
         years = min(years, 2)
+    try:
+        # Same number the negotiation evaluator holds him to.
+        _dem = compute_player_demand(player, team, league, context="re_sign")
+        if float(_dem.get("want_aav_m") or 0) > 0:
+            ask = round(max(LEAGUE_MINIMUM_AAV_M, float(_dem["want_aav_m"])), 3)
+            years = max(1, int(_dem.get("want_years") or years))
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
     row = {
         "player_id": pid,
         "playerId": pid,
@@ -13304,7 +13394,7 @@ def _repair_user_stub_terms(session: Any, user_team: Any, league: Any, season_ye
         return 0
 
 
-def reclaim_mislabeled_rfas(league: Any, season_year: int) -> int:
+def reclaim_mislabeled_rfas(league: Any, season_year: int, session: Any = None) -> int:
     """Young free agents stamped UFA by the cap sheet go back to their club's RFA list."""
     if league is None:
         return 0
@@ -13335,6 +13425,11 @@ def reclaim_mislabeled_rfas(league: Any, season_year: int) -> int:
             or getattr(p, "team_id", None)
             or ""
         )
+        if not tid and session is not None:
+            # Dumped without a club stamp: the team he just played for holds his rights.
+            row = (getattr(session, "player_season_stats", None) or {}).get(_player_id(p))
+            if isinstance(row, dict) and int(row.get("gp") or 0) > 0:
+                tid = str(row.get("team_id") or "")
         team = teams.get(tid)
         if team is None:
             kept.append(p)
@@ -13369,7 +13464,7 @@ def build_contract_office(session: Any) -> Dict[str, Any]:
         except Exception:
             _swallowed_log.debug("suppressed exception", exc_info=True)
         try:
-            reclaim_mislabeled_rfas(league, season_year)
+            reclaim_mislabeled_rfas(league, season_year, session)
         except Exception:
             _swallowed_log.debug("suppressed exception", exc_info=True)
         try:
@@ -14229,7 +14324,21 @@ def handle_contract_action(session: Any, action: str, body: Dict[str, Any]) -> D
         )
         if p is None:
             return {"ok": False, "reason": "Player not found"}
-        result = execute_waive(user_team, p, league)
+        result = None
+        try:
+            from services.waivers import _in_season as _wv_in_season
+
+            if _wv_in_season(session):
+                # In season the live wire resolves a user waive on the spot (claimed or
+                # cleared) and posts the result alert right away, not on the next sim day.
+                from services.roster_moves import _waive_live
+
+                result = _waive_live(session, user_team, p, "manual_waive")
+        except Exception:
+            _swallowed_log.debug("suppressed exception", exc_info=True)
+            result = None
+        if result is None:
+            result = execute_waive(user_team, p, league)
     elif action == "bury":
         p = player if owner_team == user_team else next(
             (p for p in _active_roster(user_team) if _player_id(p) == player_id), None

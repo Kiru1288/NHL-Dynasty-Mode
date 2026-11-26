@@ -16,6 +16,7 @@ import {
 import { weeklyTrajectoryPoints } from "../../screens/draftWarRoom";
 
 const REVEAL_AT = 72;
+const EXACT_AT = 92;
 const RATING_CAP = 99;
 
 const SKATER_CHAPTERS = [
@@ -176,9 +177,7 @@ function consensusOf(player, profile) {
 }
 
 function buildOvr(player, profile, filePct) {
-  const revealed = filePct >= REVEAL_AT || Boolean(
-    player?.ovrRevealed || player?.ovr_revealed || player?.ability_revealed,
-  );
+  const revealed = filePct >= EXACT_AT || Boolean(player?.ability_revealed);
   const range = player?.current_ovr_range;
   let low = round(
     profile?.now_range?.low
@@ -406,7 +405,7 @@ function skillFromRaw(key, label, short, raw, filePct, hidden) {
   const v = round(raw);
   if (v == null || v <= 0) return blank;
   const value = clamp(v, 0, RATING_CAP);
-  if (filePct < REVEAL_AT) return blank;
+  if (filePct < EXACT_AT) return blank;
   return {
     key, label, short, value, low: value, high: value, exact: true, locked: false, tier: skillTier(value), percentile: null, classAvg: null,
   };
@@ -1082,7 +1081,11 @@ export function buildProspectDossierModel(player, profile, options = {}) {
   const file = {
     pct,
     stage: stageFor(pct),
-    nextUnlock: pct < REVEAL_AT ? { atPct: REVEAL_AT, unlocks: "exact OVR" } : null,
+    nextUnlock: pct < REVEAL_AT
+      ? { atPct: REVEAL_AT, unlocks: "OVR range" }
+      : pct < EXACT_AT
+        ? { atPct: EXACT_AT, unlocks: "exact OVR" }
+        : null,
     consensusPct,
     certaintyLabel: certaintyTier(pct).label,
   };

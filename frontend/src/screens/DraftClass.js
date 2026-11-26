@@ -1,4 +1,5 @@
 import React, { useMemo, useState, useEffect, useCallback, useRef, startTransition } from "react";
+import FutureClasses from "../components/draft/FutureClasses";
 import { useGameUI } from "../game/GameUIContext";
 import { SCREENS } from "../game/constants";
 import PlayerHeadshot from "../components/PlayerHeadshot";
@@ -2179,6 +2180,7 @@ const DK_TABS = [
   ["board", "Scout board"],
   ["ops", "Scouting ops"],
   ["stats", "Stats"],
+  ["future", "Future classes"],
 ];
 
 function TopHeader({ onBack, dateContext, franchiseState, workspace, setWorkspace, onOpenWjc }) {
@@ -2488,9 +2490,102 @@ function ScoutingOps({ prospects, scoutingStore, activeDeployments, onDeploy, de
   const maxLoad = Math.max(1, ...scouts.map((s) => Number(s.workload) || 0));
   const goalPct = goalSet.length ? Math.round((goalDone / goalSet.length) * 100) : 0;
   const budgetPct = budget ? Math.min(100, (left / budget) * 100) : 0;
+  const [bulkOpen, setBulkOpen] = useState(false);
+
+  // ---- Hero: where things stand, and the next three things worth doing.
+  const slowFiles = goalSet.filter((p) => hasScout(p) && fileOf(p) < 50).sort((a, b) => rankOf(a) - rankOf(b));
+  const slowIds = slowFiles.slice(0, 12).map((p) => p.id);
+  const slowCost = sxqBulkCost(visitPrice, slowIds.length);
+  const busiest = [...scouts].sort((a, b) => (Number(b.workload) || 0) - (Number(a.workload) || 0));
+  const avgLoad = scouts.length ? scouts.reduce((a, sc) => a + (Number(sc.workload) || 0), 0) / scouts.length : 0;
+  const assignN = Math.min(20, slotsFree, goalNoScout.length);
+  const nextMoves = [];
+  if (goalNoScout.length) {
+    nextMoves.push({
+      key: "assign", tone: "red",
+      title: `${goalNoScout.length} key file${goalNoScout.length === 1 ? " has" : "s have"} no scout`,
+      sub: slotsFull
+        ? `All ${slotsMax} scout slots are in use.${autoOn ? " Turn auto-scout off to pick who they follow." : " Free a slot first."}`
+        : "Without a scout a file stops at 62%. Assigning is free.",
+      label: slotsFull ? "Slots full" : `Assign ${assignN} · free`,
+      disabled: bulkBusy || slotsFull || !assignN,
+      run: () => onBulk("assign", goalNoScout.slice(0, assignN)),
+    });
+  }
+  if (gemsToStar.length) {
+    nextMoves.push({
+      key: "gems", tone: "gold",
+      title: `You found ${gemsToStar.length} late-round gem${gemsToStar.length === 1 ? "" : "s"}`,
+      sub: "Ceiling 82+ past pick 64 — the other clubs don't know. Star them so they follow you to the draft floor.",
+      label: `★ Star ${gemsToStar.length}`,
+      disabled: bulkBusy,
+      run: () => onBulk("shortlist", gemsToStar),
+    });
+  }
+  if (slowIds.length && (weeksLeft == null || Number(weeksLeft) <= 14)) {
+    nextMoves.push({
+      key: "slow", tone: "blue",
+      title: `${slowFiles.length} file${slowFiles.length === 1 ? " is" : "s are"} under 50% with the draft ${weeksLeft != null ? `${Math.round(weeksLeft)} weeks` : "coming"} out`,
+      sub: "A scout visit adds +10% right now. Worth it on the players you might actually pick.",
+      label: `Visit ${slowIds.length} · ${opsMoney(slowCost)}`,
+      disabled: bulkBusy || slowCost > left,
+      run: () => onBulk("scout", slowIds),
+    });
+  }
+  if (!shortlist.length) {
+    nextMoves.push({
+      key: "short", tone: "plain",
+      title: "Your shortlist is empty",
+      sub: "Star a few prospects on the Scout Board. Starred players gain a little file every day and come with you to the draft.",
+      label: null,
+    });
+  }
+  if (busiest.length > 1 && avgLoad > 0 && (Number(busiest[0].workload) || 0) >= avgLoad * 2 && (Number(busiest[0].workload) || 0) >= 12) {
+    const light = busiest[busiest.length - 1];
+    nextMoves.push({
+      key: "load", tone: "plain",
+      title: `${busiest[0].name} is carrying ${Math.round(Number(busiest[0].workload) || 0)} files`,
+      sub: `A busy scout reads slowly. ${light?.name || "Another scout"} has ${Math.round(Number(light?.workload) || 0)} — even it out on the Scout bench below.`,
+      label: null,
+    });
+  }
+  const heroState = goalSet.length && goalPct >= 90
+    ? { tone: "good", line: "Your board is ready for the draft.", sub: "Every key file can see an OVR range. Use what's left of the budget hunting late-round gems." }
+    : goalNoScout.length
+      ? { tone: "bad", line: `${goalNoScout.length} of your ${goalSet.length} key prospects have nobody watching them.`, sub: `Your key prospects are the players around your pick (#${lo}–#${hi}) plus your shortlist.` }
+      : { tone: "ok", line: `Scouts are on every key file. ${goalDone} of ${goalSet.length} are ready.`, sub: "Files fill about 1% a day. Keep simming, or speed up the slow ones." };
 
   return (
     <div className="dks sxq">
+      <section className={`sxq-hero is-${heroState.tone}`} aria-label="Scouting headquarters">
+        <div className="sxq-hero__main">
+          <div className="sxq-mission__ring" style={{ "--p": goalPct }}>
+            <b>{goalDone}</b><small>of {goalSet.length} ready</small>
+          </div>
+          <div className="sxq-hero__txt">
+            <em>Scouting HQ · pick #{pick}{weeksLeft != null ? ` · draft in ${Math.round(weeksLeft)} wks` : ""}</em>
+            <h2>{heroState.line}</h2>
+            <p>{heroState.sub}</p>
+            <span className="sxq-hero__legend">A file at <b>72%</b> shows his OVR range · <b>92%</b> the exact OVR</span>
+          </div>
+        </div>
+        <div className="sxq-hero__moves">
+          <h3>{nextMoves.length ? "Do this next" : "Nothing urgent"}</h3>
+          {nextMoves.length ? nextMoves.slice(0, 3).map((m, i) => (
+            <article key={m.key} className={`sxq-move is-${m.tone}`}>
+              <b className="sxq-move__n">{i + 1}</b>
+              <div className="sxq-move__txt"><strong>{m.title}</strong><span>{m.sub}</span></div>
+              {m.label ? <button type="button" className="dkb-dock-btn is-go" disabled={m.disabled} onClick={m.run}>{m.label}</button> : null}
+            </article>
+          )) : (
+            <article className="sxq-move is-good">
+              <b className="sxq-move__n">✓</b>
+              <div className="sxq-move__txt"><strong>You're on track</strong><span>Sim ahead and let the scouts work. Come back when the wire turns something up.</span></div>
+            </article>
+          )}
+        </div>
+      </section>
+
       <section className="sxq-score" aria-label="Scouting status">
         <div className="sxq-score__cell is-clock">
           <em>Draft in</em>
@@ -2544,7 +2639,12 @@ function ScoutingOps({ prospects, scoutingStore, activeDeployments, onDeploy, de
         </p>
       ) : null}
 
-      <section className="sxq-bulk" aria-label="Bulk scout">
+      <button type="button" className={`sxq-bulk-toggle${bulkOpen ? " is-open" : ""}`} onClick={() => setBulkOpen((v) => !v)} aria-expanded={bulkOpen}>
+        <b>{bulkOpen ? "▾" : "▸"}</b>
+        <strong>Bulk scouting &amp; trips</strong>
+        <span>Assign, visit or film whole groups at once — draft range, rounds, regions</span>
+      </button>
+      {bulkOpen ? <section className="sxq-bulk" aria-label="Bulk scout">
         <h3 className="sxq-bulk__title"><span>Bulk</span>scout</h3>
         <div className="sxq-bulk__step">
           <em><b>1</b> Who</em>
@@ -2601,7 +2701,7 @@ function ScoutingOps({ prospects, scoutingStore, activeDeployments, onDeploy, de
             </div>
           </div>
         ) : null}
-      </section>
+      </section> : null}
 
       <section className="sxq-wall">
         <header className="sxq-wall__head">
@@ -3045,6 +3145,64 @@ function useCountUp(target, active) {
   return value;
 }
 
+const SCOUT_READ_TOOLS = {
+  skater: [["skating", "SKT"], ["shooting", "SHT"], ["passing", "PAS"], ["hockeyIQ", "IQ"], ["defense", "DEF"], ["physical", "PHY"]],
+  goalie: [["reflexes", "RFX"], ["positioning", "POS"], ["glove", "GLV"], ["blocker", "BLK"], ["reboundControl", "REB"], ["athleticism", "ATH"]],
+};
+
+function toolLetter(v) {
+  if (v >= 85) return "A+";
+  if (v >= 78) return "A";
+  if (v >= 70) return "B";
+  if (v >= 62) return "C";
+  return "D";
+}
+
+/** Middle of the board row: what a scout would tell you at a glance. Tool grades
+ *  stay fogged until your own file is 40%+, so the board never leaks unscouted ratings. */
+function ScoutReadCell({ player, you, star }) {
+  const pos = player.position || "";
+  const goalie = isGoaliePosition(pos);
+  const tools = SCOUT_READ_TOOLS[goalie ? "goalie" : "skater"];
+  const known = star || (Number(you) || 0) >= 40;
+  const sharp = star || (Number(you) || 0) >= 72;
+  const vals = tools.map(([k]) => Number(player?.[k]));
+  const best = known ? Math.max(...vals.filter((v) => Number.isFinite(v))) : null;
+  const ht = player.height ? String(player.height) : "";
+  const wt = player.weight ? `${player.weight} lb` : "";
+  const hand = String(player.handedness || "").trim();
+  const handTxt = hand && hand !== "—" ? `Shoots ${hand.charAt(0).toUpperCase()}` : "";
+  const ppg = !goalie && player.ppg != null && Number(player.gp ?? player.gamesPlayed ?? 0) > 0 ? `${Number(player.ppg).toFixed(2)} PPG` : "";
+  const summary = String(player.scoutSummary || "").trim();
+  return (
+    <span className="dkb-intel">
+      <span className="dkb-intel__chips">
+        {ht ? <i>{ht}</i> : null}
+        {wt ? <i>{wt}</i> : null}
+        {handTxt ? <i>{handTxt}</i> : null}
+        {ppg ? <i className="is-ppg">{ppg}</i> : null}
+        {player.nhlEta ? <i className="is-eta">ETA {player.nhlEta}</i> : null}
+        {player.riskLabel ? <i className={`is-risk risk-${String(player.riskLabel).toLowerCase().replace(/[^a-z]/g, "")}`}>{player.riskLabel} risk</i> : null}
+      </span>
+      <span className={`dkb-tools${known ? "" : " is-fog"}`} title={known ? (sharp ? "Tool grades from your file" : "Rough grades — a fuller file sharpens them") : "Get your file to 40% to grade his tools"}>
+        {tools.map(([k, label], i) => {
+          const v = vals[i];
+          const ok = known && Number.isFinite(v);
+          const w = ok ? Math.max(8, Math.min(100, ((v - 35) / 60) * 100)) : 30;
+          return (
+            <span key={k} className={`dkb-tool${ok && v === best ? " is-best" : ""}`} title={ok ? `${label} ${sharp ? Math.round(v) : toolLetter(v)}` : `${label} unknown`}>
+              <em>{label}</em>
+              <i className="dkb-tool__bar"><s style={{ width: `${w}%` }} /></i>
+              <b>{ok ? toolLetter(v) : "?"}</b>
+            </span>
+          );
+        })}
+      </span>
+      {summary ? <span className="dkb-intel__line">{summary}</span> : null}
+    </span>
+  );
+}
+
 function ProspectBoardRow({ player, index, selected, onSelect, onPrefetch, meta, showConsensus, checked = false, onToggleCheck, onToggleWatch }) {
   const star = Boolean(player?.isTranscendent);
   const nowCount = useCountUp(99, star);
@@ -3125,6 +3283,7 @@ function ProspectBoardRow({ player, index, selected, onSelect, onPrefetch, meta,
           {star || !divergence ? null : <i className="dkb-chip is-div">You #{divergence.scoutRank} · Pub #{divergence.publicRank}</i>}
         </span>
       </span>
+      <ScoutReadCell player={player} you={you} star={star} />
       <span className={`dkb-pos pos-${posGroup}`}>{pos}</span>
       <span className="dkb-league" title={league}><LeagueBadge league={league} /></span>
       <span className="dkb-now" title={ovr.detail || "Present ability"}>
@@ -3380,6 +3539,7 @@ function ProspectBoardPanel({
         <span>#</span>
         <span />
         <span>Prospect · {shown.length} shown</span>
+        <span>Scout read</span>
         <span>Pos</span>
         <span>League</span>
         <span>Now</span>
@@ -4566,6 +4726,12 @@ export default function DraftClass() {
               profilesById={franchiseState?.draft_class_hud?.prospect_profiles_by_id || {}}
               onSelectPlayer={openProspect}
             />
+            </div>
+          ) : null}
+
+          {visitedWs.future ? (
+            <div className={`dk-pane${workspace === "future" ? " is-on" : ""}`} aria-hidden={workspace !== "future"}>
+              <FutureClasses />
             </div>
           ) : null}
 

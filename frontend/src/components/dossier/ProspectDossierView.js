@@ -442,6 +442,126 @@ const ESTIMATE_LABELS = {
   war: "WAR", offensive_war: "Off WAR", defensive_war: "Def WAR", xgf_pct: "xGF%", cf_pct: "CF%", shot_rate: "Shots/G", gsax: "GSAx",
 };
 
+/** Rank-history sparkline: lower rank draws higher. */
+function StockSpark({ points }) {
+  const pts = (points || []).filter((p) => p && p.rank > 0);
+  if (pts.length < 2) return null;
+  const ranks = pts.map((p) => p.rank);
+  const lo = Math.min(...ranks);
+  const hi = Math.max(...ranks);
+  const span = Math.max(1, hi - lo);
+  const W = 220;
+  const H = 54;
+  const xy = pts.map((p, i) => [(i / (pts.length - 1)) * W, 6 + ((p.rank - lo) / span) * (H - 12)]);
+  const line = xy.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(" ");
+  const last = xy[xy.length - 1];
+  return (
+    <svg className="ws-spark" viewBox={`-4 0 ${W + 8} ${H}`} preserveAspectRatio="none" aria-hidden="true">
+      <polyline points={`0,${H} ${line} ${W},${H}`} className="ws-spark__fill" />
+      <polyline points={line} className="ws-spark__line" />
+      <circle cx={last[0]} cy={last[1]} r="4" className="ws-spark__dot" />
+    </svg>
+  );
+}
+
+/** The file itself: bio, the season in numbers, draft stock movement and what the scouts wrote. */
+function DossierFileBand({ model }) {
+  const id = model.identity;
+  const bio = [
+    ["Nation", id.nation],
+    ["Age", id.age != null ? `${id.age}${id.overage ? " · overager" : ""}` : null],
+    ["Frame", [id.height, id.weight].filter(Boolean).join(" / ") || null],
+    [model.goalie ? "Catches" : "Shoots", id.shoots],
+    ["Club", id.club],
+    ["League", id.league],
+  ].filter(([, v]) => v);
+  const cells = model.analytics?.cells || [];
+  const po = model.playoffs;
+  const traj = (model.trajectory || []).filter((p) => p && p.rank > 0);
+  const first = traj[0]?.rank;
+  const now = traj[traj.length - 1]?.rank;
+  const best = traj.length ? Math.min(...traj.map((p) => p.rank)) : null;
+  const moved = first != null && now != null ? first - now : null;
+  const reports = (model.reports?.entries || []).filter((e) => !e.locked && (e.quote || e.grade)).slice(0, 3);
+  const locked = (model.reports?.entries || []).filter((e) => e.locked).length;
+  const notes = [
+    ...(model.strengths || []).map((n) => ({ ...n, tone: "up" })),
+    ...(model.concerns || []).map((n) => ({ ...n, tone: "down" })),
+  ];
+  return (
+    <div className="ws-file">
+      <section className="ws-file__card">
+        <h4>Bio</h4>
+        {bio.length ? (
+          <dl className="ws-file__bio">
+            {bio.map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}
+          </dl>
+        ) : <p className="ws-muted">No bio on file.</p>}
+      </section>
+
+      <section className="ws-file__card">
+        <h4>This season{model.analytics?.sampleThin ? <em className="ws-file__flag">thin sample</em> : null}</h4>
+        {cells.length ? (
+          <div className="ws-file__tiles">
+            {cells.slice(0, 8).map((c) => <div key={c.label}><b>{c.value}</b><small>{c.label}</small></div>)}
+          </div>
+        ) : <p className="ws-muted">No games on record yet.</p>}
+        {po ? (
+          <p className="ws-file__po"><span>Playoffs</span>{po.cells.map((c) => `${c.value} ${c.label}`).join(" · ")}</p>
+        ) : null}
+      </section>
+
+      <section className="ws-file__card">
+        <h4>Draft stock</h4>
+        {traj.length >= 2 ? (
+          <>
+            <StockSpark points={traj} />
+            <div className="ws-file__stock">
+              <span><small>Opened</small><b>#{first}</b></span>
+              <span><small>Best</small><b>#{best}</b></span>
+              <span><small>Now</small><b>#{now}</b></span>
+              <span className={moved > 0 ? "is-up" : moved < 0 ? "is-down" : ""}>
+                <small>Move</small><b>{moved > 0 ? `▲${moved}` : moved < 0 ? `▼${-moved}` : "—"}</b>
+              </span>
+            </div>
+          </>
+        ) : (
+          <div className="ws-file__stock">
+            {model.rank.board != null ? <span><small>Your board</small><b>#{model.rank.board}</b></span> : null}
+            {model.rank.consensus != null ? <span><small>Consensus</small><b>#{model.rank.consensus}</b></span> : null}
+            {model.rank.delta != null ? (
+              <span className={model.rank.delta > 0 ? "is-up" : "is-down"}><small>This week</small><b>{model.rank.delta > 0 ? `▲${model.rank.delta}` : `▼${-model.rank.delta}`}</b></span>
+            ) : null}
+            {model.rank.board == null && model.rank.consensus == null ? <p className="ws-muted">Unranked so far.</p> : null}
+          </div>
+        )}
+      </section>
+
+      <section className="ws-file__card is-wide">
+        <h4>Scout desk<span className="ws-file__meta">{model.reports?.returned || 0} returned{locked ? ` · ${locked} pending` : ""}</span></h4>
+        {reports.length ? (
+          <ul className="ws-file__reports">
+            {reports.map((r) => (
+              <li key={r.key}>
+                {r.grade ? <span className="ws-file__grade">{r.grade}</span> : null}
+                <div>
+                  {r.quote ? <q>{r.quote}</q> : null}
+                  <small>{[r.scout, r.meta].filter(Boolean).join(" · ")}</small>
+                </div>
+              </li>
+            ))}
+          </ul>
+        ) : <p className="ws-muted">No scout has filed on him yet. Assign a scout to open the desk.</p>}
+        {notes.length ? (
+          <div className="ws-file__notes">
+            {notes.map((n) => <span key={`${n.tone}-${n.key}`} className={`is-${n.tone}`}><b>{n.label}</b> {n.detail}</span>)}
+          </div>
+        ) : null}
+      </section>
+    </div>
+  );
+}
+
 /**
  * Draft scouting workspace. Left: who he is, his upside, how sure the read is, and
  * the draft verdict. Right: the evaluation, an attribute matrix, the defining
@@ -552,6 +672,8 @@ export function DossierCommandSheet({
           />
         </section>
       </div>
+
+      <DossierFileBand model={model} />
 
       <details className="ws-evidence">
         <summary>Evidence: stats, comparables, confidence, character</summary>

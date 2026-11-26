@@ -634,6 +634,29 @@ def _fit_score(pct: Dict[str, float], key: str, val: str) -> float:
     return _clamp((avg - 50.0) / 40.0, -1.0, 1.0)
 
 
+def _systems_stat_profile(team: Any) -> Dict[str, float]:
+    """On-ice systems stat multipliers, or {} when the club has no systems (non-franchise sims)."""
+    if not isinstance(getattr(team, "tactical_systems", None), dict):
+        return {}
+    try:
+        from app.sim_engine.systems.tactics import stat_profile
+
+        return stat_profile(team)
+    except Exception:
+        return {}
+
+
+def _systems_chance_tilts(team: Any):
+    if not isinstance(getattr(team, "tactical_systems", None), dict):
+        return None
+    try:
+        from app.sim_engine.systems.tactics import chance_tilts
+
+        return chance_tilts(team)
+    except Exception:
+        return None
+
+
 def team_tactic_profile(team: Any) -> Dict[str, float]:
     """Per-team multipliers for its own tactics (cached on the team)."""
     t = getattr(team, "_tactics", None)
@@ -642,10 +665,20 @@ def team_tactic_profile(team: Any) -> Dict[str, float]:
     ident = getattr(team, "team_identity", None)
     # Coach ratings may be added by the staff layer; read defensively.
     coach = _safe_float(getattr(team, "coach_tactics_rating", None) or getattr(team, "coach_rating", 72), 72.0)
-    ckey = (tuple(str(t.get(k, "")) for k in TACTIC_OPTIONS), id(ident), round(coach, 1))
+    sp = _systems_stat_profile(team)
+    ckey = (tuple(str(t.get(k, "")) for k in TACTIC_OPTIONS), id(ident), round(coach, 1), tuple(sorted(sp.items())))
     cached = getattr(team, "_tactic_profile_cache", None)
     if isinstance(cached, tuple) and cached[0] == ckey:
         return cached[1]
+    if sp and not isinstance(getattr(team, "_tactics", None), dict):
+        # Franchise club with on-ice systems and no coach-tactics overrides: the systems are the profile.
+        prof = {k: round(float(sp.get(k, 1.0)), 4) for k in ("vol", "xg", "allow", "pen", "pp", "pk", "hits", "blk")}
+        prof.update({"xg_event": prof["xg"], "fatigue": 1.0, "fit": 0.0, "match": 0.0, "top_toi": 1.0})
+        try:
+            setattr(team, "_tactic_profile_cache", (ckey, prof))
+        except Exception:
+            pass
+        return prof
     pct = _identity_pct(team)
     coach_k = _clamp(1.0 + (coach - 72.0) / 60.0, 0.75, 1.35)
     vol = xg = allow = pen = fat = 1.0
@@ -675,6 +708,14 @@ def team_tactic_profile(team: Any) -> Dict[str, float]:
         pen *= 1.02
     match = _MATCH_LEVEL.get(str(t.get("line_matching")), 0.5)
     fat += 0.03 * match
+    # On-ice systems (systems/tactics.py): volume, suppression, finishing, discipline, special teams.
+    if sp:
+        vol *= sp.get("vol", 1.0)
+        allow *= sp.get("allow", 1.0)
+        xg *= sp.get("xg", 1.0)
+        pen *= sp.get("pen", 1.0)
+        pp *= sp.get("pp", 1.0)
+        pk *= sp.get("pk", 1.0)
     prof = {
         "vol": round(vol, 4),
         "xg": round(xg * exec_mult, 4),
@@ -688,6 +729,8 @@ def team_tactic_profile(team: Any) -> Dict[str, float]:
         "fit": round(fit, 3),
         "match": match,
         "top_toi": round(1.0 + 0.06 * match, 4),
+        "hits": round(float(sp.get("hits", 1.0)) if sp else 1.0, 4),
+        "blk": round(float(sp.get("blk", 1.0)) if sp else 1.0, 4),
     }
     try:
         setattr(team, "_tactic_profile_cache", (ckey, prof))
@@ -776,7 +819,8 @@ def team_chance_mix(team: Any) -> Tuple[Dict[str, Dict[str, float]], Dict[str, D
     if not isinstance(t, dict):
         t = DEFAULT_TACTICS
     ident = getattr(team, "team_identity", None)
-    ckey = (tuple(str(t.get(k, "")) for k in TACTIC_OPTIONS), id(ident))
+    tilts = _systems_chance_tilts(team)
+    ckey = (tuple(str(t.get(k, "")) for k in TACTIC_OPTIONS), id(ident), id(tilts) if tilts else 0)
     cached = getattr(team, "_chance_mix_cache", None)
     if isinstance(cached, tuple) and cached[0] == ckey:
         return cached[1]
@@ -810,6 +854,13 @@ def team_chance_mix(team: Any) -> Tuple[Dict[str, Dict[str, float]], Dict[str, D
             for ct in ("HIGH_DANGER_SLOT", "NET_FRONT", "REBOUND", "PP_SLOT"):
                 mix[ct] = mix.get(ct, 1.0) * (1.0 - 0.16 * d)
             mix["LOW_DANGER_PERIMETER"] = mix.get("LOW_DANGER_PERIMETER", 1.0) * (1.0 + 0.12 * d)
+    if tilts:
+        # On-ice systems: what the scheme creates and what the coverage concedes.
+        for src, dst in ((tilts[0], attack), (tilts[1], allow)):
+            for st, tilt in src.items():
+                mix = dst.setdefault(st, {})
+                for ct, m in tilt.items():
+                    mix[ct] = mix.get(ct, 1.0) * float(m)
     out = (attack, allow)
     try:
         setattr(team, "_chance_mix_cache", (ckey, out))
@@ -840,7 +891,7 @@ def game_tactic_mods(home: Any, away: Any, *, event_path: bool = False) -> Dict[
         # Opponent's shutdown matching (stronger with the last change) blunts your top line.
         m *= 1.0 - 0.016 * opp["match"] * opp_lc
         m *= 1.0 + 0.004 * own["match"] * own_lc
-        return _clamp(m, 0.92, 1.08)
+        return _clamp(m, 0.88, 1.12)
 
     return {
         "home_mu": _mu(ph, pa, 1.0, 0.4),

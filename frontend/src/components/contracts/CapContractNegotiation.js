@@ -616,6 +616,11 @@ export default function CapContractNegotiation({
               : willAccept
                 ? "They'd take this"
                 : `Needs ${Math.round(acceptCut)} to accept`}
+            {response?.talks && response.talks.rounds_left != null ? (
+              <em className="nd2-rounds" title="Rejected offers left before he ends talks">
+                {Array.from({ length: 6 }, (_, i) => <i key={i} className={i < response.talks.rounds_left ? "is-on" : ""} />)}
+              </em>
+            ) : null}
           </span>
           <div className="nd2-gauge__track">
             <i className="nd2-gauge__fill" style={{ width: `${Math.max(4, Math.min(100, meterWidth))}%` }} />

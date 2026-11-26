@@ -108,6 +108,10 @@ def _register_chapters() -> None:
 
 
 _register_chapters()
+
+# Raw ratings used when a stat has nothing on record yet (preseason, early season).
+_add("rt:def_faceoffs", "Faceoff rating", "rating", ["faceoff rating", "faceoff skill", "best on the draw"], goalie=False)
+STAT_FALLBACK = {"fo_pct": "rt:def_faceoffs", "g": "ch:offence", "pts": "ch:offence", "sv_pct": "ovr", "hit": "ch:physical"}
 _PHRASE_LIST: List[Tuple[List[str], str]] = sorted(((k.split(), v) for k, v in PHRASES.items()), key=lambda kv: -len(kv[0]))
 
 
@@ -181,6 +185,14 @@ def metric_value(view: Any, pid: str, name: str) -> Optional[float]:
                 v = getattr(getattr(p, "career", None), name[3:], None)
         try:
             v = float(v)
+        except (TypeError, ValueError):
+            return None
+        return v * 99.0 if 0 < v <= 1.5 else v
+    if name.startswith("rt:"):
+        p = view.players.get(pid)
+        r = getattr(p, "ratings", None) if p is not None else None
+        try:
+            v = float((r or {}).get(name[3:]))
         except (TypeError, ValueError):
             return None
         return v * 99.0 if 0 < v <= 1.5 else v

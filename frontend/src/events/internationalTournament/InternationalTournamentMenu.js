@@ -8,7 +8,7 @@ import { OAR_FLAG_URL, flagApiUrl } from "../../utils/countryFlags";
  * Backend: services/international_tournaments.py (GET /api/franchise/international[/id]).
  */
 
-const KIND_ICON = { four_nations: "4N", olympics: "OLY", worlds: "IIHF" };
+const KIND_ICON = { four_nations: "4N", olympics: "OLY", worlds: "IIHF", u15: "U15", u16: "U16", u17: "U17", u18: "U18" };
 const STAGE_ORDER = ["qualification", "quarterfinal", "semifinal", "bronze", "final"];
 
 function Flag({ nation, size = 28 }) {
@@ -36,7 +36,7 @@ function statusChip(status) {
   return <span className="intl-chip is-soon">Upcoming</span>;
 }
 
-export default function InternationalTournamentMenu({ onClose, initialId = "" }) {
+export default function InternationalTournamentMenu({ onClose, initialId = "", youthOnly = false }) {
   const [hub, setHub] = React.useState(null);
   const [tid, setTid] = React.useState(initialId);
   const [data, setData] = React.useState(null);
@@ -52,7 +52,7 @@ export default function InternationalTournamentMenu({ onClose, initialId = "" })
         if (off) return;
         setHub(h);
         if (!initialId) {
-          const rows = h?.tournaments || [];
+          const rows = (h?.tournaments || []).filter((t) => !youthOnly || t.youth);
           const pick = rows.find((t) => t.status === "live") || rows.find((t) => t.status !== "complete") || rows[0];
           if (pick) setTid(pick.id);
         }
@@ -61,7 +61,7 @@ export default function InternationalTournamentMenu({ onClose, initialId = "" })
     return () => {
       off = true;
     };
-  }, [initialId]);
+  }, [initialId, youthOnly]);
 
   React.useEffect(() => {
     if (!tid) return undefined;
@@ -115,7 +115,7 @@ export default function InternationalTournamentMenu({ onClose, initialId = "" })
           <strong>{data?.name || "Best on best"}</strong>
         </div>
         <nav className="intl-pick" aria-label="Tournaments this season">
-          {(hub?.tournaments || []).map((t) => (
+          {(hub?.tournaments || []).filter((t) => !youthOnly || t.youth).map((t) => (
             <button key={t.id} type="button" className={t.id === tid ? "is-on" : ""} onClick={() => { setTid(t.id); setTab("overview"); setNation(""); }}>
               <b>{KIND_ICON[t.kind]}</b>
               <span>
@@ -224,6 +224,22 @@ export default function InternationalTournamentMenu({ onClose, initialId = "" })
                         <p>Frosty dressing rooms: {data.tension.frost.join(", ")}</p>
                       ) : (
                         <p>Heated, but no one has asked out yet.</p>
+                      )}
+                    </div>
+                  ) : data.youth ? (
+                    <div className="intl-card">
+                      <span className="intl-lab">{data.status === "complete" ? "Draft stock risers" : "What's at stake"}</span>
+                      {data.status === "complete" && data.risers?.length ? (
+                        <ul className="intl-risers">
+                          {data.risers.map((r) => (
+                            <li key={r.id}><b>{r.name}</b><span>+{r.stock} stock</span></li>
+                          ))}
+                        </ul>
+                      ) : (
+                        <p>
+                          Every player here is in the {data.draft_year} draft class. Standouts climb the future boards and the best get a small bump to their ceiling.
+                          {data.kind === "u18" ? " The U18s also move the real draft board for next June." : ""}
+                        </p>
                       )}
                     </div>
                   ) : data.status !== "complete" ? (

@@ -595,8 +595,8 @@ function resolveCurrentOvrLabel(p) {
   if (!p) return null;
   if (p.ability_revealed && p.drafted_overall != null) return `${roundInt(p.drafted_overall)}`;
   const scoutPct = num(p.scouted_percentage ?? (p.dossier?.dedicatedScoutFile ? 72 : null));
-  const revealed = Boolean(p.ovr_revealed) || (scoutPct != null && scoutPct >= 72);
-  if (revealed) {
+  const exactFile = Boolean(p.ability_revealed) || (scoutPct != null && scoutPct >= 92);
+  if (exactFile) {
     const exact = roundInt(p.drafted_overall ?? p.true_ovr ?? p.overall ?? p.current_ovr_estimate);
     if (exact != null) return `${exact}`;
   }

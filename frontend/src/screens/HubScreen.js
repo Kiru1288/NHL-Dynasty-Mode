@@ -714,13 +714,26 @@ export function HubScreen({ active = true }) {
       </HiddenFreeze>
 
       {error ? (
-        <div className="hub-error" role="alert">
-          <p>{error}</p>
-          <div className="hub-error__actions">
-            <button type="button" onClick={() => refreshFranchise?.()}>Retry connection</button>
-            <button type="button" onClick={() => setError?.(null)}>Dismiss</button>
+        /^Sim (paused|stopped)/i.test(String(error)) ? (
+          // A sim that stopped for something to look at is a notice, not a connection error.
+          <div className="hub-error is-notice" role="status">
+            <p>{error}</p>
+            <div className="hub-error__actions">
+              {/trade call|trade offer|called with a trade/i.test(String(error)) ? (
+                <button type="button" onClick={() => { setError?.(null); setScreen?.(SCREENS.TRADE); }}>Open the call</button>
+              ) : null}
+              <button type="button" onClick={() => setError?.(null)}>Got it</button>
+            </div>
           </div>
-        </div>
+        ) : (
+          <div className="hub-error" role="alert">
+            <p>{error}</p>
+            <div className="hub-error__actions">
+              <button type="button" onClick={() => refreshFranchise?.()}>Retry connection</button>
+              <button type="button" onClick={() => setError?.(null)}>Dismiss</button>
+            </div>
+          </div>
+        )
       ) : null}
 
       {/* Desk console: an engraved instrument cluster rather than a row of

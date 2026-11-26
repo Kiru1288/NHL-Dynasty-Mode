@@ -6,7 +6,8 @@ import React, {
   useRef,
   useState,
 } from "react";
-import { getAhlLedger, getPlayoffStats, getProspectLedger, getStatsCentral, peekStatsCentral } from "../services/franchiseService";
+import { getAhlLedger, getInternationalHub, getPlayoffStats, getProspectLedger, getStatsCentral, peekStatsCentral } from "../services/franchiseService";
+import InternationalTournamentMenu from "../events/internationalTournament/InternationalTournamentMenu";
 import { formatFranchiseApiError, isExpiredFranchiseSessionError } from "../services/api";
 import { useGameUI, useFranchiseState } from "../game/GameUIContext";
 import { AnyPlayerDossier, UniversalPlayerSearch } from "./RosterScreen";
@@ -11456,6 +11457,40 @@ function PlayoffStatsPage() {
 
 const PROSPECT_STATUS = ["All", "Draft eligible", "Overage", "Future class", "Exceptional", "Drafted", "Undrafted"];
 
+/** Summer youth tournaments (U15-U18): the future draft classes, playing each other. */
+function YouthTournamentStrip() {
+  const [rows, setRows] = useState(null);
+  const [open, setOpen] = useState("");
+  useEffect(() => {
+    let live = true;
+    getInternationalHub()
+      .then((h) => live && setRows((h?.tournaments || []).filter((t) => t.youth)))
+      .catch(() => live && setRows([]));
+    return () => { live = false; };
+  }, [open]);
+  if (!rows || !rows.length) return null;
+  const fmt = (iso) => (iso ? new Date(`${iso}T12:00:00`).toLocaleDateString(undefined, { month: "short", day: "numeric" }) : "");
+  return (
+    <section className="sc-youth">
+      <div className="sc-youth-head">
+        <span>Summer youth hockey</span>
+        <p>Next summer's U15 to U18 tournaments, played by the real kids in the next four draft classes. They run on the free-agency days in July.</p>
+      </div>
+      <div className="sc-youth-cards">
+        {rows.map((t) => (
+          <button key={t.id} type="button" className={`sc-youth-card is-${t.status}`} onClick={() => setOpen(t.id)}>
+            <b>{String(t.kind || "").toUpperCase()}</b>
+            <strong>{t.label}</strong>
+            <small>{fmt(t.start)} to {fmt(t.end)} · {t.draft_year} draft class</small>
+            <em>{t.status === "complete" ? (t.podium?.[0] ? `Gold: ${t.podium[0].name}` : "Final") : t.status === "live" ? "Live now" : t.status === "ready" ? "Rosters set" : "Projected rosters"}</em>
+          </button>
+        ))}
+      </div>
+      {open ? <InternationalTournamentMenu youthOnly initialId={open} onClose={() => setOpen("")} /> : null}
+    </section>
+  );
+}
+
 function ProspectLedgerPage() {
   const franchiseState = useFranchiseState();
   const [dossierRow, setDossierRow] = useState(null);
@@ -11512,6 +11547,7 @@ function ProspectLedgerPage() {
 
   return (
     <div className="sc-pl">
+      <YouthTournamentStrip />
       <div className="sc-pl-filters">
         <select value={leagueCode} onChange={(e) => setLeagueCode(e.target.value)} aria-label="League">
           <option value="all">All leagues ({leagues.length})</option>

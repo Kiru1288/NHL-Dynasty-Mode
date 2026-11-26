@@ -117,6 +117,24 @@ def _finish(out: Dict[str, Any], it: Any, q: str, t0: float) -> Dict[str, Any]:
 
 
 _SESSION_FOR_EVIDENCE: Dict[str, Any] = {}
+_MTIMES: Dict[str, float] = {}
+
+
+def _fresh(mod: Any) -> Any:
+    """Reload a PuckGPT answer module when its file changed (tuning answers without a server restart)."""
+    try:
+        import importlib
+        import os
+
+        path = getattr(mod, "__file__", "") or ""
+        mt = os.path.getmtime(path)
+        seen = _MTIMES.get(path)
+        _MTIMES[path] = mt
+        if seen is not None and mt > seen:
+            return importlib.reload(mod)
+    except Exception:
+        log.debug("puckgpt reload failed", exc_info=True)
+    return mod
 
 
 def ask(session: Any, query: str) -> Dict[str, Any]:
@@ -126,6 +144,86 @@ def ask(session: Any, query: str) -> Dict[str, Any]:
     t0 = time.perf_counter()
     raw = str(query or "").strip()
     ctx = _ctx_for(session)
+    if raw:
+        # Local language model first: it reads the question and calls the classic
+        # engine below as a tool for every fact. None means use the classic engine.
+        try:
+            from . import llm
+
+            out = llm.answer(session, raw, ctx, _ask_one)
+        except Exception:
+            log.exception("puckgpt llm layer failed")
+            out = None
+        if out:
+            return out
+    return classic_ask(session, raw, ctx, t0)
+
+
+_CONFIDENT_INTENTS = ("chat", "judge", "multi", "fact", "games_on_date")
+
+
+import re as _re
+
+_SPECIFIC = _re.compile(r"\bperiods?\b|\bhome\b|\broad\b|\bovertime\b|\bshootouts?\b|\bone[- ]goal\b|\bcomeback|\b(19|20)\d{2}\b|\bfirst\b|\bsingle game\b|\bin a game\b|\ball[- ]time\b|\bhistory\b|\bever\b|\brecord\b|\bsince\b|\blast time\b|\bin \d+ games\b")
+_HISTORY_INTENTS = ("leaders_career", "season_record", "champions", "awards", "streak", "draft_history", "hof", "record", "history", "career")
+
+
+def is_confident(res: Dict[str, Any], query: str = "") -> bool:
+    """Did the classic engine clearly understand the question (so the AI can just narrate it)?"""
+    if not isinstance(res, dict) or res.get("clarify"):
+        return False
+    it = res.get("interpretation") or {}
+    intent = str(it.get("intent") or "")
+    if not (res.get("say") or res.get("answer") or res.get("table") or res.get("sections")):
+        return False
+    if intent.startswith("feat:"):
+        return True
+    if intent.startswith(_CONFIDENT_INTENTS) or intent == "help":
+        return intent != "help"
+    if query and _SPECIFIC.search(query.lower()) and not intent.startswith(_HISTORY_INTENTS):
+        # The question has a detail (a year, "first", "single game", "all-time") the generic
+        # read can't honour: let the AI route it and say plainly if the save can't answer.
+        return False
+    return str(it.get("band") or "") == "high" and float(it.get("confidence") or 0) >= 0.7
+
+
+def stream_ask(session: Any, query: str):
+    """Event stream for the UI: the classic engine's instant read first (milliseconds),
+    then the local AI's reply token by token. Yields dicts."""
+    from . import llm
+
+    t0 = time.perf_counter()
+    raw = str(query or "").strip()
+    ctx = _ctx_for(session)
+    if not raw:
+        yield {"type": "done", "result": classic_ask(session, raw, ctx, t0)}
+        return
+    try:
+        quick = classic_ask(session, raw, ctx, t0)
+    except Exception:
+        log.exception("puckgpt classic read failed")
+        quick = None
+    confident = bool(quick) and is_confident(quick, raw)
+    if quick:
+        yield {"type": "instant", "confident": confident, "result": quick, "elapsed_ms": round((time.perf_counter() - t0) * 1000, 1)}
+    intent = str(((quick or {}).get("interpretation") or {}).get("intent") or "")
+    if intent.startswith("chat") or not llm.status().get("ready"):
+        yield {"type": "done", "result": quick, "classic_only": True, "elapsed_ms": round((time.perf_counter() - t0) * 1000, 1)}
+        return
+    try:
+        llm = _fresh(llm)
+        for ev in llm.stream(session, raw, ctx, _ask_one, quick if confident else None, t0):
+            yield ev
+    except Exception:
+        log.exception("puckgpt llm stream failed")
+        yield {"type": "done", "result": quick, "classic_only": True, "elapsed_ms": round((time.perf_counter() - t0) * 1000, 1)}
+
+
+def classic_ask(session: Any, raw: str, ctx: Dict[str, Any], t0: float = 0.0) -> Dict[str, Any]:
+    """The deterministic engine: small talk, several questions at once, one question."""
+    from . import converse
+
+    t0 = t0 or time.perf_counter()
     try:
         chat = converse.small_talk(raw, live_view(session), ctx) if raw else None
     except Exception:
@@ -180,6 +278,29 @@ def _ask_one(session: Any, query: str) -> Dict[str, Any]:
         return {"answer": res.get("answer"), "analysis": [], "table": {"cols": ["Date", "Game"], "rows": [[h.get("date"), h.get("summary")] for h in res.get("hits") or []]},
                 "interpretation": {"intent": "games_on_date", "confidence": 1.0, "band": "high", "rewritten": f"games on {date}", "slots": {"date": date}},
                 "elapsed_ms": round((time.perf_counter() - t0) * 1000, 1)}
+
+    # Ultra-specific feats from the box scores (first to 50, single-game highs, hat tricks, Cup by year).
+    try:
+        from . import feats
+
+        feats = _fresh(feats)
+        hit = feats.match(view, asked)
+    except Exception:
+        log.exception("puckgpt feats failed")
+        hit = None
+    if hit:
+        intent, out = hit
+        out.setdefault("say", out.get("answer"))
+        if out.get("focus_ids"):
+            ctx["players"] = out["focus_ids"][:4]
+        return {**out, "interpretation": {"intent": intent, "confidence": 0.95, "band": "high", "rewritten": asked, "slots": {}},
+                "elapsed_ms": round((time.perf_counter() - t0) * 1000, 1)}
+    try:
+        red = feats.redirect(asked)
+    except Exception:
+        red = None
+    if red:
+        q = normalize(red) or red
 
     it = interpret(q, view.world, ctx)
 

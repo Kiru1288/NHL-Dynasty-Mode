@@ -223,6 +223,158 @@ def _expectation(last: Dict[str, Any]) -> Dict[str, str]:
     return {"tone": "low", "title": "Show progress", "line": f"Finished {rank} of {n}. Development and effort will be judged as much as wins."}
 
 
+def _team_label(session: Any, tid: str) -> Dict[str, str]:
+    t = (getattr(session, "team_by_id", None) or {}).get(str(tid))
+    if t is None:
+        return {"id": str(tid), "abbr": str(tid)[:3].upper(), "name": str(tid)}
+    name = str(getattr(t, "full_name", None) or f"{getattr(t, 'city', '')} {getattr(t, 'name', '')}".strip())
+    return {
+        "id": str(tid),
+        "abbr": str(getattr(t, "abbreviation", None) or getattr(t, "abbr", "") or "")[:3].upper(),
+        "name": name,
+        "division": str(getattr(t, "division", "") or ""),
+    }
+
+
+def _projected_strength(team: Any) -> Dict[str, float]:
+    """On-paper strength of the opening-night roster: top 12 F, top 6 D, the starting goalie."""
+    f, d, g = [], [], []
+    for p in getattr(team, "roster", None) or []:
+        if getattr(p, "retired", False):
+            continue
+        ident = getattr(p, "identity", None)
+        raw = getattr(ident, "position", None) if ident is not None else None
+        raw = raw or getattr(p, "position", None) or getattr(p, "pos", None) or ""
+        grp = _group(str(getattr(raw, "value", raw) or ""))
+        (g if grp == "G" else d if grp == "D" else f).append(_ovr(p))
+    f.sort(reverse=True)
+    d.sort(reverse=True)
+    g.sort(reverse=True)
+    fa = sum(f[:12]) / max(1, len(f[:12])) if f else 0.0
+    da = sum(d[:6]) / max(1, len(d[:6])) if d else 0.0
+    ga = g[0] if g else 0.0
+    star = sum(sorted(f + d, reverse=True)[:3]) / 3.0 if len(f + d) >= 3 else fa
+    return {"score": round(0.42 * fa + 0.26 * da + 0.22 * ga + 0.10 * star, 2), "f": round(fa, 1), "d": round(da, 1), "g": round(ga, 1)}
+
+
+def _offseason_signings(session: Any) -> List[Dict[str, Any]]:
+    book = getattr(session, "fa_market_book", None) or {}
+    out = []
+    for e in (book.get("entries") or {}).values():
+        if not isinstance(e, dict) or e.get("state") != "signed" or not e.get("signed_team_id"):
+            continue
+        out.append({
+            "name": e.get("name"),
+            "pos": e.get("position") or e.get("pos"),
+            "ovr": round(_f(e.get("overall")), 1),
+            "age": e.get("age"),
+            "aav_m": round(_f(e.get("signed_aav_m")), 2),
+            "years": e.get("signed_years") or e.get("years"),
+            "team": _team_label(session, str(e.get("signed_team_id"))),
+        })
+    out.sort(key=lambda r: (-r["aav_m"], -r["ovr"]))
+    return out
+
+
+def _award_winners(last: Dict[str, Any]) -> List[Dict[str, Any]]:
+    want = ("hart", "art_ross", "rocket", "vezina", "norris", "calder", "conn_smythe", "selke", "ted_lindsay")
+    rows = []
+    for a in list(last.get("awards") or []):
+        if not isinstance(a, dict):
+            continue
+        name = str(a.get("name") or "")
+        aid = str(a.get("award_id") or a.get("id") or name).lower().replace(" ", "_")
+        who = a.get("winner_name") or a.get("player_name")
+        if not who:
+            continue
+        rank = next((i for i, k in enumerate(want) if k in aid or k.replace("_", " ") in name.lower()), 99)
+        rows.append((rank, {"award": name or aid, "winner": who, "team": a.get("team_abbr")}))
+    rows.sort(key=lambda r: r[0])
+    return [r for _, r in rows[:6]]
+
+
+def _league_outlook(session: Any, uid: str) -> Dict[str, Any]:
+    """Who's good, who's bad, who's defending, and the summer's headlines, heading into the season."""
+    teams = getattr(session, "team_by_id", None) or {}
+    hist = list(getattr(session, "season_history", None) or [])
+    last = hist[-1] if hist and isinstance(hist[-1], dict) else {}
+    last_teams = last.get("teams") or {}
+    last_rank = {tid: i + 1 for i, (tid, _) in enumerate(sorted(last_teams.items(), key=lambda kv: -_f(kv[1].get("pts"))))}
+
+    signings = _offseason_signings(session)
+    added: Dict[str, List[Dict[str, Any]]] = {}
+    for s in signings:
+        added.setdefault(s["team"]["id"], []).append(s)
+
+    rows = []
+    for tid, team in teams.items():
+        tid = str(tid)
+        st = _projected_strength(team)
+        lr = last_teams.get(tid) or {}
+        rows.append({
+            **_team_label(session, tid),
+            "strength": st["score"],
+            "f": st["f"], "d": st["d"], "g": st["g"],
+            "last_pts": int(_f(lr.get("pts"))) if lr else None,
+            "last_rank": last_rank.get(tid),
+            "top_add": (added.get(tid) or [None])[0],
+            "is_user": tid == uid,
+        })
+    rows.sort(key=lambda r: -r["strength"])
+    n = len(rows)
+    for i, r in enumerate(rows):
+        r["proj_rank"] = i + 1
+        r["move"] = (r["last_rank"] - r["proj_rank"]) if r.get("last_rank") else None
+        r["tier"] = "Contender" if i < max(4, n // 6) else "Playoff team" if i < n // 2 else "Bubble" if i < (3 * n) // 4 else "Rebuilding"
+
+    champ_id = str(last.get("champion_id") or "")
+    po = getattr(session, "playoff_payload", None) or {}
+    runner = ""
+    if str(po.get("champion_id") or "") == champ_id:
+        runner = next((str(x) for x in (po.get("finalist_ids") or []) if str(x) and str(x) != champ_id), "")
+    champ = None
+    if champ_id:
+        cr = next((r for r in rows if r["id"] == champ_id), None)
+        champ = {
+            **_team_label(session, champ_id),
+            "last_pts": (cr or {}).get("last_pts"),
+            "proj_rank": (cr or {}).get("proj_rank"),
+            "runner_up": _team_label(session, runner) if runner else None,
+            "is_user": champ_id == uid,
+        }
+
+    first_pick = None
+    for d in list(last.get("draft_results") or [])[:1]:
+        if isinstance(d, dict):
+            first_pick = {
+                "name": d.get("player_name") or d.get("name"),
+                "pos": d.get("position") or d.get("pos"),
+                "team": _team_label(session, str(d.get("team_id") or "")),
+            }
+
+    me = next((r for r in rows if r["is_user"]), None)
+    rivals = []
+    if me and me.get("division"):
+        rivals = [r for r in rows if r.get("division") == me["division"]]
+
+    biggest_climb = max((r for r in rows if r.get("move") is not None), key=lambda r: r["move"], default=None)
+    biggest_drop = min((r for r in rows if r.get("move") is not None), key=lambda r: r["move"], default=None)
+    return {
+        "rankings": rows,
+        "contenders": rows[:5],
+        "basement": list(reversed(rows[-5:])) if n > 5 else [],
+        "user": me,
+        "teams": n,
+        "champion": champ,
+        "awards": _award_winners(last),
+        "signings": signings[:6],
+        "first_pick": first_pick if first_pick and first_pick.get("name") else None,
+        "division": {"name": me.get("division") if me else "", "teams": rivals[:8]},
+        "climber": biggest_climb if biggest_climb and (biggest_climb.get("move") or 0) >= 4 else None,
+        "faller": biggest_drop if biggest_drop and (biggest_drop.get("move") or 0) <= -4 else None,
+    }
+
+
 def build_training_camp(session: Any) -> Dict[str, Any]:
     uid = str(getattr(session, "user_team_id", "") or "")
     team = (getattr(session, "team_by_id", None) or {}).get(uid)
@@ -314,7 +466,17 @@ def build_training_camp(session: Any) -> Dict[str, Any]:
         "cap": cap,
         "last_season": last,
         "expectation": _expectation(last),
+        "outlook": _safe_outlook(session, uid),
+        "outlook_version": 1,
     }
+
+
+def _safe_outlook(session: Any, uid: str) -> Dict[str, Any]:
+    try:
+        return _league_outlook(session, uid)
+    except Exception:
+        log.warning("camp league outlook failed", exc_info=True)
+        return {}
 
 
 def attach_training_camp(session: Any) -> Dict[str, Any]:
@@ -323,7 +485,11 @@ def attach_training_camp(session: Any) -> Dict[str, Any]:
     if not isinstance(ns, dict) or not ns:
         return ns or {}
     camp = ns.get("training_camp")
-    if not isinstance(camp, dict) or int(_f(camp.get("season_year"))) != int(_f(ns.get("season_year"))):
+    if (
+        not isinstance(camp, dict)
+        or int(_f(camp.get("season_year"))) != int(_f(ns.get("season_year")))
+        or not camp.get("outlook_version")
+    ):
         try:
             ns["training_camp"] = build_training_camp(session)
         except Exception:

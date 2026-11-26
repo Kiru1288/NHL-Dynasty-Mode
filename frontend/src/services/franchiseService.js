@@ -309,6 +309,108 @@ export async function askPuckGpt(query) {
   return data;
 }
 
+/**
+ * Stream a PuckGPT answer. onEvent gets {type: "instant"|"lookup"|"token"|"reset"|"done"|"error", ...}.
+ * Returns an abort function.
+ */
+export function streamPuckGpt(query, onEvent) {
+  const ctrl = new AbortController();
+  const base = String(api.defaults.baseURL || baseURL || "").replace(/\/$/, "");
+  const sid = getFranchiseSessionId();
+  (async () => {
+    try {
+      const res = await fetch(`${base}/api/franchise/puckgpt/stream?q=${encodeURIComponent(query || "")}`, {
+        headers: sid ? { "X-Franchise-Session": sid } : {},
+        signal: ctrl.signal,
+      });
+      if (!res.ok || !res.body) throw new Error(`PuckGPT stream failed (${res.status})`);
+      const reader = res.body.getReader();
+      const dec = new TextDecoder();
+      let buf = "";
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buf += dec.decode(value, { stream: true });
+        let nl = buf.indexOf("\n");
+        while (nl >= 0) {
+          const line = buf.slice(0, nl).trim();
+          buf = buf.slice(nl + 1);
+          if (line) {
+            try {
+              onEvent(JSON.parse(line));
+            } catch {
+              /* skip a bad line */
+            }
+          }
+          nl = buf.indexOf("\n");
+        }
+      }
+      if (buf.trim()) {
+        try { onEvent(JSON.parse(buf.trim())); } catch { /* ignore */ }
+      }
+      onEvent({ type: "eof" });
+    } catch (err) {
+      if (err?.name !== "AbortError") onEvent({ type: "error", message: err?.message || "PuckGPT stream failed" });
+    }
+  })();
+  return () => ctrl.abort();
+}
+
+export async function warmPuckGpt() {
+  const { data } = await api.post("/api/franchise/puckgpt/llm/warm", {}, { timeout: 8000 });
+  return data;
+}
+
+export async function getFranchiseSystems() {
+  const { data } = await api.get("/api/franchise/systems", { timeout: 60000 });
+  return data;
+}
+
+export async function setFranchiseSystem(category, option) {
+  const { data } = await api.post("/api/franchise/systems", { category, option }, { timeout: 60000 });
+  return data;
+}
+
+export async function getSystemOption(category, option) {
+  const { data } = await api.get("/api/franchise/systems/option", { params: { category, option }, timeout: 60000 });
+  return data;
+}
+
+export async function getSystemsLineFit(ids, unit = "fwd") {
+  const { data } = await api.get("/api/franchise/systems/line-fit", { params: { ids: (ids || []).join(","), unit }, timeout: 90000 });
+  return data;
+}
+
+export async function getFutureDraftBoards() {
+  const { data } = await api.get("/api/franchise/future-draft-boards", { timeout: 90000 });
+  return data;
+}
+
+export async function getUpcomingFaClass() {
+  const { data } = await api.get("/api/franchise/governance/fa-class", { timeout: 60000 });
+  return data;
+}
+
+export async function getPuckGptLlmStatus() {
+  const { data } = await api.get("/api/franchise/puckgpt/llm-status", { timeout: 8000 });
+  return data;
+}
+
+export async function startPuckGptModelDownload() {
+  const { data } = await api.post("/api/franchise/puckgpt/llm/pull", {}, { timeout: 8000 });
+  return data;
+}
+
+export async function getPuckGptModelDownload() {
+  const { data } = await api.get("/api/franchise/puckgpt/llm/pull", { timeout: 8000 });
+  return data;
+}
+
+export async function setPuckGptLlm(patch) {
+  const { data } = await api.post("/api/franchise/puckgpt/llm", patch || {}, { timeout: 8000 });
+  return data;
+}
+
 export async function getFranchiseNarrative() {
   const sid = getFranchiseSessionId();
   if (!sid) throw new Error("No franchise session");
@@ -453,8 +555,21 @@ export async function getFreeAgentDetail(playerId) {
   return data;
 }
 
+// Moves that resolve on the spot (waiver claims / clears) send their alert back
+// with the response; hand it to the popup layer now instead of on the next sim.
+function broadcastFreshPopups(data) {
+  if (data && Array.isArray(data.pending_ui_popups) && typeof window !== "undefined") {
+    try {
+      window.dispatchEvent(new CustomEvent("nhl-franchise-popups", { detail: data.pending_ui_popups }));
+    } catch (_) {
+      /* old browsers: the next sim picks it up */
+    }
+  }
+}
+
 async function postContractAction(path, payload) {
   const { data } = await api.post(`/api/franchise/contracts/${path}`, payload);
+  broadcastFreshPopups(data);
   return data;
 }
 
@@ -504,6 +619,7 @@ export async function getRosterMoves(playerId) {
 
 export async function moveRosterPlayer(payload) {
   const { data } = await api.post("/api/franchise/roster/move", payload || {});
+  broadcastFreshPopups(data);
   return data;
 }
 

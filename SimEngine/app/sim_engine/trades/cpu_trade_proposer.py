@@ -1756,11 +1756,10 @@ def propose_and_execute_cpu_trades(
         buyer_deals: Dict[str, int] = {}
         seller_deals: Dict[str, int] = {}
         days_left_ctx = int(ctx.get("days_to_deadline", 99) if ctx.get("days_to_deadline") is not None else 99)
-        per_buyer_cap = 4 if days_left_ctx == 0 else (2 if 0 <= days_left_ctx <= 7 else 1)
+        deadline_week = 0 <= days_left_ctx <= 7
+        per_buyer_cap = 8 if days_left_ctx == 0 else (6 if 0 <= days_left_ctx <= 2 else (4 if deadline_week else 1))
         per_seller_cap = per_buyer_cap
-        team_cooldown = 0 if days_left_ctx == 0 else (
-            CPU_TEAM_COOLDOWN_DEADLINE_WEEK if 0 <= days_left_ctx <= 7 else CPU_TEAM_COOLDOWN_DAYS
-        )
+        team_cooldown = 0 if deadline_week else CPU_TEAM_COOLDOWN_DAYS
         # Sellers wait ~20 games to judge the season, then mostly hold vets for the deadline.
         from statistics import median as _median
 
@@ -1776,9 +1775,9 @@ def propose_and_execute_cpu_trades(
         elif days_left_ctx == 0:
             selloff_cap = 99  # deadline day: everything left is for sale
         elif days_left_ctx <= 2:
-            selloff_cap = 3
+            selloff_cap = 30
         elif days_left_ctx <= 7:
-            selloff_cap = 2  # C5: the deadline week moves real volume
+            selloff_cap = 20  # the deadline week is when the rentals actually move
         else:
             selloff_cap = 1  # sellers hold inventory for deadline day
         if getattr(league, "transcendent_active", False) and league_gp >= 15 and selloff_cap < 6:
@@ -1788,6 +1787,9 @@ def propose_and_execute_cpu_trades(
         season_motive_counts = partner_memory.setdefault("season_motive_counts", {})
 
         def _motive_budget_spent(motive: str) -> bool:
+            # Season budgets save deals for the deadline. Once that week starts, they stop.
+            if deadline_week:
+                return False
             cap = CPU_SEASON_MOTIVE_CAPS.get(motive)
             if cap is None:
                 return False
@@ -1799,7 +1801,7 @@ def propose_and_execute_cpu_trades(
                 cap = max(int(cap or 0), 48)
             return int(season_motive_counts.get(motive, 0) or 0) >= cap
         # GMs who just dealt with each other talk again quickly in the deadline crunch.
-        pair_cooldown = 0 if days_left_ctx == 0 else (3 if 0 <= days_left_ctx <= 7 else CPU_PAIR_COOLDOWN_DAYS)
+        pair_cooldown = 0 if deadline_week else CPU_PAIR_COOLDOWN_DAYS
         for plan in plans:
             if len(executed) >= max(0, int(max_executions)) or attempt_budget <= 0:
                 break
@@ -1834,7 +1836,7 @@ def propose_and_execute_cpu_trades(
                 continue
             pk = tuple(sorted((sid, bid)))
             pair_mem_key = f"{pk[0]}|{pk[1]}"
-            if int(season_pair_counts.get(pair_mem_key, 0) or 0) >= CPU_SEASON_PAIR_SOFT_CAP + (1 if days_left_ctx == 0 else 0):
+            if int(season_pair_counts.get(pair_mem_key, 0) or 0) >= CPU_SEASON_PAIR_SOFT_CAP + (4 if deadline_week else 0):
                 _funnel(plan.motive, "pair_season_cap")
                 continue
             if (

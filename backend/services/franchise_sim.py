@@ -2427,6 +2427,17 @@ def start_franchise(
         floor_league_potential_to_ovr(session)
     except Exception:
         _swallowed_log.debug("suppressed exception", exc_info=True)
+    # A brand-new save starts every affiliate at the AHL minimum, the user's included:
+    # otherwise the first Advance Day is blocked by "AHL roster short" before the GM has
+    # had a chance to do anything (seen on real_nhl TOR / EDM / COL starts).
+    try:
+        from services.roster_compliance import fill_team_ahl_minimum  # noqa: WPS433
+
+        _ut = (getattr(session, "team_by_id", None) or {}).get(str(getattr(session, "user_team_id", "") or ""))
+        if _ut is not None:
+            fill_team_ahl_minimum(_ut, session.sim.rng)
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
     _franchise_startup_stage("start_franchise complete; returning session")
     return session
 
@@ -10790,6 +10801,7 @@ def build_draft_class_rankings(session: FranchiseSession, sim: Any) -> Dict[str,
 
     # --- Draft score: ability + market consensus + production + size translation ---
     wjc_boosts = getattr(session, "wjc_draft_score_boosts", None) or {}
+    youth_boosts = getattr(session, "youth_draft_score_boosts", None) or {}
     wjc_results = getattr(session, "wjc_prospect_tournament_results", None) or {}
     for row in prospects:
         wjc_row = wjc_results.get(str(row.get("key") or ""))
@@ -10802,6 +10814,11 @@ def build_draft_class_rankings(session: FranchiseSession, sim: Any) -> Dict[str,
         if wjc_key and wjc_key in wjc_boosts:
             row["wjc_draft_boost"] = float(wjc_boosts[wjc_key])
             row["_score"] = float(row["_score"]) + float(row["wjc_draft_boost"])
+        _ykey = next((k for k in (wjc_key, str(row.get("player_id") or "")) if k and k in youth_boosts), "")
+        if _ykey:
+            # Summer U18 (Hlinka) standouts carry their stock into draft year.
+            row["youth_draft_boost"] = float(youth_boosts[_ykey])
+            row["_score"] = float(row["_score"]) + float(row["youth_draft_boost"])
         row.update(compute_prospect_outcome_band(row))
         row["draft_rank_reason_codes"] = build_draft_rank_reason_codes(row)
 
@@ -11005,9 +11022,18 @@ def build_draft_class_rankings(session: FranchiseSession, sim: Any) -> Dict[str,
     _pre_cur_rel = {k: j + 1 for j, k in enumerate(_pre_common)}
     _pre_rel = {k: j + 1 for j, k in enumerate(sorted(_pre_common, key=lambda k: (int(preseason.get(k) or 0), k)))}
     entries: List[Dict[str, Any]] = []
+    try:
+        from services.franchise_scouting import remember_private_truth
+    except Exception:
+        remember_private_truth = None  # type: ignore
     for i, row in enumerate(board_prospects):
         rank = i + 1
         key = str(row["key"])
+        if remember_private_truth is not None:
+            try:
+                remember_private_truth(session, key, row)
+            except Exception:
+                _swallowed_log.debug("suppressed exception", exc_info=True)
         pr = int(prev.get(key, rank))
         ps = int(preseason.get(key, pr))
         ms = int(midseason.get(key) or 0) or None
@@ -11135,7 +11161,20 @@ def build_draft_class_rankings(session: FranchiseSession, sim: Any) -> Dict[str,
         intel = cap_public_peak_range_for_rank(intel, rank, display_center)
         from services.draft_ranking_logic import _enforce_peak_range_span
 
-        intel = _enforce_peak_range_span(intel, rank)
+        intel = _enforce_peak_range_span(intel, rank, scout_pct=scout_overlay_pct)
+        if not ceiling_hidden and _true_pot > 0:
+            try:
+                from services.franchise_scouting import fog_ceiling
+
+                _shown_ceil, _ceil_band = fog_ceiling(_true_pot, scout_overlay_pct, key)
+                intel = dict(intel)
+                intel["potential_score"] = _shown_ceil
+                intel["expected_ceiling_estimate"] = _shown_ceil
+                intel["potential_range"] = _ceil_band
+                intel["ceiling_range"] = _ceil_band
+                intel["uncertainty"] = round(float(_ceil_band["high"]) - float(_ceil_band["low"]), 1)
+            except Exception:
+                _swallowed_log.debug("suppressed exception", exc_info=True)
         entry = {k: v for k, v in row.items() if not k.startswith("_")}
         # Ceiling movement is public only as a fogged hint: hidden ceilings show nothing, thin
         # files show direction only, deep files (your own scouting) also show the size.
@@ -11162,35 +11201,25 @@ def build_draft_class_rankings(session: FranchiseSession, sim: Any) -> Dict[str,
         # One shared band for every surface (board, scouting screen, draft night).
         # Re-deriving the fog per screen is what made the same prospect show three
         # different overalls.
-        scout_for_ovr = scout_overlay_pct if scout_overlay_pct > 0 else conf
+        scout_for_ovr = scout_overlay_pct
         ovr_revealed = bool(row.get("ovr_revealed")) or scout_overlay_pct >= float(DRAFT_OVR_REVEAL_THRESHOLD)
         pub_ovr = compute_public_ovr_band(
             t_ovr,
             scout_overlay_pct,
             seed_key=key,
             reveal_threshold=float(DRAFT_OVR_REVEAL_THRESHOLD),
+            exact_threshold=float(DRAFT_OVR_EXACT_THRESHOLD),
         )
         own_ovr = compute_public_ovr_band(
             t_ovr,
             scout_for_ovr,
             seed_key=f"{key}:own",
             reveal_threshold=float(DRAFT_OVR_REVEAL_THRESHOLD),
+            exact_threshold=float(DRAFT_OVR_EXACT_THRESHOLD),
         )
         ovr_lo = float(own_ovr["low"])
         ovr_hi = float(own_ovr["high"])
         ovr_est = round((ovr_lo + ovr_hi) / 2.0, 1)
-        if ovr_revealed:
-            if scout_overlay_pct >= DRAFT_OVR_EXACT_THRESHOLD:
-                ovr_lo = ovr_hi = round(t_ovr, 1)
-            else:
-                # A strong read is a tight band, not the answer: the truth sits
-                # somewhere inside it, not always in the middle.
-                import zlib as _z
-
-                _off = ((_z.crc32(f"ovr_read|{key}".encode()) % 1001) / 1000.0 - 0.5) * 1.6
-                ovr_lo = round(t_ovr - 1.0 + _off * 0.5, 1)
-                ovr_hi = round(ovr_lo + 2.0, 1)
-            ovr_est = round((ovr_lo + ovr_hi) / 2.0, 1)
         entry.update(
             {
                 "rank": rank,
@@ -11273,8 +11302,10 @@ def build_draft_class_rankings(session: FranchiseSession, sim: Any) -> Dict[str,
 
         _ov = _scout_prospects.get(key) if isinstance(_scout_prospects, dict) else None
         if isinstance(_ov, dict):
-            if _ov.get("public_miss_type"):
+            if _ov.get("miss_discovered") and _ov.get("public_miss_type"):
                 entry["public_miss_type"] = str(_ov.get("public_miss_type"))
+            else:
+                entry.pop("public_miss_type", None)
             if _ov.get("spotlight"):
                 entry["spotlight"] = True
             if _ov.get("film_study_complete"):
@@ -11287,6 +11318,7 @@ def build_draft_class_rankings(session: FranchiseSession, sim: Any) -> Dict[str,
             entry.pop("true_ovr", None)
         try:
             from services.draft_ranking_logic import fog_public_chapter_profile
+            from services.franchise_scouting import redact_public_skills
 
             cp = entry.get("chapter_profile")
             if isinstance(cp, dict):
@@ -11297,6 +11329,7 @@ def build_draft_class_rankings(session: FranchiseSession, sim: Any) -> Dict[str,
                     ceiling_hidden=ceiling_hidden,
                     seed_key=key,
                 )
+            redact_public_skills(entry, scout_overlay_pct, key)
         except Exception:
             _swallowed_log.debug("suppressed exception", exc_info=True)
         if ceiling_hidden:
@@ -12427,6 +12460,12 @@ def _cpu_trade_asset_lines(
 
 def _popups_with_cards(session: Any) -> List[Dict[str, Any]]:
     """Pending popups for the payload, the first few with a player card (age, line, percentiles, trade value)."""
+    try:
+        from services.notification_prefs import apply as _apply_alert_prefs  # noqa: WPS433
+
+        _apply_alert_prefs(session)
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
     pops = list(getattr(session, "pending_ui_popups", None) or [])[:64]
     try:
         from services.popup_player_card import enrich_popups
@@ -14253,6 +14292,28 @@ def _clear_franchise_saved_lineups(home: Any, away: Any) -> None:
 _CHEM_SNAP_KEYS = ("gp", "g", "a", "plus_minus", "gf_on", "ga_on", "xgf", "xga", "cf", "ca")
 
 
+def _systems_pregame(home: Any, away: Any) -> None:
+    """Every franchise club plays its on-ice systems (CPU picks from its roster)."""
+    try:
+        from app.sim_engine.systems.tactics import team_systems  # noqa: WPS433
+
+        team_systems(home)
+        team_systems(away)
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
+
+
+def _systems_postgame(home: Any, away: Any, hg: int, ag: int) -> None:
+    """Players learn the systems they ran tonight (dynamic fit)."""
+    try:
+        from app.sim_engine.systems.tactics import apply_system_reps  # noqa: WPS433
+
+        apply_system_reps(home, won=int(hg) > int(ag))
+        apply_system_reps(away, won=int(ag) > int(hg))
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
+
+
 def _chem_ledger_snapshot(session: Any, home: Any, away: Any) -> Dict[str, Dict[str, float]]:
     """Pre-game stat lines for both rosters, so chemistry growth can read this game's deltas."""
     ledger = getattr(session, "player_season_stats", None) or {}
@@ -14433,6 +14494,7 @@ def _simulate_franchise_slot(session: FranchiseSession, slot: Any) -> Tuple[Opti
             sim._gm_season_ledger_ref = session.player_season_stats
         except Exception:
             _swallowed_log.debug("suppressed exception", exc_info=True)
+        _systems_pregame(home, away)
         _chem_snap = _chem_ledger_snapshot(session, home, away)
         score_res = _franchise_resolve_game_score(
             session,
@@ -14475,6 +14537,7 @@ def _simulate_franchise_slot(session: FranchiseSession, slot: Any) -> Tuple[Opti
             apply_post_game_familiarity(away, r, ledger=_chem_ledger, snap=_chem_snap)
         except Exception:
             _swallowed_log.debug("suppressed exception", exc_info=True)
+        _systems_postgame(home, away, hg, ag)
 
         for p in getattr(home, "roster", None) or []:
             if getattr(p, "retired", False):
@@ -14594,6 +14657,7 @@ def _simulate_franchise_slot(session: FranchiseSession, slot: Any) -> Tuple[Opti
             sim._gm_season_ledger_ref = session.player_season_stats
         except Exception:
             _swallowed_log.debug("suppressed exception", exc_info=True)
+        _systems_pregame(home, away)
         _chem_snap = _chem_ledger_snapshot(session, home, away)
         score_res = _franchise_resolve_game_score(
             session,
@@ -14632,6 +14696,7 @@ def _simulate_franchise_slot(session: FranchiseSession, slot: Any) -> Tuple[Opti
             apply_post_game_familiarity(away, r, ledger=_chem_ledger, snap=_chem_snap)
         except Exception:
             _swallowed_log.debug("suppressed exception", exc_info=True)
+        _systems_postgame(home, away, hg, ag)
 
         if world_injuries is not None:
             for tm in (home, away):
@@ -16330,6 +16395,12 @@ def _maybe_player_death(session: FranchiseSession) -> None:
 
 def _actionable_interrupt_ids(session: FranchiseSession):
     """Waiver claims, player meetings, and press availabilities the user still has to answer."""
+    try:
+        from services.notification_prefs import apply as _apply_alert_prefs  # noqa: WPS433
+
+        _apply_alert_prefs(session)  # muted alerts never stop a sim
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
     utid = str(getattr(session, "user_team_id", "") or "")
     pops = []
     for p in list(getattr(session, "pending_ui_popups", None) or []):
@@ -22371,6 +22442,13 @@ def advance_franchise_bulk(
                 interrupt_before = interrupt_now
             inbound_now = set(_open_inbound_offer_ids(session))
             fresh_calls = inbound_now - inbound_before
+            try:
+                from services.notification_prefs import level_for as _alert_level  # noqa: WPS433
+
+                if _alert_level(session, "trade_calls") != "popup":
+                    fresh_calls = set()  # trade calls muted / on the ticker: they wait in the Trade Hub
+            except Exception:
+                _swallowed_log.debug("suppressed exception", exc_info=True)
             if fresh_calls:
                 new_interrupts.extend("c:" + x for x in sorted(fresh_calls))
                 stopped = "user_action"
@@ -27883,6 +27961,7 @@ def _build_lean_core_section(
         "retirement_talks": dict(getattr(session, "retirement_talks", None) or {}),
         "pendingDecisions": pending_snap,
         "pending_ui_popups": _popups_with_cards(session),
+        "notification_ticker": list(getattr(session, "notification_ticker", None) or [])[-30:],
         "timeline": list(session.timeline[-80:]),
         "calendar_events": list(getattr(session, "calendar_events", []) or [])[-48:],
         "schedule_diagnostics": getattr(session, "schedule_diagnostics", {}) or {},
@@ -28446,6 +28525,7 @@ def _build_state_payload_impl(session: FranchiseSession, *, include_heavy: bool 
         "pendingDecisions": pending_snap,
         # Oldest-first pending queue: never hide older undismissed items behind a newest-only tail.
         "pending_ui_popups": _popups_with_cards(session),
+        "notification_ticker": list(getattr(session, "notification_ticker", None) or [])[-30:],
         "storyline_choices": storyline_choices,
         "notifications": notifications_norm,
         "timeline": list(session.timeline[-80:]),

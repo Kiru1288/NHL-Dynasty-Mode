@@ -334,6 +334,182 @@ function Road({ beats, opponent, opponentLogo, scheduleGames }) {
   );
 }
 
+function teamLogo(t) {
+  if (!t) return "";
+  return resolveFranchiseTeamLogo({ team_abbrev: t.abbr || undefined, name: t.name, team_name: t.name, full_name: t.name }, t.name || t.abbr || "");
+}
+
+function Move({ n }) {
+  if (n == null || n === 0) return <span className="tcmp-lo-move is-flat">—</span>;
+  return <span className={`tcmp-lo-move ${n > 0 ? "is-up" : "is-down"}`}>{n > 0 ? `▲${n}` : `▼${Math.abs(n)}`}</span>;
+}
+
+function RankRow({ r }) {
+  const logo = teamLogo(r);
+  return (
+    <li className={`tcmp-lo-row${r.is_user ? " is-me" : ""}`}>
+      <b className="tcmp-lo-rank">{r.proj_rank}</b>
+      {logo ? <img src={logo} alt="" draggable={false} /> : <i className="tcmp-lo-nologo" />}
+      <div className="tcmp-lo-name">
+        <strong>{r.name}</strong>
+        <small>
+          F {r.f} · D {r.d} · G {r.g}
+          {r.top_add ? ` · added ${r.top_add.name}` : ""}
+        </small>
+      </div>
+      <span className={`tcmp-lo-tier is-${String(r.tier || "").toLowerCase().replace(/\s+/g, "-")}`}>{r.tier}</span>
+      <div className="tcmp-lo-last">
+        <b>{r.last_pts ?? "—"}</b>
+        <small>pts last yr</small>
+      </div>
+      <Move n={r.move} />
+    </li>
+  );
+}
+
+/** Around the league: favourites, basement, defending champs and the summer's headlines. */
+function LeagueOutlook({ outlook, seasonLabel }) {
+  const o = outlook || {};
+  const champ = o.champion;
+  const me = o.user;
+  const champLogo = teamLogo(champ);
+  return (
+    <main className="tcmp-main tcmp-league">
+      <section className="tcmp-lo-col">
+        <div className="tcmp-sec-hd">Defending champions</div>
+        {champ ? (
+          <div className="tcmp-lo-champ">
+            <span className="tcmp-lo-cup" aria-hidden="true" />
+            {champLogo ? <img src={champLogo} alt="" draggable={false} /> : null}
+            <strong>{champ.name}</strong>
+            <p>
+              {champ.runner_up ? `Beat the ${champ.runner_up.name} in the Final.` : "Lifted the Cup last spring."}
+              {champ.proj_rank ? ` Projected #${champ.proj_rank} on paper this year.` : ""}
+            </p>
+            {champ.is_user ? <span className="tcmp-lo-flag">That's you — everyone's gunning for you</span> : null}
+          </div>
+        ) : (
+          <div className="tcmp-quiet">No champion on file from last season.</div>
+        )}
+        {me ? (
+          <div className={`tcmp-lo-me is-${String(me.tier || "").toLowerCase().replace(/\s+/g, "-")}`}>
+            <span className="tcmp-sec-hd">Where you stack up</span>
+            <div className="tcmp-lo-me-grid">
+              <div><b>#{me.proj_rank}</b><small>of {o.teams} on paper</small></div>
+              <div><b>{me.tier}</b><small>preseason tier</small></div>
+              <div><b>{me.last_rank ? `#${me.last_rank}` : "—"}</b><small>last season</small></div>
+            </div>
+            <p>
+              {me.move > 0
+                ? `Your summer moved you up ${me.move} spot${me.move === 1 ? "" : "s"} on paper.`
+                : me.move < 0
+                  ? `On paper you've slipped ${Math.abs(me.move)} spot${me.move === -1 ? "" : "s"} from last year's finish.`
+                  : "Right about where you finished last year."}
+            </p>
+          </div>
+        ) : null}
+        {(o.division?.teams || []).length ? (
+          <div className="tcmp-lo-div">
+            <span className="tcmp-sec-hd">{o.division.name ? `${o.division.name} division race` : "Your division"}</span>
+            <ol>
+              {o.division.teams.map((r, i) => {
+                const lg = teamLogo(r);
+                return (
+                  <li key={r.id} className={r.is_user ? "is-me" : ""}>
+                    <i>{i + 1}</i>
+                    {lg ? <img src={lg} alt="" draggable={false} /> : <span />}
+                    <strong>{r.abbr || r.name}</strong>
+                    <small>#{r.proj_rank} league</small>
+                    <b>{Number(r.strength || 0).toFixed(1)}</b>
+                  </li>
+                );
+              })}
+            </ol>
+          </div>
+        ) : null}
+      </section>
+
+      <section className="tcmp-lo-col is-wide">
+        <div className="tcmp-sec-hd">Preseason power rankings · {seasonLabel}</div>
+        <div className="tcmp-lo-board">
+          {(o.rankings || []).length ? (
+            ["Contender", "Playoff team", "Bubble", "Rebuilding"].map((tier) => {
+              const rows = o.rankings.filter((r) => r.tier === tier);
+              if (!rows.length) return null;
+              return (
+                <div key={tier} className={`tcmp-lo-group is-${tier.toLowerCase().replace(/\s+/g, "-")}`}>
+                  <span className="tcmp-marker">{tier === "Contender" ? "The favourites" : tier === "Playoff team" ? "In the hunt" : tier === "Bubble" ? "On the bubble" : "The basement"}</span>
+                  <ol>{rows.map((r) => <RankRow key={r.id} r={r} />)}</ol>
+                </div>
+              );
+            })
+          ) : (
+            <>
+              <div className="tcmp-lo-group">
+                <span className="tcmp-marker">The favourites</span>
+                <ol>{(o.contenders || []).map((r) => <RankRow key={r.id} r={r} />)}</ol>
+              </div>
+              {(o.basement || []).length ? (
+                <div className="tcmp-lo-group is-low">
+                  <span className="tcmp-marker">The basement</span>
+                  <ol>{o.basement.map((r) => <RankRow key={r.id} r={r} />)}</ol>
+                </div>
+              ) : null}
+            </>
+          )}
+          <p className="tcmp-lo-note">Ranked by the opening-night roster: top 12 forwards, top 6 defence, the starting goalie and the top stars. ▲▼ is the change from last season's finish.</p>
+        </div>
+      </section>
+
+      <section className="tcmp-lo-col">
+        <div className="tcmp-sec-hd">Summer headlines</div>
+        <div className="tcmp-lo-news">
+          {(o.signings || []).length ? (
+            <div className="tcmp-lo-card">
+              <h4>Biggest signings</h4>
+              <ul>
+                {o.signings.slice(0, 5).map((sg, i) => {
+                  const lg = teamLogo(sg.team);
+                  return (
+                    <li key={`${sg.name}-${i}`}>
+                      {lg ? <img src={lg} alt="" draggable={false} /> : null}
+                      <span><strong>{sg.name}</strong><small>{sg.pos} · {sg.ovr} OVR</small></span>
+                      <b>{money(sg.aav_m)}{sg.years ? ` × ${sg.years}` : ""}</b>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          ) : null}
+          {o.first_pick ? (
+            <div className="tcmp-lo-card is-pick">
+              <h4>First overall</h4>
+              <p><strong>{o.first_pick.name}</strong> {o.first_pick.pos ? `(${o.first_pick.pos}) ` : ""}went to the {o.first_pick.team?.name}.</p>
+            </div>
+          ) : null}
+          {o.climber || o.faller ? (
+            <div className="tcmp-lo-card">
+              <h4>Biggest swings on paper</h4>
+              {o.climber ? <p><span className="tcmp-lo-move is-up">▲{o.climber.move}</span> {o.climber.name} — from #{o.climber.last_rank} to #{o.climber.proj_rank}</p> : null}
+              {o.faller ? <p><span className="tcmp-lo-move is-down">▼{Math.abs(o.faller.move)}</span> {o.faller.name} — from #{o.faller.last_rank} to #{o.faller.proj_rank}</p> : null}
+            </div>
+          ) : null}
+          {(o.awards || []).length ? (
+            <div className="tcmp-lo-card">
+              <h4>Reigning award winners</h4>
+              <ul className="is-awards">
+                {o.awards.map((a) => (
+                  <li key={a.award}><span><strong>{a.winner}</strong><small>{a.award}</small></span>{a.team ? <b>{a.team}</b> : null}</li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+        </div>
+      </section>
+    </main>
+  );
+}
+
 export default function TrainingCamp({ franchiseState = {}, eventData = {}, onContinue, onBack }) {
   const ns = eventData?.next_season || franchiseState?.next_season || {};
   const camp = useMemo(() => {
@@ -346,6 +522,7 @@ export default function TrainingCamp({ franchiseState = {}, eventData = {}, onCo
     typeof window !== "undefined" && window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   const [act, setAct] = useState(reduced ? "board" : "intro");
   const [listMode, setListMode] = useState("new");
+  const [view, setView] = useState("camp");
   const [whistle, setWhistle] = useState(false);
   const endIntro = useCallback(() => setAct("board"), []);
 
@@ -398,6 +575,12 @@ export default function TrainingCamp({ franchiseState = {}, eventData = {}, onCo
             <div className="tcmp-head">{nickname(teamName)} camp opens</div>
           </div>
         </div>
+        {camp.outlook && Object.keys(camp.outlook).length ? (
+          <div className="tcmp-views" role="tablist">
+            <button type="button" role="tab" aria-selected={view === "camp"} className={view === "camp" ? "is-on" : ""} onClick={() => setView("camp")}>Our camp</button>
+            <button type="button" role="tab" aria-selected={view === "league"} className={view === "league" ? "is-on" : ""} onClick={() => setView("league")}>Around the league</button>
+          </div>
+        ) : null}
         <div className="tcmp-facts">
           <div className="tcmp-fact">
             <span>Camp opens</span>
@@ -428,6 +611,7 @@ export default function TrainingCamp({ franchiseState = {}, eventData = {}, onCo
         </div>
       </header>
 
+      {view === "league" ? <LeagueOutlook outlook={camp.outlook} seasonLabel={seasonLabel} /> : (
       <main className="tcmp-main">
         <section className="tcmp-room" aria-label="Locker room">
           <div className="tcmp-sec-hd">Locker room</div>
@@ -528,6 +712,7 @@ export default function TrainingCamp({ franchiseState = {}, eventData = {}, onCo
           {camp.fallback ? <p className="tcmp-foot-note">Restart the server for the full camp report.</p> : null}
         </section>
       </main>
+      )}
 
       <footer className="tcmp-bottom">
         <div className="tcmp-road-wrap">

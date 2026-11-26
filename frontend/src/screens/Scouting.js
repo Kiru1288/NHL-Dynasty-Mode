@@ -203,6 +203,15 @@ import React, {
     return Math.max(min, Math.min(max, n));
   }
   
+  function bandText(band) {
+    if (!band || typeof band !== "object") return "";
+    const lo = Number(band.low);
+    const hi = Number(band.high);
+    if (!Number.isFinite(lo) || !Number.isFinite(hi) || hi <= 0) return "";
+    if (Math.abs(hi - lo) < 0.6) return String(Math.round(lo));
+    return `${Math.round(Math.min(lo, hi))}–${Math.round(Math.max(lo, hi))}`;
+  }
+
   function percentage(value, fallback = 0) {
     return clamp(numberOr(value, fallback), 0, 100);
   }
@@ -1019,6 +1028,11 @@ import React, {
       ovrRevealed: Boolean(getNested(player, ["ovr_revealed", "ovrRevealed"])),
       trueOvr: numberOr(getNested(player, ["true_ovr", "trueOvr"]), null),
       publicMissType: stringOr(getNested(player, ["public_miss_type", "publicMissType"]), ""),
+      missDiscovered: Boolean(getNested(player, ["miss_discovered", "missDiscovered"])),
+      upsideRange: safeObject(getNested(player, ["upside_range", "upsideRange"])),
+      skillBands: safeObject(getNested(player, ["skill_bands", "skillBands"])),
+      ovrLow: numberOr(getNested(player, ["ovr_range.low", "ovrRange.low"]), null),
+      ovrHigh: numberOr(getNested(player, ["ovr_range.high", "ovrRange.high"]), null),
       filmStudyComplete: Boolean(getNested(player, ["film_study_complete", "filmStudyComplete"])),
       publicOvrLow: numberOr(getNested(player, ["public_ovr_low", "publicOvrLow"]), null),
       publicOvrHigh: numberOr(getNested(player, ["public_ovr_high", "publicOvrHigh"]), null),
@@ -1857,7 +1871,7 @@ import React, {
     );
   }
   
-  function ProgressRing({ value, label, tone = "blue" }) {
+  function ProgressRing({ value, label, tone = "blue", display }) {
     const v = percentage(value);
     const radius = 32;
     const circumference = 2 * Math.PI * radius;
@@ -1877,7 +1891,7 @@ import React, {
           />
         </svg>
         <div>
-          <strong>{Math.round(v)}%</strong>
+          <strong>{display || `${Math.round(v)}%`}</strong>
           <span>{label}</span>
         </div>
       </div>
@@ -2419,6 +2433,12 @@ import React, {
       [runCommand]
     );
 
+    const bulkScoutRange = useCallback(
+      (from, to, bumpAuto) =>
+        runCommand("bulk scouting", ENDPOINTS.auto, { action: "range", from, to, bump_auto: bumpAuto }),
+      [runCommand]
+    );
+
     const setAutoManage = useCallback(
       (enabled) => runCommand("staff management", ENDPOINTS.auto, { action: "toggle", enabled }),
       [runCommand]
@@ -2643,6 +2663,7 @@ import React, {
                       onToggleScout={toggleScout}
                       onToggleWatch={toggleWatch}
                       onAutoFill={autoFillScouts}
+                      onBulkRange={bulkScoutRange}
                       onSetAutoManage={setAutoManage}
                       onRunTrip={runTrip}
                     />
@@ -2919,6 +2940,75 @@ import React, {
     );
   }
 
+  /** Bulk scouting: pick a board rank range and put scouts on all of it in one click. */
+  function BulkScoutBar({ prospects, from, to, bump, used, limit, pick, busy, onFrom, onTo, onBump, onRun }) {
+    const lo = Math.max(1, Math.min(numberOr(from, 1), numberOr(to, 1)));
+    const hi = Math.min(lo + 63, Math.max(numberOr(from, 1), numberOr(to, 1)));
+    const inRange = safeArray(prospects).filter((p) => {
+      const r = numberOr(p.rank, 999);
+      return r >= lo && r <= hi;
+    });
+    const full = inRange.filter((p) => numberOr(p.scouted, 0) >= 100).length;
+    const already = inRange.filter((p) => p.assignedScout && numberOr(p.scouted, 0) < 100).length;
+    const needed = inRange.length - full - already;
+    const open = Math.max(0, limit - used);
+    const fits = Math.min(needed, open);
+    const presets = [
+      ["Top 10", 1, 10],
+      ["Top 32", 1, 32],
+      ["Round 2", 33, 64],
+      ["Around my pick", Math.max(1, pick - 8), pick + 8],
+    ];
+    const clampNum = (v) => Math.max(1, Math.min(999, Math.round(Number(v) || 1)));
+    return (
+      <section className="scout-card bulk-scout">
+        <div className="bulk-scout__head">
+          <span className="desk-kicker">Bulk scouting</span>
+          <h3>Scout a whole range at once</h3>
+        </div>
+        <div className="bulk-scout__row">
+          <label>
+            From #
+            <input type="number" min={1} value={from} onChange={(e) => onFrom(clampNum(e.target.value))} />
+          </label>
+          <label>
+            To #
+            <input type="number" min={1} value={to} onChange={(e) => onTo(clampNum(e.target.value))} />
+          </label>
+          <div className="bulk-scout__presets">
+            {presets.map(([label, a, b]) => (
+              <button key={label} type="button" className={cx("bulk-scout__chip", lo === a && hi === b && "is-on")} onClick={() => { onFrom(a); onTo(b); }}>
+                {label}
+              </button>
+            ))}
+          </div>
+          <button
+            type="button"
+            className="nhlcal-advance-button"
+            disabled={busy || inRange.length === 0 || (needed === 0 && already === 0)}
+            onClick={() => onRun(lo, hi, bump)}
+          >
+            Scout #{lo}–#{hi}
+          </button>
+        </div>
+        <div className="bulk-scout__foot">
+          <span>
+            <b>{inRange.length}</b> prospects · <b>{needed}</b> need a scout · {already} in progress · {full} full
+          </span>
+          <span className={cx("bulk-scout__slots", needed > open && !bump && "is-warn")}>
+            {open} open slot{open !== 1 ? "s" : ""} of {limit}
+            {needed > open ? (bump ? " · staff auto-picks outside the range will make room" : ` · only ${fits} will fit`) : ""}
+          </span>
+          <label className="bulk-scout__bump">
+            <input type="checkbox" checked={bump} onChange={(e) => onBump(e.target.checked)} />
+            Bump staff auto-picks to make room
+          </label>
+        </div>
+        {hi - lo + 1 >= 64 ? <small className="bulk-scout__note">Max 64 prospects per bulk run.</small> : null}
+      </section>
+    );
+  }
+
   function DeskView({
     state,
     prospects,
@@ -2928,10 +3018,14 @@ import React, {
     onToggleScout,
     onToggleWatch,
     onAutoFill,
+    onBulkRange,
     onSetAutoManage,
     onRunTrip,
   }) {
     const desk = safeObject(state.desk);
+    const [bulkFrom, setBulkFrom] = useState(1);
+    const [bulkTo, setBulkTo] = useState(32);
+    const [bulkBump, setBulkBump] = useState(true);
     const pick = numberOr(desk.projected_pick, 16);
     const rangeIds = new Set(safeArray(desk.draft_range).map(String));
     const scoutName = useMemo(() => {
@@ -2999,6 +3093,21 @@ import React, {
             </small>
           </div>
         </section>
+
+        <BulkScoutBar
+          prospects={prospects}
+          from={bulkFrom}
+          to={bulkTo}
+          bump={bulkBump}
+          used={used}
+          limit={limit}
+          pick={pick}
+          busy={Boolean(busyAction)}
+          onFrom={setBulkFrom}
+          onTo={setBulkTo}
+          onBump={setBulkBump}
+          onRun={onBulkRange}
+        />
 
         <section className="desk-metrics">
           <StatTile label="Projected pick" value={`#${pick}`} sub="From the standings today" tone="gold" />
@@ -3758,12 +3867,12 @@ function OverviewView({
     );
   }
   
-  function LabeledBar({ label, value, tone = "blue" }) {
+  function LabeledBar({ label, value, tone = "blue", display }) {
     return (
       <div className={cx("labeled-bar", `tone-${tone}`)}>
         <div>
           <span>{label}</span>
-          <b>{Math.round(percentage(value))}%</b>
+          <b>{display || `${Math.round(percentage(value))}%`}</b>
         </div>
         <CompactProgress value={value} tone={tone} showValue={false} />
       </div>
@@ -3950,7 +4059,11 @@ function OverviewView({
                   </td>
   
                   <td>
-                    <CompactProgress value={prospect.upside} tone="blue" />
+                    {bandText(prospect.upsideRange) ? (
+                      <span className="soft-pill">{bandText(prospect.upsideRange)}</span>
+                    ) : (
+                      <CompactProgress value={prospect.upside} tone="blue" />
+                    )}
                   </td>
   
                   <td>
@@ -4024,7 +4137,12 @@ function OverviewView({
   
                 <div className="watch-card__bars">
                   <LabeledBar label="Scouted" value={prospect.scouted} tone="blue" />
-                  <LabeledBar label="Upside" value={prospect.upside} tone="green" />
+                  <LabeledBar
+                    label="Upside"
+                    value={prospect.upside}
+                    tone="green"
+                    display={bandText(prospect.upsideRange)}
+                  />
                 </div>
               </button>
             ))}
@@ -4175,7 +4293,7 @@ function OverviewView({
                   <span>
                     #{prospect.rank} {prospect.name}
                   </span>
-                  <strong>{Math.round(prospect.upside)}%</strong>
+                  <strong>{bandText(prospect.upsideRange) || `${Math.round(prospect.upside)}`}</strong>
                 </Fragment>
               )}
             />
@@ -4391,10 +4509,14 @@ function OverviewView({
       );
     }
   
-    const skills = Object.entries(safeObject(prospect.skills))
+    const exactSkills = Object.entries(safeObject(prospect.skills))
       .filter(([, value]) => Number.isFinite(Number(value)))
       .sort((a, b) => Number(b[1]) - Number(a[1]))
       .slice(0, 12);
+    const bandSkills = Object.entries(safeObject(prospect.skillBands))
+      .filter(([, value]) => bandText(value))
+      .slice(0, 12);
+    const skills = exactSkills.length ? exactSkills : bandSkills;
   
     return (
       <div className="player-view">
@@ -4420,9 +4542,9 @@ function OverviewView({
                 <span>{prospectNeedLabel(prospect)}</span>
                 <span>{prospect.draftStock}</span>
                 {prospect.spotlight ? <span className="is-spotlight">Spotlight</span> : null}
-                {prospect.publicMissType ? (
-                  <span className="is-miss" title="Public board may be wrong — scout to confirm">
-                    Public miss?
+                {prospect.publicMissType && prospect.missDiscovered ? (
+                  <span className="is-miss" title="Your staff confirmed the public board is wrong on this player">
+                    Public miss
                   </span>
                 ) : null}
               </div>
@@ -4468,8 +4590,18 @@ function OverviewView({
                 label="Scouted"
                 tone={coverageTone(prospect.scouted)}
               />
-              <ProgressRing value={prospect.upside} label="Upside" tone="blue" />
-              <ProgressRing value={prospect.floor} label="Floor" tone="green" />
+              <ProgressRing
+                value={prospect.upside}
+                label="Upside"
+                tone="blue"
+                display={bandText(prospect.upsideRange)}
+              />
+              <ProgressRing
+                value={(Number(prospect.ovrLow) + Number(prospect.ovrHigh)) / 2}
+                label="OVR"
+                tone="green"
+                display={bandText({ low: prospect.ovrLow, high: prospect.ovrHigh })}
+              />
               <ProgressRing value={prospect.volatility} label="Volatility" tone="gold" />
             </div>
             {prospect.publicOvrLow != null && prospect.publicOvrHigh != null ? (
@@ -4518,12 +4650,21 @@ function OverviewView({
               <span>{skills.length}</span>
             </div>
   
-            {skills.length ? (
+            {exactSkills.length ? (
               <div className="skill-grid">
-                {skills.map(([key, value]) => (
+                {exactSkills.map(([key, value]) => (
                   <div className="skill-row" key={key}>
                     <span>{titleCase(key)}</span>
                     <CompactProgress value={value} tone="blue" />
+                  </div>
+                ))}
+              </div>
+            ) : bandSkills.length ? (
+              <div className="skill-grid">
+                {bandSkills.map(([key, value]) => (
+                  <div className="skill-row" key={key}>
+                    <span>{titleCase(key)}</span>
+                    <strong>{bandText(value)}</strong>
                   </div>
                 ))}
               </div>

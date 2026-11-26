@@ -660,7 +660,7 @@ export function ReSignEventMenu({ franchiseState = {}, eventData = {}, onContinu
       footerAlign="split"
       onContinue={continueDisabled ? undefined : onContinue}
       onBack={onBack}
-      hideRail
+      hideRail={!pending.length}
       railTitle="Queue"
       railHint={null}
       heroContent={
@@ -1370,6 +1370,46 @@ function FaSigningRow({ prefix, row, tone }) {
   );
 }
 
+/** The market wire: a scrolling ticker of signings and a BREAKING card for the day's big one. */
+function FaWire({ signings, day }) {
+  const rows = safeArray(signings).filter((r) => r && (r.name || r.player_id));
+  if (!rows.length) return null;
+  const big = [...rows].sort((a, b) => Number(b.overall || 0) - Number(a.overall || 0))[0];
+  const breaking = Number(big?.overall || 0) >= 85 ? big : null;
+  const loop = rows.slice(0, 14);
+  return (
+    <div className="fawire">
+      {breaking ? (
+        <div className="fawire-break" role="status">
+          <span className="fawire-break__tag">Breaking</span>
+          <TeamLogoBadge
+            teamLogo={resolveFranchiseTeamLogo({ abbrev: breaking.team_abbrev, team_abbrev: breaking.team_abbrev, name: breaking.team_name }, breaking.team_name || breaking.team_abbrev)}
+            teamName={breaking.team_name || breaking.team_abbrev}
+            size={34}
+            variant="circle"
+          />
+          <p>
+            <strong>{breaking.name}</strong> ({breaking.position}, {breaking.overall} OVR) signs with the {breaking.team_name || breaking.team_abbrev}
+            {breaking.aav_m != null ? <b> {formatMoney(breaking.aav_m)} × {breaking.years || "?"}</b> : null}
+          </p>
+        </div>
+      ) : null}
+      <div className="fawire-tape" aria-label={`Signings${day ? ` · day ${day}` : ""}`}>
+        <span className="fawire-tape__label">{day ? `Day ${day}` : "The wire"}</span>
+        <div className="fawire-tape__track">
+          <div className="fawire-tape__run" style={{ animationDuration: `${Math.max(18, loop.length * 5)}s` }}>
+            {[...loop, ...loop].map((r, i) => (
+              <span key={`${r.player_id || r.name}-${i}`} className={Number(r.overall || 0) >= 85 ? "is-big" : ""}>
+                <b>{r.team_abbrev || "—"}</b> {r.name} <em>{r.overall ? `${r.overall}` : ""}</em> {r.aav_m != null ? formatMoney(r.aav_m) : ""}
+              </span>
+            ))}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function FaSocialPost({ prefix, post }) {
   const name = post.author_name || "Puckr";
   const handle = post.handle || "";
@@ -1662,6 +1702,10 @@ export function FreeAgencyEventMenu({
   });
   const projectedSpace = capProj.projectedAfterM;
   const negoInterest = Number(response?.evaluation?.interest ?? response?.player_response?.interest ?? 0) || 0;
+  // The accept line is the server's (52-60, lower late in the market), not a fixed 62.
+  const negoAcceptCut = Number(response?.evaluation?.accept_cut ?? response?.player_response?.accept_cut) || 62;
+  const negoWillAccept = response?.evaluation?.accepted != null ? Boolean(response.evaluation.accepted) : negoInterest >= negoAcceptCut;
+  const negoTalks = response?.talks || response?.evaluation?.talks || null;
   const negoFeedback =
     response?.player_response?.feedback ||
     response?.evaluation?.reason ||
@@ -1928,7 +1972,9 @@ export function FreeAgencyEventMenu({
     try {
       const result = await simFreeAgencyToSeasonStart();
       if (result?.state) mergeFranchiseState(result.state);
-      setFranchiseEventForceOpen(false);
+      // The sim stops at training camp; keep the event layer open so camp shows.
+      const stage = String(result?.state?.offseason_stage || result?.offseason_stage || "").toLowerCase();
+      setFranchiseEventForceOpen(stage === "next_season_reveal");
     } catch (e) {
       const detail = e?.response?.data?.detail;
       setError(typeof detail === "string" ? detail : e?.message || "Could not open the season");
@@ -2154,6 +2200,7 @@ export function FreeAgencyEventMenu({
       railHint={null}
       heroContent={
         <div className={`${prefix}-workspace`}>
+          <FaWire signings={dayReport && safeArray(dayReport.signings).length ? dayReport.signings : recent} day={dayReport?.day ?? market.fa_market_day} />
           <div className={`${prefix}-fa-bar`}>
             <div className={`${prefix}-fa-phase`}>
               <h2>{market.market_phase_label || "Open market"}</h2>
@@ -2176,7 +2223,7 @@ export function FreeAgencyEventMenu({
                 Sim a week
               </button>
               <button type="button" className={`${prefix}-sim-btn`} disabled={busy} onClick={jumpToSeason}>
-                Sim to season start
+                Sim to training camp
               </button>
             </div>
           </div>
@@ -2495,15 +2542,22 @@ export function FreeAgencyEventMenu({
                     </section>
                   ) : (
                     <section
-                      className={`nd2-gauge tone-${negoInterest >= 88 ? "instant" : negoInterest >= 62 ? "good" : negoInterest >= 40 ? "mid" : "bad"}${negoInterest >= 62 ? " will-accept" : ""}`}
+                      className={`nd2-gauge tone-${negoInterest >= 88 ? "instant" : negoWillAccept ? "good" : negoInterest >= 40 ? "mid" : "bad"}${negoWillAccept ? " will-accept" : ""}`}
                       aria-label="Deal interest"
                     >
                       <strong>{negoInterest ? Math.round(negoInterest) : "—"}</strong>
                       <div className="nd2-gauge__body">
-                        <span>{negoInterest >= 62 ? "They'd take this" : "Not enough to sign yet"}</span>
+                        <span>
+                          {negoWillAccept ? "They'd take this" : `Needs ${Math.round(negoAcceptCut)} to sign`}
+                          {negoTalks && negoTalks.rounds_left != null ? (
+                            <em className="nd2-rounds" title="Rejected offers left before he ends talks">
+                              {Array.from({ length: 6 }, (_, i) => <i key={i} className={i < negoTalks.rounds_left ? "is-on" : ""} />)}
+                            </em>
+                          ) : null}
+                        </span>
                         <div className="nd2-gauge__track">
                           <i className="nd2-gauge__fill" style={{ width: `${Math.max(4, Math.min(100, negoInterest || 4))}%` }} />
-                          <i className="nd2-gauge__mark" style={{ left: "62%" }} title="Accept line" />
+                          <i className="nd2-gauge__mark" style={{ left: `${negoAcceptCut}%` }} title="Accept line" />
                         </div>
                         <small>
                           {negoFeedback ||
@@ -2680,11 +2734,21 @@ export function FreeAgencyEventMenu({
                             circling: interested.length,
                             signLikelihood: selected.sign_likelihood ?? null,
                             rightsTeam: selected.rights_team_name || selected.rights_team_abbrev || "",
-                            acceptCut: isOfferSheet ? null : 62,
+                            acceptCut: isOfferSheet ? null : negoAcceptCut,
                           }),
                           ...faChat,
                         ]}
                       />
+                      {isOfferSheet ? null : (
+                        <NegoDealChecklist
+                          evaluation={response?.evaluation}
+                          desk={deskPlayer}
+                          offerAav={offerAavNum}
+                          offerYears={offerYears}
+                          clause={offerNmc ? "NMC" : offerNtc ? (offerNtcModified ? "M-NTC" : "NTC") : "None"}
+                          money={formatMoney}
+                        />
+                      )}
                       {competing.length ? (
                         <div className="nd2-market">
                           <span className="nd2-market__label">Offers on the table</span>
@@ -2841,7 +2905,7 @@ export function FreeAgencyEventMenu({
                             setFaChat((prev) => [
                               ...prev,
                               { who: "you", name: "You", text: `${offerLine({ aav: offerAavNum, years: offerYearsNum, clause: offerNmc ? "NMC" : offerNtc ? (offerNtcModified ? "modified no-trade" : "no-trade clause") : "", bonus: offerBonusNum })} Would he take that?` },
-                              { who: "agent", name: deskPlayer?.agent?.name || "His agent", text: replyLine(response, { fallback: negoInterest >= 62 ? "That would get his attention." : "You're going to have to do better than that." }) },
+                              { who: "agent", name: deskPlayer?.agent?.name || "His agent", text: replyLine(response, { fallback: negoWillAccept ? "That would get his attention." : "You're going to have to do better than that." }) },
                             ].slice(-24))
                           }
                         >
@@ -3378,6 +3442,108 @@ function PrFlag({ country }) {
   return <img src={src} alt="" onError={(e) => { e.currentTarget.style.display = "none"; }} />;
 }
 
+/** The prospect at a glance: season line, where he plays, draft slot, rights clock. */
+/** What he needs to sign, line by line, against what you have on the table. */
+function NegoDealChecklist({ evaluation, desk, offerAav, offerYears, clause, money }) {
+  const ev = evaluation || {};
+  const ask = Number(ev.want_aav_m ?? desk.askingAav ?? desk.ask_aav_m);
+  const wantYears = Number(ev.want_years ?? desk.askingTerm ?? desk.asking_term);
+  const wantClause = String(ev.preferred_clause || desk.wants_clause || "None");
+  const premium = Number(ev.fit_premium_pct) || 0;
+  const cityAsk = Number.isFinite(ask) ? ask * (1 + premium / 100) : null;
+  const rival = ev.best_rival_offer;
+  const yrs = Number(offerYears);
+  const rank = { None: 0, NTC: 1, "M-NTC": 1, NMC: 2 };
+  const rows = [];
+  if (Number.isFinite(ask)) {
+    rows.push({
+      k: "Money", ok: offerAav >= ask - 0.05,
+      need: money(ask), have: money(offerAav),
+      note: offerAav >= ask ? `${Math.round((offerAav / ask - 1) * 100)}% over his ask` : `${money(ask - offerAav)} short`,
+    });
+  }
+  if (premium > 0.5 && cityAsk) {
+    rows.push({
+      k: "City premium", ok: offerAav >= cityAsk - 0.05,
+      need: money(cityAsk), have: money(offerAav), note: `Needs ${Math.round(premium)}% over the ask to come here`,
+    });
+  }
+  if (Number.isFinite(wantYears) && wantYears > 0) {
+    rows.push({ k: "Term", ok: yrs >= Math.max(1, wantYears - 1), need: `${wantYears} yrs`, have: `${yrs} yrs`, note: yrs >= wantYears - 1 ? "Close enough" : "Wants more term" });
+  }
+  if (wantClause && wantClause !== "None") {
+    rows.push({ k: "Protection", ok: (rank[clause] ?? 0) >= (rank[wantClause] ?? 0), need: wantClause, have: clause || "None", note: "" });
+  }
+  if (rival && Number(rival.aav_m) > 0) {
+    rows.push({
+      k: "Best rival", ok: offerAav >= Number(rival.aav_m), need: `${rival.team_abbrev || rival.team_name} ${money(rival.aav_m)} × ${rival.years}`,
+      have: money(offerAav), note: offerAav >= Number(rival.aav_m) ? "You lead the market" : "Outbid",
+    });
+  }
+  if (!rows.length) return null;
+  const met = rows.filter((r) => r.ok).length;
+  return (
+    <div className="nd2-check" aria-label="What he needs to sign">
+      <div className="nd2-check__head">
+        <span>What he needs</span>
+        <em>{met} of {rows.length} met</em>
+      </div>
+      <div className="nd2-check__grid">
+        <span className="nd2-check__col">Check</span>
+        <span className="nd2-check__col">He wants</span>
+        <span className="nd2-check__col">You offer</span>
+        {rows.map((r) => (
+          <React.Fragment key={r.k}>
+            <span className={`nd2-check__k ${r.ok ? "is-ok" : "is-no"}`}><i>{r.ok ? "✓" : "✗"}</i>{r.k}</span>
+            <span className="nd2-check__v">{r.need}</span>
+            <span className={`nd2-check__v ${r.ok ? "is-ok" : "is-no"}`}>{r.have}{r.note ? <small>{r.note}</small> : null}</span>
+          </React.Fragment>
+        ))}
+      </div>
+      {ev.reason && !ev.accepted ? <p className="nd2-check__why">{ev.reason}</p> : null}
+    </div>
+  );
+}
+
+function PrStatStrip({ focus, seasonYear }) {
+  const st = focus?.season_stats || focus?.key_stats || null;
+  const isG = String(focus?.position || "").toUpperCase() === "G";
+  const tiles = [];
+  if (st) {
+    const gp = Number(st.gp || 0);
+    if (isG) {
+      tiles.push(["GP", gp], ["Wins", st.wins ?? "—"], ["Save %", st.save_pct != null ? Number(st.save_pct).toFixed(3).replace(/^0/, "") : "—"]);
+    } else {
+      const pts = Number(st.points ?? (Number(st.goals || 0) + Number(st.assists || 0)));
+      tiles.push(["GP", gp], ["G", st.goals ?? 0], ["A", st.assists ?? 0], ["P", pts], ["P/GP", gp ? (pts / gp).toFixed(2) : "—"]);
+    }
+  }
+  const league = prLeague(focus);
+  const pick = focus?.draft_overall_pick ?? focus?.draft_pick;
+  const through = Number(focus?.rights_through ?? focus?.rights_expiry_year);
+  const yearsLeft = Number.isFinite(through) && seasonYear != null ? Math.max(0, through - Number(seasonYear)) : null;
+  return (
+    <section className="pr2-strip" aria-label="Prospect at a glance">
+      <div className="pr2-strip__group">
+        <span className="pr2-strip__kick">{st?.league ? `This season · ${prLeagueName(st.league)}` : "This season"}</span>
+        <div className="pr2-strip__tiles">
+          {tiles.length ? tiles.map(([k, v]) => (
+            <div key={k} className="pr2-tile"><small>{k}</small><b>{v}</b></div>
+          )) : <p className="pr2-strip__none">No games on record this season.</p>}
+        </div>
+      </div>
+      <div className="pr2-strip__facts">
+        <div className="pr2-fact"><small>Plays in</small><b>{league || "—"}</b></div>
+        <div className="pr2-fact"><small>Drafted</small><b>{pick ? `#${pick}${focus?.draft_year ? ` · ${focus.draft_year}` : ""}` : focus?.draft_year || "—"}</b></div>
+        <div className={`pr2-fact${yearsLeft != null && yearsLeft <= 1 ? " is-hot" : ""}`}>
+          <small>Rights clock</small>
+          <b>{yearsLeft == null ? "—" : yearsLeft === 0 ? "Expires this summer" : `${yearsLeft} year${yearsLeft === 1 ? "" : "s"} left`}</b>
+        </div>
+      </div>
+    </section>
+  );
+}
+
 export function ProspectRightsEventMenu({ franchiseState = {}, eventData = {}, onContinue, onBack }) {
   const prefix = "prospectrights";
   const initial =
@@ -3708,6 +3874,10 @@ export function ProspectRightsEventMenu({ franchiseState = {}, eventData = {}, o
                   <small>Ceiling</small>
                   <strong>{pot != null ? Math.round(Number(pot)) : "—"}</strong>
                 </div>
+                <div className="pr2-pot__bar" aria-hidden="true">
+                  <span className="is-now" style={{ width: `${Math.max(4, Math.min(100, ((Number(ovr) || 0) - 40) / 0.59))}%` }} />
+                  <span className="is-room" style={{ width: `${Math.max(0, Math.min(100, ((Number(pot) || 0) - (Number(ovr) || 0)) / 0.59))}%` }} />
+                </div>
               </div>
               <div className={`pr2-rights${prDeadlineUrgent(focus, seasonYear) ? " is-urgent" : ""}`}>
                 <div>
@@ -3723,6 +3893,8 @@ export function ProspectRightsEventMenu({ franchiseState = {}, eventData = {}, o
                 ) : null}
               </div>
             </header>
+
+            <PrStatStrip focus={focus} seasonYear={seasonYear} />
 
             <div className="pr2-body">
               {/* ── the choice ── */}
@@ -3797,17 +3969,6 @@ export function ProspectRightsEventMenu({ franchiseState = {}, eventData = {}, o
                   </>
                 ) : null}
 
-                {focus.season_stats || focus.key_stats ? (
-                  <p className="pr2-stats">
-                    {focus.season_stats
-                      ? `This season${focus.season_stats.league ? ` in the ${prLeagueName(focus.season_stats.league)}` : ""}: ${
-                          focus.season_stats.save_pct != null && focus.position === "G"
-                            ? `${focus.season_stats.gp} GP, ${focus.season_stats.wins ?? 0} W, ${Number(focus.season_stats.save_pct).toFixed(3)} save %`
-                            : `${focus.season_stats.gp} GP · ${focus.season_stats.goals ?? 0} G · ${focus.season_stats.assists ?? 0} A · ${focus.season_stats.points ?? 0} P`
-                        }`
-                      : `Season line: ${focus.key_stats.gp ?? 0} GP · ${focus.key_stats.goals ?? 0} G · ${focus.key_stats.assists ?? 0} A · ${focus.key_stats.points ?? 0} P`}
-                  </p>
-                ) : null}
               </section>
 
               {/* ── the offer: meter sits on top of the controls that move it ── */}

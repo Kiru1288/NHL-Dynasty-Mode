@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from "react";
+import SystemsPanel from "./SystemsPanel";
 
 /* Strategy Board deck — sits above the line editor.
    Five tabs, FHM-style: Identity · Tactics · Deployment · Performance · Adjustments.
@@ -182,12 +183,13 @@ function Choice({ value, options, onPick }) {
   </div>;
 }
 
-const TABS = [["identity", "Identity"], ["tactics", "Tactics"], ["deploy", "Deployment"], ["perf", "Performance"], ["adjust", "Adjustments"]];
+const TABS = [["identity", "Identity"], ["systems", "Systems"], ["tactics", "Tactics"], ["deploy", "Deployment"], ["perf", "Performance"], ["adjust", "Adjustments"]];
 const TAB_INFO = {
   identity: ["Who your lineup is", "Your identity is read from who dresses and how much they play. Drag the two dials to reshape every line at once: how aggressively they're deployed, and how ice time is spread."],
   tactics: ["How each unit plays", "For every forward line pick its zone starts and style; for every D pair pick its matchup. Set how much your coach overrides you once the puck drops."],
   deploy: ["Who plays how much", "Split even-strength ice time between your units. Forwards and defence each have to add up to 100%. Use − / + per unit, or the minutes sliders on the lines."],
   perf: ["Is the plan working?", "Results, room chemistry and a report on every unit, from the same model the sim uses."],
+  systems: ["How you play without the puck and with it", "Pick your forecheck, defensive coverage, breakout, zone attack, power play and penalty kill. See who fits each, who in the league fits best, and who would click on any of your lines. Systems change the chances you create and allow in every game."],
   adjust: ["What to fix", "Your staff's red flags. Where a fix is simple, one click applies it."],
 };
 
@@ -498,6 +500,8 @@ export default function StrategyBoard({ franchiseState, lineState, playerMap, ch
             </article>
           </div>
         ) : null}
+
+        {tab === "systems" ? <SystemsPanel lineState={lineState} playerMap={playerMap} /> : null}
 
         {tab === "adjust" ? (
           <div className="sbd-adjust">

@@ -11349,7 +11349,13 @@ class SimEngine:
         cm = self._runner_cap_strength_multiplier(team)
         tid_m = team_identity_strength_multiplier(team, self._active_era_str())
         lm = self._line_composite_strength_multiplier(team)
-        return max(0.2, min(1.0, base * sm * cm * tid_m * lm))
+        try:
+            from app.sim_engine.systems.tactics import strength_mult as _tac_strength
+
+            tac = float(_tac_strength(team))
+        except Exception:
+            tac = 1.0
+        return max(0.2, min(1.0, base * sm * cm * tid_m * lm * tac))
 
     def _active_era_str(self) -> str:
         lg = getattr(self, "league", None)
@@ -13244,6 +13250,23 @@ class SimEngine:
         elif chem <= 42.0:
             tags.append("line_disconnected")
 
+        # --- On-ice systems: the attack's scheme and the defence's coverage shape the chance ---
+        try:
+            from app.sim_engine.systems.tactics import chance_mult as _tac_mult
+
+            atk_fx = getattr(atk_unit[0], "_gm_tac_fx", None) if atk_unit else None
+            def_fx = getattr(defenders[0], "_gm_tac_fx", None) if defenders else None
+            atk_st = "PP" if st == "PP" else ("PK" if st in ("SH", "PK") else "EV")
+            def_st = "PK" if st == "PP" else ("PP" if st in ("SH", "PK") else "EV")
+            # Tags only: the systems' chance tilts already shape the mix (team_chance_mix).
+            tac = _tac_mult(atk_fx, "own", ct, atk_st) * _tac_mult(def_fx, "opp", ct, def_st)
+            if tac >= 1.06:
+                tags.append("system_working")
+            elif tac <= 0.94:
+                tags.append("system_shut_down")
+        except Exception:
+            _swallowed_log.debug("suppressed exception", exc_info=True)
+
         # Everything above is the shot's structure and goes into recorded xG. What
         # follows is the shooter himself, which xG must not know about.
         structural = mult
@@ -14249,6 +14272,15 @@ class SimEngine:
             for p in list(dressed_sk or []):
                 if getattr(p, "_gm_unit_chem", None) is None:
                     setattr(p, "_gm_unit_chem", 55.0)
+        try:
+            # On-ice systems: stamp this game's compiled effects on every dressed skater.
+            from app.sim_engine.systems.tactics import compiled_effects as _tac_fx
+
+            _fx = _tac_fx(team)
+            for p in list(dressed_sk or []):
+                setattr(p, "_gm_tac_fx", _fx)
+        except Exception:
+            _swallowed_log.debug("suppressed exception", exc_info=True)
         if use_saved:
             self._gm_stamp_saved_deployment(team, lines, pairs)
         else:
@@ -17609,6 +17641,14 @@ class SimEngine:
                 return list(u3)
             return list(u2 or u1 or [])
 
+        # On-ice systems: a collapsing / shot-blocking scheme gets more bodies in lanes.
+        try:
+            from app.sim_engine.economy.coaching_ai import team_tactic_profile as _ttp_blk
+
+            _blk_p = 0.58 * max(0.75, min(1.30, float(_ttp_blk(opponent).get("blk", 1.0))))
+        except Exception:
+            _blk_p = 0.58
+
         def _one(force_sog: bool = False, pp: bool = False, sh: bool = False) -> Dict[str, Any]:
             if sh and (sh1_u or sh2_u):
                 atk = _pick_kill(sh1_u, sh2_u, sh3_u, _sh1s, _sh2s)
@@ -17635,7 +17675,7 @@ class SimEngine:
                 sh = False
             shooter = _shooter(atk, pp_lane=bool(pp)) if atk else None
             sog = True if force_sog else rng.random() < (0.58 if pp else (0.48 if sh else 0.51))
-            blocked = (not sog) and (not pp) and (not sh) and rng.random() < 0.58
+            blocked = (not sog) and (not pp) and (not sh) and rng.random() < _blk_p
             xg = 0.0
             if sog and shooter is not None:
                 try:
@@ -18033,7 +18073,7 @@ class SimEngine:
         home_share_n = max(0.20, min(0.80, home_share_n))
         home_cf_n = max(24, int(round(total_cf * home_share_n)))
         away_cf_n = max(24, total_cf - home_cf_n)
-        if getattr(home, "_tactics", None) is not None or getattr(away, "_tactics", None) is not None:
+        if self._systems_or_tactics(home, away):
             try:
                 from app.sim_engine.economy.coaching_ai import game_tactic_mods
 
@@ -18143,6 +18183,13 @@ class SimEngine:
                 base += 0.35
             elif style in ("passive", "trap", "low"):
                 base -= 0.25
+            if isinstance(getattr(tm, "tactical_systems", None), dict):
+                try:
+                    from app.sim_engine.economy.coaching_ai import team_tactic_profile as _ttp_pen
+
+                    base *= float(_ttp_pen(tm).get("pen", 1.0))
+                except Exception:
+                    _swallowed_log.debug("suppressed exception", exc_info=True)
             # Board of Governors penalty-rate rules (more power plays) — light path too.
             base *= float(self._board_game_rules().get("penalty_mult", 1.0))
             return max(0, min(8, int(round(rng.gauss(base, 1.05)))))
@@ -18306,6 +18353,15 @@ class SimEngine:
         # Peripherals — without these, bulk seasons show nearly empty hit/block columns.
         home_hits = int(max(10, round(rng.gauss(22.5, 4.0))))
         away_hits = int(max(10, round(rng.gauss(22.5, 4.0))))
+        try:
+            # On-ice systems: a heavy forecheck / physical style finishes more checks.
+            from app.sim_engine.economy.coaching_ai import team_tactic_profile as _ttp_hits
+
+            if self._systems_or_tactics(home, away):
+                home_hits = int(max(6, round(home_hits * float(_ttp_hits(home).get("hits", 1.0)))))
+                away_hits = int(max(6, round(away_hits * float(_ttp_hits(away).get("hits", 1.0)))))
+        except Exception:
+            _swallowed_log.debug("suppressed exception", exc_info=True)
         if home_sk and home_hits > 0:
             hit_w = [
                 max(0.05, self._gm_physical_weight(p) * (home_toi.get(_id_str(p, "id"), 600) / 600.0))
@@ -19173,6 +19229,14 @@ class SimEngine:
         except Exception:
             return {}
 
+    @staticmethod
+    def _systems_or_tactics(home: Any, away: Any) -> bool:
+        """Coach tactics or on-ice systems in play (franchise clubs); off in plain sims."""
+        return any(
+            getattr(t, "_tactics", None) is not None or isinstance(getattr(t, "tactical_systems", None), dict)
+            for t in (home, away)
+        )
+
     def _tactic_game_goal_mults(
         self, home: Any, away: Any, *, home_b2b: bool = False, away_b2b: bool = False, event_path: bool = False
     ) -> Optional[Tuple[float, float]]:
@@ -19180,7 +19244,7 @@ class SimEngine:
 
         None when neither club carries franchise tactics (keeps non-franchise sims identical).
         """
-        if getattr(home, "_tactics", None) is None and getattr(away, "_tactics", None) is None:
+        if not self._systems_or_tactics(home, away):
             return None
         try:
             from app.sim_engine.economy.coaching_ai import b2b_mu_mods, game_tactic_mods
@@ -19791,20 +19855,21 @@ class SimEngine:
         market_state["trade_history_scan_idx"] = len(history)
         market_state["season_cpu_trades"] = int(season_cpu_trades)
 
-        # Market cadence: GMs look at the market every so often; urgency climbs into the
-        # real deadline and deadline day is a frenzy. No seasonal trade quota — the
-        # proposer only executes deals that fill a need, so a quiet market stays quiet.
-        trade_prob = 0.24 + 0.40 * float(deadline_phase)
-        max_exec = 2 + (1 if deadline_phase > 0.35 else 0) + (1 if deadline_phase > 0.7 else 0)
+        # Market cadence: GMs are on the phone most days, and a working day can close
+        # several deals. Urgency still climbs into the real deadline. No seasonal
+        # quota — only deals that fill a need go through.
+        trade_prob = 0.52 + 0.40 * float(deadline_phase)
+        max_exec = 4 + (1 if deadline_phase > 0.35 else 0) + (1 if deadline_phase > 0.7 else 0)
         forced_market_check = False
         if 0 <= days_left <= DEADLINE_WEEK_DAYS:
-            # Most deadline business lands in the final 48 hours.
-            trade_prob = max(trade_prob, 0.80)
-            max_exec = 5 if days_left <= 2 else 3  # C5: was 4 / 2
+            # Deadline week is the market. About ten times the old daily cap,
+            # with the last 48 hours even louder.
+            trade_prob = 1.0
+            max_exec = 70 if days_left <= 2 else 50
         if days_left == 0:
             # Deadline day frenzy — every GM is on the phone.
             trade_prob = 1.0
-            max_exec = 45
+            max_exec = 80
             forced_market_check = True
         try:
             profiles = dict(getattr(self.league, "cpu_franchise_profiles", None) or {})
@@ -19836,7 +19901,9 @@ class SimEngine:
             trade_prob = trade_prob + 0.10 + 0.04 * len(open_demands) + 0.006 * oldest
             if oldest >= 10 and int(day) % 2 == 0:
                 forced_market_check = True
-            max_exec = min(6, max(int(max_exec), 1 + (1 if len(open_demands) >= 2 else 0)))
+            # This cap is for a normal day. Deadline week keeps the frenzy cap above.
+            if not (0 <= days_left <= DEADLINE_WEEK_DAYS):
+                max_exec = min(6, max(int(max_exec), 1 + (1 if len(open_demands) >= 2 else 0)))
         if getattr(self.league, "transcendent_active", False):
             tank_sellers = sum(1 for tm in teams if int(getattr(tm, "_franchise_tank_pressure", 0) or 0) >= 50)
             if tank_sellers:
