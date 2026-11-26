@@ -6,7 +6,7 @@ import React, {
   useRef,
   useState,
 } from "react";
-import { getAhlLedger, getInternationalHub, getPlayoffStats, getProspectLedger, getStatsCentral, peekStatsCentral } from "../services/franchiseService";
+import { getAhlLedger, getEuropeLedger, getInternationalHub, getPlayoffStats, getProspectLedger, getStatsCentral, peekStatsCentral } from "../services/franchiseService";
 import InternationalTournamentMenu from "../events/internationalTournament/InternationalTournamentMenu";
 import { formatFranchiseApiError, isExpiredFranchiseSessionError } from "../services/api";
 import { useGameUI, useFranchiseState } from "../game/GameUIContext";
@@ -2091,7 +2091,8 @@ export function StatsCentralScreen() {
   const [tab, setTab] = useState(normalizeStatsMenu(statsCentralTab));
   const [league, setLeague] = useState(() => {
     try {
-      return window.sessionStorage.getItem("statsCentralLeague") === "ahl" ? "ahl" : "nhl";
+      const saved = window.sessionStorage.getItem("statsCentralLeague");
+      return saved === "ahl" || saved === "europe" ? saved : "nhl";
     } catch {
       return "nhl";
     }
@@ -2100,7 +2101,7 @@ export function StatsCentralScreen() {
     setLeague(next);
     // Playoffs / Prospects have no AHL view: land on Player Stats instead of a
     // tab that silently shows the same ledger.
-    if (next === "ahl") setTab((cur) => (AHL_TABS.includes(cur) ? cur : "player_stats"));
+    if (next !== "nhl") setTab((cur) => (AHL_TABS.includes(cur) ? cur : "player_stats"));
     try {
       window.sessionStorage.setItem("statsCentralLeague", next);
     } catch {
@@ -2237,7 +2238,7 @@ export function StatsCentralScreen() {
 
           <div className="sc-hdr-v2__controls">
             <nav className="sc-mode-rail sc-league-rail" aria-label="League">
-              {[["nhl", "NHL"], ["ahl", "AHL"]].map(([id, label]) => (
+              {[["nhl", "NHL"], ["ahl", "AHL"], ["europe", "Europe"]].map(([id, label]) => (
                 <button key={id} type="button" className={league === id ? "is-active" : ""} onClick={() => chooseLeague(id)}>
                   {label}
                 </button>
@@ -2245,7 +2246,7 @@ export function StatsCentralScreen() {
             </nav>
 
             <nav className="sc-mode-rail sc-tabs-rail" aria-label="Stats Central modes">
-              {TABS.filter((item) => league !== "ahl" || AHL_TABS.includes(item.id)).map((item) => (
+              {TABS.filter((item) => league === "nhl" || AHL_TABS.includes(item.id)).map((item) => (
                 <button
                   key={item.id}
                   type="button"
@@ -2271,6 +2272,7 @@ export function StatsCentralScreen() {
             .join(" ")}
         >
           {league === "ahl" ? <AhlStatsPage tab={tab} franchiseState={franchiseState} /> : null}
+          {league === "europe" ? <AhlStatsPage key="europe" tab={tab} franchiseState={franchiseState} euro /> : null}
 
           {league === "nhl" && tab === "team_stats" ? (
             <TeamStatsPage
@@ -2303,10 +2305,25 @@ export function StatsCentralScreen() {
 /* =========================================================
    AHL — same tables as NHL Stats Central, base stats only
 ========================================================= */
-function AhlStatsPage({ tab, franchiseState }) {
+function AhlStatsPage({ tab, franchiseState, euro = false }) {
   const [d, setD] = useState(null);
   const [err, setErr] = useState("");
-  const [scope, setScope] = useState("mine");
+  const [scope, setScope] = useState(euro ? "all" : "mine");
+  const [euroLeague, setEuroLeagueState] = useState(() => {
+    try {
+      return window.sessionStorage.getItem("statsCentralEuroLeague") || "KHL";
+    } catch {
+      return "KHL";
+    }
+  });
+  const setEuroLeague = (code) => {
+    setEuroLeagueState(code);
+    try {
+      window.sessionStorage.setItem("statsCentralEuroLeague", code);
+    } catch {
+      /* per-viewer convenience only */
+    }
+  };
   const [pos, setPos] = useState("all");
   const [view, setView] = useState("skaters");
   const [sortKey, setSortKey] = useState("p");
@@ -2316,14 +2333,15 @@ function AhlStatsPage({ tab, franchiseState }) {
 
   useEffect(() => {
     let active = true;
-    getAhlLedger()
-      .then((res) => { if (active) setD(res || null); })
-      .catch((e) => { if (active) setErr(e?.message || "AHL stats unavailable"); });
+    (euro ? getEuropeLedger(euroLeague) : getAhlLedger())
+      .then((res) => { if (active) { setD(res || null); setErr(""); } })
+      .catch((e) => { if (active) setErr(e?.message || (euro ? "European stats unavailable" : "AHL stats unavailable")); });
     return () => { active = false; };
-  }, [franchiseState?.calendar_cursor]);
+  }, [franchiseState?.calendar_cursor, euro, euroLeague]);
 
+  const lgName = euro ? (d?.league_name || euroLeague) : "AHL";
   if (!d) {
-    return <div className="sc-tab-page"><div className="sc-empty">{err || "Loading AHL stats…"}</div></div>;
+    return <div className="sc-tab-page"><div className="sc-empty">{err || `Loading ${euro ? "European" : "AHL"} stats…`}</div></div>;
   }
 
   const sortBy = (rows, key, dir) =>
@@ -2352,7 +2370,7 @@ function AhlStatsPage({ tab, franchiseState }) {
   );
   const scoped = (rows) =>
     rows
-      .filter((r) => (scope === "mine" ? r.user_org : true))
+      .filter((r) => (scope === "mine" ? r.user_org : scope === "signable" ? r.signable : true))
       .filter((r) => (pos === "all" ? true : pos === "f" ? r.pos === "F" : r.pos === "D"));
 
   const skaterCols = [
@@ -2369,6 +2387,7 @@ function AhlStatsPage({ tab, franchiseState }) {
     col("SOG", "sog"),
     col("P/GP", "ppg", { render: (r) => Number(r.ppg || 0).toFixed(2) }),
     col("TOI", "toi", { render: (r) => (r.toi ? formatClockFromMinutes(Number(r.toi)) : "—") }),
+    ...(euro ? [col("NHLe/82", "nhle82", { render: (r) => (r.nhle82 != null ? r.nhle82 : "—") }), col("OVR", "ovr")] : []),
   ];
   const goalieCols = [
     col("Goalie", "name", { left: true, className: "is-player-col", render: playerCell }),
@@ -2404,7 +2423,10 @@ function AhlStatsPage({ tab, franchiseState }) {
     tcol("L10", "last10", { left: true }), tcol("STRK", "streak", { left: true }),
   ];
   const mine = (d.teams || []).find((t) => t.user);
-  const through = d.last_game_date ? `Through ${d.last_game_date}` : "Season starts Oct 10";
+  const through = d.last_game_date ? `Through ${d.last_game_date}` : euro ? "Season starts Sept 15" : "Season starts Oct 10";
+  const euroPicker = euro ? (
+    <StatsChipGroup label="League" value={euroLeague} onChange={setEuroLeague} options={(d.leagues || []).map((x) => [x.code, x.name])} />
+  ) : null;
 
   if (tab === "team_stats") {
     return (
@@ -2412,10 +2434,11 @@ function AhlStatsPage({ tab, franchiseState }) {
         <section className="sc-overview-module">
           <header className="sc-player-table-header">
             <div>
-              <span>AHL TEAM STATS</span>
-              <strong>{mine ? `${mine.name}: ${mine.w}-${mine.l}-${mine.otl}, ${mine.pts} pts` : "AHL Standings"}</strong>
-              <em>{(d.teams || []).length} clubs · {through}</em>
+              <span>{lgName} TEAM STATS</span>
+              <strong>{mine ? `${mine.name}: ${mine.w}-${mine.l}-${mine.otl}, ${mine.pts} pts` : euro ? `${d.league_full || lgName} Standings` : "AHL Standings"}</strong>
+              <em>{(d.teams || []).length} clubs · {euro && d.points_system === "3pt" ? "3 pts a regulation win · " : ""}{through}</em>
             </div>
+            {euroPicker ? <div className="sc-overview-board-controls">{euroPicker}</div> : null}
           </header>
           <div className="sc-overview-table-fill">
             <DataTable
@@ -2427,7 +2450,7 @@ function AhlStatsPage({ tab, franchiseState }) {
               tableClassName="sc-skaters-table-v2 sc-skaters-table-v3 sc-ahl-table sc-ahl-team-table"
               getRowId={(row) => row.team_id}
               rowClassName={(row) => (row.user ? "is-user-team" : "")}
-              empty="No AHL games played yet."
+              empty={`No ${lgName} games played yet.`}
             />
           </div>
         </section>
@@ -2442,8 +2465,8 @@ function AhlStatsPage({ tab, franchiseState }) {
       <section className="sc-overview-module sc-overview-scoring-leaders">
         <header className="sc-player-table-header">
           <div>
-            <span>{tab === "league_leaders" ? "AHL LEADERS" : "AHL PLAYER STATS"}</span>
-            <strong>{scope === "mine" ? "Our Affiliate" : "All AHL"}</strong>
+            <span>{tab === "league_leaders" ? `${lgName} LEADERS` : `${lgName} PLAYER STATS`}</span>
+            <strong>{scope === "mine" ? "Our Affiliate" : scope === "signable" ? "Signable by NHL clubs" : `All ${lgName}`}</strong>
             <em>
               {tab === "league_leaders"
                 ? `Top ${Math.min(25, (view === "skaters" ? skaters : goalies).length)}`
@@ -2451,7 +2474,13 @@ function AhlStatsPage({ tab, franchiseState }) {
             </em>
           </div>
           <div className="sc-overview-board-controls">
-            <StatsChipGroup label="Scope" value={scope} onChange={setScope} options={[["mine", "Our affiliate"], ["all", "All AHL"]]} />
+            {euroPicker}
+            <StatsChipGroup
+              label="Scope"
+              value={scope}
+              onChange={setScope}
+              options={euro ? [["all", `All ${lgName}`], ["signable", "Signable by NHL"]] : [["mine", "Our affiliate"], ["all", "All AHL"]]}
+            />
             <StatsChipGroup
               label="Group"
               value={view}
@@ -2473,7 +2502,7 @@ function AhlStatsPage({ tab, franchiseState }) {
             tableClassName="sc-skaters-table-v2 sc-skaters-table-v3 sc-overview-scoring-table sc-ahl-table"
             getRowId={(row) => row.player_id}
             onRowClick={(row) => row?.player_id && setDossierPlayer(row)}
-            empty="No AHL games played yet."
+            empty={`No ${lgName} games played yet.`}
           />
         </div>
       </section>
