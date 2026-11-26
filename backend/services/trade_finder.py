@@ -125,6 +125,20 @@ def _cap_hit(p: Any) -> float:
         return 0.0
 
 
+def _contract_aav(p: Any) -> float:
+    """The salary on the deal, even when the cap charge is $0 (ELC / league-minimum deals)."""
+    c = getattr(p, "contract", None)
+    for key in ("aav_m", "cap_hit_m", "salary_m"):
+        v = c.get(key) if isinstance(c, dict) else getattr(c, key, None)
+        try:
+            f = float(v or 0)
+        except (TypeError, ValueError):
+            f = 0.0
+        if f > 0:
+            return f / 1_000_000.0 if f > 250 else f
+    return 0.0
+
+
 def _trade_cap_hit(p: Any, ctx: Dict[str, Any]) -> float:
     """Cap charge the trade engine uses: AHL-assigned players only carry their bury residual."""
     if getattr(p, "in_minors", False) or getattr(p, "is_buried", False) or getattr(p, "buried", False):
@@ -473,6 +487,7 @@ def _pool(
             "level": level,
             "cap_m": round(_trade_cap_hit(p, ctx), 3),
             "cap_full_m": round(_cap_hit(p), 3),
+            "aav_m": round(_contract_aav(p), 3),
             **label,
             **clause,
         })
@@ -547,7 +562,7 @@ def _payload_asset(a: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _public_asset(a: Dict[str, Any]) -> Dict[str, Any]:
-    keep = ("type", "id", "team", "value", "name", "pos", "age", "ovr", "pot", "level", "year", "round", "original_team_id", "cap_m", "cap_full_m", "retained", "clause", "clause_display", "clause_kicks_in_year", "years", "headshot", "gp", "g", "a", "pts", "war", "sv_pct", "gaa", "cfPct", "xgfPct", "plusMinus")
+    keep = ("type", "id", "team", "value", "name", "pos", "age", "ovr", "pot", "level", "year", "round", "original_team_id", "cap_m", "cap_full_m", "aav_m", "retained", "clause", "clause_display", "clause_kicks_in_year", "years", "headshot", "gp", "g", "a", "pts", "war", "sv_pct", "gaa", "cfPct", "xgfPct", "plusMinus")
     out = {k: a[k] for k in keep if k in a}
     if isinstance(a.get("headshot"), dict):
         out.update(a["headshot"])
@@ -868,22 +883,28 @@ def _sell_candidates(
     order: Optional[List[str]] = None,
     rng: Any = None,
     margin: float = SELL_MARGIN,
+    floor_ratio: float = SELL_VALUE_FLOOR,
 ) -> List[List[Dict[str, Any]]]:
     """Return packages of different archetypes (hockey trade, youth, futures, swap...).
 
     Packages must carry real value (>= SELL_VALUE_FLOOR of the asset). Within an archetype
     the package closest to the partner's budget wins, with a little jitter so repeat searches
-    don't always surface the same deal.
+    don't always surface the same deal. A lowball search passes a lower floor on purpose.
     """
     budget = offered_value * margin
-    floor = offered_value * SELL_VALUE_FLOOR
+    floor = offered_value * floor_ratio
     ranked: List[Tuple[float, List[Dict[str, Any]]]] = []
     for combo in _combos(pool, MAX_COMBO_SIZE):
         total = _eff(combo)
         if total > budget or total < floor or not fits(combo):
             continue
         # No "four depth pieces for a star": a good asset brings back a real piece.
-        if offered_value >= 18 and max(a["value"] for a in combo) < 0.35 * offered_value:
+        # A lowball (floor well under the normal band) is allowed to come back light.
+        if (
+            floor_ratio >= SELL_VALUE_FLOOR - 1e-9
+            and offered_value >= 18
+            and max(a["value"] for a in combo) < 0.35 * offered_value
+        ):
             continue
         key = total / max(1.0, budget) + (rng.uniform(0.0, 0.06) if rng is not None else 0.0)
         # Long piles of small pieces read as filler — mild penalty per extra asset.
@@ -921,7 +942,8 @@ def _buy_candidates(
     return _pick_by_archetype(ranked, order=order, limit=5, anchor_type="player", rng=rng)
 
 
-DESPERATE_CHANCE = 0.12  # per asset, per 3-day window
+DESPERATE_CHANCE = 0.035  # per asset, per 3-day window (a true "can't refuse" deal is rare)
+DESPERATE_GLOBAL_GAP_DAYS = 12  # at most one new desperate deal in the finder every ~2 weeks
 DESPERATE_TTL_DAYS = 3
 
 
@@ -957,6 +979,10 @@ def _desperate_offer(
     rng = _random.Random(seed)
     if rng.random() >= DESPERATE_CHANCE and not force:
         return None
+    if not force:
+        last = int(getattr(session, "_last_desperate_finder_day", -999) or -999)
+        if cursor - last < DESPERATE_GLOBAL_GAP_DAYS and last != cursor:
+            return None
 
     user_room, user_flex, user_budget = _nhl_room(user_team, league), _flex(user_team), _cap_budget(user_team, ctx)
     order = list(partners)
@@ -968,14 +994,14 @@ def _desperate_offer(
             base_val = float(anchor_value(partner) or 0.0)
             if base_val <= 4.0:
                 continue
-            target = base_val * rng.uniform(1.15, 1.32)
+            target = base_val * rng.uniform(1.06, 1.16)
             pool = _pool(partner, tid, user_team, league, ctx, exclude=exclude)
             give_side, get_side_pool = [dict(anchor_base, value=round(base_val, 2), retained=0)], pool
         else:
             base_val = float(anchor_value(user_team) or 0.0)
             if base_val <= 4.0:
                 continue
-            target = base_val * rng.uniform(0.75, 0.88)
+            target = base_val * rng.uniform(0.86, 0.94)
             pool = _pool(user_team, user_tid, partner, league, ctx, exclude=exclude)
             give_side, get_side_pool = None, pool
         # Greedy package: biggest pieces first until the target is met (max 4 assets).
@@ -983,10 +1009,10 @@ def _desperate_offer(
         for a in sorted(get_side_pool, key=lambda r: -float(r.get("value") or 0.0)):
             if len(combo) >= 4 or _eff(combo) >= target:
                 break
-            if mode == "buy" and _eff(combo) + float(a.get("value") or 0.0) > base_val * 0.9:
+            if mode == "buy" and _eff(combo) + float(a.get("value") or 0.0) > base_val * 0.95:
                 continue  # stay a genuine discount
             trial = combo + [a]
-            if mode == "sell" and _eff(trial) > base_val * 1.4:
+            if mode == "sell" and _eff(trial) > base_val * 1.2:
                 continue  # an overpay, not a franchise heist
             if mode == "sell":
                 if not _roster_fits(user_room, partner_room, give_side, trial, user_flex, partner_flex):
@@ -1027,6 +1053,10 @@ def _desperate_offer(
         row = _offer_row(partner, tid, user_gives, user_gets, result)
         row["send_downs"] = _send_down_names(user_team, user_room, user_gives, user_gets)
         row["desperate"] = True
+        try:
+            session._last_desperate_finder_day = cursor
+        except Exception:
+            pass
         team_name = str(getattr(partner, "name", "") or tid)
         row["archetype"] = "Desperate offer"
         row["desperate_note"] = (
@@ -1069,6 +1099,7 @@ def find_trade_offers(
     lead: int = 0,
     desperate_only: bool = False,
     desperate_ttl: int = DESPERATE_TTL_DAYS,
+    lowball: bool = False,
 ) -> Dict[str, Any]:
     """Return accepted offers built around one asset. See module docstring.
 
@@ -1231,8 +1262,13 @@ def find_trade_offers(
             # Real clubs overpay a little for a fit, never by half again.
             margin = min(1.15, margin)
             # Normal shops stay inside the 94% piece cap. Only a club that wants
-            # him can put a bigger player on the table.
-            piece_cap = margin if eager else SELL_MARGIN
+            # him can put a bigger player on the table. A lowball call offers
+            # about half, and the return can sit well under that.
+            floor_ratio = SELL_VALUE_FLOOR
+            if lowball and not eager:
+                margin = 0.50
+                floor_ratio = 0.18
+            piece_cap = margin if (eager or lowball) else SELL_MARGIN
             pool = _pool(partner, tid, user_team, league, ctx, exclude=exclude, max_value=offered * piece_cap)
 
             def fits(combo, ur=user_room, pr=partner_room, ub=user_budget, pb=partner_budget, pf=partner_flex):
@@ -1248,7 +1284,10 @@ def find_trade_offers(
             # ``lead`` lets a single caller (an inbound call) start somewhere else.
             order = _archetype_order(league, partner, tid, rng, lead=int(lead))
             p_index += 1
-            cands = _sell_candidates(offered, pool, fits, anchor_type=asset_type, order=order, rng=rng, margin=margin)
+            cands = _sell_candidates(
+                offered, pool, fits, anchor_type=asset_type, order=order, rng=rng,
+                margin=margin, floor_ratio=floor_ratio,
+            )
             if not cands:
                 continue
             best_total = max(_eff(c) for c in cands)
@@ -1286,7 +1325,16 @@ def find_trade_offers(
                 row = _offer_row(partner, tid, give, cand, result)
                 row["send_downs"] = _send_down_names(user_team, user_room, give, cand)
                 row["archetype"] = ARCHETYPE_LABELS.get(_archetype(cand), "Package")
-                if result.get("accepted"):
+                fleece = (
+                    lowball
+                    and not result.get("_illegal")
+                    and float(row.get("user_gives_value") or 0) > float(row.get("user_gets_value") or 0) * 1.45
+                )
+                if result.get("accepted") or fleece:
+                    if fleece:
+                        row["lowball"] = True
+                        row["lopsided"] = True
+                        row["archetype"] = str(row.get("archetype") or "Package") + " · lowball"
                     offers.append(row)
                     accepted_for_partner += 1
                     partner_archs.add(_archetype(cand))
@@ -1370,7 +1418,7 @@ def find_trade_offers(
         # Escalate the offer until the GM bites: fair price first, then real overpays.
         buy_cap = max(3, min(int(limit), 7))
         arch_seen: Dict[str, int] = {}
-        for premium in (BUY_PREMIUM, 1.10, 1.20, 1.32):
+        for premium in ((1.55, 1.80, 2.10) if lowball else (BUY_PREMIUM, 1.10, 1.20, 1.32)):
             if price <= 0 or len(offers) >= buy_cap or evals >= MAX_EVALS:
                 break
             cands = _buy_candidates(price, pool, fits, rng=rng, premium=premium)
@@ -1394,7 +1442,16 @@ def find_trade_offers(
                 row["archetype"] = ARCHETYPE_LABELS.get(_archetype(cand), "Package")
                 if pct:
                     row["archetype"] += f" · {pct}% retained"
-                if result.get("accepted"):
+                fleece = (
+                    lowball
+                    and not result.get("_illegal")
+                    and float(row.get("user_gives_value") or 0) > float(row.get("user_gets_value") or 0) * 1.45
+                )
+                if result.get("accepted") or fleece:
+                    if fleece:
+                        row["lowball"] = True
+                        row["lopsided"] = True
+                        row["archetype"] = str(row.get("archetype") or "Package") + " · lowball"
                     offers.append(row)
                     arch_seen[_archetype(cand)] = arch_seen.get(_archetype(cand), 0) + 1
                 else:
@@ -1439,6 +1496,14 @@ def find_trade_offers(
             "No club has the cap room and roster spot to take this contract right now"
             + (" (even with 50% retained)." if sell_can_retain else ".")
         )
+    try:
+        # Every offer the finder shows is one the partner already said yes to. Remember
+        # it, so taking it in the Trade Hub isn't re-voted (and refused) by the same GM.
+        from services.cpu_inbound_offers import remember_agreed_packages
+
+        remember_agreed_packages(session, offers[:limit], ttl_days=14)
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
     return {
         "mode": mode,
         "anchor": anchor_base,

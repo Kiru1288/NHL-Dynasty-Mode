@@ -43,6 +43,7 @@ export function FranchiseEventLayer() {
     setFranchiseEventForceOpen,
     franchisePhaseTransition,
     setScreen,
+    screen,
   } = useGameUI();
 
   const [dismissed, setDismissed] = useState(false);
@@ -100,6 +101,20 @@ export function FranchiseEventLayer() {
       clearExitTimer();
     };
   }, [clearSwapTimer, clearExitTimer]);
+
+  // Into the new season (camp done → preseason/regular) there is no event left to show.
+  // The pinned, sticky overlay used to stay up on the old training-camp screen, which
+  // looked frozen until a page refresh.
+  useEffect(() => {
+    if (event) return;
+    if (!["preseason", "regular", "regular_season"].includes(phase)) return;
+    if (!pinnedOpen && !stickyEventRef.current) return;
+    setPinnedOpen(false);
+    stickyEventRef.current = null;
+    prevIdentityRef.current = null;
+    setMotion("hidden");
+    if (typeof setScreen === "function") setScreen(SCREENS.HUB);
+  }, [event, phase, pinnedOpen, setScreen]);
 
   useEffect(() => {
     if (!franchiseEventForceOpen) return;
@@ -193,6 +208,9 @@ export function FranchiseEventLayer() {
   }, [clearExitTimer, setScreen]);
 
   if (!shouldShow || !shownEvent) return null;
+  // Screens opened from inside an event (a pick's "find a trade" in the draft room) sit on
+  // top: the event waits underneath and comes back when you leave that screen.
+  if (screen === SCREENS.TRADE) return null;
 
   const motionClass =
     motion === "entering"

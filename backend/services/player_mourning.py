@@ -255,8 +255,10 @@ def _storyline(session: Any, headline: str, summary: str, team_id: str = "", hea
     try:
         from app.sim_engine.franchise.state import _record_storyline
 
+        # A death and the league's response are always major news: never capped, never minor.
         _record_storyline(session, {"headline": headline, "summary": summary, "team_id": team_id, "category": "major_news",
-                                    "type": typ, "priority": "HIGH" if heat >= 75 else "MEDIUM", "heat": heat})
+                                    "type": typ, "priority": "CRITICAL" if heat >= 85 else "HIGH", "heat": max(heat, 60),
+                                    "force_publish": True, "level": "major"})
     except Exception:
         _log.debug("storyline failed", exc_info=True)
     try:
@@ -408,6 +410,9 @@ def on_player_death(session: Any, player: Any, team: Any, cause: str, *, suspici
     for p in _roster(team):
         _morale(session, _pid(p), -8.0)
     rec["memorial_patch"] = True
+    _storyline(session, f"{obit['name']} has died",
+               str(obit.get("cause_story") or f"The {obit['team_name']} and the league are in mourning."),
+               team_id=tid, heat=95, typ="player_death")
     _storyline(session, f"League holds a moment of silence for {obit['name']}",
                f"Every arena will pause before puck drop. The {obit['team_name']} will wear a memorial patch for the rest of the season.",
                heat=80)

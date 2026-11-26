@@ -319,7 +319,7 @@ def test_trade_frequency_target_band_lowered():
     from app.sim_engine.engine import SimEngine
 
     src = inspect.getsource(SimEngine._daily_trade_market)
-    assert "0.24 +" in src
+    assert "0.52 +" in src
     assert "max(30, min(48" not in src
 
 

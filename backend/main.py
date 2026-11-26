@@ -517,6 +517,91 @@ def get_puckgpt(
     return json_safe(ask(s, q))
 
 
+@app.post("/api/franchise/dev/sim-years")
+def post_dev_sim_years(body: dict[str, Any] = Body(default={})) -> dict[str, Any]:
+    """Dev: build a test save with N full seasons in the background (saved each season)."""
+    import importlib
+
+    import services.dev_sim_years as dsy
+
+    if not dsy.progress().get("running"):
+        dsy = importlib.reload(dsy)  # dev tool: pick up edits without a server restart
+    b = body or {}
+    return dsy.start(years=max(1, min(10, int(b.get("years") or 5))), team=str(b.get("team") or "Toronto"),
+                     universe=str(b.get("universe") or "generated"), seed=int(b.get("seed") or 2025),
+                     resume=str(b.get("resume") or ""))
+
+
+@app.get("/api/franchise/dev/sim-years")
+def get_dev_sim_years() -> dict[str, Any]:
+    from services.dev_sim_years import progress
+
+    return progress()
+
+
+@app.get("/api/franchise/puckgpt/stream")
+def get_puckgpt_stream(
+    q: str = "",
+    x_franchise_session: Optional[str] = Header(default=None),
+):
+    """NDJSON lines (sent as text/event-stream so gzip leaves it unbuffered): the classic engine's instant read, then the local AI's reply token by token."""
+    import json as _json
+
+    from fastapi.responses import StreamingResponse
+    from services.json_safe import json_safe
+    from services.puckgpt.engine import stream_ask
+
+    s = _session_or_404(x_franchise_session)
+
+    def _gen():
+        try:
+            for ev in stream_ask(s, q):
+                yield _json.dumps(json_safe(ev), default=str) + "\n"
+        except Exception as exc:  # never leave the client hanging
+            yield _json.dumps({"type": "error", "message": str(exc)[:200]}) + "\n"
+
+    return StreamingResponse(_gen(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+@app.post("/api/franchise/puckgpt/llm/warm")
+def post_puckgpt_llm_warm() -> dict[str, Any]:
+    from services.puckgpt import llm
+
+    return llm.warm()
+
+
+@app.get("/api/franchise/puckgpt/llm-status")
+def get_puckgpt_llm_status() -> dict[str, Any]:
+    from services.puckgpt import llm
+
+    return llm.status(force=True)
+
+
+@app.post("/api/franchise/puckgpt/llm/pull")
+def post_puckgpt_llm_pull() -> dict[str, Any]:
+    from services.puckgpt import llm
+
+    return llm.start_pull()
+
+
+@app.get("/api/franchise/puckgpt/llm/pull")
+def get_puckgpt_llm_pull() -> dict[str, Any]:
+    from services.puckgpt import llm
+
+    return llm.pull_progress()
+
+
+@app.post("/api/franchise/puckgpt/llm")
+def post_puckgpt_llm(body: dict[str, Any] = Body(default=None)) -> dict[str, Any]:
+    from services.puckgpt import llm
+
+    b = body or {}
+    return llm.save_config(
+        enabled=b.get("enabled") if "enabled" in b else None,
+        model=b.get("model") or None,
+    )
+
+
 @app.get("/api/franchise/stats-central")
 def get_franchise_stats_central(x_franchise_session: Optional[str] = Header(default=None)) -> dict[str, Any]:
     from services.json_safe import json_safe
@@ -606,6 +691,123 @@ def get_franchise_governance(x_franchise_session: Optional[str] = Header(default
     sync_governance_to_league(s)
     ensure_franchise_values(s)
     return json_safe({"governance": build_governance_payload(s)})
+
+
+class SystemsSetBody(BaseModel):
+    category: str
+    option: str
+
+
+@app.get("/api/franchise/notifications")
+def get_franchise_notifications(x_franchise_session: Optional[str] = Header(default=None)) -> dict[str, Any]:
+    """Alert settings (pop-up / ticker / off, overall and per kind) and the ticker feed."""
+    from services.notification_prefs import payload
+
+    return payload(_session_or_404(x_franchise_session))
+
+
+@app.post("/api/franchise/notifications")
+def post_franchise_notifications(body: dict[str, Any] = Body(default={}), x_franchise_session: Optional[str] = Header(default=None)) -> dict[str, Any]:
+    from services.notification_prefs import set_prefs
+
+    s = _session_or_404(x_franchise_session)
+    out = set_prefs(s, mode=(body or {}).get("mode"), cats=(body or {}).get("cats"))
+    save_session(s)
+    return out
+
+
+@app.get("/api/franchise/systems")
+def get_franchise_systems(x_franchise_session: Optional[str] = Header(default=None)) -> dict[str, Any]:
+    """On-ice systems: your choices, team fit per option, who fits, league-wide best fits."""
+    from services.json_safe import json_safe
+    from services.systems_service import systems_payload
+
+    s = _session_or_404(x_franchise_session)
+    return json_safe(systems_payload(s))
+
+
+@app.post("/api/franchise/systems")
+def post_franchise_systems(body: SystemsSetBody, x_franchise_session: Optional[str] = Header(default=None)) -> dict[str, Any]:
+    from services.json_safe import json_safe
+    from services.systems_service import set_system
+
+    s = _session_or_404(x_franchise_session)
+    try:
+        out = set_system(s, body.category, body.option)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    save_session(s)
+    return json_safe(out)
+
+
+@app.get("/api/franchise/systems/option")
+def get_franchise_systems_option(
+    category: str = "",
+    option: str = "",
+    x_franchise_session: Optional[str] = Header(default=None),
+) -> dict[str, Any]:
+    """Preview one system option: your fits (with the skills behind them) and the league's best."""
+    from services.json_safe import json_safe
+    from services.systems_service import option_detail
+
+    s = _session_or_404(x_franchise_session)
+    try:
+        return json_safe(option_detail(s, category, option))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+
+
+@app.get("/api/franchise/systems/line-fit")
+def get_franchise_systems_line_fit(
+    ids: str = "",
+    unit: str = "fwd",
+    x_franchise_session: Optional[str] = Header(default=None),
+) -> dict[str, Any]:
+    """League-wide best fits next to the given players (chemistry + your systems)."""
+    from services.json_safe import json_safe
+    from services.systems_service import line_fit
+
+    s = _session_or_404(x_franchise_session)
+    return json_safe(line_fit(s, [x for x in ids.split(",") if x], unit=unit))
+
+
+@app.get("/api/franchise/future-draft-boards")
+def get_franchise_future_draft_boards(x_franchise_session: Optional[str] = Header(default=None)) -> dict[str, Any]:
+    """Top-30 boards for the next three draft classes: tier tags, not ratings."""
+    from app.sim_engine.generation.youth_pipeline import _upcoming, ensure_future_classes, future_board
+    from services.json_safe import json_safe
+
+    s = _session_or_404(x_franchise_session)
+    league = getattr(getattr(s, "sim", None), "league", None)
+    if league is None:
+        raise HTTPException(status_code=400, detail="No league loaded")
+    ensure_future_classes(league, int(getattr(s, "season_calendar_year", 0) or 0))
+    d0 = _upcoming(league)
+    meta = getattr(league, "youth_class_meta", None) or {}
+    classes = []
+    for dy in (d0 + 1, d0 + 2, d0 + 3):
+        m = meta.get(dy) or {}
+        board = future_board(league, dy, 30)
+        tags: dict[str, int] = {}
+        for r in board:
+            if r.get("tag"):
+                tags[r["tag"]] = tags.get(r["tag"], 0) + 1
+        classes.append({
+            "draft_year": dy, "years_out": dy - d0, "board": board, "tag_counts": tags,
+            # Class strength is a scouting read: certain only a year out.
+            "strength_read": (m.get("strength") if dy - d0 == 1 else ("early read: " + str(m.get("strength") or "unknown"))),
+        })
+    return json_safe({"upcoming_draft_year": d0, "classes": classes})
+
+
+@app.get("/api/franchise/governance/fa-class")
+def get_franchise_governance_fa_class(x_franchise_session: Optional[str] = Header(default=None)) -> dict[str, Any]:
+    """League-wide upcoming free agents (UFA + RFA) for the Board of Governors."""
+    from services.fa_class import build_fa_class
+    from services.json_safe import json_safe
+
+    s = _session_or_404(x_franchise_session)
+    return json_safe(build_fa_class(s))
 
 
 @app.post("/api/franchise/governance/vote")
@@ -1080,6 +1282,8 @@ def _contract_action_route(action: str, body: dict[str, Any], session_header: Op
     s._cached_contract_office_payload = None
     office = get_cached_contract_office(s)
     result["office"] = office
+    if action in ("waive", "bury"):
+        _attach_fresh_popups(s, result)
     return result
 
 
@@ -1131,6 +1335,17 @@ def get_roster_moves(player_id: str, x_franchise_session: Optional[str] = Header
     return available_roster_moves(s, player_id)
 
 
+def _attach_fresh_popups(s: Any, result: dict[str, Any]) -> None:
+    """Moves that resolve on the spot (waiver claims/clears) post their alert now;
+    send it back with the response so the UI shows it without waiting for a sim tick."""
+    try:
+        from services.franchise_sim import _popups_with_cards
+
+        result["pending_ui_popups"] = _popups_with_cards(s)
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
+
+
 @app.post("/api/franchise/roster/move")
 def post_roster_move(body: dict[str, Any] = Body(...), x_franchise_session: Optional[str] = Header(default=None)) -> dict[str, Any]:
     from services.roster_moves import execute_roster_move
@@ -1148,6 +1363,7 @@ def post_roster_move(body: dict[str, Any] = Body(...), x_franchise_session: Opti
             result["state"] = build_state_payload(s)
         except Exception:
             _swallowed_log.debug("suppressed exception", exc_info=True)
+        _attach_fresh_popups(s, result)
     return result
 
 
@@ -2734,12 +2950,19 @@ def post_franchise_scouting_auto(
     x_franchise_session: Optional[str] = Header(default=None),
 ) -> dict[str, Any]:
     """One-click scouting: {"action": "fill"} assigns scouts to every open slot;
+    {"action": "range", "from": 1, "to": 32} bulk-scouts a board rank range;
     {"action": "toggle", "enabled": bool} lets the staff manage assignments weekly."""
-    from services.franchise_scouting import auto_assign_scouts, set_auto_manage
+    from services.franchise_scouting import auto_assign_scouts, bulk_scout_range, set_auto_manage
 
     s = _session_or_404(x_franchise_session)
     b = body or {}
-    if str(b.get("action") or "fill") == "toggle":
+    if str(b.get("action") or "fill") == "range":
+        try:
+            lo, hi = int(b.get("from") or 1), int(b.get("to") or 1)
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="Enter a rank range like 1 to 32.")
+        result = bulk_scout_range(s, lo, hi, bump_auto=b.get("bump_auto", True) is not False)
+    elif str(b.get("action") or "fill") == "toggle":
         result = set_auto_manage(s, bool(b.get("enabled")))
     else:
         result = auto_assign_scouts(s)

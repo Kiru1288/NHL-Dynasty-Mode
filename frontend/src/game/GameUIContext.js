@@ -258,9 +258,10 @@ function advancingLabelFor({ mode = "day", count = 1, targetIso = "" } = {}) {
   return "Simulating league day…";
 }
 
-function AdvancingOverlay({ label = "Simulating league day…", canStop = false }) {
+function AdvancingOverlay({ label = "Simulating league day…", canStop = false, stopReason = "" }) {
   const [progress, setProgress] = useState(null);
-  const [stopping, setStopping] = useState(false);
+  const [stoppingLocal, setStopping] = useState(false);
+  const stopping = stoppingLocal || Boolean(stopReason);
 
   // Poll the lightweight progress endpoint while a stoppable (multi-day) sim runs.
   useEffect(() => {
@@ -294,7 +295,7 @@ function AdvancingOverlay({ label = "Simulating league day…", canStop = false 
   const phase = String(progress?.phase || "");
   const busyPhase = phase && phase !== "Games" ? ` · ${phase}…` : "";
   const detail = stopping && !finalizing
-    ? "Stopping after the current day…"
+    ? (stopReason || "Stopping after the current day…")
     : finalizing
       ? `Wrapping up ${done} day${done === 1 ? "" : "s"}${busyPhase || " · saving results…"}`
       : progress && total > 0
@@ -482,6 +483,31 @@ function mergeFranchisePayload(prev, incoming) {
   };
 }
 
+const TICKER_CAT = { trade_calls: "Trade call", trade_wire: "Trade", waivers: "Waivers", injuries: "Injury", contracts: "Contract",
+  milestones: "Milestone", games: "Game", storylines: "News" };
+
+/** Alerts set to "Ticker" in Franchise Command scroll here instead of popping up. */
+function AlertTicker({ franchiseState }) {
+  const items = Array.isArray(franchiseState?.notification_ticker) ? franchiseState.notification_ticker : [];
+  const [hiddenUpTo, setHiddenUpTo] = useState("");
+  const last = items.length ? String(items[items.length - 1].id || items.length) : "";
+  if (!items.length || hiddenUpTo === last) return null;
+  const recent = items.slice(-12).reverse();
+  return (
+    <div className="nt-ticker" role="marquee" aria-label="League ticker">
+      <span className="nt-ticker__tag">Ticker</span>
+      <div className="nt-ticker__track">
+        <div className="nt-ticker__run" style={{ "--nt-dur": `${Math.max(25, recent.length * 9)}s` }}>
+          {recent.map((t) => (
+            <span key={t.id} className="nt-ticker__item"><b>{TICKER_CAT[t.cat] || t.source || "News"}</b>{t.headline}</span>
+          ))}
+        </div>
+      </div>
+      <button type="button" className="nt-ticker__x" onClick={() => setHiddenUpTo(last)} aria-label="Hide ticker until something new">✕</button>
+    </div>
+  );
+}
+
 function BreakingNewsLayer({ franchiseState, screen, setScreen }) {
   const sessionId = String(franchiseState?.session_id || getFranchiseSessionId() || "anon");
   const [dismissedBreaking, setDismissedBreaking] = useState(() =>
@@ -597,9 +623,12 @@ export function GameUIProvider({ children }) {
   const setNavGuard = useCallback((fn) => {
     navGuardRef.current = typeof fn === "function" ? fn : null;
   }, []);
+  // Set once openScreenAfterSim exists: opening the Trade Desk mid-sim stops the sim first.
+  const simDeferRef = useRef(null);
   const setScreen = useCallback((next) => {
     const to = typeof next === "function" ? next(screenRef.current) : next;
     const from = screenRef.current;
+    if (to !== from && to === SCREENS.TRADE && simDeferRef.current && simDeferRef.current(to)) return;
     if (to !== from && navGuardRef.current) {
       try {
         if (navGuardRef.current(to, from) === false) return;
@@ -642,6 +671,10 @@ export function GameUIProvider({ children }) {
   const [advancing, setAdvancing] = useState(false);
   const [advancingLabel, setAdvancingLabel] = useState("Simulating league day…");
   const [advancingCanStop, setAdvancingCanStop] = useState(false);
+  // A screen to open as soon as the running sim finishes (e.g. a trade call clicked mid-sim):
+  // the sim stops at the end of the day, then the screen opens with its data ready, instead
+  // of landing on a half-loaded screen under the sim overlay.
+  const [afterSim, setAfterSim] = useState(null);
   const advancingDepthRef = useRef(0);
   const simResumeRef = useRef(null);
   const franchiseStateRef = useRef(null);
@@ -696,6 +729,32 @@ export function GameUIProvider({ children }) {
       setAdvancingCanStop(false);
     }
   }, []);
+
+  const openScreenAfterSim = useCallback(async (next, reason = "Stopping after today's games…") => {
+    if (!advancingDepthRef.current) {
+      setScreen(next);
+      return;
+    }
+    setAfterSim({ screen: next, reason });
+    try {
+      await stopFranchiseAdvance();
+    } catch {
+      /* the sim still ends on its own; the screen opens when it does */
+    }
+  }, [setScreen]);
+
+  simDeferRef.current = (to) => {
+    if (!advancingDepthRef.current) return false;
+    openScreenAfterSim(to, "Stopping after today's games to open the Trade Desk…");
+    return true;
+  };
+
+  useEffect(() => {
+    if (advancing || !afterSim) return;
+    const next = afterSim.screen;
+    setAfterSim(null);
+    setScreen(next);
+  }, [advancing, afterSim, setScreen]);
 
 
   useEffect(() => {
@@ -984,10 +1043,17 @@ export function GameUIProvider({ children }) {
       })();
     };
     window.addEventListener("nhl-franchise-backend-changed", onBackendChanged);
+    const onFreshPopups = (ev) => {
+      const incoming = Array.isArray(ev?.detail) ? ev.detail : null;
+      if (!incoming) return;
+      setFranchiseState((prev) => (prev ? { ...prev, pending_ui_popups: incoming } : prev));
+    };
+    window.addEventListener("nhl-franchise-popups", onFreshPopups);
 
     return () => {
       cancelled = true;
       window.removeEventListener("nhl-franchise-backend-changed", onBackendChanged);
+      window.removeEventListener("nhl-franchise-popups", onFreshPopups);
     };
   }, [refreshFranchise, expireFranchiseSession, hydrateFranchiseHeavyState]);
 
@@ -1694,6 +1760,7 @@ export function GameUIProvider({ children }) {
     () => ({
       screen,
       setScreen,
+      openScreenAfterSim,
       setNavGuard,
       hubMenuIndex,
       setHubMenuIndex,
@@ -1777,6 +1844,7 @@ export function GameUIProvider({ children }) {
     }),
     [
       screen,
+      openScreenAfterSim,
       setNavGuard,
       hubMenuIndex,
       rosterRowIndex,
@@ -1852,8 +1920,9 @@ export function GameUIProvider({ children }) {
     <FranchiseStateContext.Provider value={franchiseState}>
       <GameUIContext.Provider value={value}>
         {children}
-      {advancing ? <AdvancingOverlay label={advancingLabel} canStop={advancingCanStop} /> : null}
+      {advancing ? <AdvancingOverlay label={advancingLabel} canStop={advancingCanStop} stopReason={afterSim ? afterSim.reason : ""} /> : null}
       <BreakingNewsLayer franchiseState={franchiseState} screen={screen} setScreen={setScreen} />
+      <AlertTicker franchiseState={franchiseState} />
       <ShowcasePopupLayer />
       <TradeDemandCrisisOverlay />
       <FranchiseEventLayer />

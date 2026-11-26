@@ -83,6 +83,25 @@ WORLDS_PROMOTED = ["SLO", "HUN", "GBR", "ITA", "POL", "UKR", "JPN"]
 ROSTER_SIZE = {"four_nations": (13, 7, 3), "olympics": (14, 8, 3), "worlds": (14, 8, 3)}
 KIND_LABEL = {"four_nations": "4 Nations Face-Off", "olympics": "Winter Olympics", "worlds": "IIHF World Championship"}
 
+# Summer youth tournaments, played by the real future draft classes (youth_pipeline).
+# offset = draft year minus the season year: the U18s are next summer's draft-year kids.
+YOUTH_KINDS: Dict[str, Dict[str, Any]] = {
+    "u15": {"label": "World U15 Challenge", "offset": 5, "start": (7, 1), "end": (7, 4)},
+    "u16": {"label": "World U16 Cup", "offset": 4, "start": (7, 5), "end": (7, 9)},
+    "u17": {"label": "World U17 Challenge", "offset": 3, "start": (7, 10), "end": (7, 15)},
+    "u18": {"label": "Hlinka Gretzky Cup (U18)", "offset": 2, "start": (7, 16), "end": (7, 21)},
+}
+YOUTH_FIELD = ["CAN", "USA", "SWE", "FIN", "CZE", "SVK", "SUI", "GER"]
+YOUTH_HOSTS = ["CZE", "SVK", "CAN", "USA", "SWE", "FIN", "SUI", "GER"]
+YOUTH_SIM_SHIFT = 22.0  # youth OVRs sit ~22 below pro OVRs; the game sim is tuned on pro numbers
+for _k, _v in YOUTH_KINDS.items():
+    ROSTER_SIZE[_k] = (13, 7, 2)
+    KIND_LABEL[_k] = _v["label"]
+
+
+def is_youth(kind: str) -> bool:
+    return str(kind or "") in YOUTH_KINDS
+
 
 # --------------------------------------------------------------------------- calendar
 
@@ -153,6 +172,12 @@ def tournaments_for_season(season_start_year: int) -> List[Dict[str, Any]]:
     host = WORLDS_HOSTS.get(ey, (WORLDS_ROTATION[ey % len(WORLDS_ROTATION)], ""))
     out.append({"id": f"worlds_{ey}", "kind": "worlds", "year": ey, "start": s.isoformat(), "end": e.isoformat(),
                 "host": host[0], "host_label": host[1] or NATIONS.get(host[0], (host[0],))[0]})
+    for kind, y in YOUTH_KINDS.items():
+        host = YOUTH_HOSTS[(ey + list(YOUTH_KINDS).index(kind)) % len(YOUTH_HOSTS)]
+        out.append({"id": f"{kind}_{ey}", "kind": kind, "year": ey, "youth": True,
+                    "draft_year": sy + int(y["offset"]),
+                    "start": date(ey, *y["start"]).isoformat(), "end": date(ey, *y["end"]).isoformat(),
+                    "host": host, "host_label": NATIONS.get(host, (host,))[0]})
     for t in out:
         t["name"] = f"{ey} {KIND_LABEL[t['kind']]}"
     return out
@@ -632,9 +657,13 @@ def ensure_tournament(session: Any, meta: Dict[str, Any]) -> Dict[str, Any]:
     b = st["tournaments"].get(meta["id"])
     if isinstance(b, dict) and b.get("games"):
         return b
-    alive = _season_alive_playoff_teams(session) if meta["kind"] == "worlds" else None
-    groups, rosters, strengths = build_rosters(session, meta, alive)
-    res = _simulate(session, meta, groups, rosters, strengths)
+    if is_youth(meta["kind"]):
+        groups, rosters, strengths = _youth_rosters(session, meta)
+        res = _simulate_youth(session, meta, groups, rosters, strengths)
+    else:
+        alive = _season_alive_playoff_teams(session) if meta["kind"] == "worlds" else None
+        groups, rosters, strengths = build_rosters(session, meta, alive)
+        res = _simulate(session, meta, groups, rosters, strengths)
     b = {**meta, "groups": groups, "rosters": rosters, "strengths": strengths, **res,
          "stats": _player_stats(res["games"], rosters), "completed": False, "applied": False, "story": []}
     st["tournaments"][meta["id"]] = b
@@ -847,8 +876,8 @@ def daily_tick(session: Any, iso: str) -> None:
         return
     sy = int(getattr(session, "season_calendar_year", 0) or 0)
     for meta in tournaments_for_season(sy):
-        if meta["kind"] == "worlds":
-            continue  # the Worlds run off the playoff bracket (see playoff_tick)
+        if meta["kind"] == "worlds" or is_youth(meta["kind"]):
+            continue  # Worlds run off the playoff bracket; youth events off the summer (youth_tick)
         s, e = date.fromisoformat(meta["start"]), date.fromisoformat(meta["end"])
         if today >= s - timedelta(days=1):
             b = ensure_tournament(session, meta)
@@ -876,9 +905,229 @@ def catch_up(session: Any) -> None:
     if phase not in ("offseason", "post_cup", "complete"):
         return
     for meta in tournaments_for_season(sy):
+        if is_youth(meta["kind"]):
+            continue
         b = ensure_tournament(session, meta)
         if not b.get("applied"):
             complete_tournament(session, b)
+    youth_tick(session)
+
+
+# --------------------------------------------------------------------------- youth (summer)
+
+def youth_today(session: Any) -> str:
+    """The summer clock for youth events: free-agency days are July days."""
+    sy = int(getattr(session, "season_calendar_year", 0) or 0)
+    ey = sy + 1
+    phase = str(getattr(session, "phase", "") or "").lower()
+    stage = str(getattr(session, "offseason_stage", "") or "").lower()
+    if phase in ("offseason", "post_cup"):
+        if stage == "free_agency":
+            day = int(getattr(session, "fa_market_day", 0) or 0)
+            return (date(ey, 6, 30) + timedelta(days=max(0, day))).isoformat()
+        if stage == "next_season_reveal":
+            return date(ey, 8, 31).isoformat()
+        return date(ey, 6, 30).isoformat()
+    return _today(session)
+
+
+def _youth_age(p: Any, ey: int) -> int:
+    ce = _ce()
+    ident = ce._get(p, "identity", None)
+    try:
+        by = int(ce._get(ident, "birth_year", 0) or 0)
+        bm = int(ce._get(ident, "birth_month", 1) or 1)
+        if by > 1900:
+            return ey - by - (1 if bm > 7 else 0)
+    except (TypeError, ValueError):
+        pass
+    return int(ce._player_age(p) or 0)
+
+
+def _youth_rosters(session: Any, meta: Dict[str, Any]) -> Tuple[Dict[str, List[str]], Dict[str, List[Dict[str, Any]]], Dict[str, float]]:
+    ce = _ce()
+    league = getattr(getattr(session, "sim", None), "league", None)
+    rows_by: Dict[str, List[Dict[str, Any]]] = {}
+    if league is not None:
+        try:
+            from app.sim_engine.generation.youth_pipeline import cohort, ensure_future_classes
+
+            ensure_future_classes(league, int(getattr(session, "season_calendar_year", 0) or 0))
+            players = cohort(league, int(meta["draft_year"]))
+        except Exception:
+            _log.debug("youth cohort failed", exc_info=True)
+            players = []
+        ey = int(meta["year"])
+        for p in players:
+            code = country_code(p)
+            if code not in YOUTH_FIELD:
+                continue
+            fa = getattr(p, "_franchise_assignment", None) or {}
+            rows_by.setdefault(code, []).append({
+                "id": str(ce._player_id(p)), "name": str(ce._player_name(p)), "pos": _pos_group(p),
+                "position": str(ce._position_bucket(p) or ""), "ovr": round(float(ce._player_ovr(p)), 1),
+                "age": _youth_age(p, ey), "club": str(fa.get("club") or "Minor hockey"), "team_id": "",
+                "level": str(fa.get("league_code") or "Youth"), "is_user": False, "npc": False,
+                "draft_year": int(meta["draft_year"]),
+            })
+    rosters: Dict[str, List[Dict[str, Any]]] = {}
+    nf, nd, ng = ROSTER_SIZE[meta["kind"]]
+    for code in YOUTH_FIELD:
+        rng = _rng(_salt(session), meta["id"], code, "youth_roster")
+        cands = rows_by.get(code, [])
+        out: List[Dict[str, Any]] = []
+        for grp, n in (("F", nf), ("D", nd), ("G", ng)):
+            out.extend(sorted((r for r in cands if r["pos"] == grp), key=lambda r: -r["ovr"])[:n])
+            # A federation always dresses a full team: depth kids from its own program.
+            base = (min((r["ovr"] for r in out if r["pos"] == grp), default=48.0)) - 2
+            while sum(1 for r in out if r["pos"] == grp) < n:
+                i = sum(1 for r in out if r["npc"])
+                out.append({
+                    "id": f"npc_{meta['id']}_{code}_{grp}_{i}", "name": _npc_name(rng, code), "pos": grp,
+                    "position": {"F": rng.choice(["C", "LW", "RW"]), "D": rng.choice(["LD", "RD"]), "G": "G"}[grp],
+                    "ovr": round(max(30.0, base - rng.uniform(0, 4)), 1), "age": int(meta["year"]) - (int(meta["draft_year"]) - 18) - 1,
+                    "club": f"{code} program", "team_id": "", "level": "Youth", "is_user": False, "npc": True,
+                })
+        rosters[code] = out
+    strengths = {c: round(_strength(r) + YOUTH_SIM_SHIFT, 2) for c, r in rosters.items()}
+    seeded = sorted(YOUTH_FIELD, key=lambda c: -strengths.get(c, 0))
+    groups = {"A": [], "B": []}
+    for i, c in enumerate(seeded):
+        groups[["A", "B", "B", "A"][i % 4]].append(c)
+    return groups, rosters, strengths
+
+
+def _simulate_youth(session: Any, meta: Dict[str, Any], groups: Dict[str, List[str]],
+                    rosters: Dict[str, List[Dict[str, Any]]], strengths: Dict[str, float]) -> Dict[str, Any]:
+    rng = _rng(_salt(session), meta["id"], "games")
+    start, end = date.fromisoformat(meta["start"]), date.fromisoformat(meta["end"])
+    span = max(3, (end - start).days)
+    host = meta.get("host", "")
+    # The game sim's scorer weights are tuned on pro OVRs: lift youth ratings for the sim only.
+    sim_rosters = {c: [{**r, "ovr": r["ovr"] + YOUTH_SIM_SHIFT} for r in rs] for c, rs in rosters.items()}
+    games: List[Dict[str, Any]] = []
+
+    def play(a: str, b: str, day: date, stage: str, label: str, knockout: bool) -> Dict[str, Any]:
+        g = _sim_game(rng, a, b, sim_rosters, strengths, knockout, host)
+        g.update({"date": min(day, end).isoformat(), "stage": stage, "label": label, "id": f"{meta['id']}_{len(games)}"})
+        games.append(g)
+        return g
+
+    standings: Dict[str, List[Dict[str, Any]]] = {}
+    rr_days = max(1, span - 2)
+    for gname, codes in groups.items():
+        for ri, pairs in enumerate(_rr_pairs(codes)):
+            for a, b in pairs:
+                play(a, b, start + timedelta(days=min(rr_days - 1, ri * rr_days // 3)), f"group_{gname}", f"Group {gname}", False)
+        standings[gname] = _table(codes, [g for g in games if g["stage"] == f"group_{gname}"])
+    A, B = [r["code"] for r in standings["A"]], [r["code"] for r in standings["B"]]
+    sf_day = end - timedelta(days=1)
+    sfs = [play(A[0], B[1], sf_day, "semifinal", "Semifinal", True), play(B[0], A[1], sf_day, "semifinal", "Semifinal", True)]
+    third = play(sfs[0]["loser"], sfs[1]["loser"], end, "bronze", "Bronze medal game", True)
+    fin = play(sfs[0]["winner"], sfs[1]["winner"], end, "final", "Gold medal game", True)
+    placements = [fin["winner"], fin["loser"], third["winner"], third["loser"]]
+    placements += [c for c in A[2:] + B[2:] if c not in placements]
+    return {"games": games, "standings": standings, "placements": placements}
+
+
+def _youth_player_obj(session: Any, pid: str) -> Any:
+    league = getattr(getattr(session, "sim", None), "league", None)
+    if league is None:
+        return None
+    try:
+        from app.sim_engine.generation.youth_pipeline import dev_league_players
+
+        for p, _c, _t in dev_league_players(league):
+            if str(getattr(p, "id", "")) == pid:
+                return p
+        for kids in (getattr(league, "youth_pipeline", None) or {}).values():
+            for p in kids:
+                if str(getattr(p, "id", "")) == pid:
+                    return p
+    except Exception:
+        _log.debug("youth player lookup failed", exc_info=True)
+    return None
+
+
+def complete_youth(session: Any, b: Dict[str, Any]) -> None:
+    """Results move draft stock: standouts rise on the future boards (and the real board
+    for the U18s), and the very best get a small boost to their ceiling."""
+    if b.get("applied"):
+        b["completed"] = True
+        return
+    b["completed"] = True
+    b["applied"] = True
+    name = KIND_LABEL[b["kind"]]
+    pl = b.get("placements") or []
+    mvp = _mvp(b)
+    b["mvp"] = mvp
+    skaters = sorted(
+        ((pid, s) for pid, s in b["stats"].items() if not str(pid).startswith("npc_") and s.get("pts", 0) > 0),
+        key=lambda kv: (-kv[1]["pts"], -kv[1]["g"]),
+    )
+    gold = pl[0] if pl else ""
+    moves: Dict[str, float] = {}
+    for i, (pid, s) in enumerate(skaters[:12]):
+        moves[pid] = moves.get(pid, 0.0) + (3.0 if i < 3 else 2.0 if i < 6 else 1.0)
+    for code, rs in b["rosters"].items():
+        for r in rs:
+            if r.get("npc"):
+                continue
+            if code == gold:
+                moves[r["id"]] = moves.get(r["id"], 0.0) + 0.5
+    if mvp and not mvp.get("npc"):
+        moves[mvp["id"]] = moves.get(mvp["id"], 0.0) + 2.0
+    boosts = dict(getattr(session, "youth_draft_score_boosts", None) or {})
+    risers = []
+    for pid, delta in moves.items():
+        p = _youth_player_obj(session, pid)
+        if p is None:
+            continue
+        setattr(p, "_youth_stock", round(float(getattr(p, "_youth_stock", 0.0) or 0.0) + delta, 1))
+        if delta >= 3.0:
+            try:
+                pot = int(p.ratings.get("dev_potential") or 0)
+                if 0 < pot < 99:
+                    p.ratings["dev_potential"] = pot + 1
+            except Exception:
+                _log.debug("youth potential bump failed", exc_info=True)
+        if b["kind"] == "u18":
+            # Same scale as the World Juniors board boost (about 0.12 per board spot).
+            boosts[pid] = max(-3.0, min(3.0, float(boosts.get(pid, 0.0)) + delta * 0.12))
+        risers.append((delta, pid))
+    session.youth_draft_score_boosts = boosts
+    names = {r["id"]: r for rs in b["rosters"].values() for r in rs}
+    b["risers"] = [{"id": pid, "name": names.get(pid, {}).get("name"), "stock": round(d, 1)} for d, pid in sorted(risers, reverse=True)[:8]]
+    if pl:
+        fin = next((g for g in b["games"] if g["stage"] == "final"), None)
+        score = f" {max(fin['home_score'], fin['away_score'])}-{min(fin['home_score'], fin['away_score'])}" if fin else ""
+        _storyline(session, f"{NATIONS.get(gold, (gold,))[0]} wins gold at the {b['year']} {name}",
+                   f"Beat {NATIONS.get(pl[1], (pl[1],))[0] if len(pl) > 1 else 'the field'}{score}."
+                   + (f" Tournament MVP: {mvp['name']}, a {b['draft_year']} draft prospect." if mvp else ""), heat=45, typ="prospects")
+    st = _state(session)
+    st["history"] = (st["history"] + [{"id": b["id"], "kind": b["kind"], "year": b["year"], "name": b.get("name"), "podium": pl[:3],
+                                       "mvp": (mvp or {}).get("name"), "tension": False}])[-40:]
+    try:
+        from services.franchise_sim import _bump_draft_board_revision
+
+        _bump_draft_board_revision(session)
+    except Exception:
+        _log.debug("suppressed exception", exc_info=True)
+
+
+def youth_tick(session: Any, *, finish_all: bool = False) -> None:
+    """Build each youth event the day before it opens; complete it after its final."""
+    sy = int(getattr(session, "season_calendar_year", 0) or 0)
+    today = youth_today(session)
+    if not today:
+        return
+    for meta in tournaments_for_season(sy):
+        if not is_youth(meta["kind"]):
+            continue
+        if finish_all or today >= (date.fromisoformat(meta["start"]) - timedelta(days=1)).isoformat():
+            b = ensure_tournament(session, meta)
+            if (finish_all or today >= meta["end"]) and not b.get("applied"):
+                complete_youth(session, b)
 
 
 # --------------------------------------------------------------------------- client payload
@@ -905,16 +1154,18 @@ def hub_payload(session: Any) -> Dict[str, Any]:
     rows = []
     for meta in tournaments_for_season(sy):
         b = st["tournaments"].get(meta["id"]) or {}
-        status = "complete" if b.get("completed") else ("live" if b.get("games") and today and meta["start"] <= today <= meta["end"] else
+        tday = youth_today(session) if is_youth(meta["kind"]) else today
+        status = "complete" if b.get("completed") else ("live" if b.get("games") and tday and meta["start"] <= tday <= meta["end"] else
                                                         ("ready" if b.get("games") else "upcoming"))
         if meta["kind"] == "worlds" and b.get("games") and not b.get("completed"):
             status = "live"
         rows.append({**meta, "label": KIND_LABEL[meta["kind"]], "status": status, "host_nation": _nation(meta.get("host", "")),
+                     "youth": is_youth(meta["kind"]),
                      "podium": [_nation(c) for c in (b.get("placements") or [])[:3]] if b.get("completed") else []})
     nxt = []
     for k in range(1, 6):
         for meta in tournaments_for_season(sy + k):
-            if meta["kind"] != "worlds":
+            if meta["kind"] != "worlds" and not is_youth(meta["kind"]):
                 nxt.append({"id": meta["id"], "name": meta["name"], "start": meta["start"], "kind": meta["kind"]})
         if len(nxt) >= 2:
             break
@@ -923,6 +1174,9 @@ def hub_payload(session: Any) -> Dict[str, Any]:
 
 
 def _projected(session: Any, meta: Dict[str, Any]) -> Dict[str, Any]:
+    if is_youth(meta["kind"]):
+        groups, rosters, strengths = _youth_rosters(session, meta)
+        return {"groups": groups, "rosters": rosters, "strengths": strengths}
     alive = _season_alive_playoff_teams(session) if meta["kind"] == "worlds" else None
     groups, rosters, strengths = build_rosters(session, meta, alive)
     return {"groups": groups, "rosters": rosters, "strengths": strengths}
@@ -939,7 +1193,7 @@ def tournament_payload(session: Any, tid: str) -> Dict[str, Any]:
         if not hist:
             return {"ok": False, "reason": "Tournament not found"}
     meta = metas.get(tid) or b
-    today = _today(session)
+    today = youth_today(session) if is_youth((meta or {}).get("kind", "")) else _today(session)
     if not b:
         proj = _projected(session, meta)
         return {"ok": True, "id": tid, "kind": meta["kind"], "name": meta["name"], "label": KIND_LABEL[meta["kind"]], "start": meta["start"],
@@ -979,4 +1233,7 @@ def tournament_payload(session: Any, tid: str) -> Dict[str, Any]:
         "mvp": b.get("mvp") if complete else None,
         "tension": b.get("tension") if complete else None,
         "user_players": [{**r, "nation": c} for c, rs in b["rosters"].items() for r in rs if r.get("is_user")],
+        "youth": is_youth(b["kind"]),
+        "draft_year": b.get("draft_year"),
+        "risers": b.get("risers") if complete else None,
     }

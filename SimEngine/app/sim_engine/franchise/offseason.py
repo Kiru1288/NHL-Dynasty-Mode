@@ -538,10 +538,30 @@ def _tick_league_contracts(session: FranchiseSession) -> Dict[str, Any]:
             if yrs_left <= 0:
                 pid = str(getattr(p, "player_id", getattr(p, "id", "")) or "")
                 rights = str(getattr(c, "rights_status", getattr(p, "rights_status", "UFA")) or "UFA").upper()
+                tid_here = str(getattr(team, "team_id", "") or getattr(team, "id", "") or "")
+                try:
+                    # The cap sheet stamps every imported deal UFA; a 22-year-old coming
+                    # off his ELC is an RFA (Will Smith hit the open market from San Jose).
+                    from services.contract_economy import resolved_rights_status
+
+                    rights = resolved_rights_status(p)
+                except Exception:
+                    pass
                 row = _serialize_player_row(p, include_ratings=True, session=session, _team=team)
                 if "RFA" in rights:
+                    try:
+                        from services.contract_economy import add_rfa_rights
+
+                        add_rfa_rights(team, p, int(session.season_calendar_year), league)
+                    except Exception:
+                        pass
                     expired_rfas.append(row)
                 else:
+                    try:
+                        p.ufa_from_team_id = tid_here
+                        p.previous_nhl_team_id = tid_here
+                    except Exception:
+                        pass
                     expired_ufas.append(row)
                     if pid and pid not in fa_ids:
                         fa_pool.append(p)

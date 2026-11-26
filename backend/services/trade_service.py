@@ -809,6 +809,16 @@ def execute_franchise_trade(
         context=ctx,
         user_team_id=ctx["user_team_id"],
     )
+    try:
+        # CPU clubs re-pick their systems for the roster they now have.
+        from app.sim_engine.systems.tactics import refresh_cpu_systems
+
+        for _tid in list((assets_by_team or {}).keys()):
+            _tm = (ctx.get("team_by_id") or {}).get(str(_tid))
+            if _tm is not None:
+                refresh_cpu_systems(_tm)
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
     if ctx.get("user_accepted_inbound_offer"):
         try:
             from services.cpu_inbound_offers import mark_matching_inbound_accepted

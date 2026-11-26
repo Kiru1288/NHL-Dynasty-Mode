@@ -82,6 +82,72 @@ function SliderCard({ s, value, onChange }) {
   );
 }
 
+const LEVEL_LABEL = { popup: "Pop-up", ticker: "Ticker", off: "Off" };
+
+/** Alert settings: everything at once, or each kind of alert on its own. */
+function AlertsPanel({ flash }) {
+  const [cfg, setCfg] = React.useState(null);
+  const [busy, setBusy] = React.useState(false);
+  React.useEffect(() => {
+    let live = true;
+    api.get("/api/franchise/notifications").then(({ data }) => live && setCfg(data)).catch(() => live && setCfg({ error: true }));
+    return () => { live = false; };
+  }, []);
+  const save = async (body, msg) => {
+    setBusy(true);
+    try {
+      const { data } = await api.post("/api/franchise/notifications", body);
+      setCfg(data);
+      if (msg) flash(msg);
+    } finally {
+      setBusy(false);
+    }
+  };
+  if (!cfg) return <p className="fcmd-note">Loading alert settings…</p>;
+  if (cfg.error) return <p className="fcmd-note">Couldn't load alert settings.</p>;
+  const levels = cfg.levels || ["popup", "ticker", "off"];
+  return (
+    <div className="fcmd-alerts">
+      <span className="fcmd-kicker">All alerts</span>
+      <div className="fcmd-seg">
+        {levels.map((l) => (
+          <button key={l} type="button" disabled={busy} className={cfg.mode === l ? "is-on" : ""}
+            onClick={() => save({ mode: l }, l === "off" ? "Alerts off" : l === "ticker" ? "Alerts go to the ticker" : "Pop-ups on")}>
+            {LEVEL_LABEL[l]}
+          </button>
+        ))}
+      </div>
+      <p className="fcmd-note">
+        Pop-up stops a sim and asks for a look. Ticker scrolls along the bottom and never stops a sim. Off hides it.
+        Things you must answer (trade demands, retirement talks, permissions) always pop up.
+      </p>
+      <span className="fcmd-kicker">By kind</span>
+      <div className="fcmd-alert-list">
+        {(cfg.categories || []).map((c) => {
+          const own = cfg.cats?.[c.key];
+          const cur = own || cfg.mode;
+          return (
+            <div key={c.key} className="fcmd-alert-row">
+              <div>
+                <strong>{c.label}</strong>
+                <small>{c.hint}{own ? "" : " · follows All"}</small>
+              </div>
+              <div className="fcmd-seg is-small">
+                {levels.map((l) => (
+                  <button key={l} type="button" disabled={busy} className={cur === l ? (own ? "is-on" : "is-inherit") : ""}
+                    onClick={() => save({ cats: { [c.key]: own === l ? "inherit" : l } }, `${c.label}: ${own === l ? "follows All" : LEVEL_LABEL[l]}`)}>
+                    {LEVEL_LABEL[l]}
+                  </button>
+                ))}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 export default function FranchiseCommand() {
   const { setScreen, refreshFranchise } = useGameUI();
   const [data, setData] = React.useState(null);
@@ -272,7 +338,7 @@ export default function FranchiseCommand() {
 
               <aside className="fcmd-side">
                 <div className="fcmd-tabs">
-                  {[["presets", "Presets"], ["save", "Save & load"], ["new", "New sim"], ["log", "Change log"]].map(([id, label]) => (
+                  {[["presets", "Presets"], ["alerts", "Alerts"], ["save", "Save & load"], ["new", "New sim"], ["log", "Change log"]].map(([id, label]) => (
                     <button key={id} type="button" className={side === id ? "is-on" : ""} onClick={() => setSide(id)}>{label}</button>
                   ))}
                 </div>
@@ -287,6 +353,8 @@ export default function FranchiseCommand() {
                       ))}
                     </div>
                   ) : null}
+
+                  {side === "alerts" ? <AlertsPanel flash={flash} /> : null}
 
                   {side === "save" ? (
                     <div className="fcmd-saves">

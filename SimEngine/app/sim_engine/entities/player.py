@@ -1763,6 +1763,7 @@ class Player:
         # Games played on the same unit, per teammate id (drives the chemistry learning curve).
         self.chemistry_games: Dict[str, float] = {}
         self.chemistry_form: Dict[str, Dict[str, float]] = {}
+        self.system_reps: Dict[str, float] = {}
         self.chemistry_history: List[Dict[str, Any]] = []
 
         # Chapter-Based Player Rating System (optional — legacy ratings remain source for sim until synced).

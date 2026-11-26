@@ -567,11 +567,11 @@ def cpu_fa_rival_offers(session: Any, player: Any, *, league: Any = None) -> Lis
         yrs = max(1, int(o.get("years") or 1))
         if entry.get("prefer_short_term"):
             yrs = min(yrs, 2 if _live_entry_ovr(entry) < 82 else 3)
-        rows.append({
-            **o,
-            "years": yrs,
-            "value": fa_offer_value(session, player, str(o.get("team_id")), aav, yrs, league=league),
-        })
+        val = fa_offer_value(session, player, str(o.get("team_id")), aav, yrs, league=league)
+        if _live_entry_ovr(entry) >= 84 and not (o.get("ntc") or o.get("nmc")):
+            # Same clause expectation the user's offers are held to.
+            val *= 0.94
+        rows.append({**o, "years": yrs, "value": val})
     rows.sort(key=lambda r: -float(r["value"]))
     return rows
 
@@ -748,8 +748,9 @@ def _collect_cpu_offers(
         except Exception:
             bonus_want = 0.0
         existing_offers = list(entry.get("offers") or [])
-        user_bid = _user_pending_offer_aav(session, pid)
-        user_target = user_bid > 0 and heat >= 0.15 and ovr >= 74
+        # Word gets around that the user is interested in a player, but never the
+        # number: rival clubs used to read his pending AAV and top it by 2-8%.
+        user_target = _user_pending_offer_aav(session, pid) > 0 and heat >= 0.15 and ovr >= 74
         # Cap concurrent bidders on replaceable players — bidding wars require
         # genuine multi-team need, which fringe talent almost never creates.
         if ovr < 70 and len(existing_offers) >= 2:
@@ -885,15 +886,8 @@ def _collect_cpu_offers(
                 ask_now = float(entry.get("ask_aav_m") or 0) or float(fair)
                 offer_aav = round(max(LEAGUE_MINIMUM_AAV_M, min(offer_aav, ask_now * 1.02, spendable * 0.95)), 3)
             if spoiler:
-                # Word gets around about your offer; this club tops it to keep him away from you.
-                top_it = user_bid * (1.02 + 0.06 * heat * rng.random())
-                offer_aav = round(max(float(offer_aav), min(top_it, spendable * 0.95)), 3)
-                try:
-                    from services.contract_economy import league_max_salary_m
-
-                    offer_aav = round(min(offer_aav, league_max_salary_m(league)), 3)
-                except Exception:
-                    _swallowed_log.debug("suppressed exception", exc_info=True)
+                # A rival that knows he's in play bids a bit more firmly, off its own value.
+                offer_aav = round(min(float(offer_aav) * (1.0 + 0.04 * heat), spendable * 0.95), 3)
             blocked = cpu_signing_blocked(team, player, ctx, offer_aav)
             if blocked and not (
                 value_buy
@@ -923,11 +917,9 @@ def _collect_cpu_offers(
             lineup_gain = _fa_lineup_gain(team, player)
             if lineup_gain is not None:
                 young = _fa_age(player) <= 24
-                if lineup_gain < 0.0015 and not value_buy and not (window == "rebuilder" and young) and not spoiler:
+                if lineup_gain < 0.0015 and not value_buy and not (window == "rebuilder" and young):
                     continue
                 fit += min(0.25, max(0.0, lineup_gain) * 20.0)
-            if spoiler:
-                fit += 0.15 * heat
             min_fit = _min_fit_for_ovr(ovr)
             if ovr >= 86 and day >= 12:
                 min_fit = max(0.08, min_fit - 0.06)
@@ -952,7 +944,8 @@ def _collect_cpu_offers(
                 "aav_m": offer_aav,
                 "years": years,
                 "day": day,
-                "ntc": False,
+                # Good players expect protection from every bidder, not just the user.
+                "ntc": bool(ovr >= 84 and not (ovr >= 90 and years >= 5)),
                 "nmc": bool(ovr >= 90 and years >= 5),
                 "fit": round(fit, 3),
                 "need": round(need, 3),
@@ -961,15 +954,15 @@ def _collect_cpu_offers(
             entry["offers"] = offers[-32:]
             existing_offers = entry["offers"]
             entry["offer_count"] = len(entry["offers"])
-            entry["best_offer_m"] = round(
-                max(float(entry.get("best_offer_m") or 0), offer_aav), 3
-            )
-            # Refresh ask with live market pressure.
+            entry["best_offer_m"] = round(max(float(o.get("aav_m") or 0) for o in existing_offers), 3)
+            # Refresh ask with live market pressure: lowballs don't make him pricier.
+            _ask_now = float(entry.get("ask_aav_m") or 0) or float(fair)
+            _serious = sum(1 for o in existing_offers if float(o.get("aav_m") or 0) >= _ask_now * 0.85)
             entry["ask_aav_m"] = _ask_for_player(
                 player,
                 league,
                 days_on_market=int(entry.get("days_on_market") or 0),
-                offer_count=int(entry.get("offer_count") or 0),
+                offer_count=_serious,
             )
             new_offers.append({"player_id": pid, **offer})
             committed_m[tid] = committed_m.get(tid, 0.0) - prior_here + float(offer_aav)
@@ -991,6 +984,8 @@ def _update_player_decision(entry: Dict[str, Any], book: Dict[str, Any], *, day:
     days = int(entry.get("days_on_market") or 0)
     offers = list(entry.get("offers") or [])
     offer_count = len(offers)
+    # Best offer is what's on the table now, not the highest number ever seen.
+    entry["best_offer_m"] = round(max((float(o.get("aav_m") or 0) for o in offers), default=0.0), 3)
     best = float(entry.get("best_offer_m") or 0)
     # A great-fit club at 95% of his ask is a close offer; a bad fit at 100% isn't.
     if entry.get("best_offer_fit_m") is not None:
@@ -1178,11 +1173,16 @@ def _try_sign_leaning_players(
         # waits for it to resolve instead of taking a lower CPU bid.
         _pid_e = str(entry.get("player_id") or "")
         user_bid = _user_pending_offer_aav(session, _pid_e)
-        if user_bid > 0 and fa_offer_value(
+        _uval = fa_offer_value(
             session, player, user_tid, user_bid, _user_pending_offer_years(session, _pid_e), league=league
-        ) >= float(offers[0]["value"]) - 1e-6:
+        ) if user_bid > 0 else 0.0
+        # He told the user yes and asked for a few days. He keeps his word for that long
+        # unless a club comes in clearly higher (10%+ in value to him).
+        if user_bid > 0 and _uval >= float(offers[0]["value"]) * 0.90:
             since = int(entry.setdefault("user_wait_since_day", day) or day)
-            if day - since < 3:
+            _pend = ((getattr(session, "resign_negotiations", None) or {}).get(_pid_e) or {}).get("pending_offer") or {}
+            _wait = max(3, min(6, int(_pend.get("resolve_days") or 3) + 1))
+            if day - since < _wait:
                 entry["state"] = STATE_EVALUATING
                 entry["reason"] = "Leaning toward your offer"
                 continue
@@ -1239,6 +1239,9 @@ def _try_sign_leaning_players(
             if not agreed:
                 entry["state"] = STATE_EVALUATING
                 entry["reason"] = "Rejected latest terms — still evaluating"
+                continue
+            if float(final_aav) > max(space, spendable) + 1e-6:
+                # Forced signings skip cap validation; the agreed number must still fit.
                 continue
             result = sign_player_to_team(
                 player,

@@ -50,15 +50,14 @@ PASSIVE_ASSIGNED_DAILY = 0.95
 PASSIVE_WATCHLIST_DAILY = 0.16
 PASSIVE_TARGET_BONUS = 0.20
 PASSIVE_REGION_DAILY = 0.10
-PASSIVE_TOP_RANK_DAILY = 0.06
+PASSIVE_TOP_RANK_DAILY = 0.0
 PASSIVE_TOP_RANK_CUTOFF = 120
 PASSIVE_MAX_WITHOUT_ACTION = 62.0
-#: League-wide word of mouth: every prospect's file creeps forward a little while the
-#: calendar runs, even with no scout on him. Rank-weighted, capped at a tier read.
-PASSIVE_BASELINE_DAILY_TOP = 0.18   # ranks 1-64
-PASSIVE_BASELINE_DAILY_MID = 0.10   # ranks 65-160
-PASSIVE_BASELINE_DAILY_REST = 0.06
-PASSIVE_BASELINE_CAP = 35.0
+#: League-wide word of mouth is a rumor, not a file. It stays under the 30% tier read.
+PASSIVE_BASELINE_DAILY_TOP = 0.04   # ranks 1-64
+PASSIVE_BASELINE_DAILY_MID = 0.02   # ranks 65-160
+PASSIVE_BASELINE_DAILY_REST = 0.01
+PASSIVE_BASELINE_CAP = 12.0
 PASSIVE_TARGET_CAP = 78.0
 PASSIVE_ASSIGN_KICKSTART = 3.0
 PASSIVE_FULL_FILE_DAYS = 14
@@ -67,7 +66,7 @@ MAX_ASSIGNED_PASSIVE_TARGETS = 64
 ASSIGNMENT_FREE_SLOTS = 12
 ASSIGNMENT_CAP_SLOTS_DEFAULT = 5
 SPOTLIGHT_MAX_TARGETS = 5
-SPOTLIGHT_PASSIVE_DAILY_BONUS = 5.0
+SPOTLIGHT_PASSIVE_DAILY_BONUS = 0.85
 SPOTLIGHT_MIN_RANK = 100
 HIDDEN_CEILING_POOL_SIZE = 20
 CEILING_FOG_DECAY_MONTH = 10
@@ -167,21 +166,158 @@ def _draft_scout_completion(rank: int, month: Optional[int], key: str) -> float:
     return float(max(8.0, min(88.0, base + month_bonus + jitter)))
 
 
-def _draft_ovr_range(true_ovr: float, scouted: float) -> Dict[str, float]:
+SKILL_KEYS = (
+    "skating",
+    "shooting",
+    "passing",
+    "defense",
+    "physical",
+    "hockey_iq",
+    "compete",
+    "poise",
+    "consistency",
+    "coachability",
+)
+_CHARACTER_SKILL_KEYS = frozenset({"compete", "poise", "consistency", "coachability"})
+_PUBLIC_SKILL_FIELDS = SKILL_KEYS + (
+    "skating_rating",
+    "def_rating",
+    "iq_rating",
+    "physical_rating",
+    "competitiveness",
+)
+
+
+def _draft_ovr_range(true_ovr: float, scouted: float, seed_key: str = "") -> Dict[str, float]:
     """Current-ability band around a known true OVR.
 
     Delegates to the shared band so the scouting screen, the big board and draft
-    night cannot drift apart.
+    night cannot drift apart. The seed is the prospect, not the true overall.
     """
     from services.draft_ranking_logic import compute_public_ovr_band
 
     band = compute_public_ovr_band(
         float(true_ovr),
         float(scouted),
-        seed_key=f"{round(float(true_ovr), 1)}",
+        seed_key=str(seed_key or "ovr"),
         reveal_threshold=float(DRAFT_OVR_REVEAL_THRESHOLD),
+        exact_threshold=float(DRAFT_OVR_EXACT_THRESHOLD),
     )
     return {"low": float(band["low"]), "high": float(band["high"])}
+
+
+def fog_ceiling(true_pot: float, scouted: float, seed: str) -> Tuple[float, Dict[str, float]]:
+    """Scout-facing ceiling. The midpoint misses the truth until the file is exact."""
+    try:
+        pot = max(50.0, min(99.0, float(true_pot)))
+    except (TypeError, ValueError):
+        pot = 70.0
+    try:
+        scout = max(0.0, min(100.0, float(scouted or 0.0)))
+    except (TypeError, ValueError):
+        scout = 0.0
+    if scout >= DRAFT_OVR_EXACT_THRESHOLD:
+        shown = round(pot, 1)
+        return shown, {"low": shown, "high": shown, "confidence": round(scout, 1)}
+    unknown = 1.0 - scout / max(1.0, DRAFT_OVR_EXACT_THRESHOLD)
+    h = abs(_stable_hash(f"{seed}:ceil"))
+    bias = ((h % 21) - 10) / 10.0 * (9.0 * unknown)
+    center = max(50.0, min(97.0, pot + bias))
+    span = max(1.5, 12.0 * unknown)
+    lo = round(max(50.0, center - span), 1)
+    hi = round(min(99.0, center + span * 0.85), 1)
+    if hi < lo:
+        lo, hi = hi, lo
+    shown = round((lo + hi) / 2.0, 1)
+    return shown, {"low": lo, "high": hi, "confidence": round(scout, 1)}
+
+
+def fog_skills(true_skills: Mapping[str, Any], scouted: float, seed: str) -> Tuple[Dict[str, int], Dict[str, Dict[str, int]]]:
+    """Exact grades at 92%+. Wide bands from 40% (character grades from 72%)."""
+    try:
+        scout = max(0.0, min(100.0, float(scouted or 0.0)))
+    except (TypeError, ValueError):
+        scout = 0.0
+    exact: Dict[str, int] = {}
+    bands: Dict[str, Dict[str, int]] = {}
+    if scout < 40.0 or not isinstance(true_skills, Mapping):
+        return exact, bands
+    for key, raw in true_skills.items():
+        name = str(key)
+        if name not in SKILL_KEYS:
+            continue
+        if name in _CHARACTER_SKILL_KEYS and scout < DRAFT_OVR_REVEAL_THRESHOLD:
+            continue
+        try:
+            val = float(raw)
+        except (TypeError, ValueError):
+            continue
+        if scout >= DRAFT_OVR_EXACT_THRESHOLD:
+            exact[name] = int(round(max(35.0, min(99.0, val))))
+            continue
+        unknown = max(0.0, 1.0 - (scout - 40.0) / max(1.0, DRAFT_OVR_EXACT_THRESHOLD - 40.0))
+        span = max(2.0, 12.0 * unknown)
+        jitter = ((abs(_stable_hash(f"{seed}:{name}")) % 9) - 4) * 0.6 * unknown
+        mid = val + jitter
+        bands[name] = {
+            "low": int(round(max(35.0, mid - span))),
+            "high": int(round(min(99.0, mid + span * 0.75))),
+        }
+    return exact, bands
+
+
+def remember_private_truth(session: FranchiseSession, prospect_id: str, row: Mapping[str, Any]) -> None:
+    """Server-only true ceiling, overall, and skills. Never copied onto a public row."""
+    pid = str(prospect_id or "").strip()
+    if not pid or not isinstance(row, Mapping):
+        return
+    state = _ensure_scouting_state(session)
+    bag = state.setdefault("private_truth", {})
+    if not isinstance(bag, dict):
+        bag = {}
+        state["private_truth"] = bag
+    prev = bag.get(pid) if isinstance(bag.get(pid), dict) else {}
+    stored = dict(prev)
+    skills = dict(stored.get("skills") or {}) if isinstance(stored.get("skills"), dict) else {}
+    for key in SKILL_KEYS:
+        if row.get(key) is not None:
+            skills[key] = row.get(key)
+    if skills:
+        stored["skills"] = skills
+    for src, dest in (("true_potential_score", "true_potential"), ("true_ovr", "true_ovr")):
+        if row.get(src) is not None:
+            try:
+                stored[dest] = float(row.get(src))
+            except (TypeError, ValueError):
+                pass
+    bag[pid] = stored
+
+
+def _private_record(session: Optional[FranchiseSession], prospect_id: str) -> Dict[str, Any]:
+    if session is None:
+        return {}
+    state = getattr(session, "scouting_state", None)
+    if not isinstance(state, dict):
+        return {}
+    bag = state.get("private_truth")
+    if not isinstance(bag, dict):
+        return {}
+    row = bag.get(str(prospect_id))
+    return dict(row) if isinstance(row, dict) else {}
+
+
+def redact_public_skills(entry: Dict[str, Any], scouted: float, seed: str) -> None:
+    """Drop true skill grades from a public board row. Bands replace them."""
+    true_skills = {k: entry.get(k) for k in SKILL_KEYS if entry.get(k) is not None}
+    for key in _PUBLIC_SKILL_FIELDS:
+        entry.pop(key, None)
+    exact, bands = fog_skills(true_skills, scouted, seed)
+    if exact:
+        entry.update(exact)
+    if bands:
+        entry["skill_bands"] = bands
+    else:
+        entry.pop("skill_bands", None)
 
 
 def _coerce_ovr_range(raw: Any) -> Optional[Dict[str, float]]:
@@ -345,6 +481,9 @@ def _sync_scouting_class(session: FranchiseSession, state: Dict[str, Any], entri
     first_sync = not prev
     prospects = state.get("prospects") if isinstance(state.get("prospects"), dict) else {}
     state["prospects"] = {k: v for k, v in prospects.items() if k in live}
+    truth = state.get("private_truth")
+    if isinstance(truth, dict):
+        state["private_truth"] = {k: v for k, v in truth.items() if k in live}
     state["watchlist"] = [x for x in list(state.get("watchlist") or []) if str(x) in live]
     state["scout_spotlight"] = [x for x in _spotlight_ids(state) if x in live]
     if not first_sync:
@@ -397,6 +536,23 @@ def _expire_deployments(state: Dict[str, Any], cur_cursor: int) -> bool:
 def _assignment_slot_limit(state: Mapping[str, Any]) -> int:
     slots = int(state.get("assignment_cap_slots") or ASSIGNMENT_CAP_SLOTS_DEFAULT)
     return min(MAX_ASSIGNED_PASSIVE_TARGETS, ASSIGNMENT_FREE_SLOTS + max(0, slots) * 10)
+
+
+def _assigned_within_cap(state: Mapping[str, Any]) -> set:
+    """The oldest assignments that still fit the slot limit. Extras get no assigned rate."""
+    limit = _assignment_slot_limit(state)
+    prospects = state.get("prospects") if isinstance(state.get("prospects"), dict) else {}
+    rows: List[Tuple[int, str]] = []
+    for key, ov in prospects.items():
+        if not isinstance(ov, dict) or not str(ov.get("assigned_scout") or "").strip():
+            continue
+        try:
+            at = int(ov.get("assigned_at_cursor")) if ov.get("assigned_at_cursor") is not None else 10**9
+        except (TypeError, ValueError):
+            at = 10**9
+        rows.append((at, str(key)))
+    rows.sort()
+    return {pid for _, pid in rows[:limit]}
 
 
 def _count_assigned_prospects(state: Mapping[str, Any]) -> int:
@@ -466,12 +622,26 @@ def _film_study_eligible(state: Mapping[str, Any], prospect_id: str) -> bool:
     return bool(str(overlay.get("assigned_scout") or "").strip())
 
 
-def _apply_film_study_reveals(entry: Mapping[str, Any], patch: Dict[str, Any]) -> None:
+def _apply_film_study_reveals(
+    entry: Mapping[str, Any],
+    patch: Dict[str, Any],
+    *,
+    session: Optional[FranchiseSession] = None,
+    prospect_id: str = "",
+) -> None:
     """Reveal off-sheet traits from tape — decision-making, maturity, system fit."""
     reveals: List[str] = []
-    iq = entry.get("iq_rating") or entry.get("hockey_iq")
-    coach = entry.get("coachability")
-    compete = entry.get("compete") or entry.get("competitiveness")
+    priv = _private_record(session, prospect_id)
+    skills = priv.get("skills") if isinstance(priv.get("skills"), dict) else {}
+    iq = skills.get("hockey_iq") if isinstance(skills, dict) else None
+    if iq is None:
+        iq = entry.get("iq_rating") or entry.get("hockey_iq")
+    coach = skills.get("coachability") if isinstance(skills, dict) else None
+    if coach is None:
+        coach = entry.get("coachability")
+    compete = skills.get("compete") if isinstance(skills, dict) else None
+    if compete is None:
+        compete = entry.get("compete") or entry.get("competitiveness")
     if iq is not None:
         reveals.append(f"Hockey IQ reads as {float(iq):.0f} on tape")
     if coach is not None:
@@ -700,15 +870,9 @@ def _scout_file_timeline(
         region_slug = _slug(_region_for_country(str(entry.get("country") or "")))
     in_deployed = country_slug in deployed_countries or region_slug in deployed_regions
 
-    prospects = state.get("prospects") if isinstance(state.get("prospects"), dict) else {}
-    assigned_count = sum(
-        1
-        for ov in prospects.values()
-        if isinstance(ov, dict) and str(ov.get("assigned_scout") or "").strip()
-    )
-    assigned_under_cap = assigned_count <= _assignment_slot_limit(state)
-    spotlight = set(_spotlight_ids(state))
     pid_key = str(entry.get("key") or entry.get("id") or "")
+    assigned_under_cap = pid_key in _assigned_within_cap(state)
+    spotlight = set(_spotlight_ids(state))
 
     daily = _passive_daily_rate(
         entry,
@@ -723,7 +887,7 @@ def _scout_file_timeline(
         daily += PASSIVE_ASSIGNED_DAILY * (
             _scout_speed_mult(session, str(overlay.get("assigned_scout") or ""), entry) - 1.0
         )
-    if pid_key in spotlight and assigned:
+    if pid_key in spotlight and assigned and assigned_under_cap:
         daily += SPOTLIGHT_PASSIVE_DAILY_BONUS
     if month == 7:
         daily *= 0.35
@@ -849,16 +1013,11 @@ def apply_passive_scouting_progress(session: FranchiseSession, *, days: int = 1)
         if str(d.get("kind") or "") == "country"
     }
 
-    assigned_limit = _assignment_slot_limit(state)
-    assigned_count = _count_assigned_prospects(state)
+    allowed_assigned = _assigned_within_cap(state)
 
     changed = _charge_deployment_salary(session, state, cur_cursor=cur_cursor) or class_changed or expired
-    try:
-        from services.league_operations import staff_user_effect
-
-        director_speed = float(staff_user_effect(session, "scout_speed", 1.0))
-    except Exception:
-        director_speed = 1.0
+    sync_desk_budget(session)
+    director_speed = _dept_speed(session)
     milestones: List[Dict[str, Any]] = []
     disc_before = len(list(state.get("discoveries") or []))
     for entry in entries:
@@ -878,9 +1037,9 @@ def apply_passive_scouting_progress(session: FranchiseSession, *, days: int = 1)
         on_watchlist = bool(overlay.get("watchlist")) or pid in watchlist
         is_target = bool(overlay.get("target"))
 
-        if assigned and assigned_count <= assigned_limit:
+        if assigned and pid in allowed_assigned:
             gain += PASSIVE_ASSIGNED_DAILY * _scout_speed_mult(session, assigned, entry)
-        if pid in spotlight and assigned:
+        if pid in spotlight and assigned and pid in allowed_assigned:
             gain += SPOTLIGHT_PASSIVE_DAILY_BONUS
         if on_watchlist:
             gain += PASSIVE_WATCHLIST_DAILY
@@ -1003,6 +1162,56 @@ def _intensity_mult(intensity: str) -> float:
     return float(INTENSITY_MULT.get(str(intensity or "normal").lower(), 1.0))
 
 
+def sync_desk_budget(session: FranchiseSession) -> float:
+    """Desk dollars follow club revenue and the league scouting-budget rule."""
+    state = _ensure_scouting_state(session)
+    current = float(state.get("budget") or DEFAULT_SCOUTING_BUDGET)
+    uid = str(getattr(session, "user_team_id", "") or "")
+    teams = getattr(session, "team_by_id", None) or {}
+    if not uid or not isinstance(teams, Mapping) or teams.get(uid) is None:
+        return current
+    try:
+        from services.league_governance import revenue_scouting_budget
+
+        budget = float(revenue_scouting_budget(session, uid))
+    except Exception:
+        return current
+    try:
+        from services.espionage import covert_budget_bonus
+
+        budget += float(covert_budget_bonus(session) or 0.0)
+    except Exception:
+        pass
+    state["budget"] = float(budget)
+    state["budget_source"] = "revenue"
+    return float(budget)
+
+
+def _budget_quality_shift(session: FranchiseSession) -> float:
+    """How far this desk sits from a $2.5M department, in scout-quality points."""
+    state = getattr(session, "scouting_state", None)
+    budget = DEFAULT_SCOUTING_BUDGET
+    if isinstance(state, dict):
+        try:
+            budget = float(state.get("budget") or DEFAULT_SCOUTING_BUDGET)
+        except (TypeError, ValueError):
+            budget = DEFAULT_SCOUTING_BUDGET
+    ratio = budget / float(DEFAULT_SCOUTING_BUDGET)
+    return max(-12.0, min(16.0, (ratio - 1.0) * 22.0))
+
+
+def _dept_speed(session: FranchiseSession) -> float:
+    return max(0.82, min(1.28, 1.0 + _budget_quality_shift(session) / 50.0))
+
+
+def _dept_accuracy(session: FranchiseSession) -> float:
+    """Positive narrows the band. Negative widens it. Neither reveals the true overall."""
+    shift = _budget_quality_shift(session)
+    if shift >= 0:
+        return min(0.22, shift / 70.0)
+    return max(-0.18, shift / 80.0)
+
+
 def _scout_pool(session: FranchiseSession) -> List[Dict[str, Any]]:
     """Procedural scout staff tied to franchise session (no fixed player identities)."""
     seed = abs(_stable_hash(str(session.session_id))) % 10_000
@@ -1024,6 +1233,7 @@ def _scout_pool(session: FranchiseSession) -> List[Dict[str, Any]]:
     for i, (region, code) in enumerate(regions):
         sid = f"scout-{code.lower()}"
         quality = 68 + ((seed + i * 17) % 28)
+        quality = int(max(55, min(95, quality + _budget_quality_shift(session))))
         speed_mult = 0.82 + (quality - 68) / 35.0
         speed_mult = round(speed_mult, 3)
         days_to_72 = int(round(DRAFT_OVR_REVEAL_THRESHOLD / max(0.15, PASSIVE_ASSIGNED_DAILY * speed_mult)))
@@ -1042,8 +1252,8 @@ def _scout_pool(session: FranchiseSession) -> List[Dict[str, Any]]:
                 "country": "",
                 "quality": quality,
                 "rating": quality,
-                "accuracy": quality,
-                "evaluation_accuracy": quality,
+                "accuracy": int(max(50, min(97, quality + _dept_accuracy(session) * 40))),
+                "evaluation_accuracy": int(max(50, min(97, quality + _dept_accuracy(session) * 40))),
                 "workload": 0,
                 "specialty": region,
                 "specialization": spec_map.get(region, region),
@@ -1075,11 +1285,7 @@ def _scouted_pct(entry: Mapping[str, Any], overlay: Mapping[str, Any], month: Op
         return float(max(0.0, min(100.0, overlay["scouted_percentage"])))
     if entry.get("scouted_percentage") is not None:
         return float(max(0.0, min(100.0, entry["scouted_percentage"])))
-    rank = int(entry.get("rank") or 999)
-    key = str(entry.get("key") or entry.get("id") or "")
-    base = float(_draft_scout_completion(rank, month, key))
-    bonus = float(overlay.get("scouted_bonus") or 0.0)
-    return float(max(0.0, min(100.0, base + bonus)))
+    return 0.0
 
 
 def _normalize_prospect(
@@ -1103,42 +1309,35 @@ def _normalize_prospect(
             region = "Europe" if country not in ("Unknown", "") else "International"
 
     scouted = _scouted_pct(entry, overlay, month)
-    potential = float(entry.get("potential_score") or 70)
-    ovr_revealed = bool(entry.get("ovr_revealed")) or scouted >= float(DRAFT_OVR_REVEAL_THRESHOLD)
+    priv = _private_record(session, pid)
+    exact_ovr = scouted >= float(DRAFT_OVR_EXACT_THRESHOLD)
+    try:
+        true_ovr = float(priv.get("true_ovr")) if priv.get("true_ovr") is not None else None
+    except (TypeError, ValueError):
+        true_ovr = None
+    if true_ovr is None and entry.get("true_ovr") is not None:
+        try:
+            true_ovr = float(entry.get("true_ovr"))
+        except (TypeError, ValueError):
+            true_ovr = None
 
-    # The board strips `true_ovr` for unrevealed prospects, so never fall back to
-    # `potential_score` here — that centers the *current* OVR band on the ceiling.
-    # Prefer the band the board already computed; only re-derive when we truly
-    # hold the revealed overall.
-    true_ovr_raw = entry.get("true_ovr")
-    true_ovr = float(true_ovr_raw) if true_ovr_raw is not None else 0.0
+    # Prefer the band the board already computed. Re-derive only from a server-side
+    # true overall, seeded by the prospect id so the miss is not a function of the number.
     ovr_range = _coerce_ovr_range(entry.get("ovr_range")) or _coerce_ovr_range(
         entry.get("current_ovr_range")
     )
-    if ovr_range is None:
-        if true_ovr_raw is not None:
-            ovr_range = _draft_ovr_range(true_ovr, scouted)
+    if exact_ovr and true_ovr is not None:
+        shown = round(true_ovr, 1)
+        ovr_range = {"low": shown, "high": shown}
+    elif ovr_range is None:
+        if true_ovr is not None:
+            ovr_range = _draft_ovr_range(true_ovr, scouted, pid)
         else:
             est = entry.get("current_ovr_estimate")
-            if est is not None:
-                ovr_range = {"low": round(float(est), 1), "high": round(float(est), 1)}
+            if est is not None and scouted >= float(DRAFT_OVR_REVEAL_THRESHOLD):
+                ovr_range = _draft_ovr_range(float(est), max(0.0, scouted - 20.0), pid)
             else:
                 ovr_range = {"low": 0.0, "high": 0.0}
-    # Scouting director accuracy (league_operations staff): tighten the band toward the truth.
-    if session is not None and true_ovr_raw is not None:
-        try:
-            from services.league_operations import staff_user_effect
-
-            tighten = float(staff_user_effect(session, "scout_accuracy", 0.0))
-            if tighten > 0 and float(ovr_range["high"]) > float(ovr_range["low"]):
-                lo, hi = float(ovr_range["low"]), float(ovr_range["high"])
-                anchor = min(hi, max(lo, true_ovr))
-                ovr_range = {
-                    "low": round(lo + (anchor - lo) * tighten, 1),
-                    "high": round(hi - (hi - anchor) * tighten, 1),
-                }
-        except Exception:
-            pass
     floor = float(ovr_range["low"])
 
     traits = list(overlay.get("traits") or [])
@@ -1151,22 +1350,31 @@ def _normalize_prospect(
     if isinstance(stock, (int, float)):
         stock = "Rising" if float(stock) > 1 else "Falling" if float(stock) < -1 else "Stable"
 
-    skills = {
-        k: entry[k]
-        for k in (
-            "skating",
-            "shooting",
-            "passing",
-            "defense",
-            "physical",
-            "hockey_iq",
-            "compete",
-            "poise",
-            "consistency",
-            "coachability",
+    true_skills = priv.get("skills") if isinstance(priv.get("skills"), dict) else {}
+    if not true_skills:
+        true_skills = {k: entry.get(k) for k in SKILL_KEYS if entry.get(k) is not None}
+    skills, skill_bands = fog_skills(true_skills, scouted, pid)
+    try:
+        true_pot = float(priv.get("true_potential")) if priv.get("true_potential") is not None else None
+    except (TypeError, ValueError):
+        true_pot = None
+    if true_pot is not None:
+        upside, upside_range = fog_ceiling(true_pot, scouted, pid)
+    else:
+        try:
+            upside = round(min(99.0, float(entry.get("potential_score") or 70)), 1)
+        except (TypeError, ValueError):
+            upside = 70.0
+        board_range = entry.get("potential_range") if isinstance(entry.get("potential_range"), Mapping) else None
+        upside_range = (
+            {
+                "low": round(float(board_range.get("low")), 1),
+                "high": round(float(board_range.get("high")), 1),
+            }
+            if board_range and board_range.get("low") is not None and board_range.get("high") is not None
+            else None
         )
-        if entry.get(k) is not None
-    }
+    discovered = bool(overlay.get("miss_discovered"))
 
     out: Dict[str, Any] = {
         "id": pid,
@@ -1191,17 +1399,19 @@ def _normalize_prospect(
         "rank": int(entry.get("rank") or 0),
         "scouted_percentage": round(scouted, 1),
         "scouted": round(scouted, 1),
-        "upside": round(min(99.0, potential), 1),
+        "upside": upside,
+        "upside_range": upside_range,
         "floor": round(floor, 1),
         "ovr_range": ovr_range,
-        "ovr_confidence": str(entry.get("ovr_confidence") or ("exact" if ovr_revealed else "range")),
-        "ovr_revealed": bool(ovr_revealed),
+        "ovr_confidence": "exact" if exact_ovr else "range" if scouted >= float(DRAFT_OVR_REVEAL_THRESHOLD) else "fog",
+        "ovr_revealed": bool(exact_ovr and true_ovr is not None),
         "risk": str(entry.get("risk") or "Medium"),
         "projection": str(entry.get("projection") or ""),
         "traits": traits,
         "red_flags": red_flags,
         "notes": notes,
         "skills": skills,
+        "skill_bands": skill_bands,
         "watchlist": bool(
             overlay.get("watchlist")
             or entry.get("watchlist")
@@ -1212,7 +1422,7 @@ def _normalize_prospect(
         "assigned_scout": str(overlay.get("assigned_scout") or entry.get("assigned_scout") or ""),
         "spotlight": bool(overlay.get("spotlight"))
         or (session is not None and pid in _spotlight_ids(_ensure_scouting_state(session))),
-        "public_miss_type": str(overlay.get("public_miss_type") or ""),
+        "public_miss_type": str(overlay.get("public_miss_type") or "") if discovered else "",
         "film_study_complete": bool(overlay.get("film_study_complete")),
         "miss_discovered": bool(overlay.get("miss_discovered")),
         "draft_stock": stock,
@@ -1236,8 +1446,8 @@ def _normalize_prospect(
         "height": entry.get("height"),
         "weight": entry.get("weight"),
     }
-    if ovr_revealed and entry.get("true_ovr") is not None:
-        out["true_ovr"] = round(float(entry.get("true_ovr")), 1)
+    if exact_ovr and true_ovr is not None:
+        out["true_ovr"] = round(float(true_ovr), 1)
 
     for k in (
         "gp",
@@ -1438,6 +1648,7 @@ def _region_counts(entries: List[Mapping[str, Any]]) -> Dict[str, int]:
 
 def get_scouting_state(session: FranchiseSession) -> Dict[str, Any]:
     state = _ensure_scouting_state(session)
+    sync_desk_budget(session)
     entries = _draft_entries(session)
     _sync_scouting_class(session, state, entries)
     ctx = _draft_franchise_date_context(session)
@@ -1854,7 +2065,7 @@ def _apply_to_targets(
             traits.append("Character profile updated")
             patch["traits"] = traits[-8:]
         elif action == "film_study":
-            _apply_film_study_reveals(entry, patch)
+            _apply_film_study_reveals(entry, patch, session=session, prospect_id=pid)
 
         _set_prospect_overlay(state, pid, patch)
         _maybe_award_discovery(session, state, pid, {**overlay, **patch}, entry, new_pct)
@@ -2227,6 +2438,7 @@ def apply_scouting_command(
         }
 
     _sync_scouting_class(session, state, _draft_entries(session))
+    sync_desk_budget(session)
     # Resolve targets and price first; nothing is applied until the budget clears.
     affected, cost = _apply_to_targets(session, state, body, action, dry_run=True)
     if action == "film_study" and not affected:
@@ -2390,6 +2602,141 @@ def auto_assign_scouts(
     if freed:
         msg += f"; {freed} scout(s) moved off finished files"
     return {"ok": True, "message": msg + ".", "assigned": assigned, "freed": freed}
+
+
+BULK_RANGE_MAX = 64
+
+
+def bulk_scout_range(
+    session: FranchiseSession,
+    rank_from: int,
+    rank_to: int,
+    *,
+    bump_auto: bool = True,
+) -> Dict[str, Any]:
+    """Bulk scouting: put scouts on every prospect ranked #rank_from..#rank_to.
+
+    Uses the same daily-growth assignment as one-by-one scouting, inside the same slot
+    limit. Finished files are freed first; with bump_auto, staff auto-picks outside the
+    range give up their slots (furthest down the board first). Your own manual
+    assignments are never bumped. Bulk files are manual, so they run to 100%.
+    """
+    state = _ensure_scouting_state(session)
+    entries = list(_draft_entries(session))
+    if not entries:
+        return {"ok": False, "message": "No draft class to scout yet."}
+    lo, hi = sorted((max(1, int(rank_from or 1)), max(1, int(rank_to or 1))))
+    if hi - lo + 1 > BULK_RANGE_MAX:
+        hi = lo + BULK_RANGE_MAX - 1
+    _sync_scouting_class(session, state, entries)
+    cur = int(getattr(session, "calendar_cursor", 0) or 0)
+    by_key = {str(e.get("key") or ""): e for e in entries if e.get("key")}
+
+    def _rank(e: Mapping[str, Any]) -> int:
+        try:
+            return int(e.get("rank") or 999)
+        except (TypeError, ValueError):
+            return 999
+
+    targets = sorted((e for e in entries if lo <= _rank(e) <= hi), key=_rank)
+    if not targets:
+        return {"ok": False, "message": f"No prospects ranked #{lo}–#{hi}."}
+    target_keys = {str(e.get("key") or "") for e in targets}
+
+    freed = 0
+    load: Dict[str, int] = {}
+    for pid, ov in list((state.get("prospects") or {}).items()):
+        if not isinstance(ov, dict) or not str(ov.get("assigned_scout") or "").strip():
+            continue
+        if float(ov.get("scouted_percentage") or 0.0) >= 100.0 or pid not in by_key:
+            _set_prospect_overlay(state, pid, {"assigned_scout": "", "assigned_at_cursor": None})
+            freed += 1
+            continue
+        sc = _scout_lookup(session, str(ov.get("assigned_scout")))
+        sid = str((sc or {}).get("id") or ov.get("assigned_scout"))
+        load[sid] = load.get(sid, 0) + 1
+
+    already = full = 0
+    need: List[Mapping[str, Any]] = []
+    for e in targets:
+        ov = _prospect_overlay(state, str(e.get("key") or ""))
+        if float(ov.get("scouted_percentage") or 0.0) >= 100.0:
+            full += 1
+        elif str(ov.get("assigned_scout") or "").strip():
+            already += 1
+            if ov.get("auto_assigned"):
+                # Promote staff auto-files in range to manual so they finish.
+                _set_prospect_overlay(state, str(e.get("key") or ""), {"auto_assigned": False})
+        else:
+            need.append(e)
+
+    limit = _assignment_slot_limit(state)
+    used = _count_assigned_prospects(state)
+    bumped = 0
+    if bump_auto and used + len(need) > limit:
+        bumpable = []
+        for pid, ov in (state.get("prospects") or {}).items():
+            if not isinstance(ov, dict) or pid in target_keys:
+                continue
+            if str(ov.get("assigned_scout") or "").strip() and ov.get("auto_assigned") and not ov.get("target") and not ov.get("watchlist"):
+                bumpable.append((_rank(by_key.get(pid) or {}), pid))
+        for _r, pid in sorted(bumpable, reverse=True):
+            if used + len(need) <= limit:
+                break
+            ov = _prospect_overlay(state, pid)
+            sid = str(ov.get("assigned_scout") or "")
+            _set_prospect_overlay(state, pid, {"assigned_scout": "", "assigned_at_cursor": None})
+            if sid in load:
+                load[sid] = max(0, load[sid] - 1)
+            used -= 1
+            bumped += 1
+
+    assigned = 0
+    for e in need:
+        if used >= limit:
+            break
+        k = str(e.get("key") or "")
+        ov = _prospect_overlay(state, k)
+        sc = _best_scout_for(session, e, load)
+        sid = str(sc.get("id") or "")
+        current = float(ov.get("scouted_percentage") or 0.0)
+        _set_prospect_overlay(state, k, {
+            "assigned_scout": sid,
+            "auto_assigned": False,
+            "assigned_at_cursor": cur,
+            "scouted_percentage": round(min(100.0, current + PASSIVE_ASSIGN_KICKSTART), 1),
+        })
+        load[sid] = load.get(sid, 0) + 1
+        used += 1
+        assigned += 1
+    no_room = len(need) - assigned
+
+    session._cached_scouting_prospects_payload = None
+    session._cached_scouting_world_payload = None
+    invalidate_session_payload_caches(session, "scouting_meta")
+    parts = [f"Scouts on {assigned} new file{'s' if assigned != 1 else ''} (#{lo}–#{hi})"]
+    if already:
+        parts.append(f"{already} already being scouted")
+    if full:
+        parts.append(f"{full} already full")
+    if bumped:
+        parts.append(f"{bumped} staff auto-pick{'s' if bumped != 1 else ''} moved off to make room")
+    if no_room:
+        parts.append(f"{no_room} didn't fit — all {limit} slots in use")
+    msg = "; ".join(parts) + "."
+    if assigned:
+        _log_scouting(session, state, "assign", f"Bulk scouting #{lo}–#{hi}: {assigned} new file{'s' if assigned != 1 else ''}", count=assigned)
+    return {
+        "ok": bool(assigned or already or full),
+        "message": msg,
+        "assigned": assigned,
+        "already": already,
+        "full": full,
+        "bumped": bumped,
+        "no_room": no_room,
+        "freed": freed,
+        "range": [lo, hi],
+    }
 
 
 def set_auto_manage(session: FranchiseSession, enabled: bool) -> Dict[str, Any]:

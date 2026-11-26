@@ -205,7 +205,7 @@ def headline_fingerprint(headline: str) -> str:
 
 def claim_league_story_slot(session: Any, event: Dict[str, Any], *, user_club: bool) -> bool:
     """Cap high-volume league copy. User-club stories always publish."""
-    if user_club:
+    if user_club or event.get("force_publish"):
         return True
     slot = story_volume_slot(event)
     headline = str(event.get("headline") or event.get("title") or "")

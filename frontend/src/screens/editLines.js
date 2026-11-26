@@ -2095,9 +2095,10 @@ export function EvenStrengthLines(props) {
   useEffect(() => {
     if (!ahl) return undefined;
     let active = true;
-    getAhlLines().then((d) => { if (active) setAhlData(d || null); }).catch(() => { if (active) setAhlData({ roster: [], lines: null }); });
+    // Refetch when the day moves or a call-up / send-down changes the affiliate roster.
+    getAhlLines().then((d) => { if (active) setAhlData(d || null); }).catch(() => { if (active) setAhlData((prev) => prev || { roster: [], lines: null }); });
     return () => { active = false; };
-  }, [ahl]);
+  }, [ahl, franchiseState?.calendar_cursor, franchiseState?.roster_revision]);
   const team = useMemo(() => teamIdentity(franchiseState, props), [franchiseState, props]);
   const [chemReport, setChemReport] = useState(null);
   const [chemLoading, setChemLoading] = useState(true);
@@ -2197,7 +2198,8 @@ export function EvenStrengthLines(props) {
     // Only the backend counts as "saved": a browser-cached or auto-built lineup
     // is still unsaved, otherwise the Chemistry report projects different lines.
     const savedBase = hasBackend ? chosen.lineState : emptyLines(showThird);
-    const needsDeploySave = hasBackend && [...(backendRaw?.forwards || []), ...(backendRaw?.defense || [])].some((line) => line && line.toi_share == null);
+    // AHL lines have no deploy shares (ice time is set by the slot), so they never need one.
+    const needsDeploySave = !ahl && hasBackend && [...(backendRaw?.forwards || []), ...(backendRaw?.defense || [])].some((line) => line && line.toi_share == null);
     hydratedSession.current = sessionId;
     rosterKeyRef.current = rosterKey;
     const next = chosen.lineState;
@@ -2828,6 +2830,25 @@ export function EvenStrengthLines(props) {
   const rosterLoading = !franchiseState && !players.length;
   const live = !unsaved && !teamChemistry.projected;
 
+  const ahlCoachLines = async () => {
+    if (saving) return;
+    setSaving(true);
+    try {
+      const response = await saveAhlLines({ auto: true });
+      setAhlData(response || null);
+      if (response?.lines) {
+        const built = sanitizeLineup(response.lines, (response.roster || []).map(normalizePlayer), showThird).lineState;
+        setLineState(built);
+        setSavedSnapshot(snapshot(built, {}));
+      }
+      setToast({ type: "success", message: "Coach's lines set: prospects get the big minutes, injured players sit." });
+    } catch (e) {
+      setToast({ type: "error", message: e?.response?.data?.detail || "Couldn't build AHL lines." });
+    } finally {
+      setSaving(false);
+    }
+  };
+
   return <div className={`linebuilder-root lb-dd kl${ahl ? " lb-ahl" : ""}`}>
     <EditLinesStyles />
     <main className="lb-shell kl-shell">
@@ -2838,12 +2859,12 @@ export function EvenStrengthLines(props) {
         onGoalies={() => setMode(LINEUP_MODES.GOALIES)}
         onEvenStrength={() => setMode(LINEUP_MODES.ALL)}
         title={ahl ? `AHL Lines${ahlData?.team_name ? ` · ${ahlData.team_name}` : ""}` : "Lines"}
-        subtitle={ahl ? "Line slots set AHL ice time" : live ? "Live" : unsaved ? "Unsaved changes" : "Projected"}
+        subtitle={ahl ? (unsaved ? "Unsaved changes · line slots set AHL ice time" : "Line slots set AHL ice time") : live ? "Live" : unsaved ? "Unsaved changes" : "Projected"}
         history={{ undo, redo, canUndo: history.length > 0, canRedo: future.length > 0 }}
         actions={{
           clear: clearAll,
           reset: resetSaved,
-          auto: () => setAutoBuild((current) => ({ ...current, open: !current.open, scope: null })),
+          auto: ahl ? ahlCoachLines : () => setAutoBuild((current) => ({ ...current, open: !current.open, scope: null })),
           save: saveLines,
           saving,
           unsaved,

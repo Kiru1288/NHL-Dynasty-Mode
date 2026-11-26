@@ -5435,6 +5435,153 @@ function tradeRecordHeadline(t) {
   return teams.length ? `${teams.join(" ↔ ")} complete a trade` : "Trade completed";
 }
 
+
+/** League-wide player search: pick a name, land in talks with his club, him on the table. */
+function PlayerJump({ meta, onPick }) {
+  const [q, setQ] = useState("");
+  const [open, setOpen] = useState(false);
+  const userTid = String(meta?.userTeamId || "");
+  const teamById = useMemo(() => Object.fromEntries(safeArray(meta?.teams).map((t) => [String(t.id), t])), [meta?.teams]);
+  const hits = useMemo(() => {
+    const needle = q.trim().toLowerCase();
+    if (needle.length < 2) return [];
+    const out = [];
+    Object.entries(meta?.players || {}).forEach(([tid, rows]) => {
+      if (String(tid) === userTid) return;
+      safeArray(rows).forEach((p) => {
+        const nm = String(p?.name || "").toLowerCase();
+        if (nm.includes(needle)) out.push({ tid: String(tid), p });
+      });
+    });
+    return out.sort((a, b) => (Number(b.p.ovr) || 0) - (Number(a.p.ovr) || 0)).slice(0, 8);
+  }, [q, meta?.players, userTid]);
+  return (
+    <div className="kd-jump">
+      <input
+        value={q}
+        placeholder="Find any player…"
+        aria-label="Find a player to trade for"
+        onChange={(e) => { setQ(e.target.value); setOpen(true); }}
+        onFocus={() => setOpen(true)}
+        onBlur={() => setTimeout(() => setOpen(false), 150)}
+      />
+      {open && hits.length ? (
+        <ul className="kd-jump-list" role="listbox">
+          {hits.map(({ tid, p }) => {
+            const t = teamById[tid];
+            return (
+              <li key={`${tid}-${p.id}`}>
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => { onPick(tid, p); setQ(""); setOpen(false); }}
+                >
+                  <b>{Math.round(Number(p.ovr) || 0) || "—"}</b>
+                  <span><strong>{p.name}</strong><small>{p.position || p.pos || ""} · {t?.abbr || tid} · {formatMoneyM(p.capHit)}</small></span>
+                  <em>Trade for him ›</em>
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      ) : null}
+    </div>
+  );
+}
+
+/** Cap at a glance while you build: before/after for both clubs, roster count, and one-click fixes. */
+function CapPlanner({ meta, userTeam, partnerTeam, leftAssets, rightAssets, onRetain, onAddUser, onAddPartner }) {
+  if (!userTeam || !partnerTeam) return null;
+  const out = safeArray(leftAssets).filter(Boolean);
+  const inc = safeArray(rightAssets).filter(Boolean);
+  if (!out.length && !inc.length) return null;
+  const capOf = (a) => (a?.type === "player" ? (Number(a.capHit) || 0) * (1 - (Number(a.retained_pct) || 0) / 100) : 0);
+  const sum = (arr) => arr.reduce((t, a) => t + capOf(a), 0);
+  const uNow = Number(userTeam.capSpace);
+  const pNow = Number(partnerTeam.capSpace);
+  const uAfter = Number.isFinite(uNow) ? uNow + sum(out) - sum(inc) : null;
+  const pAfter = Number.isFinite(pNow) ? pNow + sum(inc) - sum(out) : null;
+  const isNhl = (a) => a?.type === "player" && String(a.orgLevel || a.assignment_level || "nhl").toLowerCase() === "nhl";
+  const uRoster = Number(userTeam.rosterCount) || 0;
+  const uRosterAfter = uRoster - out.filter(isNhl).length + inc.filter((a) => a?.type === "player").length;
+  const used = new Set([...out, ...inc].map((a) => `${a.type}-${a.id}`));
+  const fixes = [];
+  const fmt = (v) => formatMoneyM(v);
+  if (uAfter != null && uAfter < 0) {
+    const over = -uAfter;
+    safeArray(rightAssets).forEach((a, i) => {
+      if (!a || a.type !== "player" || (Number(a.retained_pct) || 0) >= 50) return;
+      const save = (Number(a.capHit) || 0) * (0.5 - (Number(a.retained_pct) || 0) / 100);
+      if (pAfter != null && pAfter - save < 0) return;
+      fixes.push({ key: `ret-r-${i}`, text: `Ask ${partnerTeam.abbr} to keep 50% of ${a.name}`, gain: save, fixes: save >= over, run: () => onRetain("right", i, 50) });
+    });
+    safeArray(meta?.players?.[userTeam.id])
+      .filter((p) => !used.has(`player-${p.id}`) && p.tradeable !== false && (Number(p.capHit) || 0) >= over * 0.6)
+      .sort((a, b) => (Number(a.capHit) || 0) - (Number(b.capHit) || 0) || (Number(a.value) || 0) - (Number(b.value) || 0))
+      .slice(0, 2)
+      .forEach((p) => {
+        const cap = Number(p.capHit) || 0;
+        fixes.push({ key: `send-${p.id}`, text: `Send ${p.name} back (${fmt(cap)})`, gain: cap, fixes: cap >= over && (pAfter == null || pAfter - cap >= 0), run: () => onAddUser(p) });
+      });
+  }
+  if (pAfter != null && pAfter < 0) {
+    const over = -pAfter;
+    safeArray(leftAssets).forEach((a, i) => {
+      if (!a || a.type !== "player" || (Number(a.retained_pct) || 0) >= 50) return;
+      const save = (Number(a.capHit) || 0) * (0.5 - (Number(a.retained_pct) || 0) / 100);
+      if (uAfter != null && uAfter - save < 0) return;
+      fixes.push({ key: `ret-l-${i}`, text: `Keep 50% of ${a.name}'s salary`, gain: save, fixes: save >= over, run: () => onRetain("left", i, 50) });
+    });
+    safeArray(meta?.players?.[partnerTeam.id])
+      .filter((p) => !used.has(`player-${p.id}`) && p.tradeable !== false && (Number(p.capHit) || 0) >= over * 0.6)
+      .sort((a, b) => (Number(a.capHit) || 0) - (Number(b.capHit) || 0))
+      .slice(0, 2)
+      .forEach((p) => {
+        const cap = Number(p.capHit) || 0;
+        fixes.push({ key: `take-${p.id}`, text: `Take back ${p.name} (${fmt(cap)})`, gain: cap, fixes: cap >= over && (uAfter == null || uAfter - cap >= 0), run: () => onAddPartner(p) });
+      });
+  }
+  const tone = (v) => (v == null ? "" : v < 0 ? "is-bad" : v < 1 ? "is-warn" : "is-ok");
+  return (
+    <section className={`kd-cap${(uAfter ?? 0) < 0 || (pAfter ?? 0) < 0 ? " is-over" : ""}`} aria-label="Cap check">
+      <div className="kd-cap-row">
+        <div className={`kd-cap-cell ${tone(uAfter)}`}>
+          <em>{userTeam.abbr || "You"} cap room</em>
+          <b>{fmt(uNow)} <i>→</i> {fmt(uAfter)}</b>
+        </div>
+        <div className={`kd-cap-cell ${tone(pAfter)}`}>
+          <em>{partnerTeam.abbr || "Them"} cap room</em>
+          <b>{fmt(pNow)} <i>→</i> {fmt(pAfter)}</b>
+        </div>
+        <div className={`kd-cap-cell ${uRosterAfter > 23 ? "is-warn" : "is-ok"}`}>
+          <em>Your NHL roster</em>
+          <b>{uRoster} <i>→</i> {uRosterAfter}<small>/23</small></b>
+        </div>
+      </div>
+      {(uAfter != null && uAfter < 0) || (pAfter != null && pAfter < 0) ? (
+        <div className="kd-cap-fix">
+          <strong>
+            {uAfter != null && uAfter < 0 ? `You'd be ${fmt(-uAfter)} over the cap.` : `${partnerTeam.abbr} would be ${fmt(-pAfter)} over the cap.`} Quick fixes:
+          </strong>
+          {fixes.length ? (
+            <div className="kd-cap-fix-list">
+              {fixes.slice(0, 4).map((f) => (
+                <button key={f.key} type="button" className={f.fixes ? "is-fix" : ""} onClick={f.run}>
+                  {f.text}<small>{f.fixes ? "fixes it" : `saves ${fmt(f.gain)}`}</small>
+                </button>
+              ))}
+            </div>
+          ) : (
+            <span className="kd-cap-none">No single move fixes it. Take less salary back or add more of your contracts.</span>
+          )}
+        </div>
+      ) : uRosterAfter > 23 ? (
+        <p className="kd-cap-note">You'd be at {uRosterAfter} NHL players. The trade still goes through; send someone down before the next game.</p>
+      ) : null}
+    </section>
+  );
+}
+
 function MarketPulseStrip({ tradeMarket, teams, userTeamId }) {
   const temp = tradeMarket?.market_temperature || "Cool";
   const tone = marketTempTone(temp);
@@ -6178,15 +6325,27 @@ function OfferAssetRow({ a, maxValue }) {
           </span>
         </span>
         {a.ovr != null ? (
-          <span className={`kd-ovr tier-${a.ovr >= 90 ? "s" : a.ovr >= 84 ? "a" : a.ovr >= 78 ? "b" : "c"}`}>
-            <em>{a.pot != null && a.pot > a.ovr ? `POT ${a.pot}` : "OVR"}</em>
-            <b>{a.ovr}</b>
+          <span className="kd-rate-pair">
+            <span className={`kd-ovr tier-${a.ovr >= 90 ? "s" : a.ovr >= 84 ? "a" : a.ovr >= 78 ? "b" : "c"}`}>
+              <em>OVR</em>
+              <b>{a.ovr}</b>
+            </span>
+            {a.pot != null ? (
+              <span className={`kd-ovr is-pot tier-${a.pot >= 90 ? "s" : a.pot >= 84 ? "a" : a.pot >= 78 ? "b" : "c"}`}>
+                <em>POT</em>
+                <b>{a.pot}</b>
+              </span>
+            ) : null}
           </span>
         ) : null}
       </div>
       <div className="kd-ocontract">
-        <em>Contract</em>
-        {cap ? <b>${Number(cap).toFixed(2)}M</b> : <b className="is-dim">{a.isDraftRights ? "Unsigned" : "—"}</b>}
+        <em>Cap hit</em>
+        {cap ? <b>${Number(cap).toFixed(2)}M</b> : Number(a.aav_m) > 0 ? (
+          <b title="Entry-level and league-minimum deals don't count against the cap in this league">
+            $0.00M <small className="kd-ocap-note">(${Number(a.aav_m).toFixed(2)}M salary, cap-exempt)</small>
+          </b>
+        ) : <b className="is-dim">{a.isDraftRights ? "Unsigned" : "—"}</b>}
         {term ? <span className="kd-term tone-mid">{term}</span> : null}
         {Number(a.retained) > 0 ? <span className="kd-term tone-long">{a.retained}% retained</span> : null}
         {a.clause_display && a.clause_display !== "None" ? <span className="kd-term tone-expiring">{a.clause_display}</span> : null}
@@ -7405,6 +7564,27 @@ export default function TradeHub() {
   // package after the partner-change reset above clears the bar.
   const pendingRightRef = useRef(null);
   const [finderAuto, setFinderAuto] = useState(null);
+  // Seeded from elsewhere (systems / line-fit finder): talks with his club, him on the table.
+  useEffect(() => {
+    const seed = pendingTradeSeed;
+    if (!seed?.partnerId || !seed?.playerId || !meta) return;
+    const tid = String(seed.partnerId);
+    const item = [...safeArray(meta.players?.[tid]), ...safeArray(meta.affiliates?.[tid])].find((p) => String(p?.id) === String(seed.playerId));
+    setPendingTradeSeed(null);
+    if (!item) return;
+    const prepared = prepareAssetForSide(item, "right", tid);
+    if (!prepared) return;
+    const slots = emptySlots();
+    slots[0] = prepared;
+    setHubView("negotiate");
+    if (String(partnerId) === tid) {
+      setRightAssets(slots);
+    } else {
+      pendingRightRef.current = slots;
+      setPartnerId(tid);
+    }
+  }, [pendingTradeSeed, meta]); // eslint-disable-line react-hooks/exhaustive-deps
+
   useEffect(() => {
     const seed = pendingTradeSeed;
     if (!seed?.partnerId || !seed?.pick) return;
@@ -8205,6 +8385,22 @@ export default function TradeHub() {
     setHubView("negotiate");
   };
 
+  // One step from anywhere: talks with his club, and him already on the table.
+  const jumpToPlayer = (teamId, item) => {
+    const tid = String(teamId);
+    const prepared = prepareAssetForSide(item, "right", tid);
+    if (!prepared) return;
+    setHubView("negotiate");
+    if (String(partnerId) === tid) {
+      handleQuickAdd("right", tid, item);
+      return;
+    }
+    const slots = emptySlots();
+    slots[0] = prepared;
+    pendingRightRef.current = slots;
+    setPartnerId(tid);
+  };
+
   // U19: a concrete counter ("Add your 2027 2nd-round pick") drops that asset into your side.
   const addUserAssetFromCounter = (a) => {
     if (!a || !meta) return;
@@ -8368,10 +8564,10 @@ export default function TradeHub() {
         {backRoomOpen ? <BackRoom onClose={() => setBackRoomOpen(false)} /> : null}
         <nav className="kd-tabs" role="tablist" aria-label="Trade desk view">
           {[
-            ["negotiate", "Negotiate", "⇄"],
-            ["market", "Market", "◆"],
-            ["needs", "Needs", "✚"],
-            ["finder", "Finder", "★"],
+            ["negotiate", "Deal desk", "⇄"],
+            ["finder", "Trade finder", "★"],
+            ["needs", "Who needs what", "✚"],
+            ["market", "League market", "◆"],
           ].map(([key, label, icon]) => (
             <button
               key={key}
@@ -8386,6 +8582,7 @@ export default function TradeHub() {
             </button>
           ))}
         </nav>
+        <PlayerJump meta={meta} onPick={jumpToPlayer} />
         <label className="kd-partner">
           <span>Talking to</span>
           {partnerTeam ? <span className="kd-partner-logo">{renderTradeLogo(partnerTeam, 28)}</span> : null}
@@ -8406,7 +8603,7 @@ export default function TradeHub() {
         </label>
       </header>
 
-      <MarketPulseStrip tradeMarket={tradeMarket} teams={meta.teams} userTeamId={meta.userTeamId} />
+      {hubView === "market" ? <MarketPulseStrip tradeMarket={tradeMarket} teams={meta.teams} userTeamId={meta.userTeamId} /> : null}
 
       {hubView === "finder" ? (
         <main className="kd-main">
@@ -8480,6 +8677,16 @@ export default function TradeHub() {
               team={partnerTeam}
               info={needsIndex[partnerId]}
               interest={hasProposed && evaluation ? evaluation.interest_level?.[partnerId] ?? null : null}
+            />
+            <CapPlanner
+              meta={meta}
+              userTeam={userTeam}
+              partnerTeam={partnerTeam}
+              leftAssets={leftAssets}
+              rightAssets={rightAssets}
+              onRetain={setRetained}
+              onAddUser={(p) => handleQuickAdd("left", meta.userTeamId, p)}
+              onAddPartner={(p) => handleQuickAdd("right", partnerId, p)}
             />
             <div className="kd-trays">
               <PackageList
@@ -8608,18 +8815,20 @@ export default function TradeHub() {
                 onApplySuggestion={applyCounterSuggestion}
                 renderLogo={renderTradeLogo}
               />
-              <AssetIntelPanel
-                asset={deskFocusAsset}
-                teamId={deskFocusTeamId}
-                meta={meta}
-                tradeHistory={tradeHistory}
-                renderLogo={renderTradeLogo}
-                onOpenTalks={(tid) => { if (String(tid) !== String(partnerId)) openTalks(tid); }}
-                emptyText="Add or click an asset to see its Trade Value, who is calling, and comparable deals."
-              />
+              {deskFocusAsset ? (
+                <AssetIntelPanel
+                  asset={deskFocusAsset}
+                  teamId={deskFocusTeamId}
+                  meta={meta}
+                  tradeHistory={tradeHistory}
+                  renderLogo={renderTradeLogo}
+                  onOpenTalks={(tid) => { if (String(tid) !== String(partnerId)) openTalks(tid); }}
+                  emptyText=""
+                />
+              ) : null}
             </div>
 
-            {tradeRumorGroups.length ? (
+            {false && tradeRumorGroups.length ? (
               <section className="trade-rumor-groups">
                 <h4>Rumors tied to deals you&apos;ve explored</h4>
                 {tradeRumorGroups.map(([tradeId, threads]) => (

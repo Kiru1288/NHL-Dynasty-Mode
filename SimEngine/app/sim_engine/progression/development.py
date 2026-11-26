@@ -362,6 +362,9 @@ def _checkpoint_pulse_fraction(player: Any, checkpoint_gp: int, marks: Tuple[int
     gp = max(1, _get_games_played(player))
     rel = gp / (gp + 15.0)
     perf_mult = _clamp(1.0 + 1.4 * perf_gap * rel, 0.45, 1.55)
+    if _runway_kid(player) and _sheltered_depth_role(player):
+        # Depth minutes do not produce a scorer's line; don't starve the kid for it.
+        perf_mult = max(perf_mult, 0.95)
     return base * perf_mult
 
 
@@ -1253,6 +1256,38 @@ def lock_transcendent_overall(player: Any) -> None:
         _swallowed_log.debug("suppressed exception", exc_info=True)
 
 
+def _runway_development_floor(player: Any, age: int, gap: float, gp: int, level: str) -> float:
+    """Overall a young player with real room earns from simply playing the year.
+
+    Points are not the only way a kid gets better. Practice, coaching, NHL pace
+    and a full season of games move a 20-year-old with a 90 ceiling even on the
+    third pair or the AHL's second line. Without this a depth kid with a quiet
+    scoresheet earned 0 and the development tick held his card flat all year.
+    Scales with games played, so it builds through the season and a healthy
+    scratch earns less.
+    """
+    if _is_goalie(player) or gap < 5.0 or age > 23 or gp < 10:
+        return 0.0
+    if level == "ahl":
+        per_gap, cap, full_gp = 0.26, 3.4, 45.0
+    else:
+        per_gap, cap, full_gp = 0.22, 3.0, 50.0
+    age_w = 1.0 if age <= 20 else (0.9 if age == 21 else (0.8 if age == 22 else 0.65))
+    share = max(0.0, min(1.0, float(gp) / full_gp))
+    usage = 1.0
+    if level == "ahl":
+        # Top-six / top-four AHL minutes develop a kid faster than the fourth line.
+        stats = getattr(player, "_prospect_season_stats", None)
+        if isinstance(stats, dict):
+            try:
+                toi_pg = float(stats.get("toi_sec") or 0.0) / 60.0 / max(1, int(stats.get("gp") or gp))
+            except (TypeError, ValueError):
+                toi_pg = 0.0
+            if toi_pg > 0:
+                usage = 0.75 + 0.30 * min(1.0, toi_pg / 17.0)
+    return float(min(cap, gap * per_gap) * age_w * share * usage)
+
+
 def season_growth_context(player: Any, *, bucket: str = "") -> Dict[str, Any]:
     """How much overall this season has earned.
 
@@ -1363,6 +1398,10 @@ def season_growth_context(player: Any, *, bucket: str = "") -> Dict[str, Any]:
             else:
                 gain = 0.0
                 reason = f"AHL year below the pace for this overall, {ppg:.2f} points per game"
+        _floor = _runway_development_floor(player, age, gap, gp, "ahl")
+        if _floor > gain:
+            gain = _floor
+            reason = f"young AHL season with room to grow, {gp} games of development"
         # Journeymen: the AHL rarely makes a 27-year-old better. Taper growth with
         # age (a true breakout still pays something) and let 30+ slip on a quiet year.
         # Without this every AHL veteran gained ~+2 a season and none ever declined.
@@ -1430,6 +1469,11 @@ def season_growth_context(player: Any, *, bucket: str = "") -> Dict[str, Any]:
             if age <= 25 and sheltered_positive_season(player) and ovr < 86 and surplus_f >= -4:
                 gain = max(gain, 1.6 if age <= 21 else 1.0)
                 reason = "positive year in a depth role"
+            if not no_line and surplus_f > -20.0:
+                _floor = _runway_development_floor(player, age, gap, gp, "nhl")
+                if _floor > gain:
+                    gain = _floor
+                    reason = "young player with room, developing through NHL games"
             if (not no_line) and surplus_f > -1.0 and surplus_f < 8.0 and _player_is_happy(player) and gain < 0.8:
                 gain = max(gain, 0.8)
                 reason = "flat year, morale is high"
@@ -4793,6 +4837,8 @@ def apply_in_season_development_pulse(
     perf_gap = float(prod) - float(_expected_production_score_for_deployment(player, ovr100_pulse))
     rel_pulse = gp_pulse / (gp_pulse + 15.0) if gp_pulse > 0 else 0.0
     perf_mult = _clamp(1.0 + 2.2 * perf_gap * rel_pulse, 0.55, 1.85)
+    if _runway_kid(player) and _sheltered_depth_role(player):
+        perf_mult = max(perf_mult, 0.95)
 
     # ONE plan per player per season (phase + annual budget), rolled on the first
     # pulse and reset at season start. Re-rolling the phase every pulse (SPIKE
@@ -4824,6 +4870,9 @@ def apply_in_season_development_pulse(
                 phase = "NORMAL"
             if phase == "REGRESSION" and age <= 27:
                 phase = "STALL"
+            if phase == "STALL" and age <= 22 and gap >= 0.08:
+                # A 20-year-old with a big ceiling doesn't sit dead still for a whole year.
+                phase = "NORMAL"
         gp_now = _get_games_played(player)
         plan = {
             "phase": phase,

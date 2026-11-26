@@ -131,7 +131,20 @@ def rank_metric(view: LiveView, slots: Dict[str, Any], ctx: Dict[str, Any]) -> A
         where += " aged 24 and under"
     elif "veteran" in (slots.get("filters") or []):
         where += " aged 30 and over"
+    if rows and m.get("kind") == "stat" and not any(v for v, _r in rows):
+        rows = []  # all zeros: nothing played yet, so don't crown a 0-goal "leader"
     if not rows:
+        from .metrics import STAT_FALLBACK
+
+        fb = STAT_FALLBACK.get(metric)
+        fb_rows = _ranked(view, ids, fb, low, slots) if fb and fb in METRICS else []
+        if fb_rows:
+            shown = fb_rows[: int(slots.get("limit") or 10)]
+            v0, top = shown[0]
+            fm = METRICS[fb]
+            return _answer(f"No {m['label'].lower()} on record yet, so by {fm['label'].lower()}: {top.get('name')} ({fmt(fb, v0)}) is the best {where}.",
+                           analysis=["Switches to the real stat once games are played."], table=_metric_table(shown, fb),
+                           focus_ids=[top.get("id")])
         return _answer(f"No one {where} has a {m['label'].lower()} on record yet.",
                        analysis=["Stats fill in as games are played; ratings are always there for rostered players."])
     shown = rows[: int(slots.get("limit") or 10)]
@@ -317,7 +330,7 @@ def afford(view: LiveView, slots: Dict[str, Any], ctx: Dict[str, Any]) -> Answer
     mine = sorted((x for x in view.team_rows(view.user_tid) if (x["contract"]["cap_hit_m"] or 0) >= short * 0.8),
                   key=lambda x: (x["ovr"], -(x["contract"]["cap_hit_m"] or 0)))[:3]
     return _answer(f"Not without sending money back. {r['name']} costs {_money(cap)}; you have {_money(space)}.",
-                   analysis=[f"You're {_money(short)} short."] + ([f"Salary that could go the other way: {', '.join(f'{m['name']} {_money(m['contract']['cap_hit_m'])}' for m in mine)}."] if mine else []),
+                   analysis=[f"You're {_money(short)} short."] + (["Salary that could go the other way: " + ", ".join(f"{m['name']} {_money(m['contract']['cap_hit_m'])}" for m in mine) + "."] if mine else []),
                    rows=[r], extra=("cap", "status"), focus_ids=[r["id"]])
 
 

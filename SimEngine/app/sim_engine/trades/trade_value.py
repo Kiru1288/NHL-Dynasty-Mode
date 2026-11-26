@@ -2537,13 +2537,22 @@ def evaluate_package_value(
 
                 pl, _loc, _i = find_player_in_organization(src, str(getattr(asset, "player_id", "") or ""))
                 prem = _buyer_fit_premium(acq, pl) if pl is not None else 0.0
+                if pl is not None:
+                    # CPU clubs pay for players who fit how they play (forecheck, coverage,
+                    # breakout, attack, PP/PK) and click with their likely linemates.
+                    from app.sim_engine.systems.tactics import system_fit_premium
+
+                    sys_prem = system_fit_premium(acq, pl, int((context or {}).get("calendar_cursor") or 0))
+                    if sys_prem:
+                        row["system_fit_premium"] = sys_prem
+                        prem += sys_prem
             except Exception:
                 prem = 0.0
             m_total = float(row.get("total", 0.0) or 0.0)
-            if prem > 0 and m_total > 0:
+            if prem != 0 and m_total > 0:
                 row["market_total"] = m_total
                 row["buyer_fit_premium"] = round(prem, 3)
-                row["total"] = round(m_total * (1.0 + prem), 2)
+                row["total"] = round(m_total * (1.0 + max(-0.06, prem)), 2)
         incoming_vals.append(row)
 
     # Outgoing: what this club gives up. Blend the market's view (value to the receiver)

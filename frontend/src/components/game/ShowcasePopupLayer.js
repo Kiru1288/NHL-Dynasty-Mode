@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import RetirementTalk, { isRetirementDecision } from "../../events/retirements/RetirementTalk";
 import { useGameUI } from "../../game/GameUIContext";
 import { CapPlotGameOver } from "../contracts/CapPlotRoom";
@@ -882,8 +882,42 @@ function ObituaryBody({ pop, onDismiss }) {
 
 /* Inbound trade call: the full offer card (both sides, age, contract, season line,
    WAR, value bars, balance and cap change), not a one-line summary. */
+/** Scales its content down until it fits the viewport, so the trade call never scrolls. */
+function FitToScreen({ children }) {
+  const outer = useRef(null);
+  const inner = useRef(null);
+  const [fit, setFit] = useState({ scale: 1, h: null });
+  useLayoutEffect(() => {
+    const o = outer.current;
+    const i = inner.current;
+    if (!o || !i) return undefined;
+    const measure = () => {
+      const natural = i.offsetHeight; // transforms don't change layout, so this is the unscaled height
+      const top = o.getBoundingClientRect().top;
+      const avail = window.innerHeight - Math.max(0, top) - 24;
+      const scale = Math.max(0.5, Math.min(1, avail / Math.max(1, natural)));
+      setFit((f) => (Math.abs(f.scale - scale) < 0.005 && f.h === Math.ceil(natural * scale) ? f : { scale, h: Math.ceil(natural * scale) }));
+    };
+    measure();
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : null;
+    ro?.observe(i);
+    window.addEventListener("resize", measure);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener("resize", measure);
+    };
+  }, []);
+  return (
+    <div ref={outer} className="kd-fit" style={{ height: fit.h != null ? `${fit.h}px` : undefined, overflow: "hidden" }}>
+      <div ref={inner} style={{ transform: `scale(${fit.scale})`, transformOrigin: "top left", width: `${100 / fit.scale}%` }}>
+        {children}
+      </div>
+    </div>
+  );
+}
+
 function TradeCallBody({ pop, onDismiss, queueCount = 0 }) {
-  const { franchiseState, setScreen, setPendingTradeSeed } = useGameUI();
+  const { franchiseState, setScreen, setPendingTradeSeed, openScreenAfterSim } = useGameUI();
   const offer = pop.trade_offer || {};
   const [busy, setBusy] = useState(false);
   const today = Number(franchiseState?.calendar_cursor ?? franchiseState?.calendar_idx);
@@ -892,7 +926,9 @@ function TradeCallBody({ pop, onDismiss, queueCount = 0 }) {
   const load = () => {
     setPendingTradeSeed?.({ partnerId: String(offer.partner_team_id || ""), inboundOffer: offer });
     onDismiss();
-    setScreen?.(SCREENS.TRADE);
+    // Mid-sim: finish today's games first, then open the desk with the offer loaded.
+    if (openScreenAfterSim) openScreenAfterSim(SCREENS.TRADE, `Stopping after today's games to open the ${team.name || "trade"} call…`);
+    else setScreen?.(SCREENS.TRADE);
   };
   const decline = async () => {
     if (busy) return;
@@ -908,13 +944,15 @@ function TradeCallBody({ pop, onDismiss, queueCount = 0 }) {
   return (
     <MediaAlertShell pop={pop} onDismiss={onDismiss} onAction={() => {}} actions={[]} queueCount={queueCount}>
       <div className="kd-root kd-popup-offer">
-        <FinderOfferCard
-          offer={offer}
-          team={team}
-          onLoad={load}
-          onDecline={decline}
-          callInfo={{ daysLeft }}
-        />
+        <FitToScreen>
+          <FinderOfferCard
+            offer={offer}
+            team={team}
+            onLoad={load}
+            onDecline={decline}
+            callInfo={{ daysLeft }}
+          />
+        </FitToScreen>
       </div>
     </MediaAlertShell>
   );

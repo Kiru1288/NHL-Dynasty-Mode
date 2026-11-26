@@ -8438,6 +8438,13 @@ def advance_free_agency_day(session: FranchiseSession, *, days: int = 1) -> Dict
     }
     market["decision_snapshot"] = tick.get("decision_snapshot")
     session.free_agency_market_payload = market
+    try:
+        # Free-agency days are July days: the summer youth tournaments run on this clock.
+        from services.international_tournaments import youth_tick
+
+        youth_tick(session)
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
     return {
         "ok": True,
         "free_agency_market": market,
@@ -8726,6 +8733,14 @@ def _roll_development_league_draft_class(session: FranchiseSession, season_year:
         from app.sim_engine.league_hierarchy_bootstrap import set_spawn_as_of_year
 
         set_spawn_as_of_year(int(season_year))
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
+    try:
+        # Before last season's lines are wiped: future-class prospects climb or fall a
+        # tier on their year (production, summer tournaments, growth).
+        from app.sim_engine.generation.youth_pipeline import reevaluate_future_tiers
+
+        reevaluate_future_tiers(league, int(season_year))
     except Exception:
         _swallowed_log.debug("suppressed exception", exc_info=True)
     aged = 0
@@ -9245,7 +9260,7 @@ def _drop_stories_before_season(session: FranchiseSession, season_year: int) -> 
     ]
 
 
-def sim_free_agency_to_season_start(session: FranchiseSession) -> Dict[str, Any]:
+def sim_free_agency_to_season_start(session: FranchiseSession, *, stop_at_camp: bool = True) -> Dict[str, Any]:
     """Finish the free-agency market and open the next regular season.
 
     CPU clubs get the rest of the signing window, short rosters are filled,
@@ -9274,6 +9289,11 @@ def sim_free_agency_to_season_start(session: FranchiseSession) -> Dict[str, Any]
             _swallowed_log.debug("suppressed exception", exc_info=True)
         if not bool(getattr(session, "next_season_generated", False)):
             generate_next_season(session)
+        if stop_at_camp and str(getattr(session, "offseason_stage", "") or "") == "next_season_reveal":
+            # Training camp is a stop of its own: the camp report and league outlook show
+            # before preseason. Blowing the whistle there opens the season.
+            invalidate_session_payload_caches(session, "next_season")
+            return {"ok": True, "stopped_at": "training_camp", "offseason_stage": "next_season_reveal"}
 
     if str(getattr(session, "offseason_stage", "") or "") == "next_season_reveal":
         continue_offseason(session, from_stage="next_season_reveal")
@@ -9318,6 +9338,22 @@ def generate_next_season(session: FranchiseSession) -> Dict[str, Any]:
 
     if session.next_season_generated and session.next_season_payload:
         return {"next_season": session.next_season_payload, "already_generated": True}
+
+    try:
+        # New season, new rosters: CPU coaches re-pick their systems.
+        from app.sim_engine.systems.tactics import refresh_cpu_systems
+
+        for _tm in list((getattr(session, "team_by_id", None) or {}).values()):
+            refresh_cpu_systems(_tm)
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
+    try:
+        # Any summer youth event still unfinished is played out before the year turns.
+        from services.international_tournaments import youth_tick
+
+        youth_tick(session, finish_all=True)
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
 
     try:
         release_unresigned_free_agents(session)
