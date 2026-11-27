@@ -15311,6 +15311,13 @@ def _sync_prospect_stats_to_calendar(session: FranchiseSession, *, force: bool =
         tick_drama(session)
     except Exception:
         _startup_log.exception("drama tick failed")
+    # GM Office: pro-scout reports, auctions, dated trades, loans, holds, rival bids.
+    try:
+        from services.gm_powers import tick as gm_office_tick
+
+        gm_office_tick(session)
+    except Exception:
+        _startup_log.exception("GM Office tick failed")
     # European leagues (KHL, SHL, Liiga, NL, DEL, Extraliga) on the same calendar.
     try:
         from services.euro_leagues import sync_euro_to_date
@@ -15741,6 +15748,12 @@ def _run_due_development_ticks(session: FranchiseSession) -> None:
             from services.drama_events import tick_drama
 
             tick_drama(session)
+        except Exception:
+            _swallowed_log.debug("suppressed exception", exc_info=True)
+        try:
+            from services.gm_powers import tick as gm_office_tick
+
+            gm_office_tick(session)
         except Exception:
             _swallowed_log.debug("suppressed exception", exc_info=True)
         try:

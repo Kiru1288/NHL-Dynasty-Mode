@@ -134,6 +134,25 @@ def _espionage_mults(session: Any) -> Dict[str, Any]:
         return {}
 
 
+def _gm_rule_check(package: Any, league: Any, team_by_id: Dict[str, Any], ctx: Dict[str, Any]):
+    """GM Office CBA rules (holiday freeze, offer-sheet ban, retention re-acquire, owner budget)."""
+    from services.gm_powers import extra_rule_check
+
+    return extra_rule_check(package, league, team_by_id, ctx)
+
+
+def _apply_gm_office(session: Any, ctx: Dict[str, Any], assets_by_team: Dict[str, Any]) -> Dict[str, Any]:
+    """Strip non-engine assets and fold GM Office multipliers into the value context."""
+    try:
+        from services.gm_powers import package_mults, strip_package
+
+        assets_by_team = strip_package(assets_by_team)
+        ctx["espionage_mults"] = package_mults(session, ctx, assets_by_team)
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
+    return assets_by_team
+
+
 def _trade_context(session: Any) -> Dict[str, Any]:
     sim = session.sim
     league = getattr(sim, "league", None)
@@ -212,6 +231,8 @@ def _trade_context(session: Any) -> Dict[str, Any]:
         # Rare "offer you can't refuse" packages the Trade Finder surfaced: still legal,
         # but the desperate club has already agreed to the price.
         "espionage_mults": _espionage_mults(session),
+        "session": session,
+        "extra_rule_check": _gm_rule_check,
         "desperate_offer_keys": {
             k for k, exp in (getattr(session, "_desperate_offers", None) or {}).items()
             if int(exp or 0) >= int(cursor or 0)
@@ -505,7 +526,8 @@ def _evaluate_franchise_trade_core(
     assets_key = hashlib.sha256(repr(sorted((assets_by_team or {}).items())).encode()).hexdigest()[:24]
     # The verdict depends on rosters, the calendar and the trade log, not just stats:
     # key on all of them so an executed trade or a roster move never serves a stale verdict.
-    cache_key = f"{stats_rev}|{assets_key}|{_trade_state_signature(session, assets_by_team)}"
+    gm_rev = int((getattr(session, "gm_powers", None) or {}).get("rev") or 0)
+    cache_key = f"{stats_rev}|{assets_key}|{_trade_state_signature(session, assets_by_team)}|gm{gm_rev}"
     cached = getattr(session, "_trade_eval_cache", None)
     try:
         from services.cpu_inbound_offers import package_matches_open_inbound
@@ -524,6 +546,7 @@ def _evaluate_franchise_trade_core(
     ctx = _ensure_trade_infrastructure(session)
     if honored_inbound:
         ctx["user_accepted_inbound_offer"] = True
+    assets_by_team = _apply_gm_office(session, ctx, assets_by_team)
     try:
         from services.franchise_sim import ensure_player_financials
 
@@ -556,6 +579,8 @@ def _evaluate_franchise_trade_core(
         user_team_id=ctx["user_team_id"],
     )
     public = {k: v for k, v in result.items() if not str(k).startswith("_")}
+    if ctx.get("gm_power_notes"):
+        public["gm_power_notes"] = list(ctx.get("gm_power_notes") or [])
     cur = int(getattr(session, "calendar_cursor", 0) or 0)
     public["trade_id"] = f"trade_{cur}_{assets_key[:8]}"
     # Always expose human-readable rejection reasons + dual-team cap impact for Trade Hub.
@@ -762,10 +787,13 @@ def execute_franchise_trade(
     *,
     assets_by_team: Dict[str, List[Dict[str, Any]]],
     record_notifications_fn: Optional[Any] = None,
+    gm_extras: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Evaluate and execute trade; raises ValueError on failure."""
     ctx = _ensure_trade_infrastructure(session)
     session._trade_eval_cache = None
+    raw_assets_by_team = dict(assets_by_team or {})
+    assets_by_team = _apply_gm_office(session, ctx, assets_by_team)
     try:
         from services.cpu_inbound_offers import package_matches_open_inbound
 
@@ -980,6 +1008,14 @@ def execute_franchise_trade(
         from services.espionage import on_user_trade
 
         on_user_trade(session, assets_by_team)
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
+    try:
+        from services.gm_powers import after_trade
+
+        _gm_report = after_trade(session, raw_assets_by_team, exec_result, evaluation, gm_extras)
+        if isinstance(exec_result, dict):
+            exec_result["gm_office"] = _gm_report
     except Exception:
         _swallowed_log.debug("suppressed exception", exc_info=True)
     return exec_result

@@ -335,6 +335,12 @@ def build_full_draft_order(session: FranchiseSession) -> List[Dict[str, Any]]:
         try:
             from services.draft_pick_conditions import finalize_draft_pick_registry
 
+            try:
+                from services.gm_powers import evaluate_pick_conditions
+
+                evaluate_pick_conditions(session, draft_year)
+            except Exception:
+                _swallowed_log.debug("suppressed exception", exc_info=True)
             finalize_draft_pick_registry(league, draft_year=draft_year, lottery_order=lottery_ids)
         except Exception:
             _swallowed_log.debug("suppressed exception", exc_info=True)

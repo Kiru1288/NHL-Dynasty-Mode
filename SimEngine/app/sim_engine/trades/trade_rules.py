@@ -967,6 +967,16 @@ def validate_trade_rules(
         if not slot_check.get("ok"):
             blocking.append(f"{_team_label(team_by_id.get(tid), tid)}: {slot_check.get('reason', 'Contract slot validation failed')}")
 
+    # Front-office rules supplied by the franchise layer (GM Office).
+    _extra = ctx.get("extra_rule_check")
+    if callable(_extra):
+        try:
+            _xb, _xw = _extra(package, league, team_by_id, ctx)
+            blocking.extend(list(_xb or []))
+            warnings.extend(list(_xw or []))
+        except Exception:
+            pass
+
     ok = len(blocking) == 0
     return {
         "ok": ok,

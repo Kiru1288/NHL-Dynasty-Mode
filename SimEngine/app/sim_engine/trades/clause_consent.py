@@ -767,6 +767,13 @@ def request_clause_waiver(
     dest_id = _team_id(destination_team)
     roll = round(_stable_unit_roll(f"clause-waive|{pid}|{win['season_year']}|{win['key']}|{dest_id}"), 6)
     rel_adj = float(snap.get("rel_adj") or 0.0)
+    try:
+        # A media leak ("not in our plans") pushes him toward waiving.
+        from services.gm_powers import ntc_leak_bonus
+
+        rel_adj += float(ntc_leak_bonus(session, str(getattr(player, "id", "") or "")))
+    except Exception:
+        pass
     chance = destination_chance(player, source_team=source_team, destination_team=destination_team, context=ctx, rel_adj=rel_adj)
     accepted = roll < chance
     code, reason = _reason(accepted, roll, destination_team, list(snap.get("notes") or []))

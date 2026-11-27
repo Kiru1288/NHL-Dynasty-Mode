@@ -2444,6 +2444,13 @@ def evaluate_asset_value(
         "round": asset.round,
         "original_team_id": asset.original_team_id,
     }
+    # Terms written into this deal (protection / conditions) are priced too.
+    if getattr(asset, "protection", None) or getattr(asset, "conditions", None):
+        row = dict(row)
+        if getattr(asset, "protection", None):
+            row["protection"] = asset.protection
+        if getattr(asset, "conditions", None):
+            row["conditions"] = asset.conditions
     return evaluate_pick_asset_value(row, acquiring_team, source_team, league, context=context)
 
 

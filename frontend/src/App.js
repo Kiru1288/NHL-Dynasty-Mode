@@ -36,6 +36,7 @@ const ChemistryScreen = React.lazy(() => import("./screens/ChemistryScreen"));
 const EditLines = React.lazy(() => import("./screens/editLines"));
 const AhlCenter = React.lazy(() => import("./screens/AhlCenter"));
 const EuropeScreen = React.lazy(() => import("./screens/EuropeScreen"));
+const GmOfficeScreen = React.lazy(() => import("./screens/GmOfficeScreen"));
 const ProspectSigningScreen = React.lazy(() => import("./screens/ProspectSigningScreen"));
 const Scouting = React.lazy(() => import("./screens/Scouting"));
 const PuckGptScreen = React.lazy(() => import("./screens/PuckGptScreen"));
@@ -221,6 +222,7 @@ function GameRoot() {
         {screen === SCREENS.EDIT_LINES && <EditLines />}
         {screen === SCREENS.AHL_CENTER && <AhlCenter />}
         {screen === SCREENS.EUROPE && <EuropeScreen />}
+        {screen === SCREENS.GM_OFFICE && <GmOfficeScreen />}
         {screen === SCREENS.PROSPECT_SIGNING && <ProspectSigningScreen />}
         {screen === SCREENS.POWER_PLAY && <EditLines />}
         {screen === SCREENS.PENALTY_KILL && <EditLines />}
