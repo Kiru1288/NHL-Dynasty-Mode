@@ -18869,6 +18869,22 @@ def _collect_wjc_tournament_prospects(
             by_code[c].append(r)
             all_rows.append(r)
 
+    # Camp cuts: invited, not named (real prospects only), for the WJC desk.
+    try:
+        cuts: Dict[str, List[Dict[str, Any]]] = {}
+        for c in codes:
+            named = {str(r.get("player_id") or "") for r in by_code[c]}
+            rows = [r for _, r in sorted(cands[c], key=lambda t: -float(t[0] or 0))
+                    if str(r.get("player_id") or "") not in named and _wjc_is_real_prospect(r)]
+            cuts[c] = [
+                {k: r.get(k) for k in ("player_id", "name", "position", "age", "junior_team", "junior_league",
+                                       "is_user_prospect", "camp_score", "stock_rank_before")}
+                for r in rows[:6]
+            ]
+        session._wjc_camp_cuts = cuts
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
+
     _wjc_finalize_country_rosters(by_code, all_rows, codes, label_by, rng, seen_ids)
 
     for c in codes:
@@ -19023,7 +19039,9 @@ def _wjc_distribute_team_scoring(
     if not pool or goals <= 0:
         return []
 
-    weights = [max(0.08, float(s.get("ovr") or 0.5) ** 1.35) for s in pool]
+    # Top-six forwards and the PP quarterback carry a real share of the scoring
+    # (WJC leaders post ~10-12 points in 7 games); a flat ovr weight spread it thin.
+    weights = [max(0.02, float(s.get("ovr") or 0.5) ** 4.5) * (0.55 if str(s.get("position") or "F").upper() in ("D", "LD", "RD") else 1.0) for s in pool]
     tallies: Dict[str, Dict[str, int]] = {
         str(s["player_id"]): {"g": 0, "a": 0, "sog": 0, "plus_minus": 0} for s in pool
     }
@@ -19035,9 +19053,14 @@ def _wjc_distribute_team_scoring(
         if rng.random() < 0.84:
             assist_pool = [s for s in pool if str(s["player_id"]) != sid]
             if assist_pool:
-                aw = [max(0.08, float(s.get("ovr") or 0.5) ** 1.2) for s in assist_pool]
+                aw = [max(0.03, float(s.get("ovr") or 0.5) ** 3.5) for s in assist_pool]
                 assister = rng.choices(assist_pool, weights=aw, k=1)[0]
                 tallies[str(assister["player_id"])]["a"] += 1
+                # Most goals carry a secondary assist too.
+                second_pool = [s for s in assist_pool if s is not assister]
+                if second_pool and rng.random() < 0.7:
+                    aw2 = [max(0.03, float(s.get("ovr") or 0.5) ** 3.0) for s in second_pool]
+                    tallies[str(rng.choices(second_pool, weights=aw2, k=1)[0]["player_id"])]["a"] += 1
 
     ga_factor = max(0, int(team_goals_against))
     for s in pool:
@@ -19459,8 +19482,8 @@ def _apply_wjc_stock_after(
         pos = str(st.get("position") or row.get("position") or "F").upper()
         is_goalie = pos == "G"
         team_row = standing_by_code.get(code) or {}
-        team_wins = int(team_row.get("w") or 0)
-        team_losses = int(team_row.get("l") or 0)
+        team_wins = int(team_row.get("w") or 0) + int(team_row.get("otw") or 0)
+        team_losses = int(team_row.get("l") or 0) + int(team_row.get("otl") or 0)
 
         delta = 0
         reason_bits: List[str] = []
@@ -19580,7 +19603,14 @@ def _wjc_build_rr_schedule(codes: List[str], rng: random.Random) -> List[List[Tu
 
 
 def _simulate_wjc_national_bundle(session: FranchiseSession, rng: random.Random) -> Dict[str, Any]:
-    """Full U20 worlds — national teams only (deterministic from rng)."""
+    """Full U20 worlds — IIHF format (groups, OT/SO, relegation). See services.wjc_tournament."""
+    from services.wjc_tournament import simulate_bundle
+
+    return simulate_bundle(session, rng)
+
+
+def _simulate_wjc_national_bundle_legacy(session: FranchiseSession, rng: random.Random) -> Dict[str, Any]:
+    """Old single round robin (11 teams needed 16 days on an 11-day calendar). Unused."""
     countries = _wjc_countries_meta()
     codes = [c for c, _ in countries]
     label_by = {c: lab for c, lab in countries}
@@ -19695,7 +19725,7 @@ def _ensure_wjc_tournament_bundle(session: FranchiseSession) -> None:
     if (
         isinstance(b, dict)
         and int(b.get("season_sy", -1)) == sy
-        and int(b.get("wjc_format_version", 0)) >= 2
+        and int(b.get("wjc_format_version", 0)) >= 6
         and isinstance(b.get("tournament_prospects"), list)
         and b.get("tournament_prospects")
     ):
@@ -19763,21 +19793,13 @@ def _wjc_live_tournament_payload(session: FranchiseSession, iso: str, d_idx: int
     n_rr = len(rr_all)
     rr_days_total = int(bundle.get("rr_days_total") or 9)
     current_day = d_idx + 1
-    rr_slice = [g for g in rr_all if int(g.get("game_day") or 0) <= current_day]
-    standings = _rr_standings_from_slice(codes, label_by, rr_slice)
+    from services.wjc_tournament import stage_payload as _wjc_stage
 
-    po_all = bundle.get("playoffs") or {}
-    po_out: Dict[str, Any] = {}
-    if current_day > rr_days_total:
-        po_out["quarterfinals"] = po_all.get("quarterfinals") or []
-    if current_day > rr_days_total + 1:
-        po_out["semifinals"] = po_all.get("semifinals") or []
-    if current_day > rr_days_total + 2 and po_all.get("bronze"):
-        po_out["bronze"] = po_all.get("bronze")
-    if current_day > rr_days_total + 2 and po_all.get("gold"):
-        po_out["gold"] = po_all.get("gold")
-
-    complete = bool(current_day > rr_days_total + 2 and po_all.get("gold"))
+    _stage = _wjc_stage(session, bundle, current_day)
+    rr_slice = _stage["round_robin_games"]
+    standings = _stage["standings"]
+    po_out: Dict[str, Any] = _stage["playoffs"]
+    complete = bool(_stage["complete"])
     medals = bundle.get("medals") if complete else {}
     medal_labels = bundle.get("medal_labels") if complete else {}
     user_prospects = _collect_user_wjc_prospects(session, rng)
@@ -19827,7 +19849,7 @@ def _wjc_live_tournament_payload(session: FranchiseSession, iso: str, d_idx: int
                 bundle["prospects_stock_snapshot"] = list(prospects_stocked)
                 session.wjc_tournament_bundle = bundle
 
-    return {
+    out = {
         "kind": "wjc_tournament",
         "wjc_live": True,
         "wjc_phase": "complete" if complete else "live",
@@ -19850,7 +19872,17 @@ def _wjc_live_tournament_payload(session: FranchiseSession, iso: str, d_idx: int
         "games_today": games_today,
         "all_games_total": len(all_games),
         "rr_days_total": rr_days_total,
+        "upcoming_playoffs": _stage.get("upcoming_playoffs") or [],
     }
+    try:
+        from services.wjc_tournament import extend_payload, record_history
+
+        if complete:
+            record_history(session, getattr(session, "wjc_tournament_bundle", None) or bundle, player_stats)
+        extend_payload(session, out, getattr(session, "wjc_tournament_bundle", None) or bundle, current_day, complete, player_stats)
+    except Exception:
+        _swallowed_log.debug("WJC payload extras failed", exc_info=True)
+    return out
 
 
 def _wjc_user_loan_guidance_rows(session: FranchiseSession) -> List[Dict[str, Any]]:
@@ -19953,7 +19985,7 @@ def _build_wjc_client_payload_core(session: FranchiseSession) -> Optional[Dict[s
         else:
             # Bundle pre-built before first calendar day — nations + prospect pool only.
             rng = _rng_for_event(session, f"wjc_prospects_{sy}")
-            return {
+            pre = {
                 "kind": "wjc_tournament",
                 "wjc_live": False,
                 "wjc_phase": "upcoming",
@@ -19979,6 +20011,13 @@ def _build_wjc_client_payload_core(session: FranchiseSession) -> Optional[Dict[s
                 "all_games_total": len(_all_wjc_games_from_bundle(bundle)),
                 "rr_days_total": int(bundle.get("rr_days_total") or 9),
             }
+            try:
+                from services.wjc_tournament import extend_payload
+
+                extend_payload(session, pre, bundle, 0, False, [])
+            except Exception:
+                _swallowed_log.debug("suppressed exception", exc_info=True)
+            return pre
 
     return {
         "kind": "wjc_tournament",
@@ -20003,7 +20042,30 @@ def _build_wjc_client_payload_core(session: FranchiseSession) -> Optional[Dict[s
         "games_today": [],
         "all_games_total": 0,
         "rr_days_total": 9,
+        **_wjc_preview_extras(session),
     }
+
+
+def _wjc_preview_extras(session: FranchiseSession) -> Dict[str, Any]:
+    """Before the bundle exists: host, groups and the history book for the countdown screen."""
+    try:
+        from services.wjc_tournament import DAY_LABELS, field_and_groups, history_payload, host_for, world_ranking
+
+        _field, groups, division = field_and_groups(session)
+        label_by = dict(_wjc_countries_meta())
+        return {
+            "wjc_format": "groups",
+            "host": host_for(int(session.season_calendar_year)),
+            "groups": groups,
+            "day_labels": DAY_LABELS,
+            "division_ia": [{"code": c, "label": label_by.get(c, c)} for c in division],
+            "all_countries": [{"code": c, "label": l} for c, l in label_by.items()],
+            "history": history_payload(session),
+            "world_ranking": world_ranking(session),
+        }
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
+        return {}
 
 
 def _wjc_loan_guidance(session: FranchiseSession, team: Any, p: Any) -> Dict[str, Any]:

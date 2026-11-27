@@ -98104,3 +98104,173 @@ html:not(#_) .kd-gmoffice { background: #2fc29b !important; }
   html:not(#_) .gmo-desk--3 { grid-template-columns: minmax(0, 1fr); }
   html:not(#_) .gmo-report__grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+
+/* ══ World Juniors · tournament desk (2026-11-26) ═══════════════════════════════════════════════════
+   Second view of the rink village: groups (3-2-1-0), rosters, leaders, awards, your players, history.
+   Cream cards with ink outlines on the night sky; Luckiest Guy titles, Silkscreen labels. */
+html:not(#_):not(#__):not(#___):not(#____) .wjv-deskwrap { position: relative; z-index: 1; grid-row: 3 / 5; min-height: 0; overflow-y: auto; padding-right: 4px; }
+html:not(#_):not(#__):not(#___):not(#____) .wjv-group { display: flex; flex-direction: column; gap: 5px; margin-bottom: 8px; }
+html:not(#_):not(#__):not(#___):not(#____) .wjv-group > .wjv-lab { margin: 2px 0; }
+html:not(#_):not(#__):not(#___):not(#____) .wjv-pennant.is-rel { opacity: .78; filter: saturate(.7); }
+html:not(#_):not(#__):not(#___):not(#____) .wjv-pog { display: block; margin-top: 2px; color: #ffe23a !important; font: 800 11px/1.2 "Nunito", sans-serif !important; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd {
+  --d-ink: #071233; --d-paper: #fbf5e4; --d-red: #b3202a; --d-gold: #ffd23a; --d-blue: #2f6bff; --d-green: #2fc25b;
+  display: flex; flex-direction: column; gap: 10px; color: var(--d-ink); font-family: "Nunito", system-ui, sans-serif;
+}
+html:not(#_):not(#__):not(#___):not(#____) .wjd-tabs { position: sticky; top: 0; z-index: 2; display: flex; gap: 7px; flex-wrap: wrap; align-items: center; padding: 6px 0; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-tabs button {
+  display: inline-flex; align-items: center; gap: 6px; padding: 7px 14px; border: 0; border-radius: 999px; cursor: pointer;
+  background: #fff; color: var(--d-ink); font: 400 15px/1 "Luckiest Guy", sans-serif; box-shadow: inset 0 0 0 3px var(--d-ink), 0 3px 0 var(--d-ink);
+}
+html:not(#_):not(#__):not(#___):not(#____) .wjd-tabs button.is-on { background: var(--d-gold); transform: translateY(2px); box-shadow: inset 0 0 0 3px var(--d-ink), 0 1px 0 var(--d-ink); }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-tabs button b { min-width: 18px; padding: 1px 6px; border-radius: 999px; background: var(--d-red); color: #fff; font: 900 11px/1.3 "Nunito", sans-serif; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-host { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px; border-radius: 999px; background: var(--d-red); color: #ffe9a0; font: 400 11px/1.2 "Silkscreen", monospace; text-transform: uppercase; box-shadow: inset 0 0 0 3px var(--d-ink); }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-body { display: block; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-card { display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; border-radius: 18px; background: var(--d-paper); box-shadow: inset 0 0 0 3px var(--d-ink), 0 5px 0 var(--d-ink); min-width: 0; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-card__head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-card__head h3 { margin: 0; display: inline-flex; align-items: center; gap: 8px; font: 400 22px/1 "Luckiest Guy", sans-serif; color: var(--d-ink); }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-card__head span { font: 700 12px/1.3 "Nunito", sans-serif; color: #4a4566; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-flag { display: inline-block; border-radius: 3px; box-shadow: 0 0 0 2px var(--d-ink); vertical-align: middle; object-fit: cover; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-flag.is-blank { display: inline-grid; place-content: center; background: #fff; font: 900 9px/1 "Nunito", sans-serif; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-empty { margin: 0; padding: 8px 10px; border-radius: 10px; border: 2px dashed rgba(7, 18, 51, .3); font: 800 12.5px/1.3 "Nunito", sans-serif; color: #5b5675; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-empty.is-big { font-size: 15px; text-align: center; padding: 26px; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-note { margin: 0; padding: 7px 12px; border-radius: 12px; background: rgba(255, 255, 255, .12); color: #e9f0ff; font: 700 12.5px/1.3 "Nunito", sans-serif; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-warn { margin: 0; padding: 6px 10px; border-radius: 10px; background: #ffe2b8; box-shadow: inset 0 0 0 2px var(--d-ink); font: 800 12.5px/1.3 "Nunito", sans-serif; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-good { color: #157a33 !important; font-weight: 800; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-chip { display: inline-block; margin-left: 6px; padding: 1px 7px; border-radius: 999px; background: var(--d-gold); box-shadow: inset 0 0 0 1.5px var(--d-ink); font: 900 9.5px/1.4 "Nunito", sans-serif; font-style: normal; vertical-align: middle; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-chip--hurt { background: #ffb3a6; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-table { width: 100%; border-collapse: separate; border-spacing: 0 2px; font: 800 12.5px/1.25 "Nunito", sans-serif; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-table th { padding: 5px 6px; background: var(--d-ink); color: #fff; font: 400 9.5px/1 "Silkscreen", monospace; text-transform: uppercase; text-align: center; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-table th:first-child { border-radius: 8px 0 0 8px; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-table th:last-child { border-radius: 0 8px 8px 0; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-table td { padding: 4px 6px; text-align: center; background: rgba(7, 18, 51, .04); }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-table td:first-child, html:not(#_):not(#__):not(#___):not(#____) .wjd-table td.wjd-nation { text-align: left; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-table td small { color: #6c6587; font-weight: 700; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-table tr.is-cut td { border-bottom: 3px dashed var(--d-red); }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-table tr.is-rel td { background: #ffe6e1; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-table tr.is-host td { background: #fff4c2; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-table tr.is-mine td { background: #e3fbe9; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-table--tight td { padding: 2px 5px; font-size: 12px; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-table .is-pos { color: #157a33; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-table .is-neg { color: #a3160f; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-nation { display: flex; align-items: center; gap: 7px; white-space: nowrap; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-rank { display: inline-grid; place-content: center; width: 22px; height: 22px; border-radius: 50%; background: #fff; box-shadow: inset 0 0 0 2px var(--d-ink); font: 400 12px/1 "Luckiest Guy", sans-serif; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-groups { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-groups .wjd-note { grid-column: 1 / -1; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-results { display: flex; flex-wrap: wrap; gap: 5px; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-result { display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; border: 0; border-radius: 999px; background: #fff; cursor: pointer; box-shadow: inset 0 0 0 2px var(--d-ink); font: 800 11.5px/1.2 "Nunito", sans-serif; color: var(--d-ink); }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-result small { font: 400 8.5px/1 "Silkscreen", monospace; color: #6c6587; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-result em { padding: 0 5px; border-radius: 6px; background: var(--d-gold); font-style: normal; font-size: 10px; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-result:hover { background: #fff4c2; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-rosters { display: flex; flex-direction: column; gap: 10px; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-nations { display: flex; flex-wrap: wrap; gap: 6px; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-nations button { display: inline-flex; align-items: center; gap: 6px; padding: 6px 11px; border: 0; border-radius: 12px; background: #fff; cursor: pointer; box-shadow: inset 0 0 0 2.5px var(--d-ink), 0 3px 0 var(--d-ink); font: 400 14px/1 "Luckiest Guy", sans-serif; color: var(--d-ink); }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-nations button.is-on { background: var(--d-gold); transform: translateY(2px); box-shadow: inset 0 0 0 2.5px var(--d-ink), 0 1px 0 var(--d-ink); }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-nations i { font-style: normal; color: var(--d-red); }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-roster-block h4 { margin: 4px 0; font: 400 10px/1 "Silkscreen", monospace; text-transform: uppercase; color: var(--d-red); }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-roster { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 6px; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-player { display: grid; grid-template-columns: 34px minmax(0, 1fr) auto; gap: 8px; align-items: center; padding: 5px 8px; border-radius: 12px; background: #fff; box-shadow: inset 0 0 0 2px var(--d-ink); }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-player > div { display: flex; flex-direction: column; min-width: 0; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-player b { font: 900 13px/1.2 "Nunito", sans-serif; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-player small { font: 700 10.5px/1.2 "Nunito", sans-serif; color: #5b5675; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-player.is-mine { background: #e3fbe9; box-shadow: inset 0 0 0 3px var(--d-green); }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-player.is-hurt { background: #ffe6e1; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-player.is-npc { opacity: .72; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-ovr { display: inline-grid; place-content: center; height: 26px; border-radius: 8px; background: var(--d-gold); box-shadow: inset 0 0 0 2px var(--d-ink); font: 400 14px/1 "Luckiest Guy", sans-serif; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-line { font: 400 13px/1 "Luckiest Guy", sans-serif; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-c { display: inline-grid; place-content: center; width: 17px; height: 17px; margin-left: 5px; border-radius: 4px; background: var(--d-red); color: #fff; font: 900 10px/1 "Nunito", sans-serif; font-style: normal; vertical-align: middle; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-leaders { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-board { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 3px; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-board li { display: grid; grid-template-columns: 22px 24px minmax(0, 1fr) auto; gap: 7px; align-items: center; padding: 4px 7px; border-radius: 10px; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-board li:nth-child(even) { background: rgba(7, 18, 51, .05); }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-board li.is-top { background: #fff1a8; box-shadow: inset 0 0 0 2px var(--d-ink); }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-board li.is-mine { background: #e3fbe9; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-board__n { font: 400 15px/1 "Luckiest Guy", sans-serif; text-align: center; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-board__who { display: flex; flex-direction: column; min-width: 0; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-board__who b { font: 900 13px/1.2 "Nunito", sans-serif; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-board__who small { font: 700 10.5px/1.2 "Nunito", sans-serif; color: #5b5675; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-board strong { font: 400 18px/1 "Luckiest Guy", sans-serif; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-board strong small { margin-left: 3px; font: 400 8.5px/1 "Silkscreen", monospace; color: #6c6587; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-awards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-span { grid-column: 1 / -1; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-final { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 6px; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-final__row { display: flex; align-items: center; gap: 7px; padding: 6px 9px; border-radius: 12px; background: #fff; box-shadow: inset 0 0 0 2px var(--d-ink); font: 900 13px/1.2 "Nunito", sans-serif; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-final__row span { font: 400 16px/1 "Luckiest Guy", sans-serif; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-final__row i { margin-left: auto; font-style: normal; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-final__row.p1 { background: #ffe27a; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-final__row.p2 { background: #e4e9f2; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-final__row.p3 { background: #f2c9a0; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-award-row { display: grid; grid-template-columns: 1.4fr repeat(4, minmax(0, 1fr)); gap: 8px; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-award { display: flex; flex-direction: column; gap: 3px; padding: 9px 11px; border-radius: 14px; background: #fff; box-shadow: inset 0 0 0 2.5px var(--d-ink), 0 3px 0 var(--d-ink); }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-award.is-big { background: linear-gradient(135deg, #fff1a8, #ffd23a); }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-award.is-mine { box-shadow: inset 0 0 0 3px var(--d-green), 0 3px 0 var(--d-ink); }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-award em { font: 400 9px/1.2 "Silkscreen", monospace; font-style: normal; text-transform: uppercase; color: var(--d-red); }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-award > div { display: flex; align-items: center; gap: 7px; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-award b { font: 400 17px/1.05 "Luckiest Guy", sans-serif; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-award.is-big b { font-size: 24px; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-award small { font: 700 11px/1.2 "Nunito", sans-serif; color: #5b5675; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-award span { font: 900 12px/1.3 "Nunito", sans-serif; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-allstar { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-allstar__p { display: grid; grid-template-columns: auto auto 1fr; grid-template-rows: auto auto; gap: 1px 6px; align-items: center; padding: 6px 8px; border-radius: 12px; background: #fff; box-shadow: inset 0 0 0 2px var(--d-ink); }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-allstar__p em { grid-row: 1 / 3; padding: 3px 6px; border-radius: 6px; background: var(--d-ink); color: #fff; font: 400 10px/1 "Silkscreen", monospace; font-style: normal; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-allstar__p b { font: 900 12.5px/1.2 "Nunito", sans-serif; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-allstar__p small { grid-column: 2 / 4; font: 700 10.5px/1.2 "Nunito", sans-serif; color: #5b5675; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-allstar__p.is-mine { background: #e3fbe9; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-three { display: flex; flex-direction: column; gap: 3px; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-three__row { display: flex; align-items: center; gap: 8px; padding: 3px 6px; border-radius: 8px; font: 800 12px/1.3 "Nunito", sans-serif; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-three__row:nth-child(even) { background: rgba(7, 18, 51, .05); }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-mine { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-guide { display: flex; flex-direction: column; gap: 3px; padding: 7px 10px; border-radius: 12px; background: #fff; box-shadow: inset 0 0 0 2px var(--d-ink); border-left: 6px solid #f0b400; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-guide.is-go { border-left-color: var(--d-green); }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-guide.is-stop { border-left-color: var(--d-red); }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-guide b { font: 900 13.5px/1.2 "Nunito", sans-serif; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-guide em { margin-left: 8px; padding: 1px 8px; border-radius: 999px; background: var(--d-gold); font: 900 10.5px/1.4 "Nunito", sans-serif; font-style: normal; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-guide small { font: 700 11px/1.3 "Nunito", sans-serif; color: #4a4566; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-guide ul { margin: 0; padding-left: 18px; font: 700 11.5px/1.35 "Nunito", sans-serif; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-cuts { display: flex; flex-wrap: wrap; gap: 4px; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-cut { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px; background: #fff; box-shadow: inset 0 0 0 1.5px var(--d-ink); font: 800 11px/1.3 "Nunito", sans-serif; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-cut small { color: #6c6587; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-cut.is-mine { background: #ffe2b8; box-shadow: inset 0 0 0 2px var(--d-red); }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-inj { display: flex; align-items: center; gap: 6px; padding: 4px 8px; border-radius: 10px; font: 800 12px/1.3 "Nunito", sans-serif; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-inj small { color: #5b5675; font-weight: 700; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-inj.is-mine { background: #ffe6e1; box-shadow: inset 0 0 0 2px var(--d-red); }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-history { display: grid; grid-template-columns: 1fr 1.2fr 0.8fr; gap: 12px; align-items: start; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-medal { display: grid; grid-template-columns: 24px 110px minmax(0, 1fr) auto; gap: 7px; align-items: center; font: 800 12px/1.2 "Nunito", sans-serif; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-medal__bar { display: flex; height: 14px; border-radius: 6px; background: #fff; box-shadow: inset 0 0 0 2px var(--d-ink); overflow: hidden; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-medal__bar i.g { background: #ffd23a; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-medal__bar i.s { background: #c9d2e3; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-medal__bar i.b { background: #d99a63; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-past { display: flex; flex-direction: column; gap: 3px; padding: 7px 10px; border-radius: 12px; background: #fff; box-shadow: inset 0 0 0 2px var(--d-ink); }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-past.is-real { background: #f3efe2; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-past__head { display: flex; align-items: baseline; gap: 8px; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-past__head b { font: 400 20px/1 "Luckiest Guy", sans-serif; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-past__head small, html:not(#_):not(#__):not(#___):not(#____) .wjd-past > small { font: 700 11px/1.3 "Nunito", sans-serif; color: #4a4566; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-past__pod { display: flex; gap: 10px; flex-wrap: wrap; font: 800 12px/1.3 "Nunito", sans-serif; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-ranking { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 3px; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-ranking li { display: flex; align-items: center; gap: 7px; padding: 4px 8px; border-radius: 10px; background: #fff; box-shadow: inset 0 0 0 2px var(--d-ink); font: 800 12.5px/1.2 "Nunito", sans-serif; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-ranking li span { width: 20px; font: 400 14px/1 "Luckiest Guy", sans-serif; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-ranking li.is-out { opacity: .7; background: #ececf4; }
+/* game sheet */
+html:not(#_):not(#__):not(#___):not(#____) .wjd-sheet-backdrop { position: fixed; inset: 0; z-index: 60; display: grid; place-items: center; padding: 20px; background: rgba(5, 10, 30, .72); }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-sheet { width: min(980px, 100%); max-height: 92vh; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; padding: 14px 16px; border-radius: 20px; background: var(--d-paper, #fbf5e4); color: #071233; box-shadow: inset 0 0 0 4px #071233, 0 8px 0 #071233; font-family: "Nunito", sans-serif; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-sheet__head { display: flex; justify-content: space-between; align-items: center; font: 400 11px/1 "Silkscreen", monospace; text-transform: uppercase; color: #b3202a; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-sheet__head button { width: 30px; height: 30px; border: 0; border-radius: 50%; background: #ffb3a6; box-shadow: inset 0 0 0 2.5px #071233; font-weight: 900; cursor: pointer; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-sheet__score { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 14px; padding: 10px 14px; border-radius: 16px; background: linear-gradient(180deg, #0f2259, #071233); color: #fff; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-sheet__score > div { display: flex; flex-direction: column; align-items: center; gap: 5px; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-sheet__score b { font: 400 20px/1 "Luckiest Guy", sans-serif; text-align: center; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-sheet__score strong { display: flex; align-items: center; gap: 8px; font: 400 52px/1 "Luckiest Guy", sans-serif; color: #ffe23a; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-sheet__score i { font-style: normal; color: #fff; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-sheet__score em { padding: 3px 8px; border-radius: 8px; background: #b3202a; color: #fff; font: 400 14px/1 "Silkscreen", monospace; font-style: normal; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-sheet__facts { display: flex; gap: 8px; flex-wrap: wrap; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-sheet__facts span { padding: 4px 10px; border-radius: 999px; background: #fff; box-shadow: inset 0 0 0 2px #071233; font: 800 12px/1.2 "Nunito", sans-serif; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-injury { margin: 0; padding: 6px 10px; border-radius: 10px; background: #ffe6e1; box-shadow: inset 0 0 0 2px #b3202a; font: 800 12.5px/1.3 "Nunito", sans-serif; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-sheet__box { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-sheet__side h4 { margin: 0 0 4px; display: flex; align-items: center; gap: 7px; font: 400 18px/1 "Luckiest Guy", sans-serif; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-pog { margin: 0 0 4px; padding: 4px 9px; border-radius: 10px; background: #fff1a8; box-shadow: inset 0 0 0 2px #071233; font: 800 12px/1.3 "Nunito", sans-serif; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-pog small { color: #5b5675; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-goalie { margin: 4px 0 0; font: 800 12px/1.3 "Nunito", sans-serif; }
+@media (max-width: 1200px) {
+  html:not(#_):not(#__):not(#___):not(#____) .wjd-groups, html:not(#_):not(#__):not(#___):not(#____) .wjd-awards, html:not(#_):not(#__):not(#___):not(#____) .wjd-mine, html:not(#_):not(#__):not(#___):not(#____) .wjd-history { grid-template-columns: minmax(0, 1fr); }
+  html:not(#_):not(#__):not(#___):not(#____) .wjd-award-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  html:not(#_):not(#__):not(#___):not(#____) .wjd-final { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

@@ -1,6 +1,7 @@
 import React, { useCallback, useMemo, useState } from "react";
 import { buildWjcDraftStockRows, buildWjcStatLeaders, isWjcNpc } from "./wjcBroadcastBuilder";
-import { GameResultModal, ProspectDetailModal } from "./WorldJuniorsBroadcastPanels";
+import { ProspectDetailModal } from "./WorldJuniorsBroadcastPanels";
+import WjcTournamentDesk, { WjcGameSheet } from "./WjcTournamentDesk";
 import { wjcFlagUrl } from "../../utils/countryFlags";
 import { asArray, resolveWorldJuniorsPayload } from "./wjcPayload";
 
@@ -49,9 +50,11 @@ export default function WorldJuniorsRevamp({ franchiseState, eventData, onClose,
   const stock = useMemo(() => buildWjcDraftStockRows(payload, franchiseState), [payload, franchiseState]);
   const leaders = useMemo(() => buildWjcStatLeaders(payload), [payload]);
   const labelOf = useCallback(
-    (code) => asArray(payload.countries).find((c) => String(c?.code) === String(code))?.label || code,
-    [payload.countries]
+    (code) =>
+      [...asArray(payload.countries), ...asArray(payload.all_countries)].find((c) => String(c?.code) === String(code))?.label || code,
+    [payload.countries, payload.all_countries]
   );
+  const dayTag = useCallback((i) => (payload.day_labels && payload.day_labels[i + 1]) || DAY_TAG[i] || "", [payload.day_labels]);
 
   // game_day may be 0- or 1-based depending on the bundle; normalise to door index 0..10.
   const dayBase = useMemo(() => {
@@ -65,11 +68,13 @@ export default function WorldJuniorsRevamp({ franchiseState, eventData, onClose,
   const dayGames = games.filter((g) => doorOf(g) === activeDoor);
 
   const [wall, setWall] = useState("banners");
+  const [view, setView] = useState("rink");
   const [mantel, setMantel] = useState("mine");
   const [game, setGame] = useState(null);
   const [prospect, setProspect] = useState(null);
   const [busy, setBusy] = useState(false);
 
+  const groupNames = Object.keys(payload.groups || {}).sort();
   const standings = [...asArray(payload.standings)].sort((a, b) => num(b.pts) - num(a.pts) || num(b.gf) - num(b.ga) - (num(a.gf) - num(a.ga)));
   const mine = stock.filter((r) => r.is_user_prospect && !isWjcNpc(r));
   const risers = [...stock].filter((r) => !isWjcNpc(r) && r.stock_delta != null).sort((a, b) => num(b.stock_delta) - num(a.stock_delta)).slice(0, 8);
@@ -106,13 +111,16 @@ export default function WorldJuniorsRevamp({ franchiseState, eventData, onClose,
 
       <header className="wjv-top">
         <div className="wjv-marquee">
-          <span className="wjv-kicker">IIHF U20 · Boxing Day to January 5</span>
+          <span className="wjv-kicker">{payload.host?.city ? `${payload.host.year} IIHF U20 · ${payload.host.city}` : "IIHF U20 · Boxing Day to January 5"}</span>
           <h1>World Juniors</h1>
           <span className="wjv-sub">
             {payload.isPreTournament ? "The puck drops on Boxing Day" : complete ? "Tournament complete" : `Day ${activeDoor + 1} of 11 · ${DAY_DATES[today]}`}
           </span>
         </div>
         <div className="wjv-actions">
+          <button type="button" className={`wjv-btn ${view === "desk" ? "is-go" : ""}`} onClick={() => setView(view === "desk" ? "rink" : "desk")}>
+            {view === "desk" ? "Back to the rink" : "Tournament desk"}
+          </button>
           {typeof onOpenDraftBoard === "function" ? (
             <button type="button" className="wjv-btn" onClick={() => onOpenDraftBoard()}>Draft board</button>
           ) : null}
@@ -132,12 +140,18 @@ export default function WorldJuniorsRevamp({ franchiseState, eventData, onClose,
             <button key={d} type="button" className={`wjv-door ${state}${i === today ? " is-now" : ""}`} onClick={() => setDoor(i)} disabled={state === "is-locked" && !gs.length}>
               <b>{i + 1}</b>
               <span>{d}</span>
-              <em>{DAY_TAG[i] || (gs.length ? `${gs.length} games` : "")}</em>
+              <em>{dayTag(i) || (gs.length ? `${gs.length} games` : "")}</em>
             </button>
           );
         })}
       </nav>
 
+      {view === "desk" ? (
+        <div className="wjv-deskwrap">
+          <WjcTournamentDesk payload={payload} labelOf={labelOf} onGame={setGame} />
+        </div>
+      ) : null}
+      {view === "rink" ? (<>
       <div className="wjv-village">
         <aside className="wjv-wall">
           <div className="wjv-switch">
@@ -146,7 +160,21 @@ export default function WorldJuniorsRevamp({ franchiseState, eventData, onClose,
           </div>
           {wall === "banners" ? (
             <div className="wjv-banners">
-              {standings.length ? (
+              {standings.length && groupNames.length ? (
+                groupNames.map((gname) => (
+                  <div key={gname} className="wjv-group">
+                    <span className="wjv-lab">Group {gname}</span>
+                    {standings.filter((r) => r.group === gname).sort((a, b) => num(a.place) - num(b.place)).map((r, i) => (
+                      <div key={r.code} className={`wjv-pennant${num(r.place) <= 4 ? " is-in" : " is-rel"}`} style={{ "--i": i }}>
+                        <Flag code={r.code} size={30} />
+                        <b>{r.label || labelOf(r.code)}{payload.host?.code === r.code ? " 🏠" : ""}</b>
+                        <span>{num(r.w) + num(r.otw)}-{num(r.l) + num(r.otl)}{num(r.otw) + num(r.otl) ? ` (${num(r.otw)}/${num(r.otl)} OT)` : ""}</span>
+                        <strong>{num(r.pts)}</strong>
+                      </div>
+                    ))}
+                  </div>
+                ))
+              ) : standings.length ? (
                 standings.map((r, i) => (
                   <div key={r.code} className={`wjv-pennant${i < 8 ? " is-in" : ""}`} style={{ "--i": i }}>
                     <Flag code={r.code} size={34} />
@@ -161,7 +189,13 @@ export default function WorldJuniorsRevamp({ franchiseState, eventData, onClose,
             </div>
           ) : (
             <div className="wjv-bracket">
-              {[["Quarterfinals", asArray(playoffs.quarterfinals)], ["Semifinals", asArray(playoffs.semifinals)], ["Bronze", playoffs.bronze ? [playoffs.bronze] : []], ["Gold", playoffs.gold ? [playoffs.gold] : []]].map(([title, list]) => (
+              {[
+                ["Quarterfinals", asArray(playoffs.quarterfinals), "Quarterfinal"],
+                ["Semifinals", asArray(playoffs.semifinals), "Semifinal"],
+                ["Bronze", playoffs.bronze ? [playoffs.bronze] : [], "Bronze"],
+                ["Gold", playoffs.gold ? [playoffs.gold] : [], "Gold Medal"],
+                ["Relegation", playoffs.relegation ? [playoffs.relegation] : [], "Relegation"],
+              ].map(([title, played_, rnd]) => [title, played_.length ? played_ : asArray(payload.upcoming_playoffs).filter((g) => g.round === rnd)]).map(([title, list]) => (
                 <div key={title} className={`wjv-round is-${title.toLowerCase()}`}>
                   <span className="wjv-lab">{title}</span>
                   {list.length ? (
@@ -202,7 +236,7 @@ export default function WorldJuniorsRevamp({ franchiseState, eventData, onClose,
                 const hw = done && num(g.home_goals) > num(g.away_goals);
                 return (
                   <button key={k} type="button" className={`wjv-faceoff${done ? " is-final" : ""}`} onClick={() => done && setGame(g)}>
-                    <span className="wjv-round-tag">{g.round || "Preliminary round"}</span>
+                    <span className="wjv-round-tag">{g.round || "Preliminary round"}{g.group ? ` · Group ${g.group}` : ""}</span>
                     <div className={`wjv-side${hw ? " is-win" : ""}`}>
                       <Flag code={g.home} size={64} />
                       <b>{g.home_label || labelOf(g.home)}</b>
@@ -217,7 +251,8 @@ export default function WorldJuniorsRevamp({ franchiseState, eventData, onClose,
                       ) : (
                         <em>VS</em>
                       )}
-                      <small>{done ? (g.overtime || g.ot ? "Final · OT" : "Final") : "Puck drop tonight"}</small>
+                      <small>{done ? (g.shootout ? "Final · SO" : g.overtime || g.ot ? "Final · OT" : "Final") : "Puck drop tonight"}</small>
+                      {done && (g.pog_home || g.pog_away) ? <small className="wjv-pog">★ {(num(g.home_goals) > num(g.away_goals) ? g.pog_home : g.pog_away)?.name}</small> : null}
                     </div>
                     <div className={`wjv-side is-away${done && !hw ? " is-win" : ""}`}>
                       <Flag code={g.away} size={64} />
@@ -280,8 +315,9 @@ export default function WorldJuniorsRevamp({ franchiseState, eventData, onClose,
           )}
         </div>
       </footer>
+      </>) : null}
 
-      <GameResultModal game={game} onClose={() => setGame(null)} formatScoreLine={(g) => `${code3(g, "home")} ${g?.home_goals ?? ""} — ${code3(g, "away")} ${g?.away_goals ?? ""}`} gameCode={code3} />
+      <WjcGameSheet game={game} onClose={() => setGame(null)} labelOf={labelOf} />
       <ProspectDetailModal
         prospect={prospect}
         tournamentStats={prospect ? statsFor(prospect) : null}
