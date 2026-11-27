@@ -96,8 +96,29 @@ function drawTorso(canvas, u, preview, crestImg) {
       }
     }
   }
+  // laces at the throat (throwback / outdoor sets)
+  if (u.laces) {
+    ctx.save();
+    ctx.strokeStyle = u.stripe_accent || "#ffffff";
+    ctx.lineWidth = 5;
+    ctx.lineCap = "round";
+    for (let i = 0; i < 3; i += 1) {
+      const y = 18 + i * 22;
+      ctx.beginPath();
+      ctx.moveTo(FRONT_X - 16, y);
+      ctx.lineTo(FRONT_X + 16, y + 16);
+      ctx.moveTo(FRONT_X + 16, y);
+      ctx.lineTo(FRONT_X - 16, y + 16);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+  // chest wordmark replaces the crest when set (Winter Classic / Stadium Series style)
+  if (u.front_text) {
+    drawArchedText(ctx, String(u.front_text), FRONT_X, TEX_H * 0.3, 360, 74, u.number_color, FONT_FAMILY[u.number_font] || FONT_FAMILY.block);
+  }
   // crest
-  if (crestImg) {
+  if (crestImg && !u.front_text) {
     const size = 250 * Number(u.crest_scale || 1);
     const cy = TEX_H * (0.4 + Number(u.crest_y || 0) * 0.5);
     ctx.drawImage(crestImg, FRONT_X - size / 2, cy - size / 2, size, size);
@@ -145,6 +166,17 @@ function drawTorso(canvas, u, preview, crestImg) {
     ctx.fillText(num, BACK_X, TEX_H * 0.47);
     ctx.restore();
   }
+}
+
+function vintageWash(canvas) {
+  const ctx = canvas.getContext("2d");
+  ctx.save();
+  ctx.globalAlpha = 0.07;
+  for (let i = 0; i < 2200; i += 1) {
+    ctx.fillStyle = i % 2 ? "#5a4320" : "#fff3d6";
+    ctx.fillRect(Math.random() * canvas.width, Math.random() * canvas.height, 2, 2);
+  }
+  ctx.restore();
 }
 
 function drawSleeve(canvas, u, preview) {
@@ -248,6 +280,10 @@ function Jersey({ uniform, crest, crestFallbackSrc, preview }) {
   useEffect(() => {
     drawTorso(torsoCanvas, uniform, preview, crestImg);
     drawSleeve(sleeveCanvas, uniform, preview);
+    if (uniform.vintage) {
+      vintageWash(torsoCanvas);
+      vintageWash(sleeveCanvas);
+    }
     torsoTex.needsUpdate = true;
     sleeveTex.needsUpdate = true;
     const rough = Number(uniform.fabric_roughness ?? 0.78);
@@ -326,7 +362,7 @@ export default function UniformStudio3D({ uniform, crest, crestFallbackSrc, prev
       <Canvas
         frameloop="demand"
         dpr={[1, 1.5]}
-        gl={{ antialias: true, alpha: true, powerPreference: "default", preserveDrawingBuffer: false }}
+        gl={{ antialias: true, alpha: true, powerPreference: "default", preserveDrawingBuffer: true }}
         camera={{ position: [0, 0.1, 3.4], fov: 38, near: 0.1, far: 20 }}
       >
         <ambientLight intensity={0.55} />

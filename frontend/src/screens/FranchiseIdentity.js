@@ -12,14 +12,14 @@ import { SCREENS } from "../game/constants";
 import { getTeamLogoSrc } from "../utils/teamLogos";
 import { CrestSVG, contrastRatio } from "../components/legacy/crest";
 import CrestEditor from "../components/legacy/CrestEditor";
+import DesignStudio from "../components/legacy/DesignStudio";
 import { apiError, legacyApi, seasonLabel, setLegacyFocus } from "../components/legacy/legacyApi";
 
 const UniformStudio3D = React.lazy(() => import("../components/legacy/UniformStudio3D"));
 
 const TABS = [
   { id: "overview", label: "Overview" },
-  { id: "uniform", label: "Uniform Studio" },
-  { id: "crest", label: "Crest Studio" },
+  { id: "studio", label: "Design Studio" },
   { id: "brand", label: "Name & Colours" },
   { id: "philosophy", label: "Philosophy" },
   { id: "captaincy", label: "Captaincy" },
@@ -66,6 +66,10 @@ export default function FranchiseIdentity() {
   const [tab, setTab] = useState("overview");
   const [draft, setDraft] = useState(null);
   const [undo, setUndo] = useState([]);
+  const [redo, setRedo] = useState([]);
+  const [focus, setFocus] = useState(null);
+  const [outdoorGames, setOutdoorGames] = useState(null);
+  const [unveiled, setUnveiled] = useState(null);
   const [uniKind, setUniKind] = useState("home");
   const [view, setView] = useState("front");
   const [review, setReview] = useState(false);
@@ -81,6 +85,18 @@ export default function FranchiseIdentity() {
   }, []);
   useEffect(() => {
     load();
+    legacyApi.outdoorGames().then(setOutdoorGames).catch(() => {});
+    try {
+      const raw = sessionStorage.getItem("ds-focus");
+      if (raw) {
+        sessionStorage.removeItem("ds-focus");
+        const f = JSON.parse(raw);
+        setFocus({ slot: f.slot || "home", mode: f.mode || "jersey" });
+        setTab("studio");
+      }
+    } catch {
+      /* no focus */
+    }
   }, [load]);
 
   const saved = data?.identity;
@@ -106,16 +122,43 @@ export default function FranchiseIdentity() {
     const next = clone(base);
     fn(next);
     setUndo((u) => [...u.slice(-49), base]);
+    setRedo([]);
     setDraft(next);
   };
   const doUndo = () => {
     if (!undo.length) return;
+    setRedo((r) => [...r, draft || clone(saved)]);
     setDraft(undo[undo.length - 1]);
     setUndo(undo.slice(0, -1));
+  };
+  const doRedo = () => {
+    if (!redo.length) return;
+    setUndo((u) => [...u, draft || clone(saved)]);
+    setDraft(redo[redo.length - 1]);
+    setRedo(redo.slice(0, -1));
+  };
+  const unveil = async ({ slots, occasion }) => {
+    if (!draft) return;
+    setSaving(true);
+    setErr("");
+    try {
+      const out = await legacyApi.unveil(draft, slots, occasion, reqRef.current);
+      setUnveiled({ ...out, occasion });
+      setDraft(null);
+      setUndo([]);
+      setRedo([]);
+      await load();
+      refreshFranchise?.();
+    } catch (e) {
+      setErr(apiError(e));
+    } finally {
+      setSaving(false);
+    }
   };
   const discard = () => {
     setDraft(null);
     setUndo([]);
+    setRedo([]);
     setReview(false);
   };
 
@@ -124,7 +167,7 @@ export default function FranchiseIdentity() {
     if (!ident) return [];
     const w = [];
     if (contrastRatio(ident.colors.primary, ident.colors.secondary) < 1.6) w.push("Primary and secondary are too close to tell apart.");
-    ["home", "away", "alternate"].forEach((k) => {
+    ["home", "away", "alternate", "heritage_classic", "winter_classic", "stadium_series"].forEach((k) => {
       const u = ident.uniforms?.[k];
       if (u && contrastRatio(u.number_color, u.body) < 2) w.push(`${k} numbers are hard to read against the jersey.`);
     });
@@ -358,6 +401,45 @@ export default function FranchiseIdentity() {
           </aside>
         </section>
       )}
+
+      {tab === "studio" && (
+        <DesignStudio
+          ident={ident}
+          options={data.options}
+          canEdit={!!data.is_user_team}
+          edit={edit}
+          onUndo={doUndo}
+          onRedo={doRedo}
+          canUndo={undo.length > 0}
+          canRedo={redo.length > 0}
+          logo={logo}
+          preview={preview}
+          setPreview={setPreview}
+          initialSlot={focus?.slot}
+          initialMode={focus?.mode}
+          outdoorGames={outdoorGames}
+          onUnveil={unveil}
+          saving={saving}
+          dirtyCount={changed.length}
+        />
+      )}
+
+      {unveiled ? (
+        <div className="lh-modal" role="dialog" aria-modal="true" aria-label="Unveil reaction" onClick={() => setUnveiled(null)}>
+          <div className="lh-modal-card ds-unveil-card" onClick={(e) => e.stopPropagation()}>
+            <span className="lh-fact-label">The unveil · {unveiled.occasion}</span>
+            {unveiled.rating ? (
+              <>
+                <div className={`ds-grade ds-grade--${unveiled.rating.grade}`}>{unveiled.rating.grade}</div>
+                <h2 className="dd-title">{unveiled.rating.verdict}</h2>
+                <p>Fan grade {unveiled.rating.score}/100{unveiled.rating.notes?.length ? `: ${unveiled.rating.notes.join("; ")}` : "."}</p>
+              </>
+            ) : <h2 className="dd-title">Saved</h2>}
+            <p className="lh-muted">Identity v{unveiled.version} is live{unveiled.changed?.length ? `: ${unveiled.changed.join(", ")} changed` : ""}.</p>
+            <div className="lh-draft-actions"><button type="button" className="dd-btn" onClick={() => setUnveiled(null)}>Back to the studio</button></div>
+          </div>
+        </div>
+      ) : null}
 
       {tab === "philosophy" && <PhilosophyPanel data={data.philosophy} onSaved={load} onError={setErr} canEdit={data.is_user_team} />}
       {tab === "captaincy" && <CaptaincyPanel onSaved={load} onError={setErr} canEdit={data.is_user_team} openPlayer={openPlayer} />}

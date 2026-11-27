@@ -98508,3 +98508,176 @@ html:not(#_) .eu-release { margin: 8px 0 0; padding: 7px 11px; border: 2.5px sol
 html:not(#_) .eu-release.is-yes { background: #c9f6d6; }
 html:not(#_) .eu-release.is-no { background: #ffd0c7; }
 html:not(#_) .eu-pc__acts { display: flex; gap: 8px; flex-wrap: wrap; }
+
+/* ==========================================================================
+   Design Studio (Franchise Identity) · Double Dash pixel pass
+   Layout follows the 3D-Modeler drawing board: toolbar on top, a 280px tool
+   sidebar, and the canvas. Ink outlines with hard drops, cream paper,
+   Luckiest Guy titles, Silkscreen labels.
+   ========================================================================== */
+html:not(#_):not(#__) .ds-root { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 10px; padding: 10px 18px 16px; }
+html:not(#_):not(#__) .ds-toolbar {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 8px 10px; border-radius: 14px; background: #fff8ea;
+  box-shadow: inset 0 0 0 3px #071233, 0 5px 0 #071233;
+}
+html:not(#_):not(#__) .ds-toolbar__group { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+html:not(#_):not(#__) .ds-tool {
+  display: inline-flex; align-items: center; gap: 6px; padding: 7px 12px; border: 0; border-radius: 9px; cursor: pointer;
+  font: 400 11px/1 "Silkscreen", ui-monospace, monospace; text-transform: uppercase; letter-spacing: .03em;
+  color: #071233; background: #ffffff; box-shadow: inset 0 0 0 2.5px #071233, 0 3px 0 #071233; transition: transform .06s;
+}
+html:not(#_):not(#__) .ds-tool:hover:not(:disabled) { transform: translateY(-1px); }
+html:not(#_):not(#__) .ds-tool:active:not(:disabled) { transform: translateY(2px); box-shadow: inset 0 0 0 2.5px #071233, 0 1px 0 #071233; }
+html:not(#_):not(#__) .ds-tool.is-on { background: #ffe23a; }
+html:not(#_):not(#__) .ds-tool:disabled { opacity: .45; cursor: default; }
+html:not(#_):not(#__) .ds-tool--icon { min-width: 34px; justify-content: center; font-size: 15px; }
+html:not(#_):not(#__) .ds-tool--warn { background: #ffd6d6; margin-top: 6px; }
+html:not(#_):not(#__) .ds-dim { padding: 3px; border-radius: 11px; background: rgba(7, 18, 51, .08); display: flex; gap: 4px; }
+html:not(#_):not(#__) .ds-unveil {
+  display: inline-flex; align-items: center; gap: 8px; padding: 9px 16px; border: 0; border-radius: 10px; cursor: pointer;
+  font: 400 15px/1 "Luckiest Guy", system-ui, sans-serif; letter-spacing: .04em; color: #fff;
+  background: linear-gradient(180deg, #ff5a6e, #d3242c); text-shadow: 0 2px 0 #071233;
+  box-shadow: inset 0 0 0 3px #071233, 0 4px 0 #071233;
+}
+html:not(#_):not(#__) .ds-unveil:disabled { filter: grayscale(.7); opacity: .6; cursor: default; }
+
+html:not(#_):not(#__) .ds-body { flex: 1; min-height: 0; display: grid; grid-template-columns: 280px 1fr; gap: 12px; }
+html:not(#_):not(#__) .ds-side { min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 10px; padding-right: 4px; }
+html:not(#_):not(#__) .ds-panel { padding: 10px 12px 12px; border-radius: 12px; background: #fff8ea; color: #071233; box-shadow: inset 0 0 0 3px #071233, 0 4px 0 #071233; }
+html:not(#_):not(#__) .ds-panel h4 {
+  display: flex; align-items: center; gap: 7px; margin: 0 0 8px; padding-bottom: 6px; border-bottom: 3px dashed rgba(7, 18, 51, .18);
+  font: 400 16px/1 "Luckiest Guy", system-ui, sans-serif; letter-spacing: .03em; color: #071233;
+}
+html:not(#_):not(#__) .ds-hint { margin: 6px 0; font: 600 12px/1.35 "Nunito", sans-serif; color: rgba(7, 18, 51, .72); }
+html:not(#_):not(#__) .ds-slots { display: grid; gap: 6px; }
+html:not(#_):not(#__) .ds-slot {
+  display: grid; grid-template-columns: 20px 1fr auto; align-items: center; gap: 8px; padding: 6px 8px; border: 0; border-radius: 8px; cursor: pointer; text-align: left;
+  background: #fff; color: #071233; box-shadow: inset 0 0 0 2px #071233, 0 2px 0 #071233;
+}
+html:not(#_):not(#__) .ds-slot b { font: 800 12.5px/1.1 "Nunito", sans-serif; }
+html:not(#_):not(#__) .ds-slot em { font: 400 9px/1 "Silkscreen", monospace; font-style: normal; text-transform: uppercase; padding: 3px 5px; border-radius: 4px; background: #dff1ff; box-shadow: inset 0 0 0 1.5px #071233; }
+html:not(#_):not(#__) .ds-slot.is-on { background: #ffe23a; }
+html:not(#_):not(#__) .ds-slot.is-empty b { opacity: .55; }
+html:not(#_):not(#__) .ds-slot.is-picked em { background: #ff5a6e; color: #fff; }
+html:not(#_):not(#__) .ds-slot__sw { width: 20px; height: 20px; border-radius: 4px; box-shadow: inset 0 0 0 2px #071233; background-image: repeating-conic-gradient(rgba(7,18,51,.12) 0 25%, transparent 0 50%) !important; background-size: 6px 6px !important; }
+html:not(#_):not(#__) .ds-slot:not(.is-empty) .ds-slot__sw { background-image: none !important; }
+html:not(#_):not(#__) .ds-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; }
+html:not(#_):not(#__) .ds-field {
+  display: flex; align-items: center; gap: 6px; padding: 5px 6px; border: 0; border-radius: 7px; cursor: pointer; text-align: left;
+  font: 700 11px/1.1 "Nunito", sans-serif; color: #071233; background: #fff; box-shadow: inset 0 0 0 2px #071233;
+}
+html:not(#_):not(#__) .ds-field span { width: 14px; height: 14px; flex: none; border-radius: 3px; box-shadow: inset 0 0 0 2px #071233; }
+html:not(#_):not(#__) .ds-field.is-on { background: #ffe23a; box-shadow: inset 0 0 0 2px #071233, 0 2px 0 #071233; }
+html:not(#_):not(#__) .ds-swatches { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+html:not(#_):not(#__) .ds-swatches button, html:not(#_):not(#__) .ds-swatches__custom {
+  width: 26px; height: 26px; border: 0; border-radius: 6px; cursor: pointer; box-shadow: inset 0 0 0 2.5px #071233, 0 2px 0 #071233;
+}
+html:not(#_):not(#__) .ds-swatches button.is-on { outline: 3px solid #ffe23a; outline-offset: 1px; }
+html:not(#_):not(#__) .ds-swatches__custom { position: relative; display: grid; place-items: center; background: #fff; font: 400 14px/1 "Luckiest Guy", sans-serif; color: #071233; }
+html:not(#_):not(#__) .ds-swatches__custom input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
+html:not(#_):not(#__) .ds-row { display: grid; grid-template-columns: 96px 1fr; align-items: center; gap: 8px; margin: 6px 0; font: 400 10px/1.2 "Silkscreen", monospace; text-transform: uppercase; color: #071233; }
+html:not(#_):not(#__) .ds-row :is(input:not([type="range"]):not([type="color"]), select) {
+  width: 100%; min-width: 0; padding: 6px 8px; border: 0; border-radius: 7px; font: 700 12.5px/1.1 "Nunito", sans-serif; color: #071233; background: #fff; box-shadow: inset 0 0 0 2px #071233;
+}
+html:not(#_):not(#__) .ds-row input[type="range"] { accent-color: #d3242c; width: 100%; }
+html:not(#_):not(#__) .ds-row--color input { width: 100%; height: 28px; border: 0; padding: 0; border-radius: 6px; background: none; box-shadow: inset 0 0 0 2px #071233; cursor: pointer; }
+html:not(#_):not(#__) .ds-check { display: flex; align-items: center; gap: 8px; margin: 5px 0; font: 700 12.5px/1.2 "Nunito", sans-serif; color: #071233; cursor: pointer; }
+html:not(#_):not(#__) .ds-check input { width: 16px; height: 16px; accent-color: #d3242c; }
+
+html:not(#_):not(#__) .ds-stage {
+  position: relative; min-height: 460px; overflow: hidden; border-radius: 16px;
+  background: radial-gradient(ellipse at 50% 0%, #20367a, #0b1430 70%);
+  box-shadow: inset 0 0 0 4px #071233, 0 6px 0 #071233;
+}
+html:not(#_):not(#__) .ds-root.has-grid .ds-stage::before {
+  content: ""; position: absolute; inset: 0; pointer-events: none; z-index: 1;
+  background-image: linear-gradient(rgba(255,255,255,.06) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,.06) 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+html:not(#_):not(#__) .ds-stage canvas { display: block; }
+html:not(#_):not(#__) .ds-stage > div[style*="position: relative"] { position: absolute !important; inset: 0; }
+html:not(#_):not(#__) .ds-flat { position: absolute; inset: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 24px; align-items: center; padding: 26px 30px; }
+html:not(#_):not(#__) .ds-flat figure { margin: 0; display: flex; flex-direction: column; align-items: center; gap: 8px; min-height: 0; height: 100%; justify-content: center; }
+html:not(#_):not(#__) .ds-flat figcaption { font: 400 11px/1 "Silkscreen", monospace; text-transform: uppercase; color: #fff8ea; padding: 4px 10px; border-radius: 6px; background: #071233; box-shadow: 0 2px 0 #000; }
+html:not(#_):not(#__) .ds-jersey { width: 100%; max-height: calc(100% - 28px); filter: drop-shadow(0 8px 0 rgba(0,0,0,.35)); }
+html:not(#_):not(#__) .ds-hit { cursor: pointer; }
+html:not(#_):not(#__) .ds-hit:hover { filter: brightness(1.12); }
+html:not(#_):not(#__) .ds-hit.is-active { filter: brightness(1.08) drop-shadow(0 0 4px #ffe23a); }
+html:not(#_):not(#__) .ds-3d { position: absolute; inset: 0; display: flex; flex-direction: column; }
+html:not(#_):not(#__) .ds-3d .lh-studio-canvas { flex: 1; min-height: 0; height: 100% !important; }
+html:not(#_):not(#__) .ds-3d__views { position: absolute; top: 12px; left: 12px; z-index: 2; display: flex; gap: 6px; }
+html:not(#_):not(#__) .ds-crest-wrap { position: absolute; inset: 0; overflow: auto; padding: 18px; background: rgba(5, 10, 32, .55); }
+html:not(#_):not(#__) .ds-plan { position: absolute; inset: 0; display: grid; place-items: center; padding: 18px; }
+html:not(#_):not(#__) .ds-arena-plan { width: 100%; height: 100%; max-height: 100%; border-radius: 12px; box-shadow: 0 0 0 3px #071233; }
+html:not(#_):not(#__) .ds-empty, html:not(#_):not(#__) .ds-loading {
+  position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: 10px;
+  font: 400 20px/1.2 "Luckiest Guy", sans-serif; color: #fff8ea; text-shadow: 0 3px 0 #071233; text-align: center; padding: 30px;
+}
+html:not(#_):not(#__) .ds-offscreen { position: absolute; left: -9999px; top: 0; width: 400px; height: 440px; pointer-events: none; }
+html:not(#_):not(#__) .ds-marquee {
+  position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); z-index: 2; display: flex; flex-direction: column; align-items: center; gap: 3px;
+  padding: 8px 18px; border-radius: 12px; background: #071233; color: #fff8ea; box-shadow: inset 0 0 0 3px #ffe23a, 0 4px 0 #000;
+}
+html:not(#_):not(#__) .ds-marquee b { font: 400 20px/1 "Luckiest Guy", sans-serif; letter-spacing: .04em; color: #ffe23a; }
+html:not(#_):not(#__) .ds-marquee span { font: 400 10px/1 "Silkscreen", monospace; text-transform: uppercase; }
+html:not(#_):not(#__) .ds-games { display: grid; gap: 6px; margin-top: 8px; }
+html:not(#_):not(#__) .ds-game { display: grid; gap: 2px; padding: 7px 9px; border-radius: 8px; background: #fff; box-shadow: inset 0 0 0 2px #071233, 0 2px 0 #071233; }
+html:not(#_):not(#__) .ds-game b { font: 400 14px/1 "Luckiest Guy", sans-serif; letter-spacing: .03em; }
+html:not(#_):not(#__) .ds-game span { font: 700 11.5px/1.2 "Nunito", sans-serif; color: rgba(7,18,51,.75); }
+html:not(#_):not(#__) .ds-game.is-mine { background: #ffe23a; }
+html:not(#_):not(#__) .ds-logo-mini { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-top: 8px; }
+html:not(#_):not(#__) .ds-logo-mini__j { padding: 4px; border-radius: 8px; background: #0b1430; box-shadow: inset 0 0 0 2px #071233; }
+html:not(#_):not(#__) .ds-logo-mini__j .ds-jersey { filter: none; }
+
+/* pixel sprites */
+html:not(#_):not(#__) .ds-px { display: inline-block; width: 14px; height: 14px; flex: none; image-rendering: pixelated; background: var(--pxi-puck) center / contain no-repeat; }
+html:not(#_):not(#__) .ds-px--stick { background-image: var(--pxi-stick); }
+html:not(#_):not(#__) .ds-px--crown { background-image: var(--pxi-crown); }
+html:not(#_):not(#__) .ds-px--pin { background-image: var(--pxi-pin); }
+html:not(#_):not(#__) .ds-px--star { background-image: var(--pxi-star); }
+html:not(#_):not(#__) .ds-px--mail { background-image: var(--pxi-mail); }
+html:not(#_):not(#__) .ds-px--trophy { background-image: var(--pxi-trophy); }
+html:not(#_):not(#__) .ds-px--flame { background-image: var(--pxi-flame); }
+html:not(#_):not(#__) .ds-px--whistle { background-image: var(--pxi-whistle); }
+html:not(#_):not(#__) .ds-px--heart { background-image: var(--pxi-heart); }
+html:not(#_):not(#__) .ds-px--snow { background-image: var(--pxi-snow); }
+
+/* unveil reaction */
+html:not(#_):not(#__) .ds-unveil-card { text-align: center; }
+html:not(#_):not(#__) .ds-grade {
+  width: 92px; height: 92px; margin: 10px auto; display: grid; place-items: center; border-radius: 18px;
+  font: 400 60px/1 "Luckiest Guy", sans-serif; color: #fff; text-shadow: 0 4px 0 #071233;
+  box-shadow: inset 0 0 0 4px #071233, 0 6px 0 #071233; background: #3bb54a;
+}
+html:not(#_):not(#__) .ds-grade--B { background: #2f7de1; }
+html:not(#_):not(#__) .ds-grade--C { background: #f2a33a; }
+html:not(#_):not(#__) .ds-grade--D { background: #d3242c; }
+
+@media (max-width: 980px) {
+  html:not(#_):not(#__) .ds-body { grid-template-columns: 1fr; }
+  html:not(#_):not(#__) .ds-side { max-height: 320px; }
+  html:not(#_):not(#__) .ds-flat { grid-template-columns: 1fr; overflow: auto; }
+}
+
+/* calendar: outdoor games get their own badge */
+html:not(#_):not(#__):not(#___) .nhlcal-special-event-tile.tone-outdoor {
+  position: relative; background: linear-gradient(180deg, #13306f, #071233) !important; color: #fff8ea !important;
+  box-shadow: inset 0 0 0 2.5px #ffe23a, 0 3px 0 #071233 !important;
+}
+html:not(#_):not(#__):not(#___) .nhlcal-special-event-tile.tone-outdoor .nhlcal-special-event-icon {
+  background: #ffe23a !important; color: #071233 !important; box-shadow: inset 0 0 0 2px #071233 !important; border-radius: 6px;
+}
+html:not(#_):not(#__):not(#___) .nhlcal-special-event-tile.tone-outdoor::after {
+  content: "OUTDOORS"; position: absolute; top: -7px; right: 6px; padding: 2px 5px; border-radius: 4px;
+  font: 400 8px/1 "Silkscreen", monospace; color: #071233; background: #ffe23a; box-shadow: inset 0 0 0 1.5px #071233;
+}
+html:not(#_):not(#__):not(#___) :is(.nhlcal-selected-event-chip, .nhlcal-selected-event-row, .nhlcal-drawer-event).tone-outdoor { box-shadow: inset 0 0 0 2px #ffe23a, 0 2px 0 #071233 !important; }
+
+/* outdoor game result popup */
+html:not(#_):not(#__) .showcase-popup__outdoor { display: grid; gap: 6px; margin-top: 10px; text-align: center; }
+html:not(#_):not(#__) .showcase-popup__outdoor-venue { font: 400 11px/1.2 "Silkscreen", monospace; text-transform: uppercase; }
+html:not(#_):not(#__) .showcase-popup__outdoor-res { justify-self: center; padding: 5px 10px; border-radius: 8px; font: 400 15px/1 "Luckiest Guy", sans-serif; letter-spacing: .03em; box-shadow: inset 0 0 0 2.5px #071233, 0 3px 0 #071233; }
+html:not(#_):not(#__) .showcase-popup__outdoor-res.is-w { background: #ffe23a; color: #071233; }
+html:not(#_):not(#__) .showcase-popup__outdoor-res.is-l { background: #ffd6d6; color: #071233; }
+html:not(#_):not(#__) .showcase-popup__outdoor p { margin: 0; font: 600 12.5px/1.4 "Nunito", sans-serif; }
