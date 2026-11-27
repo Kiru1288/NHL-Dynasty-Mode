@@ -1406,6 +1406,17 @@ import React, {
       enabled: true,
     },
     {
+      id: "gm-office",
+      label: "GM Office",
+      eyebrow: "Pick terms · NTC lists · Pro scouts",
+      description: "Conditional and protected picks, three-team deals, GM relationships, no-trade lists, pro scouting, owner budget and the deadline frenzy.",
+      group: "frontOffice",
+      target: "gm-office",
+      type: "navigate",
+      screen: SCREENS.GM_OFFICE,
+      enabled: true,
+    },
+    {
       id: "europe",
       label: "European Leagues",
       eyebrow: "KHL · SHL · Liiga · NL · DEL",

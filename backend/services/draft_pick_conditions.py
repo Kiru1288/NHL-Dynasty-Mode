@@ -7,6 +7,8 @@ deferred and converted picks forward into the live draft_pick_registry.
 
 from __future__ import annotations
 
+import re
+
 from typing import Any, Dict, List, Optional
 import logging as _logging_swallow
 _swallowed_log = _logging_swallow.getLogger(__name__)
@@ -38,9 +40,10 @@ def resolve_pick_protections(league: Any, *, draft_year: int, lottery_order: Opt
         triggered = False
         if "lottery" in prot and original in lottery_set:
             triggered = True
-        if "top_10" in prot or "top-10" in prot or "top10" in prot:
-            # If original still owns a top-10 slot in lottery outcome, protection fires.
-            if original in set(str(x) for x in (lottery_order or [])[:10]):
+        _m = re.search(r"top[ _-]?(\d+)", prot)
+        if _m:
+            # Top-N protected: fires when the original club's pick lands inside the top N.
+            if original in set(str(x) for x in (lottery_order or [])[: int(_m.group(1))]):
                 triggered = True
         if not triggered:
             row["protection_status"] = "cleared"

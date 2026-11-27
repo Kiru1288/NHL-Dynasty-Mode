@@ -134,6 +134,9 @@ def is_injured(player: Any) -> bool:
 
 
 def is_suspended(player: Any) -> bool:
+    # GM Office trade hold: the player sits so he can't get hurt before a deal.
+    if getattr(player, "_gm_trade_hold", False):
+        return True
     try:
         from app.sim_engine.franchise.storyline_conduct import is_under_conduct_suspension  # noqa: WPS433
 

@@ -269,6 +269,20 @@ export async function getEchlLedger(season) {
 }
 
 /** Stats Central: one European league in the AHL ledger shape. */
+/** GM Office: front-office powers (deal desk, negotiation, clauses, intel, org). */
+export async function getGmOffice(tab = "deals", teamId = "", playerId = "") {
+  const params = { tab };
+  if (teamId) params.team_id = teamId;
+  if (playerId) params.player_id = playerId;
+  const { data } = await api.get("/api/franchise/gm-office", { params });
+  return data;
+}
+
+export async function gmOfficeAction(body) {
+  const { data } = await api.post("/api/franchise/gm-office/action", body);
+  return data;
+}
+
 export async function getEuropeLedger(league = "KHL") {
   const { data } = await api.get("/api/franchise/europe/ledger", { params: { league } });
   return data;

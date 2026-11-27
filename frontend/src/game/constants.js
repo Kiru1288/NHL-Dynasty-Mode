@@ -19,6 +19,7 @@ export const SCREENS = {
   EDIT_LINES: "edit_lines",
   AHL_CENTER: "ahl_center",
   EUROPE: "europe",
+  GM_OFFICE: "gm_office",
   PROSPECT_SIGNING: "prospect_signing",
   POWER_PLAY: "power_play",
   PENALTY_KILL: "penalty_kill",

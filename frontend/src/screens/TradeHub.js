@@ -8544,6 +8544,9 @@ export default function TradeHub() {
         <button type="button" className="kd-back" onClick={() => setScreen(SCREENS.HUB)}>
           ◀ Hub
         </button>
+        <button type="button" className="kd-back kd-gmoffice" onClick={() => setScreen(SCREENS.GM_OFFICE)} title="Pick terms, three-team deals, NTC lists, pro scouts, owner and coach">
+          GM Office
+        </button>
         <div className="kd-plate" aria-hidden="true">
           <span>TRADE</span>
           <b>DESK</b>

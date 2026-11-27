@@ -1459,6 +1459,34 @@ def get_spotrac_probe(team: str = "OTT", year: int = 2025) -> dict[str, Any]:
     return out
 
 
+@app.get("/api/franchise/gm-office")
+def get_gm_office(
+    tab: str = "deals",
+    team_id: str = "",
+    player_id: str = "",
+    x_franchise_session: Optional[str] = Header(default=None),
+) -> dict[str, Any]:
+    from services.gm_powers import build_payload
+    from services.json_safe import json_safe
+
+    s = _session_or_404(x_franchise_session)
+    return json_safe(build_payload(s, tab, team_id=team_id, player_id=player_id))
+
+
+@app.post("/api/franchise/gm-office/action")
+def post_gm_office_action(body: dict[str, Any] = Body(...), x_franchise_session: Optional[str] = Header(default=None)) -> dict[str, Any]:
+    from services.gm_powers import run_action
+    from services.json_safe import json_safe
+
+    s = _session_or_404(x_franchise_session)
+    try:
+        res = run_action(s, body or {})
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    save_session(s)
+    return json_safe(res)
+
+
 @app.get("/api/franchise/espionage")
 def get_espionage_room(x_franchise_session: Optional[str] = Header(default=None)) -> dict[str, Any]:
     from services.espionage import room_payload
