@@ -266,7 +266,7 @@ def _default_identity(team: Any) -> Dict[str, Any]:
             "away": default_uniform("away", colors),
             "alternate": None,
         },
-        "arena": {"ice_logo": "crest", "boards_trim": "primary"},
+        "arena": default_arena(colors, f"{city or nickname} Arena".strip()),
     }
 
 
@@ -1700,9 +1700,9 @@ def validate_identity(ident: Dict[str, Any]) -> Tuple[Dict[str, Any], List[str]]
     out["use_custom_crest"] = bool(ident.get("use_custom_crest", True))
     unis = ident.get("uniforms") or {}
     out["uniforms"] = {}
-    for kind in ("home", "away", "alternate"):
+    for kind in ("home", "away") + OPTIONAL_UNIFORM_SLOTS:
         u = unis.get(kind)
-        if u is None and kind == "alternate":
+        if u is None and kind in OPTIONAL_UNIFORM_SLOTS:
             out["uniforms"][kind] = None
             continue
         if not isinstance(u, dict):
@@ -1719,6 +1719,9 @@ def validate_identity(ident: Dict[str, Any]) -> Tuple[Dict[str, Any], List[str]]
         cu["number_font"] = u.get("number_font") if u.get("number_font") in NUMBER_FONTS else "block"
         cu["nameplate"] = u.get("nameplate") if u.get("nameplate") in NAMEPLATES else "arched"
         cu["waist_stripe"] = bool(u.get("waist_stripe", True))
+        cu["laces"] = bool(u.get("laces", kind in ("heritage_classic", "winter_classic")))
+        cu["vintage"] = bool(u.get("vintage", kind in ("heritage_classic", "winter_classic")))
+        cu["front_text"] = str(u.get("front_text") or "")[:14]
         cu["captain_letter"] = bool(u.get("captain_letter", True))
         for nk, lo, hi, d in (("crest_scale", 0.5, 1.5, 1.0), ("crest_y", -0.3, 0.3, 0.0), ("fabric_roughness", 0.3, 1.0, 0.78)):
             try:
@@ -1729,9 +1732,101 @@ def validate_identity(ident: Dict[str, Any]) -> Tuple[Dict[str, Any], List[str]]
             errs.append(f"uniforms.{kind}: numbers need more contrast against the jersey (2:1 minimum)")
         out["uniforms"][kind] = cu
     arena = ident.get("arena") or {}
-    out["arena"] = {"ice_logo": arena.get("ice_logo") if arena.get("ice_logo") in ("crest", "wordmark", "none") else "crest",
-                    "boards_trim": arena.get("boards_trim") if arena.get("boards_trim") in ("primary", "secondary", "accent") else "primary"}
+    out["arena"] = clean_arena(arena, out.get("colors") or {}, errs)
     return out, errs
+
+
+OPTIONAL_UNIFORM_SLOTS = ("alternate", "heritage_classic", "winter_classic", "stadium_series")
+ARENA_SHAPES = ("bowl", "horseshoe", "octagon", "barn")
+ARENA_ROOFS = ("dome", "truss", "barn", "open")
+ARENA_LIGHTS = ("show", "warm", "cool")
+
+
+def default_arena(colors: Dict[str, str], name: str = "") -> Dict[str, Any]:
+    return {"ice_logo": "crest", "boards_trim": "primary", "name": name or "Home Arena", "shape": "bowl",
+            "roof": "dome", "lights": "show", "seat_color": colors.get("primary", "#1E3A8A"),
+            "seat_accent": colors.get("secondary", "#F8FAFC"), "banner_color": colors.get("secondary", "#F8FAFC"),
+            "ice_tint": "#EAF6FF", "center_line": "#D3242C", "capacity": 18500, "jumbotron": True}
+
+
+def clean_arena(arena: Dict[str, Any], colors: Dict[str, str], errs: List[str]) -> Dict[str, Any]:
+    base = default_arena(colors)
+    out = {
+        "ice_logo": arena.get("ice_logo") if arena.get("ice_logo") in ("crest", "wordmark", "none") else "crest",
+        "boards_trim": arena.get("boards_trim") if arena.get("boards_trim") in ("primary", "secondary", "accent") else "primary",
+        "name": (str(arena.get("name") or base["name"]).strip() or base["name"])[:40],
+        "shape": arena.get("shape") if arena.get("shape") in ARENA_SHAPES else "bowl",
+        "roof": arena.get("roof") if arena.get("roof") in ARENA_ROOFS else "dome",
+        "lights": arena.get("lights") if arena.get("lights") in ARENA_LIGHTS else "show",
+        "jumbotron": bool(arena.get("jumbotron", True)),
+    }
+    for k in ("seat_color", "seat_accent", "banner_color", "ice_tint", "center_line"):
+        v = str(arena.get(k) or base[k])
+        out[k] = v.upper() if _HEX.match(v) else base[k]
+    try:
+        out["capacity"] = int(max(12000, min(24000, int(arena.get("capacity") or base["capacity"]))))
+    except (TypeError, ValueError):
+        out["capacity"] = base["capacity"]
+    return out
+
+
+def score_design(ident: Dict[str, Any], slots: List[str]) -> Dict[str, Any]:
+    """Fan read on a design: contrast, colour discipline, crest craft. 0-100."""
+    notes: List[str] = []
+    pts = 60.0
+    unis = ident.get("uniforms") or {}
+    for k in slots:
+        u = unis.get(k)
+        if not isinstance(u, dict):
+            continue
+        c = _contrast(u.get("number_color", "#FFFFFF"), u.get("body", "#000000"))
+        if c >= 4.5:
+            pts += 6
+        elif c < 3:
+            pts -= 8
+            notes.append(f"{k.replace('_', ' ')} numbers are hard to read")
+        hues = {str(u.get(x) or "").upper() for x in ("body", "sleeve", "shoulder", "stripe_color", "stripe_accent", "number_color")}
+        if len(hues) > 5:
+            pts -= 6
+            notes.append(f"{k.replace('_', ' ')} has too many colours")
+        elif len(hues) <= 3:
+            pts += 4
+        if k in ("heritage_classic", "winter_classic") and u.get("vintage"):
+            pts += 6
+            notes.append("throwback detailing landed")
+    layers = (ident.get("crest") or {}).get("layers") or []
+    if 3 <= len(layers) <= 9:
+        pts += 6
+    elif len(layers) > 12:
+        pts -= 6
+        notes.append("logo is too busy")
+    pts = max(5.0, min(99.0, pts))
+    grade = "A" if pts >= 85 else "B" if pts >= 72 else "C" if pts >= 58 else "D"
+    verdict = {"A": "Instant classic: sold out at the team store",
+               "B": "Fans like it, solid merch numbers",
+               "C": "Mixed reviews online",
+               "D": "Roasted on social media"}[grade]
+    return {"score": round(pts), "grade": grade, "verdict": verdict, "notes": notes[:3]}
+
+
+def unveil(session: Any, tid: str, proposed: Dict[str, Any], slots: List[str], occasion: str = "") -> Dict[str, Any]:
+    out = rebrand(session, tid, proposed, reason=(occasion or "Jersey unveil"))
+    if not out.get("ok"):
+        return out
+    clean = out.get("identity") or proposed
+    rating = score_design(clean, [s for s in slots if s] or ["home", "away"])
+    out["rating"] = rating
+    try:
+        team = (getattr(session, "team_by_id", None) or {}).get(str(tid))
+        delta = (rating["score"] - 60) / 6.0
+        cur = float(getattr(team, "_fan_confidence", 0.5) or 0.5)
+        team._fan_confidence = max(0.0, min(100.0, cur + delta)) if cur > 1.5 else max(0.0, min(1.0, cur + delta / 100.0))
+        from services.outdoor_games import _wire
+        _wire(session, f"{clean.get('name', 'Club')} unveil {occasion or 'new jerseys'}: {rating['verdict']}",
+              f"Fan grade {rating['grade']} ({rating['score']}/100). " + "; ".join(rating["notes"]), str(tid))
+    except Exception:
+        log.debug("unveil reaction skipped", exc_info=True)
+    return out
 
 
 def _lum(hexc: str) -> float:
@@ -2056,7 +2151,9 @@ def identity_payload(session: Any, tid: str) -> Dict[str, Any]:
         "eras": franchise_eras(session, tid)["eras"][-4:], "retired_numbers": lg["retired_numbers"].get(tid, {}),
         "presets": list((lg["presets"].get(tid) or {}).values()),
         "options": {"crest_shapes": CREST_SHAPES, "crest_symbols": CREST_SYMBOLS, "stripes": JERSEY_STRIPES,
-                    "number_fonts": NUMBER_FONTS, "nameplates": NAMEPLATES, "collars": COLLARS},
+                    "number_fonts": NUMBER_FONTS, "nameplates": NAMEPLATES, "collars": COLLARS,
+                    "uniform_slots": ["home", "away", *OPTIONAL_UNIFORM_SLOTS], "arena_shapes": ARENA_SHAPES,
+                    "arena_roofs": ARENA_ROOFS, "arena_lights": ARENA_LIGHTS},
     }
 
 

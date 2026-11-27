@@ -8537,10 +8537,29 @@ def _top_two_canadian_teams(session: FranchiseSession) -> List[Dict[str, Any]]:
     return _top_two_teams_overall(session)
 
 
+def _outdoor_markers(session: FranchiseSession, markers: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    try:
+        from services.outdoor_games import decorate_markers
+
+        return decorate_markers(session, markers)
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
+        return markers
+
+
 def _special_event_overlay(session: FranchiseSession, day: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """Showcase matchups derived from current standings (same pass as calendar cells)."""
     tags = {str(x).lower() for x in (day.get("tags") or [])}
     tbd = {"id": "", "abbr": "?", "name": "TBD"}
+    if tags & {"winter_classic", "heritage_classic", "stadium_series", "outdoor_game"}:
+        try:
+            from services.outdoor_games import overlay_for_day
+
+            real = overlay_for_day(session, str(day.get("iso") or ""))
+            if real:
+                return real
+        except Exception:
+            _swallowed_log.debug("suppressed exception", exc_info=True)
     if "winter_classic" in tags:
         pair = _top_two_teams_overall(session)
         if len(pair) >= 2:
@@ -15318,6 +15337,13 @@ def _sync_prospect_stats_to_calendar(session: FranchiseSession, *, force: bool =
         gm_office_tick(session)
     except Exception:
         _startup_log.exception("GM Office tick failed")
+    # Outdoor games (Winter/Heritage/Stadium) + jersey-release cycle.
+    try:
+        from services.outdoor_games import tick as outdoor_tick
+
+        outdoor_tick(session)
+    except Exception:
+        _startup_log.exception("outdoor games tick failed")
     # European leagues (KHL, SHL, Liiga, NL, DEL, Extraliga) on the same calendar.
     try:
         from services.euro_leagues import sync_euro_to_date
@@ -15754,6 +15780,12 @@ def _run_due_development_ticks(session: FranchiseSession) -> None:
             from services.gm_powers import tick as gm_office_tick
 
             gm_office_tick(session)
+        except Exception:
+            _swallowed_log.debug("suppressed exception", exc_info=True)
+        try:
+            from services.outdoor_games import tick as outdoor_tick
+
+            outdoor_tick(session)
         except Exception:
             _swallowed_log.debug("suppressed exception", exc_info=True)
         try:
@@ -20427,7 +20459,7 @@ def _maybe_enqueue_showcase_popups(session: FranchiseSession, day_meta: Dict[str
                 arch.append(snap)
                 session.showcase_archive = arch[-48:]
 
-    if iso == f"{sy}-12-31" and "winter_classic" in tags:
+    if iso == f"{sy}-12-31" and "winter_classic" in tags and not (getattr(session, "_outdoor_games", None) or {}).get("events"):
         rk = f"winter_classic_{sy}"
         if rk not in session.shown_event_keys:
             rng = _rng_for_event(session, rk)
@@ -20451,7 +20483,7 @@ def _maybe_enqueue_showcase_popups(session: FranchiseSession, day_meta: Dict[str
                 },
             )
 
-    if iso == f"{y2}-01-13" and "heritage_classic" in tags:
+    if iso == f"{y2}-01-13" and "heritage_classic" in tags and not (getattr(session, "_outdoor_games", None) or {}).get("events"):
         rk = f"heritage_classic_{sy}"
         if rk not in session.shown_event_keys:
             rng = _rng_for_event(session, rk)
@@ -28088,7 +28120,7 @@ def _build_lean_core_section(
             or _scouting_calendar_iso(session)
         ),
         "scouting_as_of_iso": _scouting_calendar_iso(session),
-        "season_anchor_events": season_anchor_event_markers(int(session.season_calendar_year)),
+        "season_anchor_events": _outdoor_markers(session, season_anchor_event_markers(int(session.season_calendar_year))),
         "pending_decisions": pending_snap,
         "retirement_talks": dict(getattr(session, "retirement_talks", None) or {}),
         "pendingDecisions": pending_snap,
@@ -28610,7 +28642,7 @@ def _build_state_payload_impl(session: FranchiseSession, *, include_heavy: bool 
         "nhl_calendar_strip": nhl_strip,
         "nhl_calendar_full_complete": bool(include_heavy and not postseason_lean),
         "nhl_calendar_full": nhl_calendar_full,
-        "season_anchor_events": season_anchor_event_markers(int(session.season_calendar_year)),
+        "season_anchor_events": _outdoor_markers(session, season_anchor_event_markers(int(session.season_calendar_year))),
         "team": {
             "id": session.user_team_id,
             "name": _display_team(user_team) if user_team else session.user_team_id,

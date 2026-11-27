@@ -1247,6 +1247,13 @@ function ShowcaseGameBody({ pop }) {
       <div className="showcase-popup__sub">
         {h.name || ""} vs {a.name || ""}
       </div>
+      {pop.outdoor ? (
+        <div className="showcase-popup__outdoor">
+          <span className="showcase-popup__outdoor-venue">{pop.venue}{pop.attendance ? ` · ${Number(pop.attendance).toLocaleString()} fans` : ""}</span>
+          {pop.user_result ? <b className={`showcase-popup__outdoor-res is-${pop.user_result === "W" ? "w" : "l"}`}>{pop.user_result === "W" ? "Outdoor win: the room rides it all season" : "Outdoor loss: the hangover lingers"}</b> : null}
+          {pop.morale_note ? <p>{pop.morale_note}</p> : null}
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -1652,6 +1659,14 @@ export function ShowcasePopupLayer() {
     else if (act.id === "lines") setScreen?.(SCREENS.EDIT_LINES);
     else if (act.id === "freeagency") setScreen?.(SCREENS.FREE_AGENCY);
     else if (act.id === "open_europe") setScreen?.(SCREENS.EUROPE);
+    else if (act.id === "open_design_studio") {
+      try {
+        sessionStorage.setItem("ds-focus", JSON.stringify({ slot: act.slot || first?.design_slot || "home", mode: "jersey" }));
+      } catch {
+        /* storage off */
+      }
+      setScreen?.(SCREENS.FRANCHISE_IDENTITY);
+    }
     else if (act.id === "standings") {
       setStatsCentralTab?.("standings");
       setScreen?.(SCREENS.STATS);

@@ -923,6 +923,31 @@ def post_franchise_rebrand(body: dict[str, Any] = Body(default=None), x_franchis
     return json_safe(out)
 
 
+@app.post("/api/franchise/identity/unveil")
+def post_franchise_identity_unveil(body: dict[str, Any] = Body(default=None), x_franchise_session: Optional[str] = Header(default=None)) -> dict[str, Any]:
+    """Design Studio save: rebrand plus a fan grade and merch buzz."""
+    from services.json_safe import json_safe
+    from services.legacy_hall import unveil
+
+    s = _session_or_404(x_franchise_session)
+    b = body or {}
+    tid = _legacy_user_team(s, b.get("team_id"))
+    out = unveil(s, tid, b.get("identity") or {}, list(b.get("slots") or []), str(b.get("occasion") or ""))
+    if not out.get("ok"):
+        raise HTTPException(status_code=422, detail={"errors": out.get("errors") or []})
+    save_session(s)
+    return json_safe(out)
+
+
+@app.get("/api/franchise/outdoor-games")
+def get_franchise_outdoor_games(x_franchise_session: Optional[str] = Header(default=None)) -> dict[str, Any]:
+    from services.json_safe import json_safe
+    from services.outdoor_games import payload
+
+    s = _session_or_404(x_franchise_session)
+    return json_safe(payload(s))
+
+
 @app.post("/api/franchise/identity/validate")
 def post_franchise_identity_validate(body: dict[str, Any] = Body(default=None), x_franchise_session: Optional[str] = Header(default=None)) -> dict[str, Any]:
     from services.legacy_hall import validate_identity
