@@ -1820,6 +1820,17 @@ def get_franchise_europe_player(player_id: str, x_franchise_session: Optional[st
     return json_safe(build_europe_player_payload(_session_or_404(x_franchise_session), player_id))
 
 
+@app.post("/api/franchise/europe/release")
+def post_franchise_europe_release(body: dict[str, Any] = Body(...), x_franchise_session: Optional[str] = Header(default=None)) -> dict[str, Any]:
+    from services.euro_leagues import request_release
+    from services.json_safe import json_safe
+
+    s = _session_or_404(x_franchise_session)
+    res = request_release(s, str((body or {}).get("player_id") or ""))
+    save_session(s)
+    return json_safe(res)
+
+
 @app.get("/api/franchise/ahl/lines")
 def get_franchise_ahl_lines(x_franchise_session: Optional[str] = Header(default=None)) -> dict[str, Any]:
     from services.ahl_league import build_ahl_lines_payload

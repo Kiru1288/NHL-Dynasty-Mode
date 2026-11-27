@@ -516,18 +516,8 @@ export function TradeAnalysisBoard({
   const inc = arr(partnerOutgoing).filter(Boolean);
   const bothSides = out.length > 0 && inc.length > 0;
   const anyAssets = out.length > 0 || inc.length > 0;
-  if (!anyAssets) {
-    return (
-      <section className="kd-meter is-empty">
-        <span className="kd-kicker">How to build a deal</span>
-        <ol className="kd-steps">
-          <li><b>1</b><span>Click a player or pick on <strong>{partnerAbbr || "their"}</strong> roster to ask for him.</span></li>
-          <li><b>2</b><span>Click your own players or picks to put them on the table.</span></li>
-          <li><b>3</b><span>Balance the value bar, then hit <strong>Propose</strong>. Their GM answers straight away.</span></li>
-        </ol>
-      </section>
-    );
-  }
+  // Empty table: no how-to card; the trays grow to fill the space instead.
+  if (!anyAssets) return null;
   const give = num(userGive);
   const get = num(partnerGive);
   const total = Math.max(give + get, 0.001);

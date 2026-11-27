@@ -3160,45 +3160,75 @@ function toolLetter(v) {
 
 /** Middle of the board row: what a scout would tell you at a glance. Tool grades
  *  stay fogged until your own file is 40%+, so the board never leaks unscouted ratings. */
+function scoutTraitWord(v, hi, mid, lo) {
+  if (!Number.isFinite(v)) return "";
+  return v >= 78 ? hi : v >= 60 ? mid : lo;
+}
+
+/**
+ * Scout read: plain text, no chip boxes, and nothing the row already shows (stats line,
+ * projection / tags / confidence chips, rank window). Frame, tool grades once your file is
+ * deep enough, then the read only your file adds: player type, character, floor, sleeper /
+ * bust flags and why his stock moved.
+ */
 function ScoutReadCell({ player, you, star }) {
   const pos = player.position || "";
   const goalie = isGoaliePosition(pos);
   const tools = SCOUT_READ_TOOLS[goalie ? "goalie" : "skater"];
-  const known = star || (Number(you) || 0) >= 40;
-  const sharp = star || (Number(you) || 0) >= 72;
+  const youPct = Number(you) || 0;
+  const known = star || youPct >= 40;
+  const sharp = star || youPct >= 72;
   const vals = tools.map(([k]) => Number(player?.[k]));
   const best = known ? Math.max(...vals.filter((v) => Number.isFinite(v))) : null;
-  const ht = player.height ? String(player.height) : "";
-  const wt = player.weight ? `${player.weight} lb` : "";
   const hand = String(player.handedness || "").trim();
-  const handTxt = hand && hand !== "—" ? `Shoots ${hand.charAt(0).toUpperCase()}` : "";
-  const ppg = !goalie && player.ppg != null && Number(player.gp ?? player.gamesPlayed ?? 0) > 0 ? `${Number(player.ppg).toFixed(2)} PPG` : "";
-  const summary = String(player.scoutSummary || "").trim();
+  const frame = [
+    player.height ? String(player.height) : "",
+    player.weight ? `${player.weight} lb` : "",
+    hand && hand !== "—" ? `${goalie ? "Catches" : "Shoots"} ${hand.charAt(0).toUpperCase()}` : "",
+    player.nhlEta ? `NHL ETA ${player.nhlEta}` : "",
+  ].filter(Boolean);
+  const notes = [];
+  if (player.playerType && !star) notes.push(String(player.playerType));
+  if (known) {
+    const motor = scoutTraitWord(Number(player.compete), "relentless motor", "steady compete", "motor questions");
+    const coach = scoutTraitWord(Number(player.coachability), "very coachable", "", "hard to coach");
+    const poise = scoutTraitWord(Number(player.poise ?? player.consistency), "calm under pressure", "", "runs hot and cold");
+    const ch = [motor, coach, poise].filter(Boolean);
+    if (ch.length) notes.push(ch.join(", "));
+  }
+  if (known && Number(player.floorScore) > 0) {
+    // floor_score is on the OVR scale (a 0-1 value is scaled up).
+    const raw = Number(player.floorScore);
+    const f = raw <= 1.5 ? raw * 100 : raw;
+    notes.push(f >= 72 ? "High floor — likely NHLer" : f >= 64 ? "Projectable floor" : "Low floor — long road");
+  }
+  if (player.isGem && !star) notes.push("Sleeper: your staff has him higher than the market");
+  if (player.isBustRisk && !star) notes.push("Bust watch");
+  const why = String(player.stockReason || "").trim();
+  if (why) notes.push(why);
+  if (player.potentialTrendLabel && (player.potentialTrend === "rising" || player.potentialTrend === "falling")) notes.push(String(player.potentialTrendLabel));
   return (
     <span className="dkb-intel">
-      <span className="dkb-intel__chips">
-        {ht ? <i>{ht}</i> : null}
-        {wt ? <i>{wt}</i> : null}
-        {handTxt ? <i>{handTxt}</i> : null}
-        {ppg ? <i className="is-ppg">{ppg}</i> : null}
-        {player.nhlEta ? <i className="is-eta">ETA {player.nhlEta}</i> : null}
-        {player.riskLabel ? <i className={`is-risk risk-${String(player.riskLabel).toLowerCase().replace(/[^a-z]/g, "")}`}>{player.riskLabel} risk</i> : null}
-      </span>
-      <span className={`dkb-tools${known ? "" : " is-fog"}`} title={known ? (sharp ? "Tool grades from your file" : "Rough grades — a fuller file sharpens them") : "Get your file to 40% to grade his tools"}>
-        {tools.map(([k, label], i) => {
-          const v = vals[i];
-          const ok = known && Number.isFinite(v);
-          const w = ok ? Math.max(8, Math.min(100, ((v - 35) / 60) * 100)) : 30;
-          return (
-            <span key={k} className={`dkb-tool${ok && v === best ? " is-best" : ""}`} title={ok ? `${label} ${sharp ? Math.round(v) : toolLetter(v)}` : `${label} unknown`}>
-              <em>{label}</em>
-              <i className="dkb-tool__bar"><s style={{ width: `${w}%` }} /></i>
-              <b>{ok ? toolLetter(v) : "?"}</b>
-            </span>
-          );
-        })}
-      </span>
-      {summary ? <span className="dkb-intel__line">{summary}</span> : null}
+      {frame.length ? <span className="dkb-intel__frame">{frame.join(" · ")}</span> : null}
+      {known ? (
+        <span className="dkb-tools" title={sharp ? "Tool grades from your file" : "Rough grades — a fuller file sharpens them"}>
+          {tools.map(([k, label], i) => {
+            const v = vals[i];
+            const ok = Number.isFinite(v);
+            const w = ok ? Math.max(8, Math.min(100, ((v - 35) / 60) * 100)) : 0;
+            return (
+              <span key={k} className={`dkb-tool${ok && v === best ? " is-best" : ""}`} title={ok ? `${label} ${sharp ? Math.round(v) : toolLetter(v)}` : `${label} unknown`}>
+                <em>{label}</em>
+                <i className="dkb-tool__bar"><s style={{ width: `${w}%` }} /></i>
+                <b>{ok ? toolLetter(v) : "–"}</b>
+              </span>
+            );
+          })}
+        </span>
+      ) : (
+        <span className="dkb-intel__locked">Tool grades unlock at a 40% file · yours is {youPct}%</span>
+      )}
+      {notes.length ? <span className="dkb-intel__notes">{notes.slice(0, 3).join(" · ")}</span> : null}
     </span>
   );
 }

@@ -7481,6 +7481,9 @@ import React, {
     const [briefingNote, setBriefingNote] = useState("");
     const canvasHostRef = useRef(null);
     const [canvasReady, setCanvasReady] = useState(false);
+    // WebGL context loss (GPU reset, long hidden tab, driver hiccup) left a white office until
+    // a refresh. Remount the canvas with a fresh context instead.
+    const [glEpoch, setGlEpoch] = useState(0);
     const [qualityMode, setQualityMode] = useState(() => readGraphicsQuality());
     const [initialAutoTier] = useState(() => (isLikelyLowEndDevice() ? "low" : "high"));
     const [prefersReducedMotion, setPrefersReducedMotion] = useState(false);
@@ -7905,6 +7908,7 @@ import React, {
           >
             {canvasReady ? (
             <Canvas
+              key={`office-gl-${glEpoch}`}
               shadows={!effectiveLowPower}
               frameloop={effectiveLowPower || panelSettled || hubCovered ? "demand" : "always"}
               dpr={effectiveLowPower ? [1, 1] : [1, 1.5]}
@@ -7925,6 +7929,19 @@ import React, {
               }}
               onCreated={(state) => {
                 const { gl } = state;
+                try {
+                  gl.domElement.addEventListener(
+                    "webglcontextlost",
+                    (ev) => {
+                      ev.preventDefault();
+                      console.warn("Office WebGL context lost; rebuilding the scene.");
+                      window.setTimeout(() => setGlEpoch((n) => n + 1), 250);
+                    },
+                    { once: true }
+                  );
+                } catch (_e) {
+                  /* ignore */
+                }
                 // Dev only: lets the console (and perf checks) read the renderer and scene.
                 if (process.env.NODE_ENV === "development") window.__officeR3F = state;
                 gl.toneMapping = THREE.ACESFilmicToneMapping;

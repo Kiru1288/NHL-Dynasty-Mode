@@ -1926,6 +1926,7 @@ def _scout_report(session: Any, p: Any, team: Any) -> Dict[str, Any]:
     upside = "Still climbing" if pot - ovr >= 5 and _age(p) <= 24 else "What you see is what you get" if _age(p) < 31 else "On the back nine"
     return {
         "player_id": _pid(p), "name": _name(p), "team": _abbr(team), "day": _cur(session), "iso": _iso(session),
+        "headshot": _headshot(p),
         "ovr": round(ovr), "pot": round(pot), "age": _age(p), "pos": _pos(p),
         "form": {"gp": int(s.get("gp") or 0), "pts": pts, "ppg": round(pts / gp, 2),
                  "xgf_pct": round(float(s.get("xgf") or 0) / max(0.01, float(s.get("xgf") or 0) + float(s.get("xga") or 0)) * 100, 1) if s.get("xgf") else None},
@@ -2195,6 +2196,20 @@ _ACTIONS = {
 
 
 # ============================================================ payloads
+def _headshot(p: Any) -> Dict[str, Any]:
+    try:
+        from app.sim_engine.generation.player_headshots import ensure_player_headshot, headshot_fields_from_player
+
+        ensure_player_headshot(p)
+        out = dict(headshot_fields_from_player(p))
+        nhl_id = getattr(p, "nhl_id", None) or getattr(p, "nhl_player_id", None)
+        if nhl_id:
+            out["nhl_id"] = nhl_id
+        return out
+    except Exception:
+        return {}
+
+
 def _prow(session: Any, p: Any, team: Any, loc: str = "") -> Dict[str, Any]:
     c = _contract(p)
     try:
@@ -2210,6 +2225,7 @@ def _prow(session: Any, p: Any, team: Any, loc: str = "") -> Dict[str, Any]:
         "clause": cl.get("label") or "None", "injured": _injured(p), "expiring": _expiring_status(p),
         "contract_type": "NHL" if _is_nhl_contract(p) else ("AHL" if c else "Unsigned"),
         "hold": is_on_trade_hold(p),
+        "headshot": _headshot(p),
     }
 
 
@@ -2413,8 +2429,10 @@ def _tab_contracts(session: Any, st: Dict[str, Any], *, team_id: str = "", playe
     loanable = [_prow(session, p, me, loc) for p, loc in _org(me) if loc == "AHL" and not _is_nhl_contract(p)] if me is not None else []
     draftees = []
     for p, loc in _org(me) if me is not None else []:
+        if loc != "Prospect":
+            continue
         dleft = _unsigned_draftee_days_left(session, p)
-        if dleft is not None:
+        if dleft is not None and 0 <= dleft <= 760:
             draftees.append(dict(_prow(session, p, me, loc), days_to_deadline=dleft))
     ap = st.get("ahl_playoff") or {}
     paper_cands = [_prow(session, p, me, "NHL") for p in list(getattr(me, "roster", None) or []) if _waiver_exempt(p)] if me is not None else []
@@ -2625,15 +2643,20 @@ def market_guide(session: Any) -> Dict[str, Any]:
                 break
         allb = dict(buckets)
         allb.update(pbuck)
-        _firsts = sorted(allb["1st-round pick"])
-        ref = _firsts[len(_firsts) // 2] if _firsts else 0.0
+        def _median(xs):
+            xs = sorted(xs)
+            if not xs:
+                return 0.0
+            m = len(xs) // 2
+            return xs[m] if len(xs) % 2 else (xs[m - 1] + xs[m]) / 2
+
+        ref = _median(allb["1st-round pick"])
         for k, vals in allb.items():
             if not vals:
                 continue
             # Median, so one superstar rental doesn't make "a rental" worth 14 firsts.
-            vs = sorted(vals)
-            avg = vs[len(vs) // 2] if len(vs) % 2 else (vs[len(vs) // 2 - 1] + vs[len(vs) // 2]) / 2
-            data["rows"].append({"asset": k, "value": round(avg, 1), "low": round(min(vals), 1), "high": round(max(vals), 1),
+            avg = max(0.0, _median(vals))
+            data["rows"].append({"asset": k, "value": round(avg, 1), "low": round(max(0.0, min(vals)), 1), "high": round(max(vals), 1),
                                  "firsts": round(avg / ref, 2) if ref else None, "sample": len(vals)})
         data["rows"].sort(key=lambda r: -r["value"])
         data["rental_curve"] = [{"days": d, "premium": rental_premium(d)} for d in range(60, -1, -5)]
@@ -2753,7 +2776,17 @@ def buyers_sellers(session: Any) -> List[Dict[str, Any]]:
     dl = _deadline(session)
     for tid, t in _teams(session).items():
         r = rows.get(tid) or {}
+        gp = int(r.get("gp") or 0)
         pct = float(r.get("pct") or 0.5)
+        if gp < 5:
+            # Too early for the table: lean on the club's projection (expected points / roster quality).
+            try:
+                ep = float(getattr(t, "expected_points", 0) or 0)
+            except (TypeError, ValueError):
+                ep = 0.0
+            if ep > 0:
+                proj = max(0.3, min(0.75, ep / 164.0))
+                pct = proj if gp == 0 else (pct * gp + proj * (5 - gp)) / 5.0
         d = _direction(session, tid)
         space = _cap_limit(t, league) - _team_payroll(t)
         l10 = r.get("last_10") or []
@@ -2762,7 +2795,7 @@ def buyers_sellers(session: Any) -> List[Dict[str, Any]]:
         label = "Buyer" if score >= 0.6 else "Seller" if score <= -0.6 else "On the fence"
         needs = getattr(t, "needs", None) or {}
         need = max(needs.items(), key=lambda kv: kv[1])[0] if isinstance(needs, dict) and needs and max(needs.values()) > 0.2 else ""
-        out.append({"team_id": tid, "abbr": _abbr(t), "label": label, "score": round(score, 2), "pct": pct,
+        out.append({"team_id": tid, "abbr": _abbr(t), "label": label, "score": round(score, 2), "pct": round(pct, 3), "projected": gp < 5,
                     "points": r.get("points"), "in_playoffs": r.get("in_playoffs"), "direction": d,
                     "cap_space": round(space, 2), "need": need.replace("_", " "), "hot": hot})
     out.sort(key=lambda r: -r["score"])

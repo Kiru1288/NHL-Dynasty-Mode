@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { useGameUI } from "../game/GameUIContext";
 import { SCREENS } from "../game/constants";
-import { getEurope, getEuropePlayer } from "../services/franchiseService";
+import { getEurope, getEuropePlayer, requestEuropeRelease } from "../services/franchiseService";
 import { flagApiUrl } from "../utils/countryFlags";
 
 /**
@@ -245,11 +245,22 @@ function Wire({ data }) {
 
 function PlayerCard({ pid, onClose, onNegotiate }) {
   const [data, setData] = useState(null);
+  const [release, setRelease] = useState(null);
+  const [tick, setTick] = useState(0);
   useEffect(() => {
     let live = true;
     getEuropePlayer(pid).then((d) => { if (live) setData(d); }).catch(() => { if (live) setData({ ok: false, reason: "Couldn't load player" }); });
     return () => { live = false; };
-  }, [pid]);
+  }, [pid, tick]);
+  const askRelease = async () => {
+    try {
+      const r = await requestEuropeRelease(pid);
+      setRelease(r);
+      if (r?.released) setTick((n) => n + 1);
+    } catch (e) {
+      setRelease({ ok: false, reason: e?.response?.data?.detail || "The club didn't answer." });
+    }
+  };
   const p = data?.player;
   return (
     <div className="eu-modal" role="dialog" aria-modal="true" onClick={onClose}>
@@ -292,7 +303,13 @@ function PlayerCard({ pid, onClose, onNegotiate }) {
               <button type="button" className="eu-btn is-go" disabled={!p.signable} onClick={() => onNegotiate(p)}>
                 {p.signable ? "Negotiate in Free Agency →" : "Can't sign him yet"}
               </button>
+              {!p.signable && p.years_left > 0 ? (
+                <button type="button" className="eu-btn" onClick={askRelease} disabled={Boolean(release)}>
+                  Ask {p.club} for a release
+                </button>
+              ) : null}
             </div>
+            {release ? <p className={`eu-release ${release.released ? "is-yes" : "is-no"}`}>{release.reason}</p> : null}
           </>
         )}
       </div>
