@@ -98274,3 +98274,168 @@ html:not(#_):not(#__):not(#___):not(#____) .wjd-goalie { margin: 4px 0 0; font: 
   html:not(#_):not(#__):not(#___):not(#____) .wjd-award-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   html:not(#_):not(#__):not(#___):not(#____) .wjd-final { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+
+/* ══ GM Office + World Juniors desk · Double Dash pixel pass (2026-11-26) ═════════════════════════════
+   Brings both new screens onto the house layer: the shared --dd-scene backdrop (pixel dot grid, star
+   field, checkered floor strip), ink #071233 outlines with hard vertical drops (no diagonal offsets),
+   cream #fff8ea / #ffe7c4 paper, Trade Desk red header bar, yellow stroked Luckiest titles, Silkscreen
+   labels, 8x8 --pxi-* sprites as icons, segmented "pixel" meters and the gold-framed lacquer CTA. */
+
+/* ---------- GM Office ---------- */
+html:not(#_) .gmo-root {
+  --g-ink: #071233; --g-paper: #fff8ea; --g-paper-2: #ffe7c4; --g-yellow: #ffe23a; --g-red: #e2231a;
+  --g-sh: 0 5px 0 var(--g-ink); --g-sh-sm: 0 3px 0 var(--g-ink);
+  background: var(--dd-scene) !important; background-color: #0f2357 !important;
+}
+html:not(#_) .gmo-top {
+  border: 4px solid var(--g-ink); border-radius: 16px;
+  background: linear-gradient(180deg, #e8392b, #b51f16);
+  box-shadow: inset 0 -6px 0 rgba(0, 0, 0, .18), 0 5px 0 var(--g-yellow), 0 9px 0 var(--g-ink);
+  margin-bottom: 6px;
+}
+html:not(#_) .gmo-title h1 {
+  color: var(--g-yellow); -webkit-text-stroke: 3px var(--g-ink); paint-order: stroke fill;
+  text-shadow: 0 4px 0 var(--g-ink); transform: rotate(-2deg); transform-origin: left center;
+}
+html:not(#_) .gmo-title span { color: #ffe9a8; text-shadow: 0 2px 0 var(--g-ink); }
+html:not(#_) .gmo-back { box-shadow: 0 4px 0 var(--g-ink); border-radius: 12px; }
+html:not(#_) .gmo-back:active { transform: translateY(3px); box-shadow: 0 1px 0 var(--g-ink); }
+html:not(#_) .gmo-tabs { padding: 5px; background: var(--g-ink); border-radius: 16px; box-shadow: inset 0 2px 0 rgba(255, 255, 255, .12); gap: 4px; }
+html:not(#_) .gmo-tabs button { border: 0; background: transparent; color: #c9d3ff; box-shadow: none; border-radius: 11px; padding: 7px 13px 5px; }
+html:not(#_) .gmo-tabs button:hover { color: #fff; }
+html:not(#_) .gmo-tabs button.is-on { background: var(--g-yellow); color: var(--g-ink); transform: none; box-shadow: inset 0 -3px 0 #f7a90c; }
+html:not(#_) .gmo-tabs button i { width: 16px; height: 16px; font-size: 0; image-rendering: pixelated; background: var(--pxi-bolt) center / contain no-repeat; }
+html:not(#_) .gmo-tabs button:nth-child(2) i { background-image: var(--pxi-mail); }
+html:not(#_) .gmo-tabs button:nth-child(3) i { background-image: var(--pxi-pin); }
+html:not(#_) .gmo-tabs button:nth-child(4) i { background-image: var(--pxi-star); }
+html:not(#_) .gmo-tabs button:nth-child(5) i { background-image: var(--pxi-trophy); }
+html:not(#_) .gmo-card { border: 3px solid var(--g-ink); border-radius: 16px; background: linear-gradient(180deg, rgba(255, 255, 255, .7) 0 4px, transparent 4px), var(--g-paper); box-shadow: var(--g-sh); }
+html:not(#_) .gmo-card__head { padding-bottom: 6px; border-bottom: 3px dashed rgba(7, 18, 51, .18); }
+html:not(#_) .gmo-card__head h3 { display: inline-flex; align-items: center; gap: 8px; color: var(--g-ink); }
+html:not(#_) .gmo-card__head h3::before { content: ""; width: 16px; height: 16px; flex: none; image-rendering: pixelated; background: var(--pxi-puck) center / contain no-repeat; }
+html:not(#_) .gmo-card__head > span { font: 400 10px/1.35 "Silkscreen", ui-monospace, monospace; text-transform: uppercase; letter-spacing: .03em; color: #4a4566; }
+html:not(#_) :is(.gmo-col, .gmo-rel, .gmo-slip__row, .gmo-term, .gmo-sched, .gmo-offer, .gmo-auction, .gmo-ntcpick, .gmo-report, .gmo-med, .gmo-tree, .gmo-demand, .gmo-draftee, .gmo-call, .gmo-asks li, .gmo-protect__p, .gmo-board__col, .gmo-scout.is-busy, .gmo-year, .gmo-tile) {
+  box-shadow: 0 3px 0 var(--g-ink);
+}
+html:not(#_) .gmo-col__head { background: var(--g-ink); border-bottom: 3px solid var(--g-ink); }
+html:not(#_) .gmo-col__head strong { color: var(--g-yellow); text-shadow: 0 2px 0 #000; }
+html:not(#_) .gmo-mini { box-shadow: 0 2px 0 var(--g-ink); }
+html:not(#_) .gmo-mini:active:not(:disabled) { transform: translateY(2px); box-shadow: none; }
+html:not(#_) .gmo-btn { box-shadow: 0 4px 0 var(--g-ink); border-radius: 12px; }
+html:not(#_) .gmo-btn:active:not(:disabled) { transform: translateY(3px); box-shadow: 0 1px 0 var(--g-ink); }
+/* primary action = the house gold-framed lacquer button */
+html:not(#_) .gmo-btn--go {
+  margin: 6px; color: #ffe7c4; text-transform: uppercase; letter-spacing: .04em;
+  text-shadow: 0 2px 0 #5e1606, 0 3px 6px rgba(0, 0, 0, .55);
+  border: 3px solid; border-color: #f8d58a #c98a3c #6e4314 #c98a3c; border-radius: 6px;
+  background: repeating-linear-gradient(100deg, rgba(255, 255, 255, .035) 0 2px, transparent 2px 9px), linear-gradient(180deg, #e0521f 0%, #a8300f 55%, #5e1606 100%);
+  box-shadow: 0 0 0 2px #6e4314, 0 0 0 4px #f8d58a, 0 0 0 6px #6e4314, inset 0 2px 0 rgba(255, 200, 150, .35), inset 0 -3px 0 rgba(0, 0, 0, .35), 0 9px 0 rgba(5, 12, 44, .55);
+}
+html:not(#_) .gmo-btn--go:hover:not(:disabled) { transform: translateY(-2px); filter: brightness(1.12) saturate(1.1); }
+html:not(#_) .gmo-btn--go:active:not(:disabled) { transform: translateY(2px); filter: brightness(.92); box-shadow: 0 0 0 2px #6e4314, 0 0 0 4px #f8d58a, 0 0 0 6px #6e4314, inset 0 -3px 0 rgba(0, 0, 0, .35); }
+/* segmented pixel meters and bars */
+html:not(#_) .gmo-meter { border-radius: 4px; height: 14px; background: #fff; }
+html:not(#_) .gmo-meter i { background-image: repeating-linear-gradient(90deg, transparent 0 7px, rgba(7, 18, 51, .38) 7px 9px); }
+html:not(#_) .gmo-market__bar, html:not(#_) .gmo-cap__bar { border-radius: 4px; }
+html:not(#_) .gmo-market__bar i { background: repeating-linear-gradient(90deg, #6b3cf0 0 8px, #8a63ff 8px 14px, #071233 14px 16px); }
+html:not(#_) .gmo-cap__bar i { background-image: repeating-linear-gradient(90deg, transparent 0 9px, rgba(7, 18, 51, .3) 9px 11px) !important; background-blend-mode: multiply; }
+html:not(#_) .gmo-cap__bar .seg-c { background-color: #2f6bff; }
+html:not(#_) .gmo-cap__bar .seg-r { background-color: #e2231a; }
+html:not(#_) .gmo-cap__bar .seg-f { background-color: #ffe23a; }
+html:not(#_) .gmo-pips i { border-radius: 1px; }
+html:not(#_) .gmo-ovr { border-radius: 6px; box-shadow: 0 2px 0 var(--g-ink); }
+/* NTC map: pixel tiles with a stepped waive-odds fill */
+html:not(#_) .gmo-ntc__hero { border-radius: 14px; box-shadow: 0 5px 0 var(--g-ink); background: radial-gradient(circle, rgba(7, 18, 51, .08) 1px, transparent 1.6px) 0 0 / 8px 8px, linear-gradient(135deg, #efe7ff, #d8c8ff); }
+html:not(#_) .gmo-ntc__hero h2 { color: var(--g-ink); -webkit-text-stroke: 0; text-shadow: 2px 2px 0 #fff, 4px 4px 0 rgba(7, 18, 51, .15); }
+html:not(#_) .gmo-tile { border-radius: 6px; }
+html:not(#_) .gmo-tile i { background: repeating-linear-gradient(0deg, rgba(255, 207, 31, .65) 0 4px, rgba(255, 207, 31, .25) 4px 6px); }
+html:not(#_) .gmo-tile--approved i { background: repeating-linear-gradient(0deg, rgba(47, 194, 91, .45) 0 4px, rgba(47, 194, 91, .18) 4px 6px); }
+html:not(#_) .gmo-tile--blocked { background: repeating-linear-gradient(45deg, #ffc4ba 0 6px, #ffb0a2 6px 12px); }
+html:not(#_) .gmo-key::before { border-radius: 2px; image-rendering: pixelated; }
+html:not(#_) .gmo-ntc__conf h4 { box-shadow: 0 2px 0 #000; }
+/* rows, status stamps, toasts */
+html:not(#_) .gmo-status { border-width: 2px; box-shadow: 0 2px 0 var(--g-ink); }
+html:not(#_) .gmo-toast { border-width: 4px; box-shadow: 0 6px 0 var(--g-ink); font-family: "Nunito", sans-serif; }
+html:not(#_) .gmo-ticker span { box-shadow: 0 3px 0 var(--g-ink); }
+html:not(#_) .gmo-verdict { box-shadow: 0 4px 0 var(--g-ink); }
+html:not(#_) .gmo-verdict strong { color: var(--g-ink); }
+html:not(#_) .gmo-grade { border-radius: 4px; box-shadow: 0 2px 0 var(--g-ink); }
+html:not(#_) .gmo-clock__h { border-radius: 4px; font-family: "Silkscreen", ui-monospace, monospace; font-size: 11px; box-shadow: 0 2px 0 var(--g-ink); }
+html:not(#_) .gmo-clock__h.is-now { background: var(--g-red); color: #fff; }
+html:not(#_) .gmo-curve__fill { fill: rgba(255, 226, 58, .7); }
+html:not(#_) .gmo-loading { background: var(--g-paper); border-width: 4px; box-shadow: 0 6px 0 var(--g-ink); }
+html:not(#_) .gmo-root :is(select, input[type="number"], .gmo-search) { box-shadow: 0 2px 0 var(--g-ink); border-radius: 8px; }
+html:not(#_) .gmo-sub { font-size: 10px; letter-spacing: .04em; }
+/* the pixel floor strip under the header, like the other event screens */
+html:not(#_) .gmo-main::before { content: ""; display: block; height: 8px; margin: -4px 0 8px; background: repeating-conic-gradient(rgba(255, 226, 58, .55) 0 25%, rgba(5, 12, 44, .6) 0 50%) 0 0 / 8px 8px; border-radius: 2px; opacity: .55; }
+
+/* ---------- World Juniors · tournament desk ---------- */
+html:not(#_):not(#__):not(#___):not(#____) .wjv-deskwrap {
+  padding: 12px 14px 16px; border: 4px solid #071233; border-radius: 18px;
+  background: radial-gradient(circle, rgba(255, 255, 255, .06) 1px, transparent 1.6px) 0 0 / 8px 8px, rgba(5, 12, 44, .62);
+  box-shadow: 0 6px 0 #071233;
+}
+html:not(#_):not(#__):not(#___):not(#____) .wjd { --d-ink: #071233; --d-paper: #fff8ea; --d-red: #e2231a; --d-gold: #ffe23a; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-tabs { padding: 0 0 12px; border-bottom: 0; background: none; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-tabs::after { content: ""; flex-basis: 100%; height: 8px; margin-top: 6px; border-radius: 2px; background: repeating-conic-gradient(rgba(255, 226, 58, .55) 0 25%, rgba(5, 12, 44, .7) 0 50%) 0 0 / 8px 8px; opacity: .6; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-tabs button { box-shadow: inset 0 0 0 3px var(--d-ink), 0 4px 0 var(--d-ink); }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-tabs button::before { content: ""; width: 14px; height: 14px; image-rendering: pixelated; background: var(--pxi-check) center / contain no-repeat; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-tabs button:nth-child(2)::before { background-image: var(--pxi-whistle); }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-tabs button:nth-child(3)::before { background-image: var(--pxi-flame); }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-tabs button:nth-child(4)::before { background-image: var(--pxi-trophy); }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-tabs button:nth-child(5)::before { background-image: var(--pxi-heart); }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-tabs button:nth-child(6)::before { background-image: var(--pxi-crown); }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-host { border-radius: 8px; box-shadow: inset 0 0 0 3px var(--d-ink), 0 3px 0 var(--d-ink); }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-card { background: linear-gradient(180deg, rgba(255, 255, 255, .75) 0 4px, transparent 4px), var(--d-paper); box-shadow: inset 0 0 0 3px var(--d-ink), 0 6px 0 var(--d-ink); }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-card__head { padding-bottom: 6px; border-bottom: 3px dashed rgba(7, 18, 51, .18); }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-card__head h3::before { content: ""; width: 16px; height: 16px; flex: none; image-rendering: pixelated; background: var(--pxi-snow) center / contain no-repeat; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-card__head span { font: 400 10px/1.35 "Silkscreen", ui-monospace, monospace; text-transform: uppercase; letter-spacing: .03em; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-rank { border-radius: 4px; box-shadow: inset 0 0 0 2px var(--d-ink), 0 2px 0 var(--d-ink); }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-table th { box-shadow: 0 2px 0 #000; }
+html:not(#_):not(#__):not(#___):not(#____) :is(.wjd-player, .wjd-award, .wjd-allstar__p, .wjd-final__row, .wjd-past, .wjd-ranking li, .wjd-guide, .wjd-result, .wjd-nations button) { box-shadow: inset 0 0 0 2px var(--d-ink), 0 3px 0 var(--d-ink); }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-nations button { border-radius: 10px; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-nations button.is-on { box-shadow: inset 0 0 0 2.5px var(--d-ink), 0 1px 0 var(--d-ink); }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-ovr, html:not(#_):not(#__):not(#___):not(#____) .wjd-c { border-radius: 4px; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-medal__bar { border-radius: 3px; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-medal__bar i { background-image: repeating-linear-gradient(90deg, transparent 0 7px, rgba(7, 18, 51, .3) 7px 9px) !important; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-medal__bar i.g { background-color: #ffe23a; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-medal__bar i.s { background-color: #c9d2e3; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-medal__bar i.b { background-color: #d99a63; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-award.is-big b { color: var(--d-ink); text-shadow: 2px 2px 0 #fff; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-note { border-radius: 10px; background: rgba(5, 12, 44, .55); box-shadow: inset 0 0 0 2px #071233; font-family: "Nunito", sans-serif; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-empty { font-family: "Nunito", sans-serif; }
+/* game sheet: cream card, jumbotron with a dot-matrix screen, pixel floor under the header */
+html:not(#_):not(#__):not(#___):not(#____) .wjd-sheet { background: #fff8ea; box-shadow: inset 0 0 0 4px #071233, 0 8px 0 #071233; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-sheet__head { position: relative; padding-bottom: 12px; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-sheet__head::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 6px; border-radius: 2px; background: repeating-conic-gradient(#ffe23a 0 25%, #071233 0 50%) 0 0 / 6px 6px; opacity: .7; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-sheet__head button { border-radius: 6px; box-shadow: inset 0 0 0 2.5px #071233, 0 2px 0 #071233; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-sheet__score {
+  border-radius: 12px; box-shadow: inset 0 0 0 4px #071233, 0 5px 0 #071233;
+  background: radial-gradient(circle, rgba(255, 255, 255, .09) 1px, transparent 1.6px) 0 0 / 6px 6px, linear-gradient(180deg, #0f2259, #071233);
+}
+html:not(#_):not(#__):not(#___):not(#____) .wjd-sheet__score strong { -webkit-text-stroke: 3px #071233; paint-order: stroke fill; text-shadow: 0 4px 0 #000, 0 0 14px rgba(255, 226, 58, .35); }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-sheet__score b { color: #fff; text-shadow: 0 2px 0 #071233; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-sheet__score em { border-radius: 4px; box-shadow: 0 2px 0 #000; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-sheet__facts span { box-shadow: inset 0 0 0 2px #071233, 0 2px 0 #071233; }
+/* 8x8 pixel sprite helpers (replace emoji on both screens) */
+html:not(#_) :is(.gmo-px, .wjd-px) { display: inline-block; width: 14px; height: 14px; flex: none; vertical-align: -2px; image-rendering: pixelated; background: var(--pxi-puck) center / contain no-repeat; }
+html:not(#_) :is(.gmo-px--pin, .wjd-px--pin) { background-image: var(--pxi-pin); }
+html:not(#_) :is(.gmo-px--star, .wjd-px--star) { background-image: var(--pxi-star); }
+html:not(#_) :is(.gmo-px--mail, .wjd-px--mail) { background-image: var(--pxi-mail); }
+html:not(#_) :is(.gmo-px--bolt, .wjd-px--bolt) { background-image: var(--pxi-bolt); }
+html:not(#_) :is(.gmo-px--puck, .wjd-px--puck) { background-image: var(--pxi-puck); }
+html:not(#_) :is(.gmo-px--crown, .wjd-px--crown) { background-image: var(--pxi-crown); }
+html:not(#_) :is(.gmo-px--heart, .wjd-px--heart) { background-image: var(--pxi-heart); }
+html:not(#_) .gmo-scout__ico.gmo-px { width: 26px; height: 26px; }
+html:not(#_) .wjd-mdl { display: inline-block; width: 12px; height: 12px; margin: 0 3px 0 6px; vertical-align: -1px; border-radius: 2px; box-shadow: inset 0 0 0 2px #071233, 0 2px 0 #071233; }
+html:not(#_) .wjd-mdl--g { background: #ffe23a; }
+html:not(#_) .wjd-mdl--s { background: #c9d2e3; }
+html:not(#_) .wjd-mdl--b { background: #d99a63; }
+html:not(#_) .wjd-mdls { display: inline-flex; align-items: center; font: 900 12px/1 "Nunito", sans-serif; }
+
+/* GM Office / WJC desk pixel pass — fixes from the render check */
+html:not(#_) .gmo-root :is(.gmo-back, .gmo-btn) { font-family: "Luckiest Guy", "Archivo Black", sans-serif; font-weight: 400; letter-spacing: .02em; }
+html:not(#_) .gmo-root .gmo-pl__who:disabled { opacity: 1; cursor: default; }
+html:not(#_) .gmo-report__grid .gmo-grade, html:not(#_) .gmo-report__grid b.gmo-grade { align-self: flex-start; min-width: 30px; padding: 0 6px; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-table td.wjd-nation { display: table-cell; white-space: nowrap; }
+html:not(#_):not(#__):not(#___):not(#____) .wjd-table td.wjd-nation .wjd-flag { margin-right: 6px; }

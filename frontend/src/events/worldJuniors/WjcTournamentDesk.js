@@ -58,7 +58,7 @@ export function WjcGameSheet({ game, onClose, labelOf }) {
     return (
       <div className="wjd-sheet__side">
         <h4><WjcFlag code={game[s]} size={26} /> {game[`${s}_label`] || labelOf(game[s])}</h4>
-        {pog ? <p className="wjd-pog">★ Player of the game: <b>{pog.name}</b> <small>{pog.line}</small></p> : null}
+        {pog ? <p className="wjd-pog"><i className="wjd-px wjd-px--star" /> Player of the game: <b>{pog.name}</b> <small>{pog.line}</small></p> : null}
         <table className="wjd-table wjd-table--tight">
           <thead><tr><th>Skater</th><th>G</th><th>A</th><th>P</th><th>SOG</th><th>+/-</th></tr></thead>
           <tbody>
@@ -70,7 +70,7 @@ export function WjcGameSheet({ game, onClose, labelOf }) {
           </tbody>
         </table>
         {gl ? (
-          <p className="wjd-goalie">🥅 <b>{gl.name}</b> {gl.sv}/{gl.sa} saves · {svPct(gl.sv_pct)}{gl.shutout ? " · SHUTOUT" : ""}</p>
+          <p className="wjd-goalie"><i className="wjd-px wjd-px--puck" /> <b>{gl.name}</b> {gl.sv}/{gl.sa} saves · {svPct(gl.sv_pct)}{gl.shutout ? " · SHUTOUT" : ""}</p>
         ) : null}
       </div>
     );
@@ -89,11 +89,11 @@ export function WjcGameSheet({ game, onClose, labelOf }) {
         </div>
         <div className="wjd-sheet__facts">
           <span>Shots {game.home_shots ?? "—"} – {game.away_shots ?? "—"}</span>
-          {game.venue ? <span>📍 {game.venue}</span> : null}
-          {game.attendance ? <span>👥 {Number(game.attendance).toLocaleString()}</span> : null}
+          {game.venue ? <span><i className="wjd-px wjd-px--pin" /> {game.venue}</span> : null}
+          {game.attendance ? <span><i className="wjd-px wjd-px--crown" /> {Number(game.attendance).toLocaleString()}</span> : null}
           {tag === "SO" ? <span>Decided in a shootout</span> : tag === "OT" ? <span>{game.round === "Gold Medal" ? "20-minute 3-on-3 OT" : "10-minute 3-on-3 OT"}</span> : null}
         </div>
-        {game.injury ? <p className="wjd-injury">🚑 {game.injury.name} ({game.injury.country}) left with a {game.injury.injury} injury and is out for the tournament.</p> : null}
+        {game.injury ? <p className="wjd-injury"><i className="wjd-px wjd-px--heart" /> {game.injury.name} ({game.injury.country}) left with a {game.injury.injury} injury and is out for the tournament.</p> : null}
         <div className="wjd-sheet__box">{side("home")}{side("away")}</div>
       </div>
     </div>
@@ -169,7 +169,7 @@ function Rosters({ payload, labelOf }) {
       <section className="wjd-card">
         <header className="wjd-card__head">
           <h3><WjcFlag code={code} size={30} /> {r.label || labelOf(code)}</h3>
-          <span>{players.length} players · {r.real} on your scouting radar{payload.captains?.[code] ? ` · captain ${players.find((p) => p.player_id === payload.captains[code])?.name || ""}` : ""}</span>
+          <span>{players.length} players · {r.real} scouted prospects{payload.captains?.[code] ? ` · captain ${players.find((p) => p.player_id === payload.captains[code])?.name || ""}` : ""}</span>
         </header>
         {[["F", "Forwards"], ["D", "Defence"], ["G", "Goalies"]].map(([pos, title]) => (
           <div key={pos} className="wjd-roster-block">
@@ -251,7 +251,7 @@ function Awards({ payload, labelOf }) {
           {asArray(payload.final_ranking).map((r) => (
             <div key={r.code} className={`wjd-final__row p${r.place}`}>
               <span>{r.place}</span><WjcFlag code={r.code} size={24} /><b>{r.label || labelOf(r.code)}</b>
-              {r.place <= 3 ? <i>{["🥇", "🥈", "🥉"][r.place - 1]}</i> : r.code === payload.relegated ? <i>⬇</i> : null}
+              {r.place <= 3 ? <i className={`wjd-mdl wjd-mdl--${["g", "s", "b"][r.place - 1]}`} /> : r.code === payload.relegated ? <i>⬇</i> : null}
             </div>
           ))}
         </div>
@@ -364,7 +364,7 @@ function History({ payload, labelOf }) {
               <i className="s" style={{ width: `${(r.silver / maxTot) * 100}%` }} />
               <i className="b" style={{ width: `${(r.bronze / maxTot) * 100}%` }} />
             </div>
-            <span>{r.gold}🥇 {r.silver}🥈 {r.bronze}🥉</span>
+            <span className="wjd-mdls"><i className="wjd-mdl wjd-mdl--g" />{r.gold} <i className="wjd-mdl wjd-mdl--s" />{r.silver} <i className="wjd-mdl wjd-mdl--b" />{r.bronze}</span>
           </div>
         ))}
       </section>
@@ -374,9 +374,9 @@ function History({ payload, labelOf }) {
           <div key={t.year} className={`wjd-past ${t.real ? "is-real" : ""}`}>
             <div className="wjd-past__head"><b>{t.year}</b><small>{t.city}{t.host_label ? `, ${t.host_label}` : ""}</small></div>
             <div className="wjd-past__pod">
-              <span>🥇 <WjcFlag code={t.gold} size={16} /> {t.gold_label || t.gold}</span>
-              <span>🥈 <WjcFlag code={t.silver} size={16} /> {t.silver_label || t.silver}</span>
-              <span>🥉 <WjcFlag code={t.bronze} size={16} /> {t.bronze_label || t.bronze}</span>
+              <span><i className="wjd-mdl wjd-mdl--g" /> <WjcFlag code={t.gold} size={16} /> {t.gold_label || t.gold}</span>
+              <span><i className="wjd-mdl wjd-mdl--s" /> <WjcFlag code={t.silver} size={16} /> {t.silver_label || t.silver}</span>
+              <span><i className="wjd-mdl wjd-mdl--b" /> <WjcFlag code={t.bronze} size={16} /> {t.bronze_label || t.bronze}</span>
             </div>
             {t.mvp ? <small>MVP {t.mvp.name} ({t.mvp.country}) · top scorer {t.top_scorer?.name}</small> : null}
             {t.relegated ? <small>⬇ {t.relegated_label} · ⬆ {t.promoted_label}</small> : null}

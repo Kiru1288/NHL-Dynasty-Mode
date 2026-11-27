@@ -1083,7 +1083,10 @@ def _fan_reaction(session: Any, st: Dict[str, Any], incoming: List[Dict[str, Any
         team = _teams(session).get(uid)
         try:
             cur_fc = float(getattr(team, "_fan_confidence", 0.5) or 0.5)
-            team._fan_confidence = max(0.0, min(1.0, cur_fc + score / 100.0))
+            if cur_fc > 1.5:  # stored on a 0-100 scale
+                team._fan_confidence = max(0.0, min(100.0, cur_fc + score))
+            else:
+                team._fan_confidence = max(0.0, min(1.0, cur_fc + score / 100.0))
         except Exception:
             pass
     if lines:
@@ -2622,11 +2625,14 @@ def market_guide(session: Any) -> Dict[str, Any]:
                 break
         allb = dict(buckets)
         allb.update(pbuck)
-        ref = (sum(allb["1st-round pick"]) / len(allb["1st-round pick"])) if allb["1st-round pick"] else 0.0
+        _firsts = sorted(allb["1st-round pick"])
+        ref = _firsts[len(_firsts) // 2] if _firsts else 0.0
         for k, vals in allb.items():
             if not vals:
                 continue
-            avg = sum(vals) / len(vals)
+            # Median, so one superstar rental doesn't make "a rental" worth 14 firsts.
+            vs = sorted(vals)
+            avg = vs[len(vs) // 2] if len(vs) % 2 else (vs[len(vs) // 2 - 1] + vs[len(vs) // 2]) / 2
             data["rows"].append({"asset": k, "value": round(avg, 1), "low": round(min(vals), 1), "high": round(max(vals), 1),
                                  "firsts": round(avg / ref, 2) if ref else None, "sample": len(vals)})
         data["rows"].sort(key=lambda r: -r["value"])
@@ -2765,6 +2771,13 @@ def buyers_sellers(session: Any) -> List[Dict[str, Any]]:
     return out
 
 
+def _fan_pct(team: Any) -> int:
+    if team is None:
+        return 50
+    v = float(getattr(team, "_fan_confidence", 0.5) or 0.5)
+    return int(round(v if v > 1.5 else v * 100))
+
+
 def _tab_org(session: Any, st: Dict[str, Any], *, team_id: str = "", player_id: str = "") -> Dict[str, Any]:
     teams = _teams(session)
     uid = _uid(session)
@@ -2803,7 +2816,7 @@ def _tab_org(session: Any, st: Dict[str, Any], *, team_id: str = "", player_id: 
                    "calls": list(reversed(fr.get("calls") or []))[:10] if int(fr.get("day") or -1) == _cur(session) else []},
         "rental_curve": [{"days": d, "premium": rental_premium(d)} for d in range(60, -1, -5)],
         "rental_now": rental_premium(int(dl.get("days_to_deadline") or 99)),
-        "fan_confidence": round(float(getattr(me, "_fan_confidence", 0.5) or 0.5) * 100) if me is not None else 50,
+        "fan_confidence": _fan_pct(me),
         "expansion": {"protected": ex.get("protected") or [], "side_deals": ex.get("side_deals") or [], "roster": roster, "exempt": exempt},
         "revenge": revenge[:10],
         "trade_reactions": (st.get("last_trade_report") or {}).get("reactions") or [],
