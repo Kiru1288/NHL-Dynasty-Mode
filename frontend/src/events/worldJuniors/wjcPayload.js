@@ -56,6 +56,10 @@ export function normalizePlayoffs(rawPlayoffs) {
       playoffs.gold && typeof playoffs.gold === "object"
         ? playoffs.gold
         : null,
+    relegation:
+      playoffs.relegation && typeof playoffs.relegation === "object"
+        ? playoffs.relegation
+        : null,
   };
 }
 
@@ -116,6 +120,26 @@ export function normalizeWjcFields(raw) {
       0,
 
     rr_days_total: Number(source.rr_days_total) || 9,
+
+    // Format v6 extras (groups, host, awards, rosters, history …) pass straight through.
+    wjc_format: String(source.wjc_format || ""),
+    groups: source.groups && typeof source.groups === "object" ? source.groups : {},
+    host: source.host && typeof source.host === "object" ? source.host : {},
+    day_labels: source.day_labels && typeof source.day_labels === "object" ? source.day_labels : null,
+    division_ia: asArray(source.division_ia),
+    all_countries: asArray(source.all_countries),
+    captains: source.captains && typeof source.captains === "object" ? source.captains : {},
+    injuries: asArray(source.injuries),
+    rosters: source.rosters && typeof source.rosters === "object" ? source.rosters : {},
+    leaders: source.leaders && typeof source.leaders === "object" ? source.leaders : {},
+    camp_cuts: source.camp_cuts && typeof source.camp_cuts === "object" ? source.camp_cuts : {},
+    awards: source.awards && typeof source.awards === "object" ? source.awards : {},
+    final_ranking: asArray(source.final_ranking),
+    relegated: source.relegated || null,
+    promoted: source.promoted || null,
+    history: source.history && typeof source.history === "object" ? source.history : {},
+    world_ranking: asArray(source.world_ranking),
+    upcoming_playoffs: asArray(source.upcoming_playoffs),
   };
 }
 
