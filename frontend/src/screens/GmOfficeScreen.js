@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { useGameUI } from "../game/GameUIContext";
 import { SCREENS } from "../game/constants";
 import { getGmOffice, gmOfficeAction } from "../services/franchiseService";
+import PlayerHeadshot from "../components/PlayerHeadshot";
+import { ensurePlayerHeadshotFields } from "../utils/playerHeadshots";
 
 /**
  * GM Office — the front-office powers beyond "propose a trade".
@@ -71,9 +73,21 @@ function Empty({ children }) {
   return <p className="gmo-empty">{children}</p>;
 }
 
+/** Player portrait (NHL photo when we have one, generated face otherwise). */
+function Face({ p, size = "sm" }) {
+  if (!p) return null;
+  const hp = ensurePlayerHeadshotFields({ ...p, ...(p.headshot || {}), position: p.pos || p.position, age: p.age });
+  return (
+    <span className={`gmo-face gmo-face--${size}`}>
+      <PlayerHeadshot player={hp} size={size} flag={null} number={null} showFlag={false} />
+    </span>
+  );
+}
+
 function PlayerLine({ p, children, onClick }) {
   return (
     <div className={`gmo-pl ${p.injured ? "is-hurt" : ""}`}>
+      <Face p={p} size="xs" />
       <button type="button" className="gmo-pl__who" onClick={onClick} disabled={!onClick}>
         <b>{p.name}</b>
         <small>
@@ -190,7 +204,7 @@ function DealDesk({ data, act, reload, teamsById, uid, partners, setPartners }) 
           </div>
         }
       >
-        <div className={`gmo-desk gmo-desk--${sel.length}`}>
+        <div className={`gmo-desk gmo-desk--${Math.max(2, sel.length)}`}>
           {sel.map((tid) => {
             const a = (data.assets || {})[tid] || { players: [], picks: [] };
             const t = teamsById[tid] || {};
@@ -208,7 +222,8 @@ function DealDesk({ data, act, reload, teamsById, uid, partners, setPartners }) 
                 <div className="gmo-col__list">
                   {a.players.map((p) => (
                     <div key={p.id} className={`gmo-asset ${p.hold ? "is-hold" : ""}`}>
-                      <span>
+                      <span className="gmo-asset__who">
+                        <Face p={p} size="xs" />
                         <b className="gmo-ovr gmo-ovr--sm">{p.ovr}</b> {p.name}
                         <small> {p.pos} · {p.loc} · {p.cap ? money(p.cap) : p.contract_type}{p.years ? ` × ${p.years}` : ""}</small>
                         {p.clause !== "None" ? <em className="gmo-tag gmo-tag--clause">{p.clause}</em> : null}
@@ -239,6 +254,24 @@ function DealDesk({ data, act, reload, teamsById, uid, partners, setPartners }) 
               </div>
             );
           })}
+          {sel.length < 2 ? (
+            <div className="gmo-col gmo-col--pick">
+              <div className="gmo-col__head"><strong>Pick a partner</strong><small>buyers first</small></div>
+              <div className="gmo-partner-grid">
+                {cpuPartners
+                  .map((t) => teamsById[t])
+                  .filter(Boolean)
+                  .sort((a, b) => ({ contend: 0, middle: 1, rebuild: 2 }[a.direction] ?? 1) - ({ contend: 0, middle: 1, rebuild: 2 }[b.direction] ?? 1))
+                  .map((t) => (
+                    <button type="button" key={t.id} className={`gmo-partner is-${t.direction || "middle"}`} onClick={() => { setPartners([t.id]); setDeal({}); setPreview(null); }}>
+                      <b>{t.abbr}</b>
+                      <small>{t.direction === "contend" ? "Buying" : t.direction === "rebuild" ? "Selling" : "Listening"}</small>
+                      <em>GM {t.relation ?? "—"}</em>
+                    </button>
+                  ))}
+              </div>
+            </div>
+          ) : null}
         </div>
       </Card>
 
@@ -574,7 +607,8 @@ function NtcGrid({ detail, act, reload, uid }) {
   return (
     <div className="gmo-ntc">
       <div className="gmo-ntc__hero">
-        <div>
+        <Face p={p} size="md" />
+        <div className="gmo-ntc__id">
           <em className="gmo-tag gmo-tag--clause gmo-tag--big">{detail.clause.label}</em>
           <h2>{p.name}</h2>
           <small>{p.pos} · {p.age} · {money(p.cap)} × {p.years} · {p.team}</small>
@@ -643,6 +677,7 @@ function Contracts({ data, act, reload, teamsById, uid, clauseTeam, setClauseTea
           <div className="gmo-ntclist">
             {(data.clause_players || []).map((p) => (
               <button type="button" key={p.id} className={`gmo-ntcpick ${data.ntc_detail?.player?.id === p.id ? "is-on" : ""}`} onClick={() => setPlayerId(p.id)}>
+                <Face p={p} size="xs" />
                 <em className="gmo-tag gmo-tag--clause">{p.clause}</em>
                 <b>{p.name}</b>
                 <small>{money(p.cap)} × {p.years}</small>
@@ -766,6 +801,7 @@ function ScoutReport({ r }) {
   return (
     <div className="gmo-report">
       <div className="gmo-report__head">
+        <Face p={{ ...r, pos: r.pos }} size="sm" />
         <span className="gmo-ovr">{r.ovr}</span>
         <div><b>{r.name}</b><small>{r.pos} · {r.age} · {r.team} · filed {r.iso}</small></div>
         <span className="gmo-pot">POT {r.pot}</span>
@@ -934,7 +970,7 @@ function Intel({ data, act, reload, teamsById, uid, intelTeam, setIntelTeam, set
               {board.filter((b) => b.label === lab).map((b) => (
                 <div key={b.team_id} className="gmo-board__team">
                   <b>{b.abbr}</b>
-                  <small>{b.points ?? "—"} pts · {money(b.cap_space)} room{b.need ? ` · needs ${b.need}` : ""}</small>
+                  <small>{b.projected ? `proj ${Math.round(Number(b.pct || 0) * 164)} pts` : `${b.points ?? "—"} pts`} · {money(b.cap_space)} room{b.need ? ` · needs ${b.need}` : ""}</small>
                   <span className={b.hot > 0 ? "is-pos" : b.hot < 0 ? "is-neg" : ""}>{b.hot > 0 ? `🔥${b.hot}` : b.hot < 0 ? `❄${-b.hot}` : ""}</span>
                 </div>
               ))}
@@ -950,8 +986,8 @@ function Intel({ data, act, reload, teamsById, uid, intelTeam, setIntelTeam, set
 
 function RentalCurve({ points, now }) {
   if (!points || !points.length) return null;
-  const W = 260;
-  const H = 90;
+  const W = 560;
+  const H = 130;
   const max = Math.max(...points.map((p) => p.premium), 0.01);
   const path = points.map((p, i) => `${i ? "L" : "M"}${(i / (points.length - 1)) * W},${H - (p.premium / max) * (H - 10)}`).join(" ");
   return (
@@ -959,8 +995,8 @@ function RentalCurve({ points, now }) {
       <path d={`${path} L${W},${H} L0,${H} Z`} className="gmo-curve__fill" />
       <path d={path} className="gmo-curve__line" />
       <text x="0" y={H + 14}>60 days</text>
-      <text x={W - 52} y={H + 14}>Deadline</text>
-      <text x={W - 70} y="12">+{Math.round(max * 100)}%</text>
+      <text x={W - 64} y={H + 14}>Deadline</text>
+      <text x={W - 46} y="14">+{Math.round(max * 100)}%</text>
       {now ? <text x="6" y="12">Now: +{(now * 100).toFixed(1)}%</text> : null}
     </svg>
   );
@@ -1045,7 +1081,7 @@ function Org({ data, act, reload, teamsById }) {
             return (
               <button type="button" key={p.id} disabled={exempt} className={`gmo-protect__p ${on ? "is-on" : ""} ${exempt ? "is-exempt" : ""}`}
                 onClick={() => setProt(on ? prot.filter((x) => x !== p.id) : [...prot, p.id])}>
-                <b>{p.ovr}</b><span>{p.name}</span><small>{p.pos}{exempt ? " · exempt" : ""}</small>
+                <Face p={p} size="xs" /><b>{p.ovr}</b><span>{p.name}</span><small>{p.pos}{exempt ? " · exempt" : ""}</small>
               </button>
             );
           })}

@@ -776,6 +776,11 @@ def sync_euro_to_date(session: Any, iso: Optional[str] = None, max_days: int = 4
         return 0
     st = ensure_state(session, target)
     season = int(st["season"])
+    if int(st.get("expired_resolved") or 0) != season and "expired_pending_from" in st and target >= _dt.date(season, *EXPIRED_RESOLVE_MD):
+        try:
+            _resolve_expired(session, st, season)
+        except Exception:
+            _swallowed_log.debug("expired resolve failed", exc_info=True)
     start = _dt.date(season, *SEASON_START)
     try:
         cur = _dt.date.fromisoformat(st["last_iso"]) + _dt.timedelta(days=1) if st.get("last_iso") else start
@@ -1378,6 +1383,90 @@ def _club_with_room(session: Any, code: str, bucket: str, rng: random.Random) ->
     return rng.choice(opts)
 
 
+EXPIRED_RESOLVE_MD = (8, 15)
+
+
+def _resolve_expired(session: Any, st: Dict[str, Any], season: int) -> int:
+    """Aug 15: European clubs re-sign their unsigned free agents, or a richer league raids them."""
+    old = int(st.get("expired_pending_from") or (season - 1))
+    rng = _rng("euro-expired", getattr(session, "session_id", ""), season)
+    iso = _dt.date(season, *EXPIRED_RESOLVE_MD).isoformat()
+    moved = 0
+    for p in list(_pool(session)):
+        cid = getattr(p, "_euro_club", None)
+        if not cid or int(_contract(p).get("years_left") or 0) > 0:
+            continue
+        code = clubs()[cid]["league"]
+        breakout = int(getattr(p, "_euro_breakout", 0) or 0) == old
+        if breakout and code not in ("KHL", "NL") and rng.random() < 0.55:
+            dest = "KHL" if _ovr(p) >= 72 else "NL"
+            ncid = _club_with_room(session, dest, _bucket(p), rng)
+            _set_club(p, ncid, years=_contract_years_roll(rng, p), out_clause=_out_clause_roll(rng, dest, p))
+            _news(st, iso, "transfer", f"{_name(p)} leaves {club_label(cid)} for {club_label(ncid)} ({LEAGUES[dest]['name']}) after a breakout year.")
+            moved += 1
+        elif rng.random() < 0.78:
+            _set_club(p, cid, years=_contract_years_roll(rng, p), out_clause=_out_clause_roll(rng, code, p))
+        else:
+            dest = _choose_league_for(p, rng)
+            ncid = _club_with_room(session, dest, _bucket(p), rng)
+            _set_club(p, ncid, years=_contract_years_roll(rng, p), out_clause=_out_clause_roll(rng, dest, p))
+            if _ovr(p) >= 70:
+                _news(st, iso, "transfer", f"{_name(p)} moves from {club_label(cid)} to {club_label(ncid)}.")
+            moved += 1
+
+    st["expired_resolved"] = int(season)
+    st.pop("expired_pending_from", None)
+    refresh_signability_flags(session)
+    return moved
+
+
+RELEASE_ODDS = {"KHL": 0.15, "NL": 0.35, "SHL": 0.55, "LIIGA": 0.6, "DEL": 0.6, "CZE": 0.65}
+
+
+def request_release(session: Any, pid: str) -> Dict[str, Any]:
+    """Ask a European club to release a player under contract so an NHL club can sign him."""
+    st = ensure_state(session)
+    p = next((x for x in _pool(session) if _pk(x) == str(pid)), None)
+    if p is None:
+        return {"ok": False, "reason": "He isn't in Europe."}
+    ok, why = signability(session, p)
+    if ok:
+        return {"ok": True, "released": True, "reason": "He's already free to sign."}
+    cid = getattr(p, "_euro_club", None)
+    if not cid:
+        return {"ok": False, "reason": why}
+    season = int(st.get("season") or 0)
+    asks = st.setdefault("release_asks", {})
+    key = f"{season}:{pid}"
+    if key in asks:
+        return {"ok": False, "reason": f"{club_label(cid)} already answered this season: {asks[key]}."}
+    code = clubs().get(cid, {}).get("league", "")
+    chance = RELEASE_ODDS.get(code, 0.45)
+    if _ovr(p) >= 76:
+        chance -= 0.15  # a club's star is harder to pry loose
+    if _age(p) <= 27 and _ovr(p) >= 68:
+        chance += 0.15  # he wants his NHL shot and pushes for it
+    today = _today(session)
+    if today is not None and (today.month in (5, 6) or today.month >= 7 and today.month <= 8):
+        chance += 0.1  # offseason releases are easier than mid-season ones
+    chance = max(0.05, min(0.9, chance))
+    roll = _rng("release", getattr(session, "session_id", ""), pid, season).random()
+    iso = (today or _dt.date(season, 9, 1)).isoformat()
+    if roll < chance:
+        c = _contract(p)
+        c["years_left"] = 0
+        c["out_clause"] = False
+        p._euro_contract = c
+        asks[key] = "released"
+        refresh_signability_flags(session)
+        _news(st, iso, "release", f"{club_label(cid)} release {_name(p)} from his contract so he can sign in the NHL.")
+        return {"ok": True, "released": True, "chance": round(chance, 2),
+                "reason": f"{club_label(cid)} agreed to release him. He's a free agent now."}
+    asks[key] = "refused"
+    return {"ok": True, "released": False, "chance": round(chance, 2),
+            "reason": f"{club_label(cid)} refused to release him. He stays under contract."}
+
+
 def _rollover(session: Any, st: Dict[str, Any], new_season: int) -> None:
     old = int(st["season"])
     rng = _rng("euro-roll", getattr(session, "session_id", ""), new_season)
@@ -1416,30 +1505,11 @@ def _rollover(session: Any, st: Dict[str, Any], new_season: int) -> None:
         keep.append(p)
     lg.overseas_free_agents = keep
 
-    # expired deals: re-sign, or a richer league raids him
+    # Expired deals stay open through NHL free agency (July 1 → Aug 14); clubs re-sign or
+    # lose them on Aug 15 (_resolve_expired). Resolving here, on July 1, made every expired
+    # European unsignable the day NHL free agency opened.
+    st["expired_pending_from"] = old
     moved = 0
-    for p in list(_pool(session)):
-        cid = getattr(p, "_euro_club", None)
-        if not cid or int(_contract(p).get("years_left") or 0) > 0:
-            continue
-        code = clubs()[cid]["league"]
-        breakout = int(getattr(p, "_euro_breakout", 0) or 0) == old
-        if breakout and code not in ("KHL", "NL") and rng.random() < 0.55:
-            dest = "KHL" if _ovr(p) >= 72 else "NL"
-            ncid = _club_with_room(session, dest, _bucket(p), rng)
-            _set_club(p, ncid, years=_contract_years_roll(rng, p), out_clause=_out_clause_roll(rng, dest, p))
-            _news(st, iso, "transfer", f"{_name(p)} leaves {club_label(cid)} for {club_label(ncid)} ({LEAGUES[dest]['name']}) after a breakout year.")
-            moved += 1
-        elif rng.random() < 0.78:
-            _set_club(p, cid, years=_contract_years_roll(rng, p), out_clause=_out_clause_roll(rng, code, p))
-        else:
-            dest = _choose_league_for(p, rng)
-            ncid = _club_with_room(session, dest, _bucket(p), rng)
-            _set_club(p, ncid, years=_contract_years_roll(rng, p), out_clause=_out_clause_roll(rng, dest, p))
-            if _ovr(p) >= 70:
-                _news(st, iso, "transfer", f"{_name(p)} moves from {club_label(cid)} to {club_label(ncid)}.")
-            moved += 1
-
     # NHL free agents nobody signed by camp go overseas
     fas = list(getattr(lg, "free_agents", None) or [])
     cands = [p for p in fas if not getattr(p, "retired", False) and 22 <= _age(p) <= 34 and 60.0 <= _ovr(p) <= 80.0

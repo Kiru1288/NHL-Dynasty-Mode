@@ -70,6 +70,63 @@ function ScreenLoadingFallback({ label = "Loading…" }) {
   );
 }
 
+/**
+ * Keeps one bad render from blanking the whole game (the "white screen" that needed a
+ * refresh). A stale lazy chunk after a dev rebuild (ChunkLoadError) reloads the page once;
+ * any other crash shows a recovery card with Try again / Back to hub.
+ */
+class ScreenErrorBoundary extends React.Component {
+  constructor(props) {
+    super(props);
+    this.state = { error: null };
+  }
+
+  static getDerivedStateFromError(error) {
+    return { error };
+  }
+
+  componentDidCatch(error, info) {
+    // eslint-disable-next-line no-console
+    console.error(`[${this.props.name || "screen"}] crashed:`, error, info?.componentStack);
+    const msg = String(error?.name || "") + " " + String(error?.message || "");
+    if (/ChunkLoadError|Loading chunk|Loading CSS chunk|dynamically imported module/i.test(msg)) {
+      try {
+        const key = "nhl_chunk_reload_at";
+        const last = Number(window.sessionStorage.getItem(key) || 0);
+        if (Date.now() - last > 15000) {
+          window.sessionStorage.setItem(key, String(Date.now()));
+          window.location.reload();
+        }
+      } catch (_e) {
+        window.location.reload();
+      }
+    }
+  }
+
+  render() {
+    const { error } = this.state;
+    if (!error) return this.props.children;
+    const reset = () => this.setState({ error: null });
+    return (
+      <div className="screen-crash">
+        <div className="screen-crash__card">
+          <span className="screen-crash__kicker">Penalty on the play</span>
+          <h2>{this.props.name === "hub" ? "The office lights flickered" : "This screen hit a snag"}</h2>
+          <p>Your franchise is safe. Try again, or head back to the office.</p>
+          <code>{String(error?.message || error).slice(0, 180)}</code>
+          <div className="screen-crash__actions">
+            <button type="button" onClick={reset}>Try again</button>
+            {this.props.onHub ? (
+              <button type="button" className="is-go" onClick={() => { reset(); this.props.onHub(); }}>Back to hub</button>
+            ) : null}
+            <button type="button" onClick={() => window.location.reload()}>Reload game</button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+}
+
 function SetupScreenFallback() {
   return <ScreenLoadingFallback label="Loading franchise setup…" />;
 }
@@ -209,9 +266,13 @@ function GameRoot() {
             data-keepalive-hidden={screen === SCREENS.HUB ? undefined : "true"}
             style={{ display: screen === SCREENS.HUB ? "contents" : "none" }}
           >
-            <HubScreen active={screen === SCREENS.HUB} />
+            <ScreenErrorBoundary name="hub">
+              <HubScreen active={screen === SCREENS.HUB} />
+            </ScreenErrorBoundary>
           </div>
         )}
+        {screen !== SCREENS.HUB ? (
+        <ScreenErrorBoundary key={screen} name={screen} onHub={() => setScreen(SCREENS.HUB)}>
         {screen === SCREENS.ROSTER && <RosterScreen />}
         {screen === SCREENS.CALENDAR && <CalendarScreen />}
         {screen === SCREENS.SIM_TRACKER && (
@@ -243,6 +304,8 @@ function GameRoot() {
         {screen === SCREENS.FREE_AGENCY && <FreeAgency />}
         {screen === SCREENS.SETTINGS && <SettingsScreen />}
         {screen === SCREENS.PLACEHOLDER && <CommandPlaceholderScreen />}
+        </ScreenErrorBoundary>
+        ) : null}
       </Suspense>
       <Suspense fallback={null}>
         <PuckBuddy />

@@ -288,6 +288,11 @@ export async function getEuropeLedger(league = "KHL") {
   return data;
 }
 
+export async function requestEuropeRelease(playerId) {
+  const { data } = await api.post("/api/franchise/europe/release", { player_id: playerId });
+  return data;
+}
+
 export async function getEuropePlayer(playerId) {
   const { data } = await api.get(`/api/franchise/europe/player/${encodeURIComponent(playerId)}`);
   return data;
