@@ -112,6 +112,7 @@ def repair_rated_potential(session: Any) -> int:
 
 
 _PYRAMID_FLAG = "_pot_pyramid_v1"
+_PYRAMID_SESSION_FLAG = "_pot_pyramid_session_v1"
 _PYRAMID_SLOTS = (94.0, 88.0, 88.0, 84.0, 84.0, 84.0)
 
 
@@ -166,6 +167,11 @@ def rebalance_prospect_ceilings(session: Any) -> int:
     league = getattr(getattr(session, "sim", None), "league", None)
     if league is None:
         return 0
+    # One-time migration for old saves only. Running it on every state build capped each
+    # new draft class right after the picks, so a prospect's potential on the draft board
+    # never matched what his club saw afterwards.
+    if getattr(session, _PYRAMID_SESSION_FLAG, False):
+        return 0
     try:
         from app.sim_engine.progression.potential import (
             read_player_potential99,
@@ -173,6 +179,15 @@ def rebalance_prospect_ceilings(session: Any) -> int:
         )
     except Exception:
         return 0
+    already_migrated = any(
+        getattr(p, _PYRAMID_FLAG, False) for players in _rights_groups(league).values() for p in players
+    )
+    try:
+        setattr(session, _PYRAMID_SESSION_FLAG, True)
+    except Exception:
+        pass
+    if already_migrated:
+        return restore_drafted_ceilings(session)
     n = 0
     for players in _rights_groups(league).values():
         unique = []
@@ -216,6 +231,53 @@ def rebalance_prospect_ceilings(session: Any) -> int:
                         pass
                     n += 1
                 setattr(player, _PYRAMID_FLAG, True)
+            except Exception:
+                continue
+    return n
+
+
+def restore_drafted_ceilings(session: Any) -> int:
+    """Undo the post-draft pyramid cap on recent draftees.
+
+    Their draft-board ceiling is kept on the player (``_pot_entering_year``). If the cap
+    pulled the live potential under it and nothing else has moved it since (the cap
+    stamped ``season_start_potential``), put it back.
+    """
+    league = getattr(getattr(session, "sim", None), "league", None)
+    if league is None:
+        return 0
+    try:
+        from app.sim_engine.progression.potential import read_player_potential99, write_player_potential99
+    except Exception:
+        return 0
+    season = int(getattr(session, "season_calendar_year", 0) or 0)
+    n = 0
+    seen: set = set()
+    for players in _rights_groups(league).values():
+        for p in players:
+            if id(p) in seen or not getattr(p, _PYRAMID_FLAG, False):
+                continue
+            seen.add(id(p))
+            try:
+                dy = int(getattr(p, "draft_year", 0) or 0)
+                board = float(getattr(p, "_pot_entering_year", 0) or 0)
+                if not dy or dy < season - 1 or board <= 0:
+                    continue
+                pot = float(read_player_potential99(p))
+                stamp = getattr(p, "season_start_potential", None)
+                if board <= pot + 0.5 or stamp is None or abs(float(stamp) - pot) > 0.6:
+                    continue
+                new = max(_player_ovr(p), min(99.0, board))
+                write_player_potential99(p, new)
+                profile = getattr(p, "development_profile", None)
+                if isinstance(profile, dict):
+                    profile["expected_ceiling"] = new / 99.0
+                    profile["maximum_ceiling"] = max(float(profile.get("maximum_ceiling") or 0), min(0.99, new / 99.0 + 0.02))
+                ratings = getattr(p, "ratings", None)
+                if isinstance(ratings, dict) and ratings.get("dev_ceiling") is not None:
+                    ratings["dev_ceiling"] = float(max(float(ratings["dev_ceiling"]), min(99.0, new + 2.0)))
+                p.season_start_potential = int(round(new))
+                n += 1
             except Exception:
                 continue
     return n

@@ -1463,6 +1463,29 @@ function RightsBadge({ prefix, row }) {
   );
 }
 
+const OVERSEAS_LEAGUES = ["KHL", "SHL", "LIIGA", "NL", "DEL", "CZE", "EXTRALIGA", "SM-LIIGA", "AHL-EU"];
+export function overseasLeague(row) {
+  if (!row) return "";
+  const pool = String(row.fa_pool || "").toLowerCase();
+  const lg = String(row.overseas_league || row.current_league || "").toUpperCase();
+  if (pool === "overseas") return lg || "EUR";
+  if (lg && OVERSEAS_LEAGUES.some((x) => lg.includes(x))) return lg;
+  return "";
+}
+
+function OverseasBadge({ prefix, row }) {
+  const lg = overseasLeague(row);
+  if (!lg) return null;
+  const club = row.overseas_club || row.current_team || row.previous_team || "";
+  return (
+    <span className={`${prefix}-overseas-badge`} title={`Coming from overseas: ${lg}${club && club !== lg ? ` · ${club}` : ""}`}>
+      <i aria-hidden="true">✈</i>{lg}
+    </span>
+  );
+}
+
+const FA_PAGE = 50;
+
 function offerSheetCompensation(tiers, aavM) {
   const aav = Number(aavM) || 0;
   const sorted = safeArray(tiers)
@@ -1531,6 +1554,7 @@ export function FreeAgencyEventMenu({
   });
   const [filter, setFilter] = React.useState("all");
   const [sortKey, setSortKey] = React.useState("overall");
+  const [faVisible, setFaVisible] = React.useState(FA_PAGE);
   const [search, setSearch] = React.useState("");
   const [watch, setWatch] = React.useState(() => new Set());
   const [selectedId, setSelectedId] = React.useState(null);
@@ -1828,6 +1852,8 @@ export function FreeAgencyEventMenu({
       list = list.filter((p) => Number(p.age || 0) <= 26);
     } else if (filter === "watch") {
       list = list.filter((p) => watch.has(String(p.player_id || p.id)));
+    } else if (filter === "overseas") {
+      list = list.filter((p) => Boolean(overseasLeague(p)));
     } else if (filter === "hot") {
       list = list.filter((p) => Number(p.market_offers || p.competing_clubs || 0) >= 2);
     }
@@ -1854,6 +1880,106 @@ export function FreeAgencyEventMenu({
     });
     return list;
   }, [rows, sheetTargets, filter, search, sortKey, watch]);
+  React.useEffect(() => {
+    setFaVisible(FA_PAGE);
+  }, [filter, search, sortKey]);
+  const onFaListScroll = React.useCallback((e) => {
+    const el = e.currentTarget;
+    if (el.scrollTop + el.clientHeight >= el.scrollHeight - 240) {
+      setFaVisible((v) => (v < filtered.length ? v + FA_PAGE : v));
+    }
+  }, [filtered.length]);
+  // Built once per list change: typing an offer must not re-render every row and face.
+  const faListRows = React.useMemo(
+    () => filtered.slice(0, faVisible).map((p, i) => {
+                  const id = String(p.player_id || p.id || i);
+                  const active = String(selectedId) === id;
+                  const prevAbbr = p.previous_team_abbrev || p.rights_team_abbrev || "";
+                  const prevName = p.previous_team || p.current_team || prevAbbr || "FA";
+                  const logos = safeArray(p.interested_teams).slice(0, 4);
+                  const interest = p.interest_to_user_label || p.market_interest || "—";
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      className={`${prefix}-fa-row${active ? " is-selected" : ""}`}
+                      onClick={() => setSelectedId(id)}
+                      onDoubleClick={() => { setSelectedId(id); setFaRoom(true); }}
+                    >
+                      <span className={`${prefix}-fa-prev`} title={prevName || undefined}>
+                        <PlayerHeadshot player={ensurePlayerHeadshotFields({ ...p, id, player_id: id })} size="xs" />
+                      </span>
+                      <span className={`${prefix}-fa-row-body`}>
+                        <strong>
+                          {getPlayerName(p)} <RightsBadge prefix={prefix} row={p} /> <OverseasBadge prefix={prefix} row={p} />
+                        </strong>
+                        <em>
+                          {[
+                            getPlayerPosition(p),
+                            p.age != null ? `Age ${p.age}` : null,
+                            p._offerSheet ? `Rights: ${p.rights_team_abbrev || p.rights_team_name || "—"}` : prevAbbr || null,
+                          ]
+                            .filter(Boolean)
+                            .join(" · ")}
+                        </em>
+                        <span className={`${prefix}-fa-row-meta`}>
+                          {p._offerSheet
+                            ? p.offer_sheet_pending
+                              ? p.offer_sheet_by_user
+                                ? "Your offer sheet is pending"
+                                : "Offer sheet pending from another club"
+                              : `Qualified · QO ${formatMoney(p.qualifying_offer_aav_m)}`
+                            : `${String(p.decision_state || "awaiting").replace(/_/g, " ")} · Interest ${String(interest)}`}
+                        </span>
+                      </span>
+                      <span className={`${prefix}-fa-rating`}>
+                        <span>
+                          <b>{getPlayerOverall(p) ?? "—"}</b>
+                          <i>OVR</i>
+                          {getOverallModifierBadge(p) ? <em className="ovr-mod-badge">{getOverallModifierBadge(p)}</em> : null}
+                        </span>
+                        <span className="is-pot">
+                          <b>{p.potential ?? p.pot ?? "—"}</b>
+                          <i>POT</i>
+                        </span>
+                      </span>
+                      <span className={`${prefix}-fa-logos`}>
+                        {logos.map((t) => (
+                          <TeamLogoBadge
+                            key={t.team_id || t.team_abbrev}
+                            teamLogo={resolveFranchiseTeamLogo(
+                              {
+                                abbrev: t.team_abbrev,
+                                team_abbrev: t.team_abbrev,
+                                name: t.team_name,
+                              },
+                              t.team_name || t.team_abbrev
+                            )}
+                            teamName={t.team_name || t.team_abbrev}
+                            size={18}
+                            variant="circle"
+                          />
+                        ))}
+                      </span>
+                      <span className={`${prefix}-fa-ask`}>
+                        {formatMoney(p.askingAav ?? p.asking_aav_m ?? p.ask_aav_m ?? p.want_aav_m)}
+                      </span>
+                      <span
+                        className={`${prefix}-fa-star${watch.has(id) ? " is-on" : ""}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          toggleWatch(id);
+                        }}
+                        role="presentation"
+                      >
+                        ★
+                      </span>
+                    </button>
+                  );
+                }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [filtered, faVisible, selectedId, watch]
+  );
 
   const applyMarketPayload = (result) => {
     const nextMarket = result?.free_agency_market;
@@ -2283,6 +2409,7 @@ export function FreeAgencyEventMenu({
                 ["cheap", "Cheap"],
                 null,
                 ["ufa", "UFAs"],
+                ["overseas", `✈ Overseas ${rows.filter((r) => overseasLeague(r)).length}`],
                 ["offersheet", `Offer-sheet RFAs ${sheetTargets.length}`],
                 ["hot", "Bidding wars"],
                 ["watch", "Watchlist"],
@@ -2320,100 +2447,20 @@ export function FreeAgencyEventMenu({
           {feedback ? <p className={`${prefix}-context`}>{feedback}</p> : null}
 
           <div className={`${prefix}-fa-layout`}>
-            <div className={`${prefix}-fa-list`}>
-              <p className={`${prefix}-fa-count`}>{filtered.length} free agents</p>
+            <div className={`${prefix}-fa-list`} onScroll={onFaListScroll}>
+              <p className={`${prefix}-fa-count`}>{filtered.length} free agents{filtered.length > faVisible ? ` · showing ${faVisible}` : ""}</p>
               {filtered.length ? (
-                filtered.map((p, i) => {
-                  const id = String(p.player_id || p.id || i);
-                  const active = String(selectedId) === id;
-                  const prevAbbr = p.previous_team_abbrev || p.rights_team_abbrev || "";
-                  const prevName = p.previous_team || p.current_team || prevAbbr || "FA";
-                  const logos = safeArray(p.interested_teams).slice(0, 4);
-                  const interest = p.interest_to_user_label || p.market_interest || "—";
-                  return (
-                    <button
-                      key={id}
-                      type="button"
-                      className={`${prefix}-fa-row${active ? " is-selected" : ""}`}
-                      onClick={() => setSelectedId(id)}
-                      onDoubleClick={() => { setSelectedId(id); setFaRoom(true); }}
-                    >
-                      <span className={`${prefix}-fa-prev`} title={prevName || undefined}>
-                        <PlayerHeadshot player={ensurePlayerHeadshotFields({ ...p, id, player_id: id })} size="xs" />
-                      </span>
-                      <span className={`${prefix}-fa-row-body`}>
-                        <strong>
-                          {getPlayerName(p)} <RightsBadge prefix={prefix} row={p} />
-                        </strong>
-                        <em>
-                          {[
-                            getPlayerPosition(p),
-                            p.age != null ? `Age ${p.age}` : null,
-                            p._offerSheet ? `Rights: ${p.rights_team_abbrev || p.rights_team_name || "—"}` : prevAbbr || null,
-                          ]
-                            .filter(Boolean)
-                            .join(" · ")}
-                        </em>
-                        <span className={`${prefix}-fa-row-meta`}>
-                          {p._offerSheet
-                            ? p.offer_sheet_pending
-                              ? p.offer_sheet_by_user
-                                ? "Your offer sheet is pending"
-                                : "Offer sheet pending from another club"
-                              : `Qualified · QO ${formatMoney(p.qualifying_offer_aav_m)}`
-                            : `${String(p.decision_state || "awaiting").replace(/_/g, " ")} · Interest ${String(interest)}`}
-                        </span>
-                      </span>
-                      <span className={`${prefix}-fa-rating`}>
-                        <span>
-                          <b>{getPlayerOverall(p) ?? "—"}</b>
-                          <i>OVR</i>
-                          {getOverallModifierBadge(p) ? <em className="ovr-mod-badge">{getOverallModifierBadge(p)}</em> : null}
-                        </span>
-                        <span className="is-pot">
-                          <b>{p.potential ?? p.pot ?? "—"}</b>
-                          <i>POT</i>
-                        </span>
-                      </span>
-                      <span className={`${prefix}-fa-logos`}>
-                        {logos.map((t) => (
-                          <TeamLogoBadge
-                            key={t.team_id || t.team_abbrev}
-                            teamLogo={resolveFranchiseTeamLogo(
-                              {
-                                abbrev: t.team_abbrev,
-                                team_abbrev: t.team_abbrev,
-                                name: t.team_name,
-                              },
-                              t.team_name || t.team_abbrev
-                            )}
-                            teamName={t.team_name || t.team_abbrev}
-                            size={18}
-                            variant="circle"
-                          />
-                        ))}
-                      </span>
-                      <span className={`${prefix}-fa-ask`}>
-                        {formatMoney(p.askingAav ?? p.asking_aav_m ?? p.ask_aav_m ?? p.want_aav_m)}
-                      </span>
-                      <span
-                        className={`${prefix}-fa-star${watch.has(id) ? " is-on" : ""}`}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          toggleWatch(id);
-                        }}
-                        role="presentation"
-                      >
-                        ★
-                      </span>
-                    </button>
-                  );
-                })
+                faListRows
               ) : (
                 <p className={`${prefix}-empty`}>
                   {market.empty_reason || "No free agents match"}
                 </p>
               )}
+              {filtered.length > faVisible ? (
+                <button type="button" className={`${prefix}-fa-more`} onClick={() => setFaVisible((v) => v + FA_PAGE)}>
+                  Show {Math.min(FA_PAGE, filtered.length - faVisible)} more
+                </button>
+              ) : null}
             </div>
 
             <aside className={`${prefix}-fa-desk`}>
@@ -2822,9 +2869,9 @@ export function FreeAgencyEventMenu({
                       <details className="nd2-more" open>
                         <summary>Why he'd sign here{isOfferSheet ? "" : ", and meeting options"}</summary>
                         <InterestFactors
-                          factors={response?.evaluation?.interest_factors || selected.interest_factors}
+                          factors={response?.evaluation?.interest_factors || deskPlayer?.interest_factors}
                           fit={{
-                            ...(response?.evaluation?.destination_fit || selected.destination_fit || {}),
+                            ...(response?.evaluation?.destination_fit || deskPlayer?.destination_fit || {}),
                             fit_premium_pct: response?.evaluation?.fit_premium_pct,
                           }}
                         />

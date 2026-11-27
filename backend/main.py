@@ -2322,12 +2322,14 @@ def get_franchise_free_agency_desk(
     from services.json_safe import json_safe
     from services.franchise_offseason import build_free_agency_desk
 
+    from services.fa_slim import slim_fa_payload
+
     s = _session_or_404(x_franchise_session)
     try:
         desk = build_free_agency_desk(s)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
-    return json_safe(desk)
+    return json_safe(slim_fa_payload(desk))
 
 
 @app.post("/api/franchise/free-agency/sim-to-season")
@@ -2364,7 +2366,7 @@ def _post_franchise_fa_advance_day_impl(
         raise HTTPException(status_code=400, detail=str(e)) from e
     save_session(s)
     state = franchise_sim.build_state_payload_safe(s, include_heavy=False)
-    return json_safe({**result, "state": state})
+    return json_safe(__import__("services.fa_slim", fromlist=["x"]).slim_fa_payload({**result, "state": state}))
 
 
 @app.post("/api/franchise/free-agency/advance-day")
