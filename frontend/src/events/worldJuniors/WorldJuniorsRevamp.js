@@ -167,7 +167,7 @@ export default function WorldJuniorsRevamp({ franchiseState, eventData, onClose,
                     {standings.filter((r) => r.group === gname).sort((a, b) => num(a.place) - num(b.place)).map((r, i) => (
                       <div key={r.code} className={`wjv-pennant${num(r.place) <= 4 ? " is-in" : " is-rel"}`} style={{ "--i": i }}>
                         <Flag code={r.code} size={30} />
-                        <b>{r.label || labelOf(r.code)}{payload.host?.code === r.code ? " 🏠" : ""}</b>
+                        <b>{r.label || labelOf(r.code)}{payload.host?.code === r.code ? <i className="wjd-px wjd-px--crown" title="Host" /> : null}</b>
                         <span>{num(r.w) + num(r.otw)}-{num(r.l) + num(r.otl)}{num(r.otw) + num(r.otl) ? ` (${num(r.otw)}/${num(r.otl)} OT)` : ""}</span>
                         <strong>{num(r.pts)}</strong>
                       </div>
@@ -252,7 +252,7 @@ export default function WorldJuniorsRevamp({ franchiseState, eventData, onClose,
                         <em>VS</em>
                       )}
                       <small>{done ? (g.shootout ? "Final · SO" : g.overtime || g.ot ? "Final · OT" : "Final") : "Puck drop tonight"}</small>
-                      {done && (g.pog_home || g.pog_away) ? <small className="wjv-pog">★ {(num(g.home_goals) > num(g.away_goals) ? g.pog_home : g.pog_away)?.name}</small> : null}
+                      {done && (g.pog_home || g.pog_away) ? <small className="wjv-pog"><i className="wjd-px wjd-px--star" /> {(num(g.home_goals) > num(g.away_goals) ? g.pog_home : g.pog_away)?.name}</small> : null}
                     </div>
                     <div className={`wjv-side is-away${done && !hw ? " is-win" : ""}`}>
                       <Flag code={g.away} size={64} />

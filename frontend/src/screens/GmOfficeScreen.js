@@ -206,18 +206,6 @@ function DealDesk({ data, act, reload, teamsById, uid, partners, setPartners }) 
                   ) : null}
                 </div>
                 <div className="gmo-col__list">
-                  {a.picks.map((pk) => (
-                    <div key={pk.id} className="gmo-asset gmo-asset--pick">
-                      <span>🎟 {pk.label}{pk.protection ? <em className="gmo-tag">{pk.protection.replace("_", "-")}</em> : null}</span>
-                      <div>
-                        {otherTeams(tid).map((to) => (
-                          <button type="button" key={to} className="gmo-mini" onClick={() => add(tid, { type: "pick", id: pk.id, label: pk.label, round: pk.round, year: pk.year }, to)}>
-                            → {teamsById[to]?.abbr}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  ))}
                   {a.players.map((p) => (
                     <div key={p.id} className={`gmo-asset ${p.hold ? "is-hold" : ""}`}>
                       <span>
@@ -229,6 +217,18 @@ function DealDesk({ data, act, reload, teamsById, uid, partners, setPartners }) 
                       <div>
                         {otherTeams(tid).map((to) => (
                           <button type="button" key={to} className="gmo-mini" onClick={() => add(tid, { type: "player", id: p.id, label: p.name, cap: p.cap }, to)}>
+                            → {teamsById[to]?.abbr}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                  {a.picks.map((pk) => (
+                    <div key={pk.id} className="gmo-asset gmo-asset--pick">
+                      <span><i className="gmo-px gmo-px--pin" /> {pk.label}{pk.protection ? <em className="gmo-tag">{pk.protection.replace("_", "-")}</em> : null}</span>
+                      <div>
+                        {otherTeams(tid).map((to) => (
+                          <button type="button" key={to} className="gmo-mini" onClick={() => add(tid, { type: "pick", id: pk.id, label: pk.label, round: pk.round, year: pk.year }, to)}>
                             → {teamsById[to]?.abbr}
                           </button>
                         ))}
@@ -462,7 +462,7 @@ function Negotiation({ data, act, reload, teamsById, uid }) {
               <Meter value={r.score} tone={r.score >= 62 ? "green" : r.score >= 42 ? "yellow" : "red"} />
               <div className="gmo-rel__stats">
                 <span>{r.tier}</span>
-                <span className={r.price_mult > 1 ? "is-neg" : "is-pos"}>{r.price_mult > 1 ? "+" : ""}{Math.round((r.price_mult - 1) * 100)}% price</span>
+                <span className={Math.round((r.price_mult - 1) * 100) > 0 ? "is-neg" : Math.round((r.price_mult - 1) * 100) < 0 ? "is-pos" : ""}>{Math.round((r.price_mult - 1) * 100) > 0 ? "+" : Math.round((r.price_mult - 1) * 100) === 0 ? "±" : ""}{Math.round((r.price_mult - 1) * 100)}% price</span>
               </div>
               <div className="gmo-pips" title="Rejections today">
                 {Array.from({ length: r.patience_limit || 4 }).map((_, i) => <i key={i} className={i < r.patience_used ? "is-used" : ""} />)}
@@ -608,7 +608,7 @@ function NtcGrid({ detail, act, reload, uid }) {
               {rows.map((g) => (
                 <div key={g.team_id} className={`gmo-tile gmo-tile--${g.status}`} title={`${g.abbr}: ${g.status}${g.chance != null ? ` · ${pct(g.chance)} to waive` : ""}`}>
                   <strong>{g.abbr}</strong>
-                  <span>{g.status === "blocked" ? "🚫" : g.status === "approved" ? "✔" : g.chance != null ? pct(g.chance) : "—"}</span>
+                  <span>{g.status === "blocked" ? "✖" : g.status === "approved" ? "✔" : g.chance != null ? pct(g.chance) : "—"}</span>
                   <i style={{ height: `${Math.round((g.chance || 0) * 100)}%` }} />
                 </div>
               ))}
@@ -832,7 +832,7 @@ function Intel({ data, act, reload, teamsById, uid, intelTeam, setIntelTeam, set
             const a = (data.scouts?.assignments || [])[i];
             return (
               <div key={i} className={`gmo-scout ${a ? "is-busy" : ""}`}>
-                <span className="gmo-scout__ico">🕵️</span>
+                <span className="gmo-scout__ico gmo-px gmo-px--star" aria-hidden="true" />
                 {a ? (<><b>{a.name}</b><small>{teamsById[a.team_id]?.abbr} · report day {a.ready_day}</small></>) : <small>Free — pick a target below</small>}
               </div>
             );
@@ -915,8 +915,8 @@ function Intel({ data, act, reload, teamsById, uid, intelTeam, setIntelTeam, set
               <span className={`gmo-grade gmo-grade--${t.grade_now}`}>{t.grade_now}</span>
             </div>
             <div className="gmo-tree__sides">
-              <div><em>In</em>{t.in.map((p) => <small key={p.name}>{p.name} {p.ovr_then}→{p.ovr_now} · {p.pts_since} pts</small>)}{(t.picks_in || []).map((x) => <small key={x}>🎟 {x}</small>)}</div>
-              <div><em>Out</em>{t.out.map((p) => <small key={p.name}>{p.name} {p.ovr_then}→{p.ovr_now} · now {p.now_with}</small>)}{(t.picks_out || []).map((x) => <small key={x}>🎟 {x}</small>)}</div>
+              <div><em>In</em>{t.in.map((p) => <small key={p.name}>{p.name} {p.ovr_then}→{p.ovr_now} · {p.pts_since} pts</small>)}{(t.picks_in || []).map((x) => <small key={x}><i className="gmo-px gmo-px--pin" /> {x}</small>)}</div>
+              <div><em>Out</em>{t.out.map((p) => <small key={p.name}>{p.name} {p.ovr_then}→{p.ovr_now} · now {p.now_with}</small>)}{(t.picks_out || []).map((x) => <small key={x}><i className="gmo-px gmo-px--pin" /> {x}</small>)}</div>
             </div>
           </div>
         ))}
@@ -1017,7 +1017,7 @@ function Org({ data, act, reload, teamsById }) {
         {(fr.calls || []).map((call, i) => (
           <div key={i} className="gmo-call">
             <em>{call.hour}:00</em>
-            {call.rumor ? <span>📰 {call.rumor}</span> : <span>☎ {teamsById[call.partner_team_id]?.abbr}: {(call.user_gets || []).map((x) => x.name).join(", ")} for {(call.user_gives || []).map((x) => x.name).join(", ")}</span>}
+            {call.rumor ? <span><i className="gmo-px gmo-px--mail" /> {call.rumor}</span> : <span><i className="gmo-px gmo-px--bolt" /> {teamsById[call.partner_team_id]?.abbr}: {(call.user_gets || []).map((x) => x.name).join(", ")} for {(call.user_gives || []).map((x) => x.name).join(", ")}</span>}
           </div>
         ))}
       </Card>
