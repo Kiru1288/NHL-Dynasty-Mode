@@ -98681,3 +98681,17 @@ html:not(#_):not(#__) .showcase-popup__outdoor-res { justify-self: center; paddi
 html:not(#_):not(#__) .showcase-popup__outdoor-res.is-w { background: #ffe23a; color: #071233; }
 html:not(#_):not(#__) .showcase-popup__outdoor-res.is-l { background: #ffd6d6; color: #071233; }
 html:not(#_):not(#__) .showcase-popup__outdoor p { margin: 0; font: 600 12.5px/1.4 "Nunito", sans-serif; }
+
+/* Free Agency Wire: overseas badge + paged list */
+html:not(#_):not(#__) .fa-overseas-badge {
+  display: inline-flex; align-items: center; gap: 3px; margin-left: 4px; padding: 2px 6px; border-radius: 5px; vertical-align: 1px;
+  font: 400 9.5px/1 "Silkscreen", ui-monospace, monospace; text-transform: uppercase; letter-spacing: .02em;
+  color: #071233; background: #9fe0ff; box-shadow: inset 0 0 0 1.5px #071233, 0 2px 0 #071233;
+}
+html:not(#_):not(#__) .fa-overseas-badge i { font-style: normal; font-size: 10px; }
+html:not(#_):not(#__) .fa-fa-more {
+  display: block; width: calc(100% - 12px); margin: 8px 6px 12px; padding: 9px 12px; border: 0; border-radius: 10px; cursor: pointer;
+  font: 400 14px/1 "Luckiest Guy", system-ui, sans-serif; letter-spacing: .04em; color: #071233; background: #ffe23a;
+  box-shadow: inset 0 0 0 3px #071233, 0 4px 0 #071233;
+}
+html:not(#_):not(#__) .fa-fa-more:active { transform: translateY(2px); box-shadow: inset 0 0 0 3px #071233, 0 2px 0 #071233; }

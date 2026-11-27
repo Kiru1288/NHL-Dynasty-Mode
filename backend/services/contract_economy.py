@@ -13722,6 +13722,15 @@ def build_contract_office(session: Any) -> Dict[str, Any]:
                 try:
                     row = _build_free_agent_row(p, season_year, session)
                     row["fa_pool"] = "overseas" if is_overseas else "domestic"
+                    if is_overseas:
+                        try:
+                            from services.euro_leagues import clubs as _euro_clubs
+
+                            _ec = _euro_clubs().get(str(getattr(p, "_euro_club", "") or ""))
+                            row["overseas_league"] = (_ec or {}).get("league") or str(row.get("current_league") or "EUR")
+                            row["overseas_club"] = (_ec or {}).get("name") or str(row.get("current_team") or row.get("previous_team") or "")
+                        except Exception:
+                            row["overseas_league"] = str(row.get("current_league") or "EUR")
                     if is_overseas and getattr(p, "_euro_club", None) is not None:
                         try:
                             from services.euro_leagues import signability as _euro_sig

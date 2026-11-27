@@ -28896,10 +28896,14 @@ def build_state_payload_safe(session: FranchiseSession, *, include_heavy: bool =
                 repair_rated_potential,
             )
 
-            fixed = repair_rated_potential(session)
-            fixed = rebalance_prospect_ceilings(session) or fixed
-            if boost_rights_prospect_potential(session) or fixed:
-                invalidate_session_payload_caches(session, reason="prospect_potential")
+            # These walk every rights-held prospect; once per sim day is plenty.
+            _pp_key = (int(getattr(session, "calendar_cursor", 0) or 0), str(getattr(session, "phase", "") or ""))
+            if getattr(session, "_prospect_pot_pass_key", None) != _pp_key:
+                session._prospect_pot_pass_key = _pp_key
+                fixed = repair_rated_potential(session)
+                fixed = rebalance_prospect_ceilings(session) or fixed
+                if boost_rights_prospect_potential(session) or fixed:
+                    invalidate_session_payload_caches(session, reason="prospect_potential")
         except Exception:
             _swallowed_log.debug("suppressed exception", exc_info=True)
         try:

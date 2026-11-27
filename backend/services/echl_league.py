@@ -821,9 +821,17 @@ def ensure_echl_rosters(session: Any, *, force: bool = False) -> Dict[str, int]:
     if lg is None:
         return {"skipped": 1}
     sy = _sy(session)
-    if not force and int(getattr(session, "_echl_rosters_season", 0) or 0) == sy:
+    # Full fill once a season; after that a weekly top-up keeps every club (yours too) at
+    # 12 F / 7 D / 2 G as players get called up, traded, hurt long-term or retire.
+    week = int(getattr(session, "calendar_cursor", 0) or 0) // 7
+    season_done = int(getattr(session, "_echl_rosters_season", 0) or 0) == sy
+    if not force and season_done and int(getattr(session, "_echl_fill_week", -1) or -1) == week:
+        return {"skipped": 1}
+    # Leave the summer market alone: weekly top-ups start once the new season is under way.
+    if not force and season_done and str(getattr(session, "phase", "") or "").lower() == "offseason":
         return {"skipped": 1}
     session._echl_rosters_season = sy
+    session._echl_fill_week = week
     try:
         from services.contract_economy import sign_minor_or_tryout_contract
     except Exception:
@@ -833,9 +841,13 @@ def ensure_echl_rosters(session: Any, *, force: bool = False) -> Dict[str, int]:
            and 46.0 <= player_ovr(p) <= 64.0 and int(getattr(getattr(p, "identity", None), "age", 0) or 0) >= 20]
     fas.sort(key=lambda p: -player_ovr(p))
     signed = spawned = 0
+    user_tid = str(getattr(session, "user_team_id", "") or "")
+    user_new: List[str] = []
     for team in _teams(session):
         have = {"F": 0, "D": 0, "G": 0}
         for p in _ahl_players(team):
+            if _injured(p) and int(getattr(p, "injury_games_remaining", 0) or getattr(p, "games_out", 0) or 0) > 20:
+                continue  # long-term injured: the club needs a body in his spot
             b = position_bucket(p)
             if b in have:
                 have[b] += 1
@@ -853,13 +865,24 @@ def ensure_echl_rosters(session: Any, *, force: bool = False) -> Dict[str, int]:
                 res = sign_minor_or_tryout_contract(p, team, lg, sy, {"contract_category": "echl", "years": 1})
                 if res.get("ok"):
                     signed += 1
+                    if _tid(team) == user_tid:
+                        user_new.append(f"{player_name(p)} ({b}, {int(round(player_ovr(p)))})")
                     try:
                         from app.sim_engine.league_hierarchy_bootstrap import _set_assignment, _team_label
 
                         _set_assignment(p, org_nhl_team_id=_tid(team), level="echl", club=_team_label(team))
                     except Exception:
                         pass
-    return {"signed": signed, "spawned": spawned}
+    if user_new and season_done:
+        try:
+            notes = list(getattr(session, "notifications", None) or [])
+            notes.append({"title": "ECHL auto-sign", "headline": "ECHL auto-sign",
+                          "text": f"Your ECHL club filled {len(user_new)} open spot{'s' if len(user_new) != 1 else ''}: " + ", ".join(user_new[:6]),
+                          "source": "echl", "day": int(getattr(session, "calendar_cursor", 0) or 0)})
+            session.notifications = notes[-180:]
+        except Exception:
+            pass
+    return {"signed": signed, "spawned": spawned, "user": len(user_new)}
 
 
 # ----------------------------------------------------------------- success stories
