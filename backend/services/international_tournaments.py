@@ -904,13 +904,40 @@ def catch_up(session: Any) -> None:
     phase = str(getattr(session, "phase", "") or "").lower()
     if phase not in ("offseason", "post_cup", "complete"):
         return
+    today = _today(session)
     for meta in tournaments_for_season(sy):
         if is_youth(meta["kind"]):
+            continue
+        # Only events whose dates have passed. At next_season_reveal the season year
+        # has already moved on, so opening the hub there played the whole coming
+        # season's 4 Nations / Olympics / Worlds in September.
+        if today and meta["end"] > today:
             continue
         b = ensure_tournament(session, meta)
         if not b.get("applied"):
             complete_tournament(session, b)
     youth_tick(session)
+
+
+def finish_season_events(session: Any) -> None:
+    """Every international event of the season just ending is played and applied.
+
+    The Worlds only ran off the live playoff bracket and catch_up only ran when the
+    International hub was opened in the offseason. A sim that never opened the hub (or
+    simmed the playoffs some other way) rolled into next season with no Worlds at all.
+    Called at season rollover, before the season year moves on.
+    """
+    sy = int(getattr(session, "season_calendar_year", 0) or 0)
+    for meta in tournaments_for_season(sy):
+        try:
+            b = ensure_tournament(session, meta)
+            if not b.get("applied"):
+                if is_youth(meta["kind"]):
+                    complete_youth(session, b)
+                else:
+                    complete_tournament(session, b)
+        except Exception:
+            _log.debug("finish_season_events failed for %s", meta.get("id"), exc_info=True)
 
 
 # --------------------------------------------------------------------------- youth (summer)
@@ -926,7 +953,10 @@ def youth_today(session: Any) -> str:
             day = int(getattr(session, "fa_market_day", 0) or 0)
             return (date(ey, 6, 30) + timedelta(days=max(0, day))).isoformat()
         if stage == "next_season_reveal":
-            return date(ey, 8, 31).isoformat()
+            # The season year has usually rolled by now (the rollover runs in this stage
+            # and plays out the summer's events itself). Aug 31 of ey was a year ahead,
+            # so opening the hub here played next summer's U15-U18 events in September.
+            return date(sy, 8, 31).isoformat()
         return date(ey, 6, 30).isoformat()
     return _today(session)
 
@@ -1146,14 +1176,49 @@ def _nation(code: str) -> Dict[str, Any]:
     return {"code": code, "name": nm, "flag": iso2}
 
 
-def hub_payload(session: Any) -> Dict[str, Any]:
+def _wjc_rows(session: Any, season: int) -> List[Dict[str, Any]]:
+    """World Juniors (U20) for a season, from the WJC desk's own history (it lives in
+    services.wjc_tournament). Before, the hub never listed it, and the WJC desk button
+    only shows Dec 26-Jan 5, so past World Juniors results were unreachable."""
+    out = []
+    ey = int(season) + 1
+    hist = {int(h.get("year") or 0): h for h in (getattr(session, "wjc_history", None) or []) if isinstance(h, dict)}
+    h = hist.get(ey)
+    start, end = date(int(season), 12, 26).isoformat(), date(ey, 1, 5).isoformat()
+    bundle = getattr(session, "wjc_tournament_bundle", None) or {}
+    live = bool(bundle) and int(bundle.get("season_sy") or season) == int(season) and not h
+    status = "complete" if h else ("live" if live else "upcoming")
+    out.append({"id": f"wjc_{ey}", "kind": "wjc", "year": ey, "youth": True, "name": f"{ey} World Juniors (U20)",
+                "label": "World Juniors (U20)", "start": start, "end": end, "status": status,
+                "host": (h or {}).get("host") or "", "host_label": (h or {}).get("city") or "",
+                "host_nation": _nation((h or {}).get("host") or ""),
+                "podium": [_nation(c) for c in ((h or {}).get(k) for k in ("gold", "silver", "bronze")) if c] if h else []})
+    return out
+
+
+def _seasons_with_events(session: Any) -> List[int]:
+    st = _state(session)
+    years = {int(getattr(session, "season_calendar_year", 0) or 0)}
+    for b in st["tournaments"].values():
+        if isinstance(b, dict) and b.get("year"):
+            years.add(int(b["year"]) - 1)
+    for h in getattr(session, "wjc_history", None) or []:
+        if isinstance(h, dict) and h.get("season_sy") is not None:
+            years.add(int(h["season_sy"]))
+    return sorted(y for y in years if y > 0)
+
+
+def hub_payload(session: Any, season: Optional[int] = None) -> Dict[str, Any]:
     catch_up(session)
-    sy = int(getattr(session, "season_calendar_year", 0) or 0)
+    cur = int(getattr(session, "season_calendar_year", 0) or 0)
+    sy = int(season) if season else cur
     st = _state(session)
     today = _today(session)
     rows = []
     for meta in tournaments_for_season(sy):
         b = st["tournaments"].get(meta["id"]) or {}
+        if sy < cur and not b:
+            continue  # a past season keeps only what was actually played
         tday = youth_today(session) if is_youth(meta["kind"]) else today
         status = "complete" if b.get("completed") else ("live" if b.get("games") and tday and meta["start"] <= tday <= meta["end"] else
                                                         ("ready" if b.get("games") else "upcoming"))
@@ -1162,15 +1227,21 @@ def hub_payload(session: Any) -> Dict[str, Any]:
         rows.append({**meta, "label": KIND_LABEL[meta["kind"]], "status": status, "host_nation": _nation(meta.get("host", "")),
                      "youth": is_youth(meta["kind"]),
                      "podium": [_nation(c) for c in (b.get("placements") or [])[:3]] if b.get("completed") else []})
+    rows.extend(r for r in _wjc_rows(session, sy) if sy >= cur or r["status"] == "complete")
+    rows.sort(key=lambda r: r["start"])
     nxt = []
     for k in range(1, 6):
-        for meta in tournaments_for_season(sy + k):
+        for meta in tournaments_for_season(cur + k):
             if meta["kind"] != "worlds" and not is_youth(meta["kind"]):
                 nxt.append({"id": meta["id"], "name": meta["name"], "start": meta["start"], "kind": meta["kind"]})
         if len(nxt) >= 2:
             break
-    return {"ok": True, "season": sy, "today": today, "tournaments": rows, "next_best_on_best": nxt[:2],
-            "history": list(reversed(st["history"]))[:12], "tension_chance_pct": int(POLITICAL_TENSION_CHANCE * 100)}
+    # History rows for the chosen season only (it used to be the last 12 across every year).
+    hist = [h for h in st["history"] if int(h.get("year") or 0) == sy + 1]
+    return {"ok": True, "season": sy, "current_season": cur, "seasons": _seasons_with_events(session),
+            "season_label": f"{sy}-{str(sy + 1)[-2:]}", "today": today, "tournaments": rows,
+            "next_best_on_best": nxt[:2], "history": list(reversed(hist)),
+            "tension_chance_pct": int(POLITICAL_TENSION_CHANCE * 100)}
 
 
 def _projected(session: Any, meta: Dict[str, Any]) -> Dict[str, Any]:
@@ -1182,8 +1253,29 @@ def _projected(session: Any, meta: Dict[str, Any]) -> Dict[str, Any]:
     return {"groups": groups, "rosters": rosters, "strengths": strengths}
 
 
+def _wjc_payload(session: Any, tid: str) -> Dict[str, Any]:
+    try:
+        ey = int(str(tid).split("_")[-1])
+    except ValueError:
+        return {"ok": False, "reason": "Tournament not found"}
+    h = next((x for x in (getattr(session, "wjc_history", None) or []) if int(x.get("year") or 0) == ey), None)
+    base = {"ok": True, "id": tid, "kind": "wjc", "name": f"{ey} World Juniors (U20)", "label": "World Juniors (U20)",
+            "start": date(ey - 1, 12, 26).isoformat(), "end": date(ey, 1, 5).isoformat(), "youth": True, "wjc": True,
+            "groups": {}, "teams": [], "games": [], "standings": {}, "leaders": [], "user_players": []}
+    if not h:
+        return {**base, "status": "upcoming", "projected": True, "placements": [],
+                "note": "Run from the World Juniors desk on the calendar (Dec 26 - Jan 5)."}
+    awards = {k: h.get(k) for k in ("mvp", "top_scorer", "best_goalie", "best_defenceman", "best_forward") if h.get(k)}
+    return {**base, "status": "complete", "projected": False, "host_nation": _nation(h.get("host") or ""), "host_label": h.get("city"),
+            "placements": [_nation(c) for c in (h.get("final_ranking") or [])],
+            "mvp": ({**h["mvp"], "code": h["mvp"].get("country")} if isinstance(h.get("mvp"), dict) else None), "awards": awards, "relegated": h.get("relegated"), "promoted": h.get("promoted"),
+            "user_lines": h.get("user_lines") or []}
+
+
 def tournament_payload(session: Any, tid: str) -> Dict[str, Any]:
     catch_up(session)
+    if str(tid).startswith("wjc_"):
+        return _wjc_payload(session, tid)
     sy = int(getattr(session, "season_calendar_year", 0) or 0)
     metas = {m["id"]: m for k in (0, 1) for m in tournaments_for_season(sy + k)}
     st = _state(session)

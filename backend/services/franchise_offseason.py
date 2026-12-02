@@ -896,8 +896,13 @@ def _award_history_inputs(session: FranchiseSession, calder_history: Any) -> Dic
     )
     lost: Dict[str, int] = {}
     seen: set = set()
+    award_season = int(getattr(session, "season_calendar_year", 0) or 0)
     for entry in list(getattr(session, "injury_log_all", None) or []) + list(getattr(session, "injury_log_major", None) or []):
         if not isinstance(entry, dict):
+            continue
+        # The logs are append-only across the whole franchise. Masterton is a
+        # this-season comeback, not a career injury total.
+        if award_season and _injury_row_season_year(entry) != award_season:
             continue
         pid = str(entry.get("player_id") or "")
         # the major log repeats injuries already in the full log; count each injury once
@@ -926,6 +931,49 @@ def _regular_season_award_rows(session: FranchiseSession) -> List[Dict[str, Any]
         if str(row.get("stat_scope") or "") in ("", "playoffs", "playoff"):
             row["stat_scope"] = "regular_season"
     return rows
+
+
+def _current_playoff_award_rows(session: FranchiseSession) -> List[Dict[str, Any]]:
+    """Playoff ledger for this season only.
+
+    The dict survives generate_next_season unless cleared. Awards that read it
+    raw were handing last year's playoff lines to this year's Conn Smythe.
+    """
+    season = int(getattr(session, "season_calendar_year", 0) or 0)
+    try:
+        stamped = int(getattr(session, "_playoff_stats_season", 0) or 0)
+    except (TypeError, ValueError):
+        stamped = 0
+    if stamped and season and stamped != season:
+        return []
+    playoff_rows: List[Dict[str, Any]] = []
+    for key in ("playoff_player_stats", "player_playoff_stats", "playoff_stats"):
+        raw = getattr(session, key, None)
+        if isinstance(raw, dict):
+            playoff_rows = [dict(v) for v in raw.values() if isinstance(v, dict)]
+            break
+        if isinstance(raw, list):
+            playoff_rows = [dict(v) for v in raw if isinstance(v, dict)]
+            break
+    for row in playoff_rows:
+        row["stat_scope"] = "playoffs"
+    return playoff_rows
+
+
+def _injury_row_season_year(entry: Dict[str, Any]) -> int:
+    """NHL season the injury belongs to. July starts the new season."""
+    try:
+        stamped = int(entry.get("season_year") or 0)
+    except (TypeError, ValueError):
+        stamped = 0
+    if stamped > 1900:
+        return stamped
+    iso = str(entry.get("calendar_iso") or "")
+    if len(iso) >= 7 and iso[4] == "-" and iso[:4].isdigit() and iso[5:7].isdigit():
+        year = int(iso[:4])
+        month = int(iso[5:7])
+        return year if month >= 7 else year - 1
+    return 0
 
 
 def complete_playoffs_from_live_result(session: FranchiseSession, live: Dict[str, Any]) -> Dict[str, Any]:
@@ -983,17 +1031,7 @@ def complete_playoffs_from_live_result(session: FranchiseSession, live: Dict[str
     teams = list(sim.league.teams)
     season_year = int(getattr(session, "season_calendar_year", 0) or 0)
     award_rows = _regular_season_award_rows(session)
-    playoff_rows = []
-    for key in ("playoff_player_stats", "player_playoff_stats", "playoff_stats"):
-        raw = getattr(session, key, None)
-        if isinstance(raw, dict):
-            playoff_rows = [dict(v) for v in raw.values()]
-            break
-        if isinstance(raw, list):
-            playoff_rows = [dict(v) for v in raw if isinstance(v, dict)]
-            break
-    for row in playoff_rows:
-        row["stat_scope"] = "playoffs"
+    playoff_rows = _current_playoff_award_rows(session)
 
     season_seed = getattr(session, "franchise_seed", None)
     if season_seed is None:
@@ -1138,17 +1176,7 @@ def complete_playoffs(session: FranchiseSession) -> Dict[str, Any]:
 
     # Freeze input snapshots before any offseason mutation.
     award_rows = _regular_season_award_rows(session)
-    playoff_rows = []
-    for key in ("playoff_player_stats", "player_playoff_stats", "playoff_stats"):
-        raw = getattr(session, key, None)
-        if isinstance(raw, dict):
-            playoff_rows = [dict(v) for v in raw.values()]
-            break
-        if isinstance(raw, list):
-            playoff_rows = [dict(v) for v in raw if isinstance(v, dict)]
-            break
-    for row in playoff_rows:
-        row["stat_scope"] = "playoffs"
+    playoff_rows = _current_playoff_award_rows(session)
 
     season_seed = getattr(session, "franchise_seed", None)
     if season_seed is None:
@@ -1404,15 +1432,7 @@ def _ensure_franchise_awards_computed(session: FranchiseSession) -> bool:
     sim = session.sim
     teams = list(sim.league.teams)
     award_rows = _regular_season_award_rows(session)
-    playoff_rows: List[Dict[str, Any]] = []
-    for key in ("playoff_player_stats", "player_playoff_stats", "playoff_stats"):
-        raw = getattr(session, key, None)
-        if isinstance(raw, dict):
-            playoff_rows = [dict(v) for v in raw.values()]
-            break
-        if isinstance(raw, list):
-            playoff_rows = [dict(v) for v in raw if isinstance(v, dict)]
-            break
+    playoff_rows = _current_playoff_award_rows(session)
     for row in playoff_rows:
         row["stat_scope"] = "playoffs"
 
@@ -2544,6 +2564,42 @@ def _build_cap_report_details(
     for i, r in enumerate(league_rows):
         r["rank"] = i + 1
     out["league_table"] = league_rows
+
+    # --- Positional spending vs the league (NHL roster cap hits) -------------------
+    try:
+        from app.sim_engine.economy.cap_engine import player_cap_hit_millions as _pos_cap_hit
+
+        spend: Dict[str, Dict[str, float]] = {}
+        for tid, tm in (session.team_by_id or {}).items():
+            if tm is None:
+                continue
+            row = {"F": 0.0, "D": 0.0, "G": 0.0}
+            for pl in list(getattr(tm, "roster", None) or []):
+                try:
+                    hit = float(_pos_cap_hit(pl) or 0.0)
+                except Exception:
+                    hit = 0.0
+                pos = str(getattr(pl, "position", "") or "").upper()
+                grp = "G" if pos == "G" else "D" if pos in ("D", "LD", "RD") else "F"
+                row[grp] += hit
+            spend[str(tid)] = row
+        uid = str(session.user_team_id or "")
+        pos_league = []
+        if uid in spend and len(spend) >= 8:
+            for g in ("F", "D", "G"):
+                vals = sorted((v[g] for v in spend.values()), reverse=True)
+                mine = spend[uid][g]
+                pos_league.append({
+                    "group": g,
+                    "total": round(mine, 3),
+                    "rank": 1 + sum(1 for v in vals if v > mine + 1e-6),
+                    "league_avg": round(sum(vals) / len(vals), 3),
+                    "league_max": round(vals[0], 3),
+                    "league_min": round(vals[-1], 3),
+                })
+        out["position_league"] = pos_league
+    except Exception:
+        out["position_league"] = []
     user_row = next((r for r in league_rows if r["is_user"]), None)
     out["cap_space_rank"] = user_row["rank"] if user_row else None
     out["league_team_count"] = len(league_rows)
@@ -2586,12 +2642,26 @@ def _build_cap_report_details(
     # --- Roster counts --------------------------------------------------------------
     out["roster_count"] = user_snap.get("activeRosterCount")
     out["roster_max"] = user_snap.get("activeRosterMax", 23)
-    out["contract_count"] = sum(
-        1 for r in contracts
-        if r.get("contract_type") not in ("AHL", "ECHL", "AHL_ONLY", "ECHL_ONLY", "PTO", "ATO")
-        and not r.get("pending_july1")
-    )
-    out["contract_max"] = 50
+    # The 50-contract count comes from the same counter the signing rules use, so the
+    # report can never disagree with what the game actually blocks (it used to count
+    # expired and non-SPC deals and could show 53/50 while signings were allowed).
+    try:
+        from services.roster_compliance import summarize_team_contract_slots
+
+        _slots = summarize_team_contract_slots(user_team, league=league) if user_team is not None else {}
+        out["contract_count"] = int(_slots.get("used") or 0)
+        out["contract_max"] = int(_slots.get("limit") or 50)
+    except Exception:
+        out["contract_count"] = sum(
+            1 for r in contracts
+            if r.get("contract_type") not in ("AHL", "ECHL", "AHL_ONLY", "ECHL_ONLY", "PTO", "ATO")
+            and not r.get("pending_july1") and int(r.get("years_remaining") or 0) > 0
+        )
+        out["contract_max"] = 50
+    # NHL players already signed for next season (the roster count also includes
+    # this summer's pending RFAs/UFAs, which is why the two numbers differ).
+    out["signed_next_count"] = len(on_books)
+    out["pending_count"] = sum(1 for r in contracts if r.get("level") == "NHL" and (r.get("pending_july1") or int(r.get("years_remaining") or 0) <= 0))
     out["warnings"] = list(user_snap.get("warnings") or [])
     return out
 
@@ -2683,6 +2753,7 @@ def _advance_salary_cap(session: FranchiseSession) -> Dict[str, Any]:
     from app.sim_engine.economy.cap_engine import (
         advance_league_salary_cap,
         calculate_team_cap_snapshot,
+        cleanup_league_buyout_cap_hits,
         cleanup_league_retained_salary_records,
     )
     from services.franchise_sim import _team_cap_snapshot
@@ -2694,6 +2765,7 @@ def _advance_salary_cap(session: FranchiseSession) -> Dict[str, Any]:
     if league is not None:
         try:
             cleanup_league_retained_salary_records(league)
+            cleanup_league_buyout_cap_hits(league, sy + 1)
         except Exception:
             _swallowed_log.debug("suppressed exception", exc_info=True)
     cap_row: Dict[str, Any] = {}
@@ -8771,12 +8843,17 @@ def _roll_development_league_draft_class(session: FranchiseSession, season_year:
                     sync_player_age_to_session(p, session)
                     aged += 1
                 except Exception:
+                    # The league was already aged to this season. Adding one here
+                    # aged that player twice whenever the birth-date sync threw.
                     try:
-                        if ident is not None and hasattr(ident, "age"):
-                            ident.age = int(getattr(ident, "age", 17) or 17) + 1
-                        else:
-                            p.age = int(getattr(p, "age", 17) or 17) + 1
-                        aged += 1
+                        by = int(getattr(ident, "birth_year", 0) or 0) if ident is not None else 0
+                        sy = int(season_year or 0)
+                        if by > 1900 and sy > 1900:
+                            age_now_fb = sy - by
+                            if ident is not None and hasattr(ident, "age"):
+                                ident.age = age_now_fb
+                            p.age = age_now_fb
+                            aged += 1
                     except Exception:
                         _swallowed_log.debug("suppressed exception", exc_info=True)
                 age_now = 99
@@ -8821,11 +8898,18 @@ def _roll_development_league_draft_class(session: FranchiseSession, season_year:
             # overagers beyond the limit are released (drafted ones belong to their NHL org).
             if code.upper().startswith("CHL_"):
                 def _jr_age(pl: Any) -> int:
+                    # Same Dec 31 age the daily CHL rule uses. Sept 15 age left
+                    # players who turn 20 in the fall under the overager cap.
                     try:
-                        idn = getattr(pl, "identity", None)
-                        return int(getattr(idn, "age", None) or getattr(pl, "age", 0) or 0)
-                    except (TypeError, ValueError):
-                        return 0
+                        from services.junior_age_rule import _age_dec31
+
+                        return int(_age_dec31(pl, int(season_year)))
+                    except Exception:
+                        try:
+                            idn = getattr(pl, "identity", None)
+                            return int(getattr(idn, "age", None) or getattr(pl, "age", 0) or 0)
+                        except (TypeError, ValueError):
+                            return 0
 
                 def _jr_ovr(pl: Any) -> float:
                     f = getattr(pl, "ovr", None)
@@ -9348,9 +9432,18 @@ def generate_next_season(session: FranchiseSession) -> Dict[str, Any]:
     except Exception:
         _swallowed_log.debug("suppressed exception", exc_info=True)
     try:
-        # Any summer youth event still unfinished is played out before the year turns.
-        from services.international_tournaments import youth_tick
+        # Everything international from the season ending (Worlds included, which used
+        # to depend on the live bracket / opening the hub) is played before the year turns.
+        from services.international_tournaments import finish_season_events, youth_tick
 
+        try:
+            # Qualified-but-unsigned RFAs settle at their ask before the year turns.
+            from services.contract_economy import settle_tendered_rfas
+
+            settle_tendered_rfas(session)
+        except Exception:
+            _swallowed_log.debug("suppressed exception", exc_info=True)
+        finish_season_events(session)
         youth_tick(session, finish_all=True)
     except Exception:
         _swallowed_log.debug("suppressed exception", exc_info=True)
@@ -9446,6 +9539,29 @@ def generate_next_season(session: FranchiseSession) -> Dict[str, Any]:
     session.days_sorted = sorted(by_day.keys())
     session.nhl_calendar = nhl_cal
     session.calendar_cursor = 0
+    # Per-season day trackers. Calendar indices restart at 0 every season, so last
+    # year's values broke year 2+: play_days (B2B flags came from LAST season's
+    # schedule, ~26 of 82 days matching), prev_calendar_day stuck at ~215 (momentum
+    # never decayed until mid-March), last_game_day (no rest credit for game 1).
+    try:
+        from app.sim_engine.world import calendar as _world_cal
+
+        session.play_days = _world_cal.build_team_play_days(schedule)
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
+    session.prev_calendar_day = None
+    session.last_game_day = {str(getattr(t, "team_id", "")): None for t in teams}
+    # Playoff eligibility is per season: last spring's post-deadline signings play again.
+    for _t in teams:
+        for _attr in ("roster", "ahl_roster", "echl_roster"):
+            for _p in list(getattr(_t, _attr, None) or []):
+                if getattr(_p, "playoff_eligible", True) is False:
+                    try:
+                        _p.playoff_eligible = True
+                        if isinstance(getattr(_p, "contract", None), dict):
+                            _p.contract["playoff_eligible"] = True
+                    except Exception:
+                        _swallowed_log.debug("suppressed exception", exc_info=True)
     if hasattr(session, "_players_gp_by_calendar_day"):
         try:
             delattr(session, "_players_gp_by_calendar_day")
@@ -9485,6 +9601,10 @@ def generate_next_season(session: FranchiseSession) -> Dict[str, Any]:
     except Exception:
         _swallowed_log.debug("suppressed exception", exc_info=True)
     session.player_season_stats = {}
+    # Last year's playoff ledger must not become this year's Conn Smythe input
+    # when the new postseason is instant-simmed without rewriting the dict.
+    session.playoff_player_stats = {}
+    session._playoff_stats_season = next_sy
     session.game_results = []
     session.processed_game_ids = set()
     session.own_fa_window_active = False
@@ -9557,6 +9677,7 @@ def generate_next_season(session: FranchiseSession) -> Dict[str, Any]:
                 "goals",
                 "assists",
                 "points",
+                "healthy_scratches",
             ):
                 try:
                     if hasattr(pl, attr):

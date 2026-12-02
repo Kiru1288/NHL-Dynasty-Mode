@@ -2367,7 +2367,7 @@ def _emit_cause_storyline(session: Any, sl: Dict[str, Any]) -> None:
                 source=ctype or "CAUSE_STORYLINE",
                 amount=amt,
                 reason=reason,
-                duration_games=12,
+                duration_games=int(sl.get("ovr_modifier_games") or 6),
                 storyline_id=sid,
                 cause_type=ctype,
                 cause_event_id=str(sl.get("cause_event_id") or ""),
@@ -2620,6 +2620,8 @@ def _build_lineup_fallout_storyline(
     new_rank: Optional[int],
     calendar_iso: str,
     cur_day: int,
+    tol: float = 0.0,
+    standing: Optional[Dict[str, Any]] = None,
 ) -> Optional[Dict[str, Any]]:
     tname = _team_display(session, team_id)
     char = _player_character_0_100(player)
@@ -2665,6 +2667,61 @@ def _build_lineup_fallout_storyline(
         severity = "minor"
     else:
         return None
+
+    _FALLOUT = ("PLAYER_SCRATCHED_BY_USER", "PLAYER_DEMOTED", "PLAYER_ROLE_REDUCED")
+    if cause_type in _FALLOUT:
+        try:
+            last_day = getattr(player, "_lineup_fallout_last_day", None)
+            if last_day is not None and int(cur_day) - int(last_day) <= 10:
+                return None
+        except (TypeError, ValueError):
+            pass
+        try:
+            tol_f = float(tol or 0.0)
+        except (TypeError, ValueError):
+            tol_f = 0.0
+        if tol_f >= 0.6:
+            return None
+        earned_top = bool(
+            standing
+            and not standing.get("extra")
+            and int(standing.get("rank") or 9) <= 2
+        )
+        scale = 1.0 - tol_f
+        scaled: Dict[str, Any] = {}
+        for key, val in effects.items():
+            if key in ("player_morale", "coach_trust", "room_tension", "lineup_pressure") and isinstance(val, (int, float)) and float(val) < 0:
+                scaled_val = round(float(val) * scale, 1)
+                if scaled_val != 0:
+                    scaled[key] = scaled_val
+            else:
+                scaled[key] = val
+        effects = scaled
+        allow_ovr = earned_top and tol_f < 0.35
+        if cause_type == "PLAYER_DEMOTED" and standing and tol_f < 0.35:
+            try:
+                earned_rank = int(standing.get("rank") or 9)
+                if new_rank is not None and int(new_rank) >= earned_rank + 2:
+                    allow_ovr = True
+            except (TypeError, ValueError):
+                pass
+        if not allow_ovr:
+            ovr_mod = 0
+        try:
+            from app.sim_engine.franchise.storyline_conduct import _ensure_modifiers
+
+            for mod in _ensure_modifiers(player):
+                if mod.get("resolved"):
+                    continue
+                if str(mod.get("cause_type") or "") in _FALLOUT:
+                    ovr_mod = 0
+                    break
+        except Exception:
+            _swallowed_log.debug("suppressed exception", exc_info=True)
+        try:
+            setattr(player, "_lineup_fallout_last_day", int(cur_day))
+        except Exception:
+            _swallowed_log.debug("suppressed exception", exc_info=True)
 
     try:
         from app.sim_engine.franchise.storyline_conduct import get_effective_ovr_display
@@ -2717,7 +2774,11 @@ def _build_lineup_fallout_storyline(
         "resolution_condition": "role_restored_or_time",
         "status": "active",
         "resolved": False,
-        "requires_action": cause_type in ("PLAYER_SCRATCHED_BY_USER", "PLAYER_DEMOTED") and char < 45,
+        "requires_action": (
+            int(ovr_mod) > 0
+            if cause_type in ("PLAYER_SCRATCHED_BY_USER", "PLAYER_DEMOTED", "PLAYER_ROLE_REDUCED")
+            else cause_type in ("PLAYER_SCRATCHED_BY_USER", "PLAYER_DEMOTED") and char < 45
+        ),
         "action_options": (
             [
                 {"id": "restore_role", "label": "Restore prior role", "effects": {"player_morale": 4, "room_tension": -2}, "effect_summary": "Promise: give him a bigger role within 6 games", "promise": {"type": "role_opportunity", "due_games": 6, "description": "Restore his role.", "success_readiness": 0.5, "failure_readiness": -2.0}},
@@ -2817,6 +2878,20 @@ def record_lineup_save_decisions(
         if _active_arc_for_event(session, eid):
             continue
 
+        tol = 0.0
+        standing = None
+        try:
+            from app.sim_engine.franchise.role_acceptance import scratch_tolerance
+            from app.sim_engine.franchise.trade_stability_engine import deserved_depth_standing
+
+            if user_team is not None:
+                tol = float(scratch_tolerance(pl, user_team, session) or 0.0)
+                standing = deserved_depth_standing(pl, user_team)
+        except Exception:
+            _swallowed_log.debug("suppressed exception", exc_info=True)
+            tol = 0.0
+            standing = None
+
         sl = _build_lineup_fallout_storyline(
             session,
             player=pl,
@@ -2829,6 +2904,8 @@ def record_lineup_save_decisions(
             new_rank=new_rank,
             calendar_iso=iso,
             cur_day=cur_day,
+            tol=tol,
+            standing=standing,
         )
         if sl:
             generated.append(sl)
@@ -3021,6 +3098,16 @@ def _process_locker_room_triggers(
         if char >= 55:
             continue
         roll = 0.55 if char < 40 else 0.35 if char < 50 else 0.18
+        if evt in ("PLAYER_SCRATCHED_BY_USER", "PLAYER_ROLE_REDUCED", "PLAYER_DEMOTED"):
+            try:
+                from app.sim_engine.franchise.role_acceptance import cached_scratch_tolerance
+
+                scratch_tol = cached_scratch_tolerance(pl)
+            except Exception:
+                scratch_tol = 0.0
+            if scratch_tol >= 0.5:
+                continue
+            roll *= (1.0 - scratch_tol)
         if rng.random() > roll:
             continue
 
@@ -8992,9 +9079,47 @@ def build_narrative_universe_v2_payload(session: Any) -> Dict[str, Any]:
 # fields plus Universe V2 fields; no route or save-file rewrite is required.
 # ---------------------------------------------------------------------------
 
+def _scratch_tolerance_cleanup_v1(session: Any) -> None:
+    """One pass: drop scratch/role-cut OVR hits that a tolerant or depth player should not carry."""
+    if getattr(session, "_scratch_tolerance_cleanup_v1", False):
+        return
+    try:
+        setattr(session, "_scratch_tolerance_cleanup_v1", True)
+    except Exception:
+        return
+    utid = str(getattr(session, "user_team_id", "") or "")
+    team = (getattr(session, "team_by_id", None) or {}).get(utid)
+    if team is None:
+        return
+    try:
+        from app.sim_engine.franchise.role_acceptance import scratch_tolerance
+        from app.sim_engine.franchise.storyline_conduct import _ensure_modifiers
+        from app.sim_engine.franchise.trade_stability_engine import deserved_depth_standing
+    except Exception:
+        return
+    causes = ("PLAYER_SCRATCHED_BY_USER", "PLAYER_ROLE_REDUCED")
+    for pl in list(getattr(team, "roster", None) or []):
+        try:
+            tol = float(scratch_tolerance(pl, team, session) or 0.0)
+            standing = deserved_depth_standing(pl, team)
+            earned_top = bool(standing and not standing.get("extra") and int(standing.get("rank") or 9) <= 2)
+        except Exception:
+            continue
+        if tol < 0.35 and earned_top:
+            continue
+        for mod in _ensure_modifiers(pl):
+            if mod.get("resolved"):
+                continue
+            if str(mod.get("cause_type") or "") not in causes:
+                continue
+            mod["resolved"] = True
+            mod["games_remaining"] = 0
+
+
 def migrate_session_storyline_state(session: Any) -> None:
     _UNIVERSE_LEGACY_MIGRATE(session)
     _u_migrate_v2(session)
+    _scratch_tolerance_cleanup_v1(session)
 
 
 UNIVERSE_BULK_PASS_EVERY_DAYS = 7
@@ -9569,22 +9694,47 @@ def _u_set_player_leave(
 
 
 def _u_character_descriptor_tags(personality: Dict[str, Any]) -> List[str]:
-    tags: List[str] = []
-    if float(personality.get("professionalism", 50)) >= 72 and float(personality.get("accountability", 50)) >= 68:
-        tags.append("Accountable")
-    if float(personality.get("loyalty", 50)) >= 72:
-        tags.append("Loyal")
-    if float(personality.get("volatility", 50)) <= 38:
-        tags.append("Low volatility")
-    if float(personality.get("competitiveness", 50)) >= 82:
-        tags.append("Elite competitive drive")
-    if float(personality.get("family_orientation", 50)) >= 72:
-        tags.append("Strong family priority")
-    if float(personality.get("sociability", 50)) <= 35:
-        tags.append("Private personality")
-    if float(personality.get("media_savvy", 50)) <= 40:
-        tags.append("Low media comfort")
-    return tags[:5]
+    """The two traits furthest from average for this player.
+
+    Checking loyal and low-volatility first made every professional skater
+    print the same line. Distance from 50 picks what actually separates him.
+    """
+
+    def _v(key: str, default: float = 50.0) -> float:
+        try:
+            return float(personality.get(key, default))
+        except (TypeError, ValueError):
+            return default
+
+    axes = (
+        ("loyalty", "Loyal", "Restless"),
+        ("volatility", "Fiery", "Even-keeled"),
+        ("competitiveness", "Relentless", "Easy-going"),
+        ("ambition", "Wants a bigger job", "Content in his role"),
+        ("leadership", "Room leader", "Follows the room"),
+        ("ego", "Needs recognition", "Low maintenance"),
+        ("family_orientation", "Family-first", "Career-first"),
+        ("sociability", "Outgoing", "Keeps to himself"),
+        ("media_savvy", "Comfortable publicly", "Avoids the spotlight"),
+        ("money_focus", "Chases the money", "Money is secondary"),
+        ("coachability", "Takes coaching", "Hard to coach"),
+        ("professionalism", "Detail-driven", "Casual about details"),
+        ("resilience", "Steady under pressure", "Wears adversity"),
+    )
+    scored = []
+    for key, high, low in axes:
+        dist = _v(key) - 50.0
+        if abs(dist) < 8:
+            continue
+        scored.append((abs(dist), high if dist > 0 else low))
+    scored.sort(key=lambda item: (-item[0], item[1]))
+    labels: List[str] = []
+    for _dist, label in scored:
+        if label not in labels:
+            labels.append(label)
+        if len(labels) == 2:
+            break
+    return labels
 
 
 def _u_scout_confidence_for_trait(base_confidence: float, trait_value: float, interviews: int = 0) -> Tuple[str, int]:
@@ -10695,6 +10845,15 @@ def _u_deployment_role_sat(session: Any, player_id: str, team_id: str, fallback:
 
 def _u_sync_role_from_deployment(session: Any, player_id: str, team_id: str, entity: Dict[str, Any]) -> float:
     """Write the deployment-based role satisfaction back into the entity so every screen agrees."""
+    try:
+        from app.sim_engine.franchise.role_acceptance import scratch_tolerance
+
+        player = _player_from_roster(session, player_id)
+        team = (getattr(session, "team_by_id", None) or {}).get(str(team_id))
+        if player is not None and team is not None:
+            scratch_tolerance(player, team, session, entity=entity)
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
     state = entity.setdefault("state", {}) if isinstance(entity, dict) else {}
     real = _u_deployment_role_sat(session, player_id, team_id, float(state.get("role_satisfaction", 60) or 60))
     if isinstance(state, dict):

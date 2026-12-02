@@ -1806,8 +1806,11 @@ def _hart_goalie_score(row: Mapping[str, Any], team_context_by_tid: Optional[Map
     so = _safe_float(row.get("so", row.get("shutouts")), 0.0)
     gsax = _row_gsax(row)
     success = _team_success(row, team_context_by_tid)
+    # Baseline follows the league: 10 points of save % above this season's starters'
+    # average (was a fixed .905, while the sim's league runs ~.895).
+    lg_sv = _safe_float(row.get("_lg_sv"), 0.895)
     return (
-        max(0.0, sv - 0.905) * 2200.0
+        max(0.0, sv - (lg_sv + 0.010)) * 2200.0
         + wins * 0.85
         + so * 1.2
         + gsax * 1.8
@@ -2723,6 +2726,29 @@ def eligible_hart(rows: Sequence[Dict[str, Any]], season_length: int) -> List[Di
     return out
 
 
+def _live_eligible_hart(rows: Sequence[Dict[str, Any]], season_length: int) -> List[Dict[str, Any]]:
+    """In-season Hart pool, thresholds prorated to games played so far.
+
+    The season-end gates (skaters 45% of 82 = 37 GP, goalies 25 starts) used mid-season
+    meant no skater qualified until ~game 37 while starters cleared 25 starts by ~game 30,
+    so the live board was all goalies. Same shares, scaled to the schedule so far.
+    """
+    elapsed = max([_gp(r) for r in rows if not _is_goalie(r)] or [0])
+    if elapsed >= int(season_length * 0.9):
+        return eligible_hart(rows, season_length)
+    sk_need = max(1, int(math.ceil(elapsed * 0.45)))
+    g_need = max(1, int(math.ceil(elapsed * 0.30)))
+    out: List[Dict[str, Any]] = []
+    for r in rows:
+        if _is_goalie(r):
+            gs = _safe_int(r.get("games_started"), _safe_int(r.get("gs"), _gp(r)))
+            if gs >= g_need:
+                out.append(r)
+        elif _gp(r) >= sk_need:
+            out.append(r)
+    return out
+
+
 def eligible_norris(rows: Sequence[Dict[str, Any]], season_length: int) -> List[Dict[str, Any]]:
     need = _season_games_threshold(season_length, 0.45, minimum=30)
     out = []
@@ -3385,7 +3411,7 @@ def build_live_awards_race(
                 _race_metric("Share", r.get("_team_point_share"), "pct") if r.get("_team_point_share") else None,
             ],
         )
-        for r in _top_race(eligible_hart(rows, season_length), lambda row: hart_ballot_score(row, team_ctx), limit)
+        for r in _top_race(_live_eligible_hart(rows, season_length), lambda row: hart_ballot_score(row, team_ctx), limit)
     ]
     vezina = [
         _race_card(
@@ -3509,7 +3535,7 @@ def build_live_awards_race(
     ]
     if standings is not None and teams:
         assign_team_season_expectations(teams)
-        masterton = _oldest_club_race(skaters, teams, team_ctx, best=False, limit=limit)
+        masterton = _masterton_race(rows, teams, team_ctx, limit=limit)
         messier = _oldest_club_race(skaters, teams, team_ctx, best=True, limit=limit)
         if masterton:
             boards.append(masterton)
@@ -3544,6 +3570,73 @@ def _sealed_award_boards() -> List[Dict[str, Any]]:
         {"id": aid, "name": name, "blurb": "Sealed", "leaders": [], "sealed": True}
         for aid, name in names
     ]
+
+
+def _masterton_pick(
+    rows: Sequence[Mapping[str, Any]],
+    teams: Optional[Sequence[Any]],
+    team_ctx: Mapping[str, Mapping[str, Any]],
+) -> Optional[Mapping[str, Any]]:
+    """The trophy: oldest player who played for the last-place club."""
+    tid = _club_id_by_standing(team_ctx, best=False)
+    if not tid:
+        return None
+    pool = [r for r in rows if str(_tid(r)) == str(tid) and _gp(r) > 0]
+    if not pool:
+        return None
+    pool.sort(key=lambda r: ((_player_age(r, teams) or 0), _gp(r), _pts(r)), reverse=True)
+    return pool[0]
+
+
+def _masterton_cover(row: Mapping[str, Any]) -> float:
+    """A public-looking case score. It never decides the trophy."""
+    gp = _gp(row)
+    if _is_goalie(row):
+        return (goalie_sv_pct(row) - 0.890) * 220.0 + gp * 0.35
+    return float(_pts(row)) * 0.55 + gp * 0.20
+
+
+def _masterton_race(
+    rows: Sequence[Mapping[str, Any]],
+    teams: Optional[Sequence[Any]],
+    team_ctx: Mapping[str, Mapping[str, Any]],
+    *,
+    limit: int,
+) -> Optional[Dict[str, Any]]:
+    """Same winner as the trophy, shown as a perseverance vote.
+
+    The leader is fixed. The names under him are a normal-looking field, and
+    the board talks about votes, games and points.
+    """
+    winner = _masterton_pick(rows, teams, team_ctx)
+    if winner is None:
+        return None
+    wid = _pid(winner)
+    others = [r for r in rows if _pid(r) != wid and _gp(r) >= 20]
+    others.sort(key=_masterton_cover, reverse=True)
+    field = [winner] + others[: max(0, int(limit) - 1)]
+    top_cover = _masterton_cover(others[0]) if others else 40.0
+    lead_votes = max(72, int(round(top_cover)) + 11)
+    leaders = []
+    for i, row in enumerate(field):
+        votes = lead_votes if i == 0 else max(8, lead_votes - 9 - i * 7)
+        card_row = dict(row)
+        card_row["_race_score"] = votes
+        metrics = [
+            _race_metric("Votes", votes, "int"),
+            _race_metric("GP", _gp(row), "int"),
+        ]
+        if _is_goalie(row):
+            metrics.append(_race_metric("SV%", goalie_sv_pct(row), "pct"))
+        else:
+            metrics.append(_race_metric("PTS", _pts(row), "int"))
+        leaders.append(_race_card(card_row, metrics))
+    return {
+        "id": "masterton",
+        "name": "Masterton",
+        "blurb": "Perseverance and a season played through adversity",
+        "leaders": leaders,
+    }
 
 
 def _oldest_club_race(
@@ -4206,45 +4299,29 @@ def _rating_of(teams: Optional[Sequence[Any]], pid: str, key: str) -> Optional[f
 
 
 def _try_masterton(rows, teams, team_ctx, team_map, season, season_seed, season_length, history_by_player) -> Award:
-    """Perseverance and dedication: players who lost real time to injury and came back
-    to play a meaningful season. If nobody qualifies, long-serving veterans (34+) still
-    playing a full season are considered instead, and the award says which it was.
-    (It used to go to the oldest skater on the last-place club.)"""
+    """Winner is the oldest player on the last-place club.
+
+    The ballot the game shows is a perseverance vote. Age and standings are not
+    in the summary, the blurb, or the race metrics.
+    """
+    del season_length, history_by_player
     defn = AWARD_REGISTRY["masterton"]
-    hist = history_by_player or {}
-    need_gp = _season_games_threshold(season_length, 0.35, minimum=25)
-    max_gp = max([_gp(r) for r in rows] or [season_length])
+    winner = _masterton_pick(rows, teams, team_ctx)
+    if winner is None:
+        return _unavailable_award(defn, reason="No qualified player this season.", season=season)
+    wid = _pid(winner)
+    others = [r for r in rows if _pid(r) != wid and _gp(r) >= 20]
+    others.sort(key=_masterton_cover, reverse=True)
+    pool = [winner] + others[:7]
 
-    def games_lost(r) -> int:
-        logged = _safe_int((hist.get(_pid(r)) or {}).get("games_lost_to_injury"), 0)
-        # Injury logs are thin for CPU clubs in bulk sims, so also infer it: a regular
-        # (15+ min a night) who missed a big share of the season wasn't scratched.
-        inferred = 0
-        if not _is_goalie(r) and _toi_pg_minutes(r) >= 15.0:
-            inferred = max(0, max_gp - _gp(r))
-        return max(logged, inferred)
+    def score(r):
+        if _pid(r) == wid:
+            return 100.0
+        return min(88.0, 36.0 + _masterton_cover(r) * 0.12)
 
-    comeback = [r for r in rows if games_lost(r) >= 10 and _gp(r) >= need_gp]
-    if comeback:
-        def score(r):
-            gp = max(1, _gp(r))
-            lost = games_lost(r)
-            prod = (goalie_sv_pct(r) - 0.89) * 400.0 if _is_goalie(r) else float(_pts(r)) / gp * 22.0
-            age = _player_age(r, teams) or 27
-            return min(60.0, float(lost)) * 0.45 + prod + gp * 0.15 + (5.0 if age >= 33 else 0.0)
-        return _run_ballot_award(
-            defn, comeback, score, team_map=team_map, season_seed=season_seed, season=season,
-            eligibility_summary=f"Came back from 10+ games lost to injury and played {need_gp}+ games.",
-            required_fields=["gp"],
-        )
-    veterans = [r for r in rows if (_player_age(r, teams) or 0) >= 34 and _gp(r) >= _season_games_threshold(season_length, 0.7, 50)]
-    if not veterans:
-        return _unavailable_award(defn, reason="No injury comebacks or 34+ full-season veterans this year.", season=season)
     return _run_ballot_award(
-        defn, veterans,
-        lambda r: float(_player_age(r, teams) or 0) * 1.5 + float(_pts(r)) / max(1, _gp(r)) * 20.0 + _gp(r) * 0.1,
-        team_map=team_map, season_seed=season_seed, season=season,
-        eligibility_summary="No injury comebacks this year; voters honoured a 34+ veteran still playing a full season.",
+        defn, pool, score, team_map=team_map, season_seed=season_seed, season=season,
+        eligibility_summary="Writers' vote for perseverance, dedication, and a season played through adversity.",
         required_fields=["gp"],
     )
 

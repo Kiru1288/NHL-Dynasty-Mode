@@ -159,6 +159,11 @@ export function interestMeterTone(interest) {
 }
 
 /** Client-side interest estimate while the agent preview is in flight (matches backend tanh curve). */
+
+function smoothstep01(x) {
+  const t = Math.max(0, Math.min(1, x));
+  return t * t * (3 - 2 * t);
+}
 function protectionTier(ntcMode, nmc) {
   if (nmc) return 3;
   const mode = String(ntcMode || "NONE").toUpperCase();
@@ -175,19 +180,20 @@ function preferredProtectionTier(preferredClause) {
   return 0;
 }
 
+const CLAUSE_TIER_WEIGHT = [0, 0.4, 0.7, 1];
+
 function clauseInterestEstimate(preferredClause, ntcMode, nmc, security = 0.55) {
   const offer = protectionTier(ntcMode, nmc);
   const want = preferredProtectionTier(preferredClause);
   const sec = Math.max(0, Math.min(1, Number(security) || 0.55));
-  if (want <= 0) {
-    if (offer <= 0) return 0;
-    const sweet = [0, 1.6, 2.8, 4.2][offer];
-    return sweet + sec * (0.4 * offer);
-  }
-  const delta = offer - want;
-  if (delta > 0) return 9 + delta * (3.5 + 2.5 * sec);
-  if (delta === 0) return 10 + 4 * sec;
-  return -Math.abs(delta) * (5.5 + 4 * sec);
+  let care = sec;
+  if (want > 0) care = Math.max(care, 0.62 + 0.28 * (want / 3));
+  const span = 10 + 18 * care;
+  const offered = CLAUSE_TIER_WEIGHT[offer] * span;
+  if (want <= 0) return offered * 0.72;
+  const wanted = CLAUSE_TIER_WEIGHT[want] * span;
+  if (offered >= wanted - 1e-9) return wanted * 0.55 + (offered - wanted) * 0.4;
+  return wanted * 0.55 - (wanted - offered) * 1.15;
 }
 
 export function estimateOfferInterestM({
@@ -203,6 +209,7 @@ export function estimateOfferInterestM({
   ntcMode = "NONE",
   nmc = false,
   securityPref = 0.55,
+  ovr,
 }) {
   const want = Math.max(0.5, Number(wantAavM) || 3);
   const aav = Number(offerAavM) || 0;
@@ -212,15 +219,21 @@ export function estimateOfferInterestM({
   const termGap = Math.max(1, Number(offerYears) || 1) - Math.max(1, Number(wantYears) || 3);
   const term = 7 * Math.tanh(termGap * 0.45) * 0.65;
   const stayN = Number.isFinite(Number(stayInterest)) ? Number(stayInterest) : 50;
-  let askAnchor = 56;
-  if (stayN >= 70) askAnchor = 74;
-  else if (stayN < 45) askAnchor = 50;
+  const askAnchor = Math.max(40, Math.min(80, 62 + (stayN - 50) * 0.4));
   const total = Number(totalValueM) || aav * Math.max(1, Number(offerYears) || 1);
   const bonusShare = total > 0 ? Math.max(0, Number(signingBonusM) || 0) / total : 0;
   const bonus = Math.min(4, 8 * bonusShare);
-  const clause = clauseInterestEstimate(preferredClause, ntcMode, nmc, securityPref) * 0.3;
-  const other = Math.max(-6, Math.min(6, term * 0.35 + bonus + clause));
-  return Math.max(0, Math.min(100, askAnchor + salary + other));
+  const clause = clauseInterestEstimate(preferredClause, ntcMode, nmc, securityPref);
+  const other = Math.max(-6, Math.min(6, term * 0.35 + bonus));
+  let interest = askAnchor + salary + other;
+  const overall = Number(ovr);
+  if (Number.isFinite(overall) && overall > 0 && overall < 84) {
+    const span = Math.max(1.5, want * 0.6);
+    interest += 8 * smoothstep01(0.5 + gapM / span);
+  }
+  if (interest > 70) interest = 70 + 30 * Math.tanh((interest - 70) / 40);
+  interest += clause;
+  return Math.max(0, Math.min(100, interest));
 }
 
 export function resignInterestLabel(row) {

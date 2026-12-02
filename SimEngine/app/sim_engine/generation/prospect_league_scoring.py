@@ -711,6 +711,11 @@ def _league_season_fraction(league: Any, month: int, day: int) -> float:
         base = _BASE_MONTH_FRAC[m]
         next_m = m + 1 if m < 12 else 1
         next_base = _BASE_MONTH_FRAC.get(next_m, base)
+        # Never interpolate backwards across the season wrap: late June was blending
+        # toward July's 0.0, so draft day (June 26) read as ~19% of the season and every
+        # junior's line rewound to ~12 GP, re-scoring the whole draft board on it.
+        if next_base < base:
+            next_base = base
         day_frac = _clamp((int(day) - 1) / 31.0, 0.0, 1.0)
         base = base + (next_base - base) * day_frac
 
@@ -2873,6 +2878,62 @@ def _estimate_prospect_plus_minus(
     return int(round(_clamp(base, -gp * 0.95, gp * 0.88)))
 
 
+def _analytics_identity(prospect: Any) -> str:
+    try:
+        return str(getattr(prospect, "id", None) or getattr(getattr(prospect, "identity", None), "name", None) or "")
+    except Exception:
+        return ""
+
+
+def _rank_ability(draft_rank: Optional[int]) -> Optional[float]:
+    """0–1 public attention. Steep early, then a long flat tail through the 900s."""
+    if not draft_rank or int(draft_rank) <= 0:
+        return None
+    x = max(0.0, float(draft_rank) - 1.0)
+    return 1.0 / (1.0 + (x / 70.0) ** 1.2)
+
+
+def _analytics_profile(prospect: Any, ability: float) -> Tuple[str, float, float, float, float]:
+    """Stable shape of the card: rounded, one loud tool, or empty.
+
+    ``ability`` is public (overall and draft rank). Low-ability prospects are
+    usually spotty or empty. A top prospect can still have one real hole.
+    Returns (kind, offense, defense, process, finishing), each about -1..+1.
+    """
+    rng = random.Random(int(hashlib.md5(("prospect-analytics|" + _analytics_identity(prospect)).encode("utf-8")).hexdigest()[:12], 16))
+    empty_p = _clamp(0.58 - ability * 0.62, 0.06, 0.64)
+    spotty_p = _clamp(0.42 - ability * 0.12, 0.16, 0.46)
+    roll = rng.random()
+    if roll < empty_p:
+        kind = "empty"
+        off_s, def_s, xg_s, sh_s = -0.75, -0.6, -0.7, -0.45
+    elif roll < empty_p + spotty_p * 0.30:
+        kind = "offense_only"
+        off_s, def_s, xg_s, sh_s = 0.9, -1.0, 0.25, 0.35
+    elif roll < empty_p + spotty_p * 0.55:
+        kind = "defense_only"
+        off_s, def_s, xg_s, sh_s = -0.95, 1.0, -0.2, -0.4
+    elif roll < empty_p + spotty_p * 0.80:
+        kind = "passenger"
+        # The counting stats can look fine. The process does not.
+        off_s, def_s, xg_s, sh_s = 0.15, -0.75, -1.0, 0.85
+    elif roll < empty_p + spotty_p:
+        kind = "finisher"
+        off_s, def_s, xg_s, sh_s = 0.15, -0.35, -0.15, 1.0
+    else:
+        kind = "rounded"
+        tilt = (ability - 0.48) * 0.55
+        off_s = tilt + rng.uniform(-0.2, 0.2)
+        def_s = tilt * 0.8 + rng.uniform(-0.2, 0.2)
+        xg_s = tilt + rng.uniform(-0.15, 0.15)
+        sh_s = rng.uniform(-0.35, 0.35)
+    off_s += rng.uniform(-0.18, 0.18)
+    def_s += rng.uniform(-0.18, 0.18)
+    xg_s += rng.uniform(-0.12, 0.12)
+    sh_s += rng.uniform(-0.12, 0.12)
+    return kind, off_s, def_s, xg_s, sh_s
+
+
 def derive_prospect_analytics(
     prospect: Any,
     league: Any,
@@ -2903,8 +2964,16 @@ def derive_prospect_analytics(
                 "quality_starts": None,
             }
         shots_against = _safe_float(stat_line.get("shots_against"), 0.0) or gp * 29.0
-        gsax = round((sv - 0.905) * shots_against, 2)
-        qs_rate = _clamp(0.42 + (sv - 0.885) * 3.2 - max(0.0, gaa - 2.75) * 0.12, 0.18, 0.82)
+        gsax = (sv - 0.905) * shots_against
+        qs_rate = 0.42 + (sv - 0.885) * 3.2 - max(0.0, gaa - 2.75) * 0.12
+        # Same goalie line should not read the same. Deep-ranked goalies miss more often.
+        gr = random.Random(int(hashlib.md5(("prospect-analytics-g|" + _analytics_identity(prospect)).encode("utf-8")).hexdigest()[:12], 16))
+        tilt = gr.uniform(-1.0, 1.0)
+        rank_f = _rank_ability(draft_rank)
+        if rank_f is not None:
+            tilt -= (1.0 - rank_f) * 0.85
+        gsax = round(gsax + tilt * 8.0, 2)
+        qs_rate = _clamp(qs_rate + tilt * 0.11, 0.06, 0.86)
         qs = int(round(gp * qs_rate))
         qs = max(wins // 2, min(gp, qs))
         return {
@@ -2918,9 +2987,16 @@ def derive_prospect_analytics(
     def_talent = _defensive_talent_score(prospect)
     league_diff = _safe_float(profile.get("difficulty"), 0.65)
     _safe_float(stat_line.get("production_adjusted_score"), ppg * (1.0 - league_diff * 0.28))
-    # Public signal only: the published draft rank, else current ability. (Was hidden potential.)
-    public_ability = _clamp(_player_ovr_0_1(prospect) * 1.08, 0.2, 0.99)
-    rank_signal = 1.0 - _clamp((float(draft_rank or 120) - 1.0) / 119.0, 0.0, 1.0) if draft_rank else public_ability
+    # Public signal only. Rank runs out past the draft into the 900s, so a
+    # player that far down the list is not treated like pick 120.
+    ovr01 = _clamp(_player_ovr_0_1(prospect), 0.05, 0.99)
+    rank_f = _rank_ability(draft_rank)
+    if rank_f is None:
+        ability = ovr01
+        rank_signal = ovr01
+    else:
+        ability = _clamp(ovr01 * 0.72 + rank_f * 0.28, 0.05, 0.98)
+        rank_signal = rank_f
 
     shots_raw = stat_line.get("shots", stat_line.get("sog", stat_line.get("shots_on_goal")))
     shots = _safe_int(shots_raw, 0) if shots_raw not in (None, "") else 0
@@ -2939,11 +3015,11 @@ def derive_prospect_analytics(
     if shots > 0 and gp > 0:
         shooting_pct = round((goals / float(shots)) * 100.0, 1)
         if is_d:
-            shooting_pct = round(_clamp(shooting_pct, 3.5, 14.5), 1)
+            shooting_pct = round(_clamp(shooting_pct, 1.5, 16.0), 1)
         elif style == "sniper":
-            shooting_pct = round(_clamp(shooting_pct, 8.0, 19.5), 1)
+            shooting_pct = round(_clamp(shooting_pct, 4.0, 22.0), 1)
         else:
-            shooting_pct = round(_clamp(shooting_pct, 5.5, 17.0), 1)
+            shooting_pct = round(_clamp(shooting_pct, 2.5, 20.0), 1)
 
     shot_rate: Optional[float] = None
     if gp > 0 and shots > 0:
@@ -2962,15 +3038,15 @@ def derive_prospect_analytics(
     gp_factor = _clamp(gp / 42.0, 0.0, 1.0) if gp > 0 else 0.0
     pm_rate = (plus_minus or 0) / float(max(gp, 1))
     age = _player_age(prospect)
-
-    # Stable per-player variation (seeded by player id — NOT Python hash(), which is
-    # salted per process). Four independent draws in [-1, 1].
-    try:
-        pid = str(getattr(prospect, "id", None) or getattr(getattr(prospect, "identity", None), "name", None) or "")
-    except Exception:
-        pid = ""
-    _vr = random.Random(int(hashlib.md5(("prospect-analytics|" + pid).encode("utf-8")).hexdigest()[:12], 16))
-    u_off, u_def, u_xg, u_cf = (_vr.uniform(-1.0, 1.0) for _ in range(4))
+    _kind, off_s, def_s, xg_s, sh_s = _analytics_profile(prospect, ability)
+    if shooting_pct is not None:
+        if is_d:
+            shooting_pct = round(_clamp(shooting_pct + sh_s * 2.4, 1.5, 16.0), 1)
+        else:
+            shooting_pct = round(_clamp(shooting_pct + sh_s * 3.6, 2.5, 22.0), 1)
+    if plus_minus is not None and gp > 0:
+        plus_minus = int(round(plus_minus + def_s * gp * 0.16 + xg_s * gp * 0.05))
+        plus_minus = int(_clamp(plus_minus, -gp * 1.05, gp * 0.9))
 
     # Production relative to this league's own scoring environment (D score ~62% of F):
     # 0 = league-average producer, 1 = league-elite producer.
@@ -2985,82 +3061,78 @@ def derive_prospect_analytics(
     age_mult = _clamp(1.0 + (18 - age) * 0.07, 0.86, 1.10)
 
     # --- Possession (xGF% / CF%) -------------------------------------------------
-    # Soft-limited with tanh into ~40–65 so no prospect pins against a hard clamp.
-    compress = _clamp(1.12 - (league_diff - 0.58) * 0.9, 0.80, 1.12)
-    xg_raw = (
-        prod_idx * (4.6 if is_d else 5.6)
-        + (off_talent - 0.41) * 18.0
-        + (def_talent - (0.61 if is_d else 0.58)) * (16.0 if is_d else 10.0)
-        + pm_rate * 3.5 * gp_factor
-        + ((shot_rate or 0.0) - (2.3 if is_d else 3.0)) * 0.7
-        + (0.6 if style in ("two_way", "two_way_defenseman", "grinder") else 0.0)
-        + u_xg * 3.0
-    ) * compress
-    xgf_pct = round(51.0 + 13.0 * math.tanh(xg_raw / 13.0), 1)
-    cf_raw = (
-        (xgf_pct - 51.0) * 0.72
-        + (def_talent - off_talent) * 5.0
-        + ((shot_rate or 0.0) - (2.3 if is_d else 3.0)) * 0.45
-        + (0.4 if is_d else 0.0)
-        + u_cf * 2.2
+    # Center follows public ability, then the profile opens a hole. A depth
+    # prospect is not pinned near 51%. Offense and defense can disagree.
+    center = 40.0 + ability * 20.0
+    xg_shift = (
+        xg_s * 6.0
+        + off_s * 1.6
+        + prod_idx * (2.8 if is_d else 3.6)
+        + (off_talent - 0.52) * 7.0
+        + (def_talent - 0.54) * (5.5 if is_d else 3.2)
+        + pm_rate * 2.2 * gp_factor
     )
-    cf_pct = round(51.0 + 13.0 * math.tanh(cf_raw / 13.0), 1)
-    ff_pct = round(_clamp(xgf_pct * 0.5 + cf_pct * 0.5 + (off_talent - def_talent) * 1.4, 39.0, 64.0), 1)
+    xgf_pct = round(_clamp(center + xg_shift, 33.0, 67.0), 1)
+    cf_shift = (
+        def_s * 6.5
+        + (def_talent - off_talent) * 6.0
+        + xg_s * 1.6
+        + ((shot_rate or 0.0) - (2.3 if is_d else 3.0)) * 0.35
+    )
+    cf_pct = round(_clamp(center - 0.8 + (xgf_pct - center) * 0.28 + cf_shift, 33.0, 67.0), 1)
+    ff_pct = round(_clamp(xgf_pct * 0.45 + cf_pct * 0.55 + (off_talent - def_talent) * 1.6, 33.0, 67.0), 1)
 
     defensive_impact = round(
         _clamp(
-            (def_talent - 0.42) * 5.8
-            + (plus_minus or 0) / max(gp, 1) * 0.42 * gp_factor
-            + (cf_pct - 50.0) * 0.06
-            + (1.2 if style in ("defensive_defenseman", "two_way_defenseman", "two_way", "grinder") else 0.0),
-            -2.5,
-            6.5,
+            (def_talent - 0.56) * 5.2
+            + def_s * 1.7
+            + (plus_minus or 0) / max(gp, 1) * 0.28 * gp_factor
+            + (cf_pct - 50.0) * 0.05
+            + (0.25 if style in ("defensive_defenseman", "two_way_defenseman", "grinder") else 0.0),
+            -3.8,
+            4.2,
         ),
         1,
     )
 
     league_q = league_diff * 10.0
-    usage = 0.55 + rank_signal * 0.28 + off_talent * 0.12 + def_talent * 0.08
+    usage = 0.22 + rank_signal * 0.45 + ability * 0.2
     if style in ("two_way", "two_way_defenseman", "grinder", "defensive_defenseman"):
-        usage += 0.06
-    quality_of_competition = round(_clamp(league_q * 0.42 + usage * 4.6 + ppg * 0.85, 2.8, 9.4), 1)
+        usage += 0.04
+    quality_of_competition = round(_clamp(league_q * 0.28 + usage * 4.2 + ppg * 0.45, 1.2, 9.2), 1)
 
     scoring_mult = _safe_float(profile.get("scoring_multiplier"), 1.0)
-    team_env = _clamp(5.2 + scoring_mult * 1.35 - league_diff * 3.2 + off_talent * 1.4, 2.5, 8.8)
+    team_env = _clamp(2.4 + scoring_mult * 0.8 + ability * 3.6 - league_diff * 1.4, 1.4, 8.4)
     quality_of_teammates = round(team_env, 1)
 
-    # --- WAR (junior scale, roughly 0–4) ----------------------------------------
-    # Offence: league-relative production, scaled by league strength / age, plus
-    # finishing and tools. Forwards carry most WAR on offence; D far less.
+    # --- WAR (junior scale). Replacement is about zero, not a free plus. ------
+    # Forwards carry offence. Defence can be the one good number on a bad card.
     season_w = max(0.35, gp_factor)
     off_war = (
-        (0.45 + prod_idx * 1.05) * strength_mult * age_mult * season_w
-        + (goal_share - 0.40) * 0.45 * gp_factor
-        + ((shooting_pct or 10.0) - 10.0) * 0.012 * gp_factor
-        + (off_talent - 0.42) * 1.6
-        + u_off * 0.14
+        prod_idx * 0.85 * strength_mult * age_mult * season_w
+        + (goal_share - 0.42) * 0.28 * gp_factor
+        + ((shooting_pct or 10.0) - 11.0) * 0.015 * gp_factor
+        + (off_talent - 0.55) * 1.25
+        + off_s * 0.62
     ) * (0.62 if is_d else 1.0)
     if style in ("grinder", "defensive_defenseman"):
-        off_war *= 0.85
-    off_war = round(_clamp(off_war, -0.9, 2.9), 2)
+        off_war *= 0.82
+    off_war = round(_clamp(off_war, -1.8, 2.8), 2)
 
-    # Defence: tools, on-ice goal/shot share, usage. D get the larger share.
     def_war = (
-        (def_talent - (0.61 if is_d else 0.58)) * (3.4 if is_d else 1.8)
-        + (0.42 if is_d else 0.10)
-        + pm_rate * 0.55 * gp_factor
-        + (cf_pct - 51.0) * (0.045 if is_d else 0.02)
-        + (prod_idx * 0.10 if is_d else 0.0)
-        + (0.10 if style in ("defensive_defenseman", "two_way_defenseman", "two_way", "grinder") else 0.0)
-        + u_def * 0.14
-    ) * (0.85 + 0.15 * season_w) * (0.92 + (strength_mult - 0.80) * 0.5)
-    def_war = round(_clamp(def_war, -0.7, 1.9), 2)
+        (def_talent - 0.56) * (2.4 if is_d else 1.25)
+        + def_s * 0.58
+        + pm_rate * 0.35 * gp_factor
+        + (cf_pct - 50.0) * (0.04 if is_d else 0.02)
+        + (0.12 if style in ("defensive_defenseman", "two_way_defenseman") else 0.0)
+    ) * (0.85 + 0.15 * season_w)
+    def_war = round(_clamp(def_war, -1.6, 1.8), 2)
 
     raw_war = off_war + def_war
     # Soft shoulder: only true outliers approach the ~4 ceiling.
     if raw_war > 2.6:
         raw_war = 2.6 + (raw_war - 2.6) * 0.5
-    war = round(_clamp(raw_war, -1.0, 4.2), 2)
+    war = round(_clamp(raw_war, -2.2, 4.2), 2)
 
     # Publish earlier so WAR is usable for gem hunting before the 15 GP wall.
     sample_ready = gp >= 5

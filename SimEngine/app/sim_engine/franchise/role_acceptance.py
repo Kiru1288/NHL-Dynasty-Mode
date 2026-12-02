@@ -103,6 +103,145 @@ def _season(session: Any) -> int:
 # Reading the flag (used by trade_stability_engine and progression)
 # ---------------------------------------------------------------------------
 
+TOLERANT_NICHES = ("mentor", "glue_guy", "quiet_professional", "culture_carrier", "peacemaker")
+
+
+def scratch_tolerance(player: Any, team: Any, session: Any = None, entity: Any = None) -> float:
+    """0..1: how much he expects / accepts sitting. 1 = press box is fine, 0 = he'll sulk.
+
+    Cached on the player for the current ``calendar_cursor``. Callers that only
+    have the player read ``cached_scratch_tolerance``.
+
+    Hand checks (no role pact), personality defaults professionalism 55 /
+    coachability 55 / ego 50 / ambition 50 unless named:
+
+    * 33yo 74 OVR, top-12 forward (not extra, rank is not the 4th line),
+      professionalism 70, coachability 55, ego 50, mentor niche:
+      0 + 0.15 + 0.15 + 0.06 + 0 + 0.15 = 0.51.
+      The same player as the 13th forward (extra, not bubble) adds 0.45 → 0.96.
+    * 33yo 72 OVR extra, same personality and mentor niche:
+      0.45 + 0.25 + 0.15 + 0.06 + 0.15 = 1.06, clamped to 1.0.
+    * 26yo 86 OVR rank 1, ego 75, ambition 70:
+      0 - 0.15 + 0 - 0.10 - 0.015 = -0.265, clamped to 0.0.
+    """
+    try:
+        if player is None:
+            return 0.0
+        day = _day(session)
+        cached_day = getattr(player, "_scratch_tolerance_day", None)
+        cached_val = getattr(player, "_scratch_tolerance", None)
+        if cached_val is not None and cached_day == day:
+            return float(cached_val)
+
+        def _store(value: float) -> float:
+            value = round(max(0.0, min(1.0, float(value))), 3)
+            try:
+                setattr(player, "_scratch_tolerance", value)
+                setattr(player, "_scratch_tolerance_day", day)
+            except Exception:
+                pass
+            return value
+
+        pos = getattr(player, "position", None) or getattr(getattr(player, "identity", None), "position", None)
+        code = str(getattr(pos, "value", pos) or "").upper()
+        if code in ("G", "GOALIE", "GOALTENDER"):
+            return _store(0.5)
+
+        grudging = False
+        if role_pact_active(player, session):
+            verdict = str(getattr(player, "_role_accept_verdict", "") or "").lower()
+            if verdict == "accepted":
+                return _store(1.0)
+            if verdict == "grudging":
+                grudging = True
+
+        from app.sim_engine.franchise.trade_stability_engine import (  # noqa: WPS433
+            _player_ovr,
+            deserved_depth_standing,
+        )
+
+        score = 0.0
+        standing = deserved_depth_standing(player, team) if team is not None else {}
+        extra = bool(standing.get("extra"))
+        bubble = bool(standing.get("bubble"))
+        try:
+            rank = int(standing.get("rank") or 9)
+        except (TypeError, ValueError):
+            rank = 9
+        max_line = 3 if str(standing.get("group") or "") == "D" else 4
+        if extra and not bubble:
+            score += 0.45
+        elif bubble:
+            score += 0.20
+        elif not extra and rank == max_line:
+            score += 0.15
+        elif rank <= 2:
+            score += 0.0
+
+        ovr = float(_player_ovr(player))
+        if ovr <= 72:
+            score += 0.25
+        elif ovr <= 76:
+            score += 0.15
+        elif ovr <= 80:
+            score += 0.05
+        elif ovr >= 85:
+            score -= 0.15
+
+        try:
+            age = int(
+                getattr(getattr(player, "identity", None), "age", None)
+                or getattr(player, "age", 0)
+                or 0
+            )
+        except (TypeError, ValueError):
+            age = 0
+        if age >= 34:
+            score += 0.20
+        elif age >= 31:
+            score += 0.15
+        elif age >= 28:
+            score += 0.05
+
+        if entity is None and session is not None:
+            pid = str(getattr(player, "id", "") or "")
+            book = getattr(session, "universe_players", None) or {}
+            entity = book.get(pid) if isinstance(book, dict) else None
+        personality = {}
+        niches: List[str] = []
+        if isinstance(entity, dict):
+            raw_p = entity.get("personality") or {}
+            if isinstance(raw_p, dict):
+                personality = raw_p
+            niches = [str(row.get("id") or "") for row in (entity.get("niche_abilities") or []) if isinstance(row, dict)]
+        prof = _f(personality.get("professionalism"), 55)
+        coach = _f(personality.get("coachability"), 55)
+        ego = _f(personality.get("ego"), 50)
+        amb = _f(personality.get("ambition"), 50)
+        score += (prof - 55.0) * 0.004
+        score += (coach - 55.0) * 0.003
+        score -= (ego - 50.0) * 0.004
+        score -= max(0.0, amb - 65.0) * 0.003
+        if any(n in TOLERANT_NICHES for n in niches):
+            score += 0.15
+        if grudging:
+            score = max(score, 0.7)
+        return _store(score)
+    except Exception:
+        try:
+            return float(getattr(player, "_scratch_tolerance", 0.0) or 0.0)
+        except Exception:
+            return 0.0
+
+
+def cached_scratch_tolerance(player: Any) -> float:
+    """Last value written by ``scratch_tolerance``. Callers with no team or session."""
+    try:
+        return float(getattr(player, "_scratch_tolerance", 0.0) or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
 def role_pact_active(player: Any, session: Any = None) -> bool:
     if player is None:
         return False

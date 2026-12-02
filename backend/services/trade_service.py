@@ -343,6 +343,20 @@ def _partner_of(session: Any, assets_by_team: Dict[str, Any]) -> str:
     return ""
 
 
+def _user_participation_block(session: Any, assets_by_team: Dict[str, Any]) -> Optional[str]:
+    """A GM can only make his own trades. The hub took any two clubs: the user could
+    push a CPU-to-CPU deal through (e.g. ship a rival's player away) without being in it."""
+    utid = str(getattr(session, "user_team_id", "") or "")
+    keys = {str(k) for k in (assets_by_team or {}).keys()}
+    sources = {
+        str((a or {}).get("team") or (a or {}).get("source_team_id") or "")
+        for assets in (assets_by_team or {}).values() for a in (assets or []) if isinstance(a, dict)
+    }
+    if utid and utid not in keys and utid not in sources:
+        return "Your club has to be part of the trade."
+    return None
+
+
 def _ping_pong_block(session: Any, assets_by_team: Dict[str, Any]) -> Optional[str]:
     """U21: a GM won't hand back a player he just traded you (or take back one he just sent)."""
     utid = str(getattr(session, "user_team_id", "") or "")
@@ -383,6 +397,10 @@ def evaluate_franchise_trade(
 ) -> Dict[str, Any]:
     """Evaluate a package. ``record_rumor_fallout`` marks a real proposal (Propose button):
     it counts against the GM's patience and leaks rumours when rejected (U9, U24)."""
+    _not_mine = _user_participation_block(session, assets_by_team)
+    if _not_mine:
+        return {"accepted": False, "can_execute": False, "verdict": "rejected",
+                "rejection_reasons": [_not_mine], "cap_impact": {}}
     partner = _partner_of(session, assets_by_team)
     cur = int(getattr(session, "calendar_cursor", 0) or 0)
     patience = dict(getattr(session, "_gm_patience", None) or {})
@@ -790,6 +808,9 @@ def execute_franchise_trade(
     gm_extras: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Evaluate and execute trade; raises ValueError on failure."""
+    _not_mine = _user_participation_block(session, assets_by_team)
+    if _not_mine:
+        raise ValueError(_not_mine)
     ctx = _ensure_trade_infrastructure(session)
     session._trade_eval_cache = None
     raw_assets_by_team = dict(assets_by_team or {})

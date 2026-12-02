@@ -482,7 +482,13 @@ class Team:
             return float(min(0.85, max(0.0, line_idx) * 0.18))
 
         if bool(getattr(player, "_recently_scratched", False)):
-            return 0.72
+            try:
+                from app.sim_engine.franchise.role_acceptance import cached_scratch_tolerance
+
+                tol = cached_scratch_tolerance(player)
+            except Exception:
+                tol = 0.0
+            return round(0.72 * (1.0 - tol), 3)
 
         depth_index = self.roster.index(player) if player in self.roster else 99
 

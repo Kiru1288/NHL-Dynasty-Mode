@@ -721,8 +721,9 @@ def _personality_traits_are_generic(traits: Any) -> bool:
     if len(vals) < 8:
         return True
     spread = max(vals) - min(vals)
-    mean = sum(vals) / len(vals)
-    return spread < 0.12 and abs(mean - 0.5) < 0.06
+    # A flat sheet is not a personality, even when every axis sits at "good".
+    # That is what made a whole roster read as loyal, accountable, and calm.
+    return spread < 0.18
 
 
 def _archetypes_for_character_tag(tag: str, rng: random.Random) -> List[Any]:
@@ -4014,7 +4015,9 @@ def team_identity_strength_multiplier(team: Any, era: Any) -> float:
     # strength ±12% (5x the whole spread of roster talent), so whichever clubs drew a
     # run-and-gun coach in a speed era became juggernauts — a different team every save.
     raw = era_m * skew * cm - 1.0
-    return float(1.0 + max(-0.03, min(0.03, raw * 0.3)))
+    # Was ±3% (raw x 0.3): a hidden style/era/coach roll as big as the whole talent
+    # spread between clubs (sd ~2.9%). The #2 roster on paper played like #16. ±1% now.
+    return float(1.0 + max(-0.01, min(0.01, raw * 0.10)))
 
 
 def team_identity_win_pct_nudge(team: Any, era: Any) -> float:
@@ -7305,7 +7308,13 @@ class SimEngine:
             except (TypeError, ValueError, IndexError):
                 pre_mid = 0.5
             try:
-                p.age = int(getattr(p, "age", 17) or 17) + 1
+                # Age from birth year when we have one. A bare +1 drifted from
+                # identity and stacked an extra year if this pass ran twice.
+                by = int(getattr(getattr(p, "identity", None), "birth_year", 0) or 0)
+                if by > 1900 and int(year) > 1900:
+                    p.age = int(year) - by
+                else:
+                    p.age = int(getattr(p, "age", 17) or 17) + 1
             except Exception:
                 continue
             ag = int(getattr(p, "age", 17) or 17)
@@ -10824,6 +10833,13 @@ class SimEngine:
 
 
 
+        try:
+            from app.sim_engine.franchise.role_acceptance import cached_scratch_tolerance
+
+            _scratch_tol = cached_scratch_tolerance(self.player)
+        except Exception:
+            _scratch_tol = 0.0
+
         ctx = BehaviorContext(
             team_success=win_pct,
             losing_streak=max(0.0, 0.5 - win_pct),
@@ -10841,7 +10857,10 @@ class SimEngine:
             ),
 
 
-            scratched_recently=1.0 if bool(getattr(self.player, "_recently_scratched", False)) else 0.0,
+            scratched_recently=(
+                (1.0 if bool(getattr(self.player, "_recently_scratched", False)) else 0.0)
+                * (1.0 - _scratch_tol)
+            ),
             offer_respect=float(team_ctx.get("stability", 0.5)),
             ufa_pressure=min(1.0, self.year / 7.0),
             market_heat=float(team_ctx.get("market_pressure", 0.5)),
@@ -11492,9 +11511,12 @@ class SimEngine:
             age = int(getattr(ident, "age", None) or getattr(p, "age", 27) or 27)
         except (TypeError, ValueError):
             age = 27
-        sd = 0.14 if ovr >= 90.0 else (0.22 if ovr >= 84.0 else 0.28)
+        # Halved (was 0.14 / 0.22 / 0.28, +0.06 young). The game's own Poisson goals and
+        # shooting already make seasons swing; on top of that this hidden re-roll moved a
+        # mid-tier player's scoring ±28% at one sd, so who had a big year looked random.
+        sd = 0.07 if ovr >= 90.0 else (0.11 if ovr >= 84.0 else 0.14)
         if age <= 24:
-            sd += 0.06
+            sd += 0.04
 
         def _z(key: str) -> float:
             seed = int(hashlib.md5(key.encode("utf-8")).hexdigest()[:12], 16)
@@ -11506,21 +11528,23 @@ class SimEngine:
             row = ledger.get(pid) or ledger.get(str(pid))
             if isinstance(row, dict):
                 gp = int(row.get("gp", 0) or 0)
-        streak = math.exp(_z(f"streak|{pid}|{sy}|{gp // 8}") * 0.15)
+        streak = math.exp(_z(f"streak|{pid}|{sy}|{gp // 8}") * 0.10)
         # Stars already score at the top of the curve; a big upside swing put one
         # at 166 points. Their ceiling is lower; everyone else can break out.
-        ceiling = 1.30 if ovr >= 90.0 else (1.45 if ovr >= 84.0 else 1.8)
-        return max(0.55, min(ceiling, season * streak))
+        ceiling = 1.20 if ovr >= 90.0 else (1.30 if ovr >= 84.0 else 1.45)
+        return max(0.70, min(ceiling, season * streak))
 
     def _gm_scoring_involvement_mult(self, p: Any) -> float:
         """Star concentration: elite forwards pop; defensive D / depth stay grounded."""
-        tier = self._gm_player_scoring_tier(p)
-        tier_mult = {
-            "elite": 1.12,
-            "franchise": 1.24,
-            "generational": 1.38,
-            "goat": 1.48,
-        }.get(tier, 1.0)
+        # Smooth star curve instead of steps. The steps (84 elite 1.12, 87 franchise 1.24,
+        # 90 generational 1.38, 94+ goat 1.48) made every 94-97 the same scorer, so the
+        # scoring race among ~25 "goats" came down to ice time and bounces, and true
+        # superstars ran well under their real output. Now 92 ~1.22, 94 ~1.32, 97 = 1.48.
+        try:
+            _o99 = float(career_ovr_0_100(p))
+        except Exception:
+            _o99 = 70.0
+        tier_mult = 1.0 + 0.48 * (max(0.0, min(1.0, (_o99 - 84.0) / 13.0)) ** 1.6)
         hist = str(getattr(p, "_historic_scoring_season", "") or "").lower()
         if hist == "historic":
             tier_mult *= 1.24
@@ -11571,9 +11595,20 @@ class SimEngine:
                 else:
                     tier_mult = 1.0 + (tier_mult - 1.0) * 0.12
         pos = self._gm_pos_str(p).upper()
+        d_off_pm = 0.0
         if pos == "D":
+            # A defenceman's scoring follows his offensive tools (shot + passing), not his
+            # overall. Elite D saturate at 99 defence, so the old "defence > offence x1.06"
+            # test halved real puck-movers (Makar 93 off / 99 def).
+            try:
+                from app.sim_engine.entities.player import _skater_category_raw_avgs
+
+                _cats = _skater_category_raw_avgs(getattr(p, "ratings", None) or {})
+                d_off_pm = 0.5 * (float(_cats.get("offense", 0.0)) + float(_cats.get("playmaking", 0.0)))
+            except Exception:
+                d_off_pm = 0.0
             off, df = player_offense_defense_proxy(p)
-            if off >= df * 0.98 or "offensive" in self._gm_player_type_str(p):
+            if off >= df * 0.98 or "offensive" in self._gm_player_type_str(p) or d_off_pm >= 88.0:
                 tier_mult = 1.0 + (tier_mult - 1.0) * 1.14
             elif df > off * 1.06:
                 tier_mult = 1.0 + (tier_mult - 1.0) * 0.50
@@ -11588,8 +11623,12 @@ class SimEngine:
         # end produces like real NHL stars (100+ points) while depth scoring is unchanged.
         if ovr99 >= 85 and pos != "D":
             tier_mult = max(tier_mult, min(2.25, 1.06 + 0.085 * (ovr99 - 85.0)))
-        elif ovr99 >= 86 and pos == "D":
-            tier_mult = max(tier_mult, min(1.60, 1.06 + 0.05 * (ovr99 - 84.0)))
+        elif pos == "D" and (d_off_pm >= 84.0 or ovr99 >= 86):
+            # Elite puck-movers produced ~0.7 P/GP against ~1.0-1.15 in real life: the D
+            # floor topped out at 1.60 off overall. Now off offensive skill, up to 1.85.
+            _skill_floor = min(1.85, 1.0 + 0.06 * max(0.0, d_off_pm - 82.0)) if d_off_pm > 0 else 0.0
+            _ovr_floor = min(1.60, 1.06 + 0.05 * (ovr99 - 84.0)) if ovr99 >= 86 else 0.0
+            tier_mult = max(tier_mult, _skill_floor, _ovr_floor)
         cap = min(2.55, 1.52 + 0.09 * max(0.0, ovr99 - 87.0))
         return float(max(0.85, min(cap, tier_mult * self._gm_franchise_alloc_mult(
             p, "overall_equivalent", "effort", "shot_involvement", "assist_involvement"
@@ -12000,6 +12039,10 @@ class SimEngine:
             if getattr(p, "retired", False):
                 continue
             if getattr(p, "_wjc_away_from_nhl", False):
+                continue
+            # Signed after the trade deadline: can't dress in the playoffs. The flag was
+            # written on every signing but never read, so a mid-playoff signing played.
+            if getattr(self, "_gm_playoff_game_active", False) and getattr(p, "playoff_eligible", True) is False:
                 continue
             pid = _id_str(p, "id")
             if pid and pid in seen:
@@ -13889,9 +13932,25 @@ class SimEngine:
         return float(score)
 
     def _gm_build_dressed_lineup(
-        self, team: Any, rng: random.Random
+        self, team: Any, rng: random.Random, *, record_healthy_scratches: bool = False
     ) -> Tuple[List[Any], List[Any], List[Any], Set[str]]:
-        """Return (dressed_skaters, goalies, scratches_not_dressed, tank_scratches)."""
+        """Return (dressed_skaters, goalies, scratches_not_dressed, tank_scratches).
+
+        ``record_healthy_scratches`` is set only by the game sim (event and light).
+        Lineup tests and any other caller leave it off so a preview does not
+        add a scratch.
+        """
+        def _count_healthy(rows: List[Any]) -> None:
+            # ``rows`` is already healthy and not a tank scratch. Do not re-check
+            # the returned tank set: the saved-lineup path unions user scratches
+            # into it after the list is built.
+            if not record_healthy_scratches:
+                return
+            for p in rows:
+                if self._injury_sidelined(p):
+                    continue
+                p.healthy_scratches = int(getattr(p, "healthy_scratches", 0) or 0) + 1
+
         tank_scratches = set(str(x) for x in (getattr(team, "_tank_scratched_ids", None) or []))
         setattr(team, "_franchise_deployed_lineup", None)
         setattr(team, "_user_scratched_ids", set())
@@ -13929,6 +13988,7 @@ class SimEngine:
             # Also exclude user scratches from any accidental re-dress later in the game.
             tank_scratches = set(tank_scratches) | set(scratch_ids)
             gl = [g for g in self._gm_goalies(team) if not self._injury_sidelined(g)] or self._gm_goalies(team)
+            _count_healthy(healthy_scratches)
             return dressed_fw + dressed_d, gl, healthy_scratches, tank_scratches
 
         all_sk = [p for p in self._gm_skaters(team) if not self._injury_sidelined(p)]
@@ -13957,6 +14017,7 @@ class SimEngine:
         dressed_ids = {str(getattr(p, "id", "")) for p in dressed_fw + dressed_d}
         healthy_scratches = [p for p in available if str(getattr(p, "id", "")) not in dressed_ids]
         gl = [g for g in self._gm_goalies(team) if not self._injury_sidelined(g)] or self._gm_goalies(team)
+        _count_healthy(healthy_scratches)
         return dressed_fw + dressed_d, gl, healthy_scratches, tank_scratches
 
     def _gm_note_line_gap(self, team: Any, lines: List[Any], pairs: List[Any]) -> None:
@@ -15392,8 +15453,8 @@ class SimEngine:
         strength_map = strength_map or {}
         # Season production for CPU auto-lines (hot hand) — see _gm_hot_hand_adj.
         self._gm_current_ledger = ledger
-        home_dressed, home_gl, home_scratches, _ = self._gm_build_dressed_lineup(home, rng)
-        away_dressed, away_gl, away_scratches, _ = self._gm_build_dressed_lineup(away, rng)
+        home_dressed, home_gl, home_scratches, _ = self._gm_build_dressed_lineup(home, rng, record_healthy_scratches=True)
+        away_dressed, away_gl, away_scratches, _ = self._gm_build_dressed_lineup(away, rng, record_healthy_scratches=True)
         home_units = self._gm_build_game_units(home_dressed, home)
         away_units = self._gm_build_game_units(away_dressed, away)
         home_toi = self._gm_allocate_conserved_toi(rng, home_dressed, home)
@@ -17982,8 +18043,8 @@ class SimEngine:
         self._gm_light_is_playoff = bool(is_playoff)
         # Season production for CPU auto-lines (hot hand) — see _gm_hot_hand_adj.
         self._gm_current_ledger = ledger
-        home_dressed, home_gl, _, _ = self._gm_build_dressed_lineup(home, rng)
-        away_dressed, away_gl, _, _ = self._gm_build_dressed_lineup(away, rng)
+        home_dressed, home_gl, _, _ = self._gm_build_dressed_lineup(home, rng, record_healthy_scratches=True)
+        away_dressed, away_gl, _, _ = self._gm_build_dressed_lineup(away, rng, record_healthy_scratches=True)
         try:
             self._gm_reset_runtime_caches(home, away, extra=list(home_dressed or []) + list(away_dressed or []))
         except Exception:
@@ -19310,8 +19371,11 @@ class SimEngine:
         home_mu = base + mk * diff + 0.16 * float(_rules.get("home_ice_mult", 1.0)) * crowd
         away_mu = base - mk * diff
         try:
-            home_mu += float(team_scoring_pace_bias(home))
-            away_mu += float(team_scoring_pace_bias(away))
+            # A club's style sets the pace of ITS games (both nets), not a free goal edge:
+            # run-and-gun used to add +0.14 to its own scoring only (~+11 GF a season).
+            _pace = 0.5 * (float(team_scoring_pace_bias(home)) + float(team_scoring_pace_bias(away)))
+            home_mu += _pace
+            away_mu += _pace
         except Exception:
             _swallowed_log.debug("suppressed exception", exc_info=True)
 
@@ -19321,16 +19385,22 @@ class SimEngine:
         try:
             # Was 1.70 on top of the matchup term: a 0.20 strength gap became a
             # ~1.6 goal-per-game edge, so contenders won ~85% and standings split in two.
-            home_mu *= math.exp(0.60 * (float(s_home) - 0.56))
-            away_mu *= math.exp(0.60 * (float(s_away) - 0.56))
+            # 0.60 -> 1.00: with the per-team ceiling also binding, a top club (map ~0.72)
+            # beat an average one only ~56% of the time (~98 pts) and the best rosters
+            # couldn't separate. 1.00 puts the best club near 105-114 pts, the worst ~62-72.
+            home_mu *= math.exp(1.00 * (float(s_home) - 0.56))
+            away_mu *= math.exp(1.00 * (float(s_away) - 0.56))
             home_mu *= self._gm_star_scoring_mult(home)
             away_mu *= self._gm_star_scoring_mult(away)
         except Exception:
             _swallowed_log.debug("suppressed exception", exc_info=True)
         # Clamps and the combined cap scale with the Board's scoring rules; before, a
         # passed "more goals" rule raised the base and the cap took it straight back.
-        home_mu = max(1.85 * _board_m, min(3.90 * _board_m, home_mu))
-        away_mu = max(1.75 * _board_m, min(3.75 * _board_m, away_mu))
+        # Ceiling 3.90/3.75 -> 4.60/4.45. The old ceiling clipped every good club home
+        # and away (only the top was clipped, the floor rarely bit), so strength above
+        # ~0.68 bought nothing. The combined cap + pace anchor below still hold league GPG.
+        home_mu = max(1.85 * _board_m, min(4.60 * _board_m, home_mu))
+        away_mu = max(1.75 * _board_m, min(4.45 * _board_m, away_mu))
         # Coaching tactics and back-to-backs act on top of the talent cap; before,
         # a capped contender's tactics and fatigue changed nothing.
         if _tac is not None:
@@ -19381,7 +19451,9 @@ class SimEngine:
         # (4.6 vs 0.6). Total stays put, so league scoring pace doesn't drift.
         _total = (home_mu + away_mu) * math.exp(rng.gauss(0.0, 0.13) - 0.0085)
         _logit = math.log(max(0.05, home_mu) / max(0.05, away_mu))
-        _logit += rng.gauss(0.0, 0.62) * (1.5 if rng.random() < 0.20 else 1.0) * max(0.8, min(1.3, float(sg)))
+        # Nightly process noise 0.62 (x1.5 one night in five) -> 0.45 (x1.25). Poisson
+        # finishing already supplies hockey's randomness; the extra layer was drowning talent.
+        _logit += rng.gauss(0.0, 0.45) * (1.25 if rng.random() < 0.20 else 1.0) * max(0.8, min(1.3, float(sg)))
         _hs = 1.0 / (1.0 + math.exp(-_logit))
         home_mu = max(0.25, min(6.8, _total * _hs))
         away_mu = max(0.25, min(6.8, _total * (1.0 - _hs)))

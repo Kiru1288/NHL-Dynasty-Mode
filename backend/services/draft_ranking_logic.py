@@ -2303,25 +2303,26 @@ def _ranking_violation_reason(row: Dict[str, Any], rank: int) -> Optional[str]:
         if 0 < h < 176 and not _short_elite_exception(row):
             return "short_top10_demoted"
 
-    if rank <= 5 and pot < 78 and ovr < 74:
+    # Round 1 includes real misses. A late first-rounder can sit in the low
+    # 70s of potential. Only an empty card — low ceiling and low ability —
+    # gets pushed down the board.
+    if rank <= 5 and pot < 74 and ovr < 70:
         return "low_ceiling_demoted"
-    if rank <= 10 and pot < 75 and ovr < 70:
+    if rank <= 10 and pot < 70 and ovr < 66:
         return "low_ceiling_demoted"
-    if rank <= 20 and pot < 70 and ovr < 68:
+    if rank <= 20 and pot < 66 and ovr < 63:
         return "low_ceiling_demoted"
-    if rank <= 32 and pot < 60:
+    if rank <= 32 and pot < 58:
         return "low_ceiling_demoted"
-    if rank <= 32 and pot < 64:
+    if rank <= 32 and pot < 62 and ovr < 60:
         if _nhl_ready_low_ceiling_exception(row):
             return None
         return "low_ceiling_demoted"
-    if rank <= 32 and pot < 66 and ovr < 65:
-        return "low_ceiling_demoted"
-    if rank <= 40 and pot <= 60:
+    if rank <= 40 and pot <= 56:
         if _nhl_ready_low_ceiling_exception(row):
             return None
         return "low_ceiling_demoted"
-    if rank <= 64 and pot <= 52:
+    if rank <= 64 and pot <= 50:
         return "low_ceiling_demoted"
     return None
 

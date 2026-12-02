@@ -409,17 +409,19 @@ def _build_unslotted_games(
     pair_items = list(pair_counts.items())
     rng.shuffle(pair_items)
 
+    # Each pair splits its games evenly between the two rinks (2 games = one in each
+    # building, 4 = 2-2). Only an odd game goes by overall home/away balance. Before,
+    # every game went by the league-wide balance alone, so ~20 pairs a season played
+    # both games in one city and 4-game division series went 3-1.
     for (aid, bid), count in pair_items:
-        for _ in range(max(0, int(count))):
-            games.append(
-                _make_game_for_pair(
-                    rng,
-                    aid,
-                    bid,
-                    home_counts,
-                    away_counts,
-                )
-            )
+        count = max(0, int(count))
+        for _ in range(count // 2):
+            for home, away in ((aid, bid), (bid, aid)):
+                home_counts[home] = home_counts.get(home, 0) + 1
+                away_counts[away] = away_counts.get(away, 0) + 1
+                games.append(_UnslottedGame(home_id=home, away_id=away, matchup_key=_pair_key(aid, bid)))
+        if count % 2:
+            games.append(_make_game_for_pair(rng, aid, bid, home_counts, away_counts))
 
     rng.shuffle(games)
     return games
@@ -464,16 +466,23 @@ def _balance_unslotted_games_to_target(
             ]
             if not candidates:
                 break
-            opponent = rng.choice(candidates)
-            out.append(
-                _make_game_for_pair(
-                    rng,
-                    anchor,
-                    opponent,
-                    defaultdict(int),
-                    defaultdict(int),
-                )
-            )
+            # Fewest meetings first (was a random opponent: 1-game and 5-game pairs),
+            # then whoever is furthest under.
+            met: Dict[str, int] = defaultdict(int)
+            for g in out:
+                if g.home_id == anchor:
+                    met[g.away_id] += 1
+                elif g.away_id == anchor:
+                    met[g.home_id] += 1
+            low = min(met.get(o, 0) for o in candidates)
+            pool = [o for o in candidates if met.get(o, 0) == low]
+            opponent = min(pool, key=lambda o: (counts.get(o, 0), rng.random()))
+            hc: Dict[str, int] = defaultdict(int)
+            ac: Dict[str, int] = defaultdict(int)
+            for g in out:
+                hc[g.home_id] += 1
+                ac[g.away_id] += 1
+            out.append(_make_game_for_pair(rng, anchor, opponent, hc, ac))
             continue
 
         anchor = max(over, key=lambda tid: counts.get(tid, 0))
@@ -507,6 +516,14 @@ def _balance_unslotted_games_to_target(
 # ---------------------------------------------------------------------------
 # Slate construction
 # ---------------------------------------------------------------------------
+
+
+# NHL norms (2023-26): teams play ~12-16 back-to-backs, road trips rarely run past
+# 6-7 games (a circus trip), homestands past 7.
+_SEASON_B2B_TARGET = 14
+_SEASON_B2B_CAP = 17
+_MAX_ROAD_TRIP = 7
+_MAX_HOMESTAND = 7
 
 
 def _target_slate_count(games_per_team: int) -> int:
@@ -767,6 +784,16 @@ def _pack_games_into_slates(
     team_days: Dict[str, List[int]] = {tid: [] for tid in team_ids}
     team_counts: Dict[str, int] = {tid: 0 for tid in team_ids}
     team_month_counts: Dict[str, Dict[int, int]] = {tid: {} for tid in team_ids}
+    # Pass-1 placement is chronological, so venue runs and back-to-back counts can be
+    # tracked as games land. Runs: (venue "H"/"A", length).
+    team_run: Dict[str, Tuple[str, int]] = {tid: ("", 0) for tid in team_ids}
+    team_b2b: Dict[str, int] = {tid: 0 for tid in team_ids}
+    b2b_target = max(1, int(round(_SEASON_B2B_TARGET * games_per_team / 82.0)))
+    b2b_cap = max(1, int(round(_SEASON_B2B_CAP * games_per_team / 82.0)))
+
+    def _run_after(tid: str, venue: str) -> int:
+        v, n = team_run.get(tid, ("", 0))
+        return n + 1 if v == venue else 1
 
     # Multiple passes with gradually relaxed rules.
     # Pass 1: strict cadence.
@@ -804,6 +831,25 @@ def _pack_games_into_slates(
                 ):
                     continue
 
+                # Road trips / homestands: hard stop past the NHL's realistic max,
+                # and a lean toward 2-5 game trips instead of 1-game ping-pong.
+                h_run = _run_after(game.home_id, "H")
+                a_run = _run_after(game.away_id, "A")
+                if h_run > _MAX_HOMESTAND or a_run > _MAX_ROAD_TRIP:
+                    continue
+                # Back-to-backs: everyone lands near the same count (was 6-19).
+                b2b_pen = 0.0
+                over_cap = False
+                for tid in (game.home_id, game.away_id):
+                    gap = _last_game_gap(team_days.get(tid, []), day)
+                    if gap == 1:
+                        if team_b2b.get(tid, 0) >= b2b_cap:
+                            over_cap = True
+                        pace = b2b_target * (team_counts.get(tid, 0) / max(1, games_per_team))
+                        b2b_pen += 4.0 * max(0.0, team_b2b.get(tid, 0) - pace)
+                if over_cap:
+                    continue
+
                 score = _game_fit_score(
                     game,
                     day,
@@ -813,6 +859,12 @@ def _pack_games_into_slates(
                     month_bucket,
                     games_per_team,
                 )
+                score -= b2b_pen
+                for tid, venue, run in ((game.home_id, "H", h_run), (game.away_id, "A", a_run)):
+                    if run in (2, 3, 4):
+                        score += 2.0  # keep a trip/homestand going
+                    elif run >= 5:
+                        score -= 3.0 * (run - 4)
 
                 candidates.append((score, idx, game))
 
@@ -826,6 +878,11 @@ def _pack_games_into_slates(
             _, chosen_idx, chosen_game = rng.choice(top)
 
             remaining.pop(chosen_idx)
+
+            for tid, venue in ((chosen_game.home_id, "H"), (chosen_game.away_id, "A")):
+                if _last_game_gap(team_days.get(tid, []), day) == 1:
+                    team_b2b[tid] = team_b2b.get(tid, 0) + 1
+                team_run[tid] = (venue, _run_after(tid, venue))
 
             _place_game(
                 chosen_game,

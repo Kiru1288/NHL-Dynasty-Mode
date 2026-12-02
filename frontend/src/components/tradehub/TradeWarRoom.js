@@ -14,6 +14,7 @@
  */
 import React, { useEffect, useMemo, useState } from "react";
 import { getTradeAssetIntel, getTradeCounter } from "../../services/franchiseService";
+import { teamPalette } from "../boxscore/BoxScoreArcade";
 
 const arr = (v) => (Array.isArray(v) ? v : []);
 const num = (v, d = 0) => {
@@ -33,35 +34,55 @@ const money = (m) => {
 /* Trade Value language                                                */
 /* ------------------------------------------------------------------ */
 
-export function tradeValueTier(value, type = "player") {
+/**
+ * Trade Value words come from where the asset ranks in the league, not fixed numbers:
+ * the value scale grew (stars are 1,500-2,500 now) and fixed cut-offs written for a
+ * 0-200 scale labelled six Senators "Generational Franchise Player".
+ */
+export function tradeValueTier(value, type = "player", meta = null) {
   const v = Number(value);
   if (!Number.isFinite(v)) return "Unrated";
-  if (type === "pick") {
-    if (v >= 60) return "Premium First-Rounder";
-    if (v >= 38) return "Valuable Pick";
-    if (v >= 18) return "Mid-Round Pick";
-    return "Late-Round Flyer";
+  if (v < 0) return "Negative-value contract";
+  const pool = meta ? leagueValues(meta, type === "pick" ? "pick" : "player").sort((a, b) => b - a) : [];
+  if (pool.length >= 30) {
+    const rank = pool.filter((x) => x > v).length + 1;
+    if (type === "pick") {
+      const share = rank / pool.length;
+      if (share <= 0.05) return "Premium first-rounder";
+      if (share <= 0.2) return "Valuable pick";
+      if (share <= 0.5) return "Mid-round pick";
+      return "Late-round flyer";
+    }
+    if (type === "prospect") {
+      if (rank <= 60) return "Blue-chip prospect";
+      if (rank <= 200) return "Strong prospect";
+      return "Development project";
+    }
+    if (rank === 1 && pool[1] && v >= pool[1] * 1.35) return "Generational talent";
+    if (rank <= 5) return "One of the league's best";
+    if (rank <= 25) return "Franchise cornerstone";
+    if (rank <= 75) return "Star";
+    if (rank <= 160) return "Core contributor";
+    if (rank <= 330) return "Regular";
+    if (rank <= 560) return "Depth piece";
+    return "Replacement level";
   }
-  if (type === "prospect") {
-    if (v >= 60) return "Blue-Chip Prospect";
-    if (v >= 30) return "Strong Prospect";
-    return "Development Project";
-  }
-  if (v >= 150) return "Generational Franchise Player";
-  if (v >= 120) return "Elite Franchise Player";
-  if (v >= 90) return "Franchise Cornerstone";
-  if (v >= 60) return "Top-Line Difference Maker";
-  if (v >= 38) return "Core Contributor";
-  if (v >= 18) return "Depth Piece";
-  if (v >= 0) return "Replacement Level";
-  return "Negative-Value Contract";
+  // No league context: rough words on today's scale.
+  if (type === "pick") return v >= 700 ? "Premium first-rounder" : v >= 300 ? "Valuable pick" : v >= 120 ? "Mid-round pick" : "Late-round flyer";
+  if (type === "prospect") return v >= 500 ? "Blue-chip prospect" : v >= 200 ? "Strong prospect" : "Development project";
+  if (v >= 1200) return "Franchise cornerstone";
+  if (v >= 500) return "Star";
+  if (v >= 250) return "Core contributor";
+  if (v >= 120) return "Regular";
+  if (v >= 40) return "Depth piece";
+  return "Replacement level";
 }
 
 function tierTone(value) {
   const v = num(value, 0);
-  if (v >= 120) return "elite";
-  if (v >= 60) return "high";
-  if (v >= 18) return "mid";
+  if (v >= 1200) return "elite";
+  if (v >= 400) return "high";
+  if (v >= 120) return "mid";
   if (v >= 0) return "low";
   return "neg";
 }
@@ -182,7 +203,7 @@ export function TradeValueHero({ asset, meta, intel = null, compact = false }) {
   if (!asset) return null;
   const kind = assetKind(asset);
   const value = assetValue(asset);
-  const tier = tradeValueTier(value, kind);
+  const tier = tradeValueTier(value, kind, meta);
   const pct = leaguePercentileLabel(value, meta, kind);
   const data = intel?.data || null;
   const loading = intel?.status === "loading";
@@ -426,11 +447,19 @@ export function PackageList({
   const rows = arr(slots);
   const filled = rows.map((asset, index) => ({ asset, index })).filter((r) => r.asset);
   const full = filled.length >= maxSlots;
-  const boxes = Array.from({ length: maxSlots }, (_, i) => filled[i] || null);
+  const pal = team ? teamPalette(team) : null;
+  const lum = (hex) => {
+    const n = parseInt(String(hex || "").replace("#", ""), 16);
+    return Number.isFinite(n) ? (0.299 * ((n >> 16) & 255) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255)) / 255 : 0.3;
+  };
+  const trayStyle = pal
+    ? { "--tray-team": pal.primary, "--tray-team-2": pal.secondary, "--tray-ink": lum(pal.primary) > 0.62 ? "#15112b" : "#ffffff" }
+    : undefined;
   const capSum = filled.reduce((acc, { asset }) => acc + (asset?.type === "pick" ? 0 : num(asset?.capHit)), 0);
   return (
     <section
-      className={`kd-tray side-${side}${over ? " is-over" : ""}${filled.length ? " has-items" : ""}`}
+      className={`kd-tray side-${side}${pal ? " has-team" : ""}${over ? " is-over" : ""}${filled.length ? " has-items" : ""}`}
+      style={trayStyle}
       onDragOver={(e) => {
         e.preventDefault();
         if (!over) setOver(true);
@@ -448,29 +477,30 @@ export function PackageList({
         <div className="kd-tray-title">
           <strong>{title}</strong>
           <span>
-            {filled.length}/{maxSlots}
+            {filled.length ? `${filled.length} asset${filled.length === 1 ? "" : "s"}` : "Nothing yet"}
             {filled.length && capSum > 0 ? ` · $${capSum.toFixed(2)}M cap` : ""}
           </span>
         </div>
         <div className="kd-tray-total" title="Total trade value">
-          <em>VALUE</em>
+          <em>TRADE VALUE</em>
           <b>{filled.length && totalValue != null ? fmt1(totalValue) : "0.0"}</b>
         </div>
       </header>
       <ol className="kd-tray-slots">
-        {boxes.map((row, i) =>
-          row ? (
-            <li key={`${side}-${row.index}-${row.asset.type}-${row.asset.id}`} className="kd-slot is-filled">
-              {renderAsset(row.asset, row.index)}
-            </li>
-          ) : (
-            <li key={`${side}-empty-${i}`} className="kd-slot is-empty">
-              <button type="button" className="kd-slot-add" onClick={onAdd} disabled={full || !onAdd}>
-                <span className="kd-itembox" aria-hidden="true">?</span>
-                <span>{i === filled.length ? (filled.length ? addLabel : emptyHint || addLabel) : ""}</span>
-              </button>
-            </li>
-          ),
+        {filled.map((row) => (
+          <li key={`${side}-${row.index}-${row.asset.type}-${row.asset.id}`} className="kd-slot is-filled">
+            {renderAsset(row.asset, row.index)}
+          </li>
+        ))}
+        {!full ? (
+          <li key={`${side}-add`} className={`kd-slot is-empty${filled.length ? " is-more" : " is-first"}`}>
+            <button type="button" className="kd-slot-add" onClick={onAdd} disabled={!onAdd}>
+              <span className="kd-itembox" aria-hidden="true">+</span>
+              <span>{filled.length ? addLabel : emptyHint || addLabel}</span>
+            </button>
+          </li>
+        ) : (
+          <li key={`${side}-full`} className="kd-slot-full">Package is at the {maxSlots}-asset limit</li>
         )}
       </ol>
     </section>
@@ -922,7 +952,7 @@ export function MarketableAssets({ meta, teamId, onPick, limit = 6 }) {
               <span className={`twr-tv-num tone-${tierTone(p.tradeValue)}`}>{fmt1(p.tradeValue)}</span>
               <span className="twr-marketable-main">
                 <b>{p.name}</b>
-                <em>{p.pos} · {tradeValueTier(p.tradeValue, assetKind(p))}</em>
+                <em>{p.pos} · {tradeValueTier(p.tradeValue, assetKind(p), meta)}</em>
               </span>
               <span className="twr-marketable-pct">{leaguePercentileLabel(p.tradeValue, meta, assetKind(p)).replace(" league-wide", "")}</span>
             </button>

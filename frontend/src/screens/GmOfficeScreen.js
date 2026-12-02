@@ -438,13 +438,34 @@ function DealDesk({ data, act, reload, teamsById, uid, partners, setPartners }) 
         ))}
       </Card>
 
-      <Card title="Rulebook" sub="What the league office will check.">
-        {(data.rules || []).map((r) => (
-          <div key={r.rule} className={`gmo-rule gmo-rule--${r.status}`}>
-            <b>{r.rule}</b>
-            <small>{r.detail}</small>
-          </div>
-        ))}
+      <Card title="Rulebook" sub="Only the rules that matter right now.">
+        {(() => {
+          const rules = data.rules || [];
+          const live = rules.filter((r) => r.status && r.status !== "ok");
+          const quiet = rules.filter((r) => !r.status || r.status === "ok");
+          return (
+            <>
+              {live.length === 0 ? <Empty>Nothing is blocking a trade today.</Empty> : null}
+              {live.map((r) => (
+                <div key={r.rule} className={`gmo-rule gmo-rule--${r.status}`}>
+                  <b>{r.rule}</b>
+                  <small>{r.detail}</small>
+                </div>
+              ))}
+              {quiet.length ? (
+                <details className="gmo-rule-more">
+                  <summary>{quiet.length} other rule{quiet.length === 1 ? "" : "s"} · all clear</summary>
+                  {quiet.map((r) => (
+                    <div key={r.rule} className="gmo-rule gmo-rule--ok">
+                      <b>{r.rule}</b>
+                      <small>{r.detail}</small>
+                    </div>
+                  ))}
+                </details>
+              ) : null}
+            </>
+          );
+        })()}
         {(data.retention_log || []).length ? <h4 className="gmo-sub">Broker deals</h4> : null}
         {(data.retention_log || []).map((r, i) => <small key={i} className="gmo-log">{r.name}: {r.pct_of_full}% kept by {teamsById[r.broker]?.abbr}</small>)}
       </Card>
@@ -453,6 +474,15 @@ function DealDesk({ data, act, reload, teamsById, uid, partners, setPartners }) 
 }
 
 /* ───────────────────────────── Negotiation ───────────────────────────── */
+
+function priceWord(mult) {
+  const m = Number(mult) || 1;
+  if (m >= 1.12) return "Charges you a lot more";
+  if (m > 1.015) return "Charges a premium";
+  if (m <= 0.9) return "Gives you a real break";
+  if (m < 0.985) return "Gives you a break";
+  return "Fair prices";
+}
 
 function Negotiation({ data, act, reload, teamsById, uid }) {
   const [wTeam, setWTeam] = useState("");
@@ -495,7 +525,7 @@ function Negotiation({ data, act, reload, teamsById, uid }) {
               <Meter value={r.score} tone={r.score >= 62 ? "green" : r.score >= 42 ? "yellow" : "red"} />
               <div className="gmo-rel__stats">
                 <span>{r.tier}</span>
-                <span className={Math.round((r.price_mult - 1) * 100) > 0 ? "is-neg" : Math.round((r.price_mult - 1) * 100) < 0 ? "is-pos" : ""}>{Math.round((r.price_mult - 1) * 100) > 0 ? "+" : Math.round((r.price_mult - 1) * 100) === 0 ? "±" : ""}{Math.round((r.price_mult - 1) * 100)}% price</span>
+                <span className={r.price_mult > 1.015 ? "is-neg" : r.price_mult < 0.985 ? "is-pos" : ""}>{priceWord(r.price_mult)}</span>
               </div>
               <div className="gmo-pips" title="Rejections today">
                 {Array.from({ length: r.patience_limit || 4 }).map((_, i) => <i key={i} className={i < r.patience_used ? "is-used" : ""} />)}
@@ -505,7 +535,9 @@ function Negotiation({ data, act, reload, teamsById, uid }) {
                 {r.leverage ? <em className={`gmo-tag ${r.leverage.worked ? "gmo-tag--good" : "gmo-tag--hurt"}`}>{r.leverage.worked ? "Leverage" : "Bluff burned"}</em> : null}
               </div>
               {r.history?.[0] ? <small className="gmo-rel__why">{r.history[0].delta > 0 ? "▲" : "▼"} {r.history[0].why}</small> : null}
-              <button type="button" className="gmo-mini" disabled={!!r.leverage} onClick={() => act({ action: "bluff", team_id: r.team_id }).then(reload)}>"I have a better offer"</button>
+              {String(r.team_id) === String(wTeam) && !r.leverage ? (
+                <button type="button" className="gmo-mini" title="Only works while you're talking to this club. Burns trust if he calls it." onClick={() => act({ action: "bluff", team_id: r.team_id }).then(reload)}>Claim a better offer</button>
+              ) : null}
             </div>
           ))}
         </div>
@@ -549,7 +581,7 @@ function Negotiation({ data, act, reload, teamsById, uid }) {
                   <option value="quiet">Quietly</option>
                   <option value="public">Publicly</option>
                 </select>
-                <button type="button" className={`gmo-mini ${p.hold ? "is-on" : ""}`} onClick={() => act({ action: "hold", player_id: p.id, on: !p.hold, days: 3 }).then(reload)}>{p.hold ? "Unhold" : "Hold out"}</button>
+                <button type="button" className={`gmo-mini ${p.hold ? "is-on" : ""}`} onClick={() => act({ action: "hold", player_id: p.id, on: !p.hold, days: 3 }).then(reload)}>{p.hold ? "Back on the market" : "Off-limits 3 days"}</button>
                 <button type="button" className="gmo-mini" onClick={() => act({ action: "auction_start", player_id: p.id, days: 2 }).then(reload)}>Auction</button>
                 {p.clause !== "None" ? <button type="button" className="gmo-mini" onClick={() => act({ action: "leak", player_id: p.id, kind: "ntc" }).then(reload)}>Leak</button> : null}
               </PlayerLine>
@@ -754,7 +786,7 @@ function Contracts({ data, act, reload, teamsById, uid, clauseTeam, setClauseTea
         {(data.draftees || []).length === 0 ? <Empty>Every draftee is signed.</Empty> : null}
         {(data.draftees || []).map((p) => (
           <div key={p.id} className="gmo-draftee">
-            <b>{p.name}</b><small>{p.pos} · {p.age} · pot {p.pot}</small>
+            <b>{p.name}</b><small>{p.pos} · {p.age} · {Number(p.pot) >= 90 ? "A" : Number(p.pot) >= 84 ? "B+" : Number(p.pot) >= 78 ? "B" : Number(p.pot) >= 72 ? "C+" : "C"} prospect</small>
             <Meter value={Math.max(0, 730 - p.days_to_deadline)} max={730} tone={p.days_to_deadline <= 120 ? "red" : "yellow"} />
             <em className={p.days_to_deadline <= 120 ? "gmo-bad" : ""}>{p.days_to_deadline} days</em>
           </div>
@@ -963,6 +995,7 @@ function Intel({ data, act, reload, teamsById, uid, intelTeam, setIntelTeam, set
       </Card>
 
       <Card title="Buyers & sellers" sub="From standings, direction, form and cap room." className="gmo-span">
+        <MarketSpectrum board={board} />
         <div className="gmo-board">
           {["Buyer", "On the fence", "Seller"].map((lab) => (
             <div key={lab} className={`gmo-board__col gmo-board__col--${lab.split(" ")[0].toLowerCase()}`}>
@@ -978,6 +1011,36 @@ function Intel({ data, act, reload, teamsById, uid, intelTeam, setIntelTeam, set
           ))}
         </div>
       </Card>
+    </div>
+  );
+}
+
+/** One line, sellers on the left and buyers on the right, every club placed by its score. */
+function MarketSpectrum({ board }) {
+  const rows = (board || []).filter((b) => Number.isFinite(Number(b.score)));
+  if (rows.length < 2) return null;
+  const lim = Math.max(1.5, ...rows.map((b) => Math.abs(Number(b.score))));
+  const placed = [...rows]
+    .sort((a, b) => Number(a.score) - Number(b.score))
+    .map((b, i) => ({ ...b, x: 50 + (Number(b.score) / lim) * 46, lane: i % 3 }));
+  return (
+    <div className="gmo-spectrum" aria-label="Market spectrum, sellers to buyers">
+      <div className="gmo-spectrum__track">
+        <span className="gmo-spectrum__zone is-seller" style={{ width: `${50 - (0.5 / lim) * 46}%` }} />
+        <span className="gmo-spectrum__zone is-fence" style={{ width: `${(1 / lim) * 46}%` }} />
+        <span className="gmo-spectrum__zone is-buyer" />
+        {placed.map((b) => (
+          <i
+            key={b.team_id}
+            className={`gmo-spectrum__dot lane-${b.lane} is-${String(b.label).split(" ")[0].toLowerCase()}`}
+            style={{ left: `${b.x}%` }}
+            title={`${b.abbr} · ${b.label} (${Number(b.score).toFixed(2)})`}
+          >
+            {b.abbr}
+          </i>
+        ))}
+      </div>
+      <div className="gmo-spectrum__ends"><span>◀ Selling</span><span>On the fence</span><span>Buying ▶</span></div>
     </div>
   );
 }
@@ -1031,7 +1094,7 @@ function Org({ data, act, reload, teamsById }) {
         {(o.asks || []).map((a, i) => <small key={i} className="gmo-log">{a.ok ? "✔ approved" : "✘ denied"} · day {a.day}</small>)}
       </Card>
 
-      <Card title={`Coach ${c.name || ""}`} sub="Get him what he asks for; trade his go-to guys and he'll let you know.">
+      <Card title={String(c.name || "").trim().length > 3 ? `Head coach · ${c.name}` : "Head coach"} sub="Get him what he asks for; trade his go-to guys and he'll let you know.">
         <div className="gmo-budget">
           <div className="gmo-budget__nums"><b>{c.gm_trust}</b><small>trust in the GM</small></div>
           <Meter value={c.gm_trust} tone={c.gm_trust >= 60 ? "green" : c.gm_trust >= 40 ? "yellow" : "red"} />
@@ -1043,20 +1106,26 @@ function Org({ data, act, reload, teamsById }) {
         </ul>
       </Card>
 
-      <Card title="Deadline frenzy" sub={fr.active ? "It's deadline day. The phones won't stop." : `${data.deadline?.days_to_deadline ?? "—"} days to the deadline.`}>
-        <div className="gmo-clock">
-          {hours.map((h) => (
-            <span key={h} className={`gmo-clock__h ${fr.active && h <= fr.hour ? "is-past" : ""} ${fr.active && h === fr.hour ? "is-now" : ""}`}>{h > 12 ? h - 12 : h}{h >= 12 ? "pm" : "am"}</span>
-          ))}
-        </div>
-        <button type="button" className="gmo-btn gmo-btn--go" disabled={!fr.active || fr.hour >= 15} onClick={() => act({ action: "frenzy_next" }).then(reload)}>Next hour ▶</button>
-        {(fr.calls || []).map((call, i) => (
-          <div key={i} className="gmo-call">
-            <em>{call.hour}:00</em>
-            {call.rumor ? <span><i className="gmo-px gmo-px--mail" /> {call.rumor}</span> : <span><i className="gmo-px gmo-px--bolt" /> {teamsById[call.partner_team_id]?.abbr}: {(call.user_gets || []).map((x) => x.name).join(", ")} for {(call.user_gives || []).map((x) => x.name).join(", ")}</span>}
+      {fr.active || (Number.isFinite(Number(data.deadline?.days_to_deadline)) && Number(data.deadline?.days_to_deadline) <= 7) ? (
+        <Card title="Deadline frenzy" sub={fr.active ? "It's deadline day. The phones won't stop." : `${data.deadline?.days_to_deadline ?? "—"} days to the deadline.`}>
+          <div className="gmo-clock">
+            {hours.map((h) => (
+              <span key={h} className={`gmo-clock__h ${fr.active && h <= fr.hour ? "is-past" : ""} ${fr.active && h === fr.hour ? "is-now" : ""}`}>{h > 12 ? h - 12 : h}{h >= 12 ? "pm" : "am"}</span>
+            ))}
           </div>
-        ))}
-      </Card>
+          <button type="button" className="gmo-btn gmo-btn--go" disabled={!fr.active || fr.hour >= 15} onClick={() => act({ action: "frenzy_next" }).then(reload)}>Next hour ▶</button>
+          {(fr.calls || []).map((call, i) => (
+            <div key={i} className="gmo-call">
+              <em>{call.hour}:00</em>
+              {call.rumor ? <span><i className="gmo-px gmo-px--mail" /> {call.rumor}</span> : <span><i className="gmo-px gmo-px--bolt" /> {teamsById[call.partner_team_id]?.abbr}: {(call.user_gets || []).map((x) => x.name).join(", ")} for {(call.user_gives || []).map((x) => x.name).join(", ")}</span>}
+            </div>
+          ))}
+        </Card>
+      ) : (
+        <Card title="Deadline frenzy" sub="Opens the week of the trade deadline.">
+          <Empty>{Number.isFinite(Number(data.deadline?.days_to_deadline)) && Number(data.deadline?.days_to_deadline) < 99 ? `${Number(data.deadline?.days_to_deadline)} days to go. Hour-by-hour calls start on deadline day.` : "The deadline has passed for this season."}</Empty>
+        </Card>
+      )}
 
       <Card title="Rental pricing curve" sub="What contenders add for an expiring player as the deadline nears.">
         <RentalCurve points={[...(data.rental_curve || [])]} now={data.rental_now} />

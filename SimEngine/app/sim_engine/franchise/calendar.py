@@ -106,8 +106,19 @@ def _all_star_window(season_start_year: int) -> Tuple[date, date]:
 
     if _olympic_winter_season_by_end_year(end_year):
         return _empty_date_window(end_year)
+    # Best-on-best February years replace the All-Star Game (2025: 4 Nations, no ASG).
+    # Before, those seasons got both breaks.
+    if _four_nations_season(season_start_year):
+        return _empty_date_window(end_year)
 
     return date(end_year, 1, 30), date(end_year, 2, 2)
+
+
+def trade_deadline_date(season_start_year: int) -> date:
+    """First Friday on/after Mar 2 (2023 Mar 3, 2024 Mar 8, 2025 Mar 7, 2026 Mar 6)."""
+    end_year = _season_end_year(season_start_year)
+    d = date(end_year, 3, 2)
+    return d + timedelta(days=(4 - d.weekday()) % 7)
 
 
 def _olympic_window(season_start_year: int) -> Tuple[date, date]:
@@ -232,7 +243,10 @@ def classify_calendar_day(
             ui_note = "International best-on-best · NHL schedule pause"
 
         # Trade deadline.
-        if (d.month == 2 and d.day >= 25) or (d.month == 3 and d.day <= 10):
+        # Deadline window: the ten days up to deadline day (was a fixed Feb 25-Mar 10,
+        # so the deadline itself always fell on Mar 10, whatever the weekday).
+        _tdl = trade_deadline_date(season_start_year)
+        if _tdl - timedelta(days=10) <= d <= _tdl:
             tags.append("trade_deadline")
             if allows:
                 ui_phase = "Trade Deadline Window"

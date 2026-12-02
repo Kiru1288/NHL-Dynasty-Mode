@@ -1400,6 +1400,7 @@ function CalendarScreen(props = {}) {
   const [legendFilter, setLegendFilter] = useState(null);
   const [worldJuniorsMenuOpen, setWorldJuniorsMenuOpen] = useState(false);
   const [intlMenuOpen, setIntlMenuOpen] = useState(false);
+  const [intlInitialId, setIntlInitialId] = useState("");
   const [wjcMenuSnapshot, setWjcMenuSnapshot] = useState(null);
 
   const calendarRootRef = useRef(null);
@@ -2545,8 +2546,8 @@ function CalendarScreen(props = {}) {
               <button
                 className="nhlcal-wjc-hub-button nhlcal-intl-hub-button"
                 type="button"
-                onClick={() => setIntlMenuOpen(true)}
-                title="4 Nations, Olympics and World Championship: schedule, rosters and results"
+                onClick={() => { setIntlInitialId(""); setIntlMenuOpen(true); }}
+                title="World Juniors, youth events, 4 Nations, Olympics and Worlds: schedule, rosters and results by season"
               >
                 <span aria-hidden="true">◎</span>
                 International
@@ -3095,6 +3096,10 @@ function CalendarScreen(props = {}) {
           onOpenInternational={
             isInternationalCalendarEvent(selectedEvent)
               ? () => {
+                  // Open the clicked tournament (season_anchor_2026_worlds_2027_start -> worlds_2027), not
+                  // whatever the hub would pick for the current season.
+                  const raw = String(selectedEvent?.id || selectedEvent?.event_id || "");
+                  setIntlInitialId(raw.replace(/^season_anchor_\d+_/, "").replace(/_(start|final)$/, ""));
                   setSelectedEvent(null);
                   setIntlMenuOpen(true);
                 }
@@ -3108,7 +3113,7 @@ function CalendarScreen(props = {}) {
         />
       ) : null}
 
-      {intlMenuOpen ? <InternationalTournamentMenu onClose={() => setIntlMenuOpen(false)} /> : null}
+      {intlMenuOpen ? <InternationalTournamentMenu key={intlInitialId || "hub"} initialId={intlInitialId} onClose={() => setIntlMenuOpen(false)} /> : null}
 
       {worldJuniorsMenuOpen ? (
         <div className="nhlcal-wjc-menu-host" role="presentation">

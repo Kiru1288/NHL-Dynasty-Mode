@@ -1769,6 +1769,7 @@ def _franchise_log_injury_and_ui(
         "date": cur_date,
         "calendar_day": cur_date,
         "calendar_iso": str(calendar_iso or ""),
+        "season_year": int(getattr(session, "season_calendar_year", 0) or 0),
         "status": "INJURED",
     }
 
@@ -1790,6 +1791,7 @@ def _franchise_log_injury_and_ui(
                 "team_abbrev": team_abbr,
                 "calendar_day": cur_date,
                 "calendar_iso": str(calendar_iso or ""),
+                "season_year": int(getattr(session, "season_calendar_year", 0) or 0),
             }
         )
         if len(session.injury_log_major) > 200:
@@ -4156,6 +4158,10 @@ def _franchise_resolve_game_score(
 ) -> Any:
     from app.sim_engine.engine import ScoreResult
 
+    try:
+        sim._gm_playoff_game_active = bool(is_playoff)
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
     override = getattr(session, "_live_score_override", None)
     if override and override.get("key") == (str(hid), str(aid), int(calendar_day)):
         session._live_score_override = None
@@ -13672,8 +13678,9 @@ def _rubber_band_strength_map(raw: Dict[str, Any], league: Any, user_team_id: st
     if len(out) < 4:
         return out
     mean = sum(out.values()) / len(out)
-    for key, value in list(out.items()):
-        out[key] = value + (mean - value) * 0.20
+    # A league-wide 20% pull toward the mean used to run on every club, every refresh,
+    # on top of the tanh squash in _build_strength_map: the best rosters lost a fifth
+    # of their edge for nothing. Only the opt-in user rubber band below remains.
     try:
         from app.sim_engine.trades.trade_market_adaptive import user_dominance
 
@@ -16725,6 +16732,14 @@ def _finalize_regular_calendar_day(
         _swallowed_log.debug("suppressed exception", exc_info=True)
     if not bulk:
         _run_due_development_ticks(session)
+    try:
+        # Draft board trail: the September anchor on the first regular day (bulk or not),
+        # then one snapshot a week on day sims (bulk runs take theirs at the end). The only
+        # live call used to be season's end, so "preseason" on every chart was April.
+        if not getattr(session, "draft_preseason_rank", None) or not bulk:
+            snapshot_draft_rank_prev(session, session.sim)
+    except Exception:
+        _swallowed_log.debug("draft rank snapshot failed", exc_info=True)
 
     _sync_wjc_away_from_nhl(session, day_meta)
     _maybe_enqueue_wjc_loan_decisions(session, day_meta)
@@ -22702,6 +22717,11 @@ def advance_franchise_bulk(
                     _sync_prospect_stats_to_calendar(session, force=True)
             except Exception:
                 _swallowed_log.debug("suppressed exception", exc_info=True)
+            if str(getattr(session, "phase", "") or "").lower() in ("regular", "regular_season"):
+                try:
+                    snapshot_draft_rank_prev(session, session.sim)
+                except Exception:
+                    _swallowed_log.debug("draft rank snapshot failed", exc_info=True)
         _fin_ms = (time.perf_counter() - _fin_t0) * 1000.0
         try:
             _pm = dict(session._sim_progress.get("phase_ms") or {})
@@ -24377,7 +24397,7 @@ def _event_days_payload(
     elif delta == 0:
         display = "TODAY"
     else:
-        display = f"{delta} DAYS"
+        display = f"{delta} DAY{'' if delta == 1 else 'S'}"
     return {"label": label, "date": raw_date, "days_until": int(delta), "display": display}
 
 
@@ -29385,6 +29405,25 @@ def get_cached_draft_class_rankings(session: FranchiseSession, sim: Any) -> Dict
     # draft-board rebuild every time the Draft Class screen is opened.
     league = getattr(sim, "league", None) if sim is not None else None
     # Bust stale boards built before top-slot OVR floors / attribute-lift removal.
+    if not getattr(session, "_draft_historical_talent_v1", False):
+        try:
+            from app.sim_engine.league_hierarchy_bootstrap import ensure_historical_draft_talent
+
+            cal_year = int(getattr(session, "season_calendar_year", 0) or 0)
+            boot_rng = getattr(sim, "rng", None) if sim is not None else None
+            if ensure_historical_draft_talent(
+                league,
+                boot_rng,
+                draft_year=(cal_year + 1) if cal_year else None,
+            ):
+                session._prospect_revision = int(getattr(session, "_prospect_revision", 0) or 0) + 1
+        except Exception:
+            _swallowed_log.debug("suppressed exception", exc_info=True)
+        session._cached_draft_class_rankings = None
+        session._cached_draft_class_hud_payload = None
+        session._draft_class_detail_cache = None
+        session._prospect_profile_by_id_cache = None
+        setattr(session, "_draft_historical_talent_v1", True)
     if not getattr(session, "_draft_board_ovr_floors_v3", False):
         session._cached_draft_class_rankings = None
         session._cached_draft_class_hud_payload = None

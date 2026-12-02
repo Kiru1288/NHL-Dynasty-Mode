@@ -84,6 +84,18 @@ def test_buy_player_respects_full_roster(session):
     _assert_all_accepted(session, out)
 
 
+def test_no_desperate_pick_swap_before_the_draft(session):
+    """A 1st for a 2nd in the regular season is not a desperate offer."""
+    ctx = _trade_context(session)
+    pick = next(r for r in _team_picks(ctx["league"], str(session.user_team_id), ctx) if int(r["round"]) == 2)
+    out = find_trade_offers(
+        session, asset_type="pick", asset_id=str(pick["pick_id"]), mode="sell", desperate_only=True,
+    )
+    assert out["offers"] == []
+    shopped = find_trade_offers(session, asset_type="pick", asset_id=str(pick["pick_id"]), mode="sell")
+    assert not any(o.get("desperate") for o in shopped["offers"])
+
+
 def test_rejects_unknown_asset(session):
     with pytest.raises(ValueError):
         find_trade_offers(session, asset_type="player", asset_id="nope", mode="sell")

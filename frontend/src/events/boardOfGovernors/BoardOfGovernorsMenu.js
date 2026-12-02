@@ -27,13 +27,6 @@ const SCALE_COPY = {
   moderate: "Moderate change: some clubs will feel it",
   major: "Major change: real money or points move between clubs",
 };
-const FAN_TIER_ROWS = [
-  ["Electric", "85+"],
-  ["Loyal", "70–84"],
-  ["Steady", "55–69"],
-  ["Restless", "40–54"],
-  ["Hostile", "under 40"],
-];
 
 function asArray(v) {
   return Array.isArray(v) ? v : [];
@@ -150,40 +143,6 @@ function buildCase(proposal) {
 }
 
 /* ---------------------------------------------------------------- ticker */
-
-function FanTicker({ rows }) {
-  const list = asArray(rows);
-  if (!list.length) return null;
-  const items = list.map((r) => {
-    const d = num(r.delta);
-    const dir = d > 0.4 ? "up" : d < -0.4 ? "down" : "flat";
-    return (
-      <span key={r.team_id} className={`${P}-tick ${r.is_user ? "is-user" : ""}`}>
-        <Logo abbr={r.abbr} size={22} />
-        <span className={`${P}-tick-ab`}>{r.abbr}</span>
-        <span className={`${P}-tick-v ${tierTone(r.tier)}`}>{Math.round(num(r.value))}</span>
-        <span className={`${P}-tick-d ${dir}`}>
-          {dir === "up" ? "▲" : dir === "down" ? "▼" : "·"}
-          {dir !== "flat" ? Math.abs(d).toFixed(1) : ""}
-        </span>
-        <span className={`${P}-tick-t`}>{r.tier}</span>
-      </span>
-    );
-  });
-  return (
-    <div className={`${P}-ticker`} aria-label="Fan confidence around the league">
-      <div className={`${P}-ticker-label`}>
-        Fan confidence <small>0–100 · weekly move</small>
-      </div>
-      <div className={`${P}-ticker-view`}>
-        <div className={`${P}-ticker-track`}>
-          {items}
-          {items.map((el) => React.cloneElement(el, { key: `${el.key}-b`, "aria-hidden": true }))}
-        </div>
-      </div>
-    </div>
-  );
-}
 
 /* ---------------------------------------------------------------- vote meter */
 
@@ -435,11 +394,12 @@ function ProposalView({ proposal, tokens, busy, onVote, onLobby, reveal, onNext,
               <div className={`${P}-lobby`}>
                 <span className={`${P}-lobby-copy`}>
                   {lobbied
-                    ? `You lobbied ${lobbied.side === "yes" ? "for" : "against"} it: ${asArray(lobbied.teams).join(", ")}.`
+                    ? `You called ${asArray(lobbied.teams).length} governors to lobby ${lobbied.side === "yes" ? "for" : "against"} it.`
                     : tokens > 0
                       ? `Lobby first? Sways ${lobbyReach} like-minded governors ~${Math.round(18 * (lobbyMult || 1))} pts. ${tokens} call${tokens === 1 ? "" : "s"} left.`
                       : "No lobbying calls left."}
                 </span>
+                {lobbied ? <LobbyCalls lobbied={lobbied} /> : null}
                 {!lobbied && tokens > 0 ? (
                   <span className={`${P}-lobby-btns`}>
                     <button type="button" className={`${P}-chipbtn`} disabled={busy} onClick={() => onLobby("yes")}>
@@ -854,74 +814,166 @@ function ExpansionProtectionPanel({ draft, onSaved }) {
 
 /* ---------------------------------------------------------------- intro */
 
+/* League-wide fan confidence as a ranked list (replaces the scrolling ticker). */
+function FanList({ rows, compact = false }) {
+  const list = [...asArray(rows)].sort((a, b) => num(b.value) - num(a.value));
+  if (!list.length) return null;
+  const userRank = list.findIndex((r) => r.is_user) + 1;
+  return (
+    <section className={`gvx-fans${compact ? " is-compact" : ""}`}>
+      <div className="gvx-h">
+        <span>Fan confidence</span>
+        {userRank ? <em>You rank {userRank} of {list.length}</em> : null}
+      </div>
+      <ol className="gvx-fanlist">
+        {list.map((r, i) => {
+          const d = num(r.delta);
+          const dir = d > 0.4 ? "up" : d < -0.4 ? "down" : "flat";
+          const v = Math.round(num(r.value));
+          return (
+            <li key={r.team_id || r.abbr} className={r.is_user ? "is-user" : ""} title={`${r.name || r.abbr}: ${v} · ${r.tier}`}>
+              <span className="gvx-rk">{i + 1}</span>
+              <Logo abbr={r.abbr} name={r.name} size={22} />
+              <span className="gvx-ab">{r.abbr}</span>
+              <span className="gvx-bar"><i className={tierTone(r.tier)} style={{ width: `${Math.max(0, Math.min(100, v))}%` }} /></span>
+              <b className={tierTone(r.tier)}>{v}</b>
+              <span className={`gvx-mv is-${dir}`}>{dir === "up" ? `▲${Math.abs(d).toFixed(1)}` : dir === "down" ? `▼${Math.abs(d).toFixed(1)}` : ""}</span>
+            </li>
+          );
+        })}
+      </ol>
+    </section>
+  );
+}
+
+/* 32 seats, one per governor, ordered from most to least likely yes, with the pass line. */
+function SeatStrip({ proposal, n }) {
+  const p = proposal || {};
+  const needed = num(p.votes_needed, Math.floor(n / 2) + 1);
+  const decided = p.status && p.status !== "pending";
+  let seats = [];
+  if (decided) {
+    const order = { yes: 0, abstain: 1, no: 2 };
+    seats = [...asArray(p.ballots)].sort((x, y) => (order[x.vote] ?? 1) - (order[y.vote] ?? 1)).map((b) => ({ k: b.vote === "yes" ? "for" : b.vote === "no" ? "against" : "undecided", abbr: b.abbr, user: b.is_user, why: b.reason }));
+  } else {
+    const teams = asArray(p.analysis?.projection?.teams);
+    seats = [...teams].sort((x, y) => num(y.p) - num(x.p)).map((t) => ({ k: t.lean, abbr: t.abbr, why: t.reason, pr: t.p }));
+  }
+  if (!seats.length) {
+    return <div className="gvx-seats-empty">{p.forecast?.label || "No read on the room yet"}</div>;
+  }
+  const counts = seats.reduce((a, s) => {
+    const g = s.k === "for" || s.k === "lean_for" ? "yes" : s.k === "against" || s.k === "lean_against" ? "no" : "und";
+    a[g] = (a[g] || 0) + 1;
+    return a;
+  }, {});
+  const total = Math.max(seats.length, 1);
+  return (
+    <div className="gvx-seats">
+      <div className="gvx-seatrow" style={{ gridTemplateColumns: `repeat(${seats.length}, minmax(0, 1fr))` }}>
+        {seats.map((s, i) => (
+          <i key={`${s.abbr}-${i}`} className={`is-${s.k}${s.user ? " is-user" : ""}`} title={`${s.abbr}: ${LEAN_LABEL[s.k] || s.k}${s.why ? ` — ${s.why}` : ""}${s.pr != null ? ` (${Math.round(num(s.pr) * 100)}%)` : ""}`} />
+        ))}
+        <u style={{ left: `${(needed / total) * 100}%` }} />
+      </div>
+      <div className="gvx-seatkey">
+        {decided ? (
+          <b className={p.status === "passed" ? "is-pass" : "is-fail"}>{p.status === "passed" ? "Passed" : "Defeated"} {num(p.tally?.yes)}–{num(p.tally?.no)}</b>
+        ) : (
+          <>
+            <span className="is-yes">{counts.yes || 0} support</span>
+            <span className="is-und">{counts.und || 0} undecided</span>
+            <span className="is-no">{counts.no || 0} oppose</span>
+          </>
+        )}
+        <em>{needed} needed</em>
+      </div>
+    </div>
+  );
+}
+
+function ottawaLine(club) {
+  if (!club) return "";
+  const why = asArray(club.because)[0];
+  if (why) return why;
+  if (club.net_m != null && Math.abs(num(club.net_m)) >= 0.05) return `${signedM(club.net_m)} a year`;
+  return "No direct effect";
+}
+
+function isMajorMotion(p) {
+  const cat = String(p?.category_label || p?.category || "").toLowerCase();
+  return cat.includes("expansion") || cat.includes("relocation") || p?.analysis?.scale === "major";
+}
+
 function Intro({ gov, proposals, allDone, error, onStart }) {
   const n = num(gov?.meeting?.n_teams, 32);
+  const impact = gov?.user_impact || {};
   const fan = gov?.fan_report || {};
-  const lobbyFx = asArray(fan.effects).find((e) => e.label === "Board lobbying");
   const club = proposals.find((p) => p.analysis?.club)?.analysis?.club;
-  const neverHeard = gov?.rules_never_proposed;
+  const tokens = num(gov?.meeting?.lobby_tokens, 2);
+  const change = num(impact.value_change_pct);
+  const fanEffects = asArray(fan.effects);
+  const sizeMatch = (t) => String(t || "").match(/(\d{2})\s*clubs?/i);
+
   return (
-    <div className={`${P}-intro`}>
-      <main className={`${P}-intro-main`}>
-        <div className={`${P}-intro-top`}>
+    <div className="gvx">
+      <main className="gvx-main">
+        <header className="gvx-head">
           <div>
-            <div className={`${P}-intro-name`} role="heading" aria-level={1}>
-              Tonight's agenda
-            </div>
-            <p className={`${P}-intro-sub`}>
-              {gov?.season_label} annual meeting · {proposals.length || 5} proposals · {n} governors, one vote each
-              {gov?.catalog_size ? ` · picked by the competition committee from a ${gov.catalog_size}-rule docket${neverHeard != null ? ` (${neverHeard} never voted on)` : ""}` : ""}
+            <span className="gvx-kicker">{gov?.season_label} annual meeting of the Board of Governors</span>
+            <div className="gvx-title" role="heading" aria-level={1}>Tonight's agenda</div>
+            <p className="gvx-order">
+              <b>Order of business</b>
+              <span>Opening remarks</span>
+              <span>{tokens} private call{tokens === 1 ? "" : "s"}</span>
+              <span>{proposals.length || 5} motions</span>
+              <span>Roll-call vote</span>
+              <span>Adjournment</span>
             </p>
           </div>
-          <button type="button" className={`${P}-go is-big`} disabled={!proposals.length} onClick={onStart}>
+          <button type="button" className="gvx-go" disabled={!proposals.length} onClick={onStart}>
             {allDone ? "Review the meeting" : "Call the meeting to order"}
           </button>
-        </div>
+        </header>
         {error ? <p className={`${P}-error`}>{error}</p> : null}
-        <ol className={`${P}-agenda-preview`}>
+
+        <ol className="gvx-sheet" aria-label="Motions">
           {proposals.map((p, i) => {
             const a = p.analysis || {};
             const eff = asArray(a.effects).length ? asArray(a.effects) : asArray(p.effects);
-            const proj = a.projection;
+            const major = isMajorMotion(p);
+            const sz = sizeMatch(p.title);
             return (
-              <li key={p.id} className={`${P}-ap`}>
-                <span className={`${P}-ap-n`}>{i + 1}</span>
-                <div className={`${P}-ap-body`}>
-                  <div className={`${P}-ap-cat`}>
-                    {p.category_label} · {p.threshold_label}, {p.votes_needed} of {n} needed
-                    {a.scale ? ` · ${a.scale} change` : ""}
-                  </div>
-                  <div className={`${P}-ap-name`}>{p.title}</div>
-                  <p className={`${P}-ap-sum`}>{p.summary}</p>
-                  <p className={`${P}-ap-fx`}>
-                    {eff.map((e) => (
-                      <span key={`${e.key}-${e.label}`} className={`is-${e.tone || "mixed"}`}>
-                        {e.label} <b>{e.text}</b>
-                      </span>
-                    ))}
-                  </p>
-                </div>
-                <div className={`${P}-ap-side`}>
-                  {a.club ? (
-                    <>
-                      <div className={`${P}-ap-verdict is-${a.club.verdict}`}>{verdictText(a.club)}</div>
-                      <p className={`${P}-ap-why`}>
-                        {asArray(a.club.because)[0] || (a.club.net_m != null ? `${signedM(a.club.net_m)} a year` : "No club-specific effect")}
-                      </p>
-                    </>
+              <li key={p.id} className={`gvx-motion${major ? " is-major" : ""} is-${p.status || "pending"}`}>
+                <span className="gvx-no">{String(i + 1).padStart(2, "0")}</span>
+                <div className="gvx-text">
+                  <span className="gvx-cat">
+                    {p.category_label} · {p.threshold_label}
+                    {a.scale && a.scale !== "minor" ? ` · ${a.scale} change` : ""}
+                  </span>
+                  <h3>{p.title}</h3>
+                  <p>{p.summary}</p>
+                  {major ? (
+                    <dl className="gvx-facts">
+                      {sz ? <div><dt>League size</dt><dd>{n} → {sz[1]}</dd></div> : null}
+                      {eff.map((e) => <div key={`${e.key}-${e.label}`}><dt>{e.label}</dt><dd>{e.text}</dd></div>)}
+                      <div><dt>Votes required</dt><dd>{p.votes_needed} of {n}</dd></div>
+                    </dl>
+                  ) : eff.length ? (
+                    <p className="gvx-changes">
+                      {eff.map((e) => (
+                        <span key={`${e.key}-${e.label}`} className={`is-${e.tone || "mixed"}`}>{e.label} <b>{e.text}</b></span>
+                      ))}
+                    </p>
                   ) : null}
-                  {p.status !== "pending" ? (
-                    <div className={`${P}-ap-read is-${p.status}`}>
-                      {p.status === "passed" ? "Passed" : "Defeated"} {p.tally?.yes}–{p.tally?.no}
-                    </div>
-                  ) : (
-                    <div className={`${P}-ap-read`}>
-                      {p.forecast?.label || "—"}
-                      <small>
-                        {proj ? `≈${num(proj.expected_yes).toFixed(0)} for, ${p.votes_needed} needed` : p.forecast ? `≈${num(p.forecast.expected_yes).toFixed(0)} for, ${p.votes_needed} needed` : ""}
-                      </small>
-                    </div>
-                  )}
+                </div>
+                <div className="gvx-read">
+                  <SeatStrip proposal={p} n={n} />
+                  {a.club ? (
+                    <p className={`gvx-ott is-${a.club.verdict || "neutral"}`}>
+                      <b>{club?.abbr || "You"}</b> {ottawaLine(a.club)}
+                    </p>
+                  ) : null}
                 </div>
               </li>
             );
@@ -929,85 +981,180 @@ function Intro({ gov, proposals, allDone, error, onStart }) {
         </ol>
       </main>
 
-      <aside className={`${P}-intro-side`}>
-        <section>
-          <div className={`${P}-col-head`}>How the room decides</div>
-          <dl className={`${P}-kv`}>
-            <dt>Majority</dt>
-            <dd>{votesNeededFor("majority", n)} votes <small>on-ice, player, schedule, media, uniforms</small></dd>
-            <dt>Two-thirds</dt>
-            <dd>{votesNeededFor("two_thirds", n)} votes <small>cap, contracts, revenue, trades, draft</small></dd>
-            <dt>Three-quarters</dt>
-            <dd>{votesNeededFor("three_quarters", n)} votes <small>relocation, expansion, league structure</small></dd>
-          </dl>
-          <p className={`${P}-prose`}>
-            Each governor votes their own club's interest: market size, profit, contender or rebuilder, cap room. Revenue sharing splits
-            big and small markets; playoff money splits contenders and rebuilders; cap and floor moves split rich and money-losing clubs.
-          </p>
-        </section>
-        <section>
-          <div className={`${P}-col-head`}>Lobbying</div>
-          <p className={`${P}-prose`}>
-            You get {num(gov?.meeting?.lobby_tokens, 2)} call{num(gov?.meeting?.lobby_tokens, 2) === 1 ? "" : "s"} left this meeting, one per
-            proposal. A call reaches the four most persuadable governors whose clubs look like yours and moves each of them toward your side.
-            Your fans set how hard you can push{lobbyFx ? `: right now ${lobbyFx.text}` : ""}. An electric fan base (80+) reaches a fifth governor.
-          </p>
-        </section>
-        <section>
-          <div className={`${P}-col-head`}>The fan confidence ticker</div>
-          <p className={`${P}-prose`}>
-            The strip at the top is every club's fan confidence (0–100) with this week's move. It is real money: gate and merch revenue,
-            home-ice edge, free-agent interest and the weight of your lobbying calls.
-          </p>
-          <div className={`${P}-tiers`}>
-            {FAN_TIER_ROWS.map(([t, r]) => (
-              <span key={t} className={`${tierTone(t)} ${fan.tier === t ? "is-you" : ""}`}>
-                <b>{t}</b> {r}
-              </span>
-            ))}
-          </div>
-          {fan.value != null ? (
-            <>
-              <div className={`${P}-sub`}>
-                Your fans: <b className={tierTone(fan.tier)}>{Math.round(num(fan.value))} {fan.tier}</b>
-                {Math.abs(num(fan.delta)) >= 0.4 ? ` · ${num(fan.delta) > 0 ? "▲" : "▼"} ${Math.abs(num(fan.delta)).toFixed(1)} this week` : ""}
+      <aside className="gvx-side">
+        {club ? (
+          <section className="gvx-club">
+            <div className="gvx-club-id">
+              <Logo abbr={club.abbr} name={club.name} size={40} />
+              <div>
+                <strong>{club.name || "Your club"}</strong>
+                {club.traits?.length ? <small>{listText(club.traits)}</small> : null}
               </div>
-              <dl className={`${P}-kv is-tight`}>
-                {asArray(fan.effects).map((e) => (
+            </div>
+            <dl className="gvx-kv">
+              <dt>Revenue</dt><dd>{impact.annual_revenue_m != null ? money(impact.annual_revenue_m) : "—"}</dd>
+              <dt>Profit</dt><dd className={num(impact.annual_profit_m) >= 0 ? "up" : "down"}>{impact.annual_profit_m != null ? money(impact.annual_profit_m) : "—"}</dd>
+              <dt>Franchise value</dt>
+              <dd>{impact.franchise_value_b != null ? `$${num(impact.franchise_value_b).toFixed(2)}B` : "—"} <small className={change >= 0 ? "up" : "down"}>{`${change >= 0 ? "+" : ""}${change.toFixed(0)}%`}</small></dd>
+              <dt>Fans</dt><dd className={tierTone(fan.tier)}>{fan.value != null ? `${Math.round(num(fan.value))} · ${fan.tier}` : "—"}</dd>
+              <dt>Private calls</dt><dd>{tokens} available</dd>
+            </dl>
+          </section>
+        ) : null}
+
+        {asArray(gov?.political_news).length ? (
+          <section className="gvn-around">
+            <div className={`${P}-col-head`}>Around the league</div>
+            <NewsList items={gov.political_news} />
+          </section>
+        ) : null}
+
+        <FanList rows={gov?.fan_ticker} />
+
+        <section className="gvx-notes">
+          {fanEffects.length ? (
+            <details>
+              <summary>What your fans are worth</summary>
+              <dl className="gvx-kv">
+                {fanEffects.map((e) => (
                   <React.Fragment key={e.label}>
                     <dt>{e.label}</dt>
                     <dd className={e.tone === "pro" ? "up" : e.tone === "con" ? "down" : ""}>{e.text}</dd>
                   </React.Fragment>
                 ))}
               </dl>
-              {asArray(fan.reasons).map((r, i) => (
-                <p key={i} className={`${P}-prose is-${r.tone}`}>{r.text}</p>
-              ))}
-            </>
+            </details>
           ) : null}
+          <details>
+            <summary>Rulebook · {asArray(gov?.rulebook).length} Board rule{asArray(gov?.rulebook).length === 1 ? "" : "s"} in force</summary>
+            {gov?.on_ice?.points ? (
+              <p>{gov.on_ice.points} points · {gov.on_ice.ot_minutes}-minute OT · {gov.on_ice.shootout ? "shootout decides ties" : "no shootout"}</p>
+            ) : null}
+            {gov?.expansion_draft?.due ? <p className="is-alert">Expansion draft this offseason: set your protection list before you leave.</p> : null}
+            <RulesInForce gov={gov || {}} compact />
+          </details>
+          <details>
+            <summary>How governors vote</summary>
+            <p>
+              Each governor votes their own club's interest: market size, profit, contender or rebuilder, cap room. Majority ({votesNeededFor("majority", n)})
+              for on-ice, player, schedule and media rules; two-thirds ({votesNeededFor("two_thirds", n)}) for cap, contracts, revenue, trades and the draft;
+              three-quarters ({votesNeededFor("three_quarters", n)}) for relocation, expansion and league structure.
+            </p>
+          </details>
         </section>
-        <section>
-          <div className={`${P}-col-head`}>Standing rules</div>
-          {gov?.on_ice?.points ? (
-            <p className={`${P}-prose`}>
-              {gov.on_ice.points} points · {gov.on_ice.ot_minutes}-minute overtime · {gov.on_ice.shootout ? "shootout decides ties" : "no shootout (ties stand)"}
-            </p>
-          ) : null}
-          {gov?.expansion_draft?.due ? (
-            <p className={`${P}-prose`}>
-              Expansion draft this offseason ({asArray(gov.expansion_draft.cities).join(" & ")}): set your protection list before you leave the meeting.
-            </p>
-          ) : null}
-          {asArray(gov?.expansion_draft?.upcoming).map((u, i) => (
-            <p key={`up-${i}`} className={`${P}-prose`}>
-              Approved expansion ({asArray(u.cities).join(" & ")}): expansion draft at the {u.draft_offseason} meeting; clubs join for{" "}
-              {u.start_season}-{String((num(u.start_season) + 1) % 100).padStart(2, "0")}.
-            </p>
-          ))}
-          <RulesInForce gov={gov || {}} compact />
-        </section>
-        {club ? <ClubSnapshot gov={gov || {}} club={club} /> : null}
       </aside>
+    </div>
+  );
+}
+
+
+/* ---------------------------------------------------------------- politics */
+
+function NewsList({ items, highlight = null, compact = false }) {
+  const rows = asArray(items).filter((n) => !highlight || highlight.includes(n.id));
+  if (!rows.length) return null;
+  return (
+    <ul className={`gvn-news${compact ? " is-compact" : ""}`}>
+      {rows.map((n) => (
+        <li key={n.id} className={`is-${n.tone || "info"}`}>
+          <b>{n.headline}</b>
+          <span>{n.detail}</span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function ProposalStakes({ proposal, news, club }) {
+  if (!proposal) return null;
+  const a = proposal.analysis || {};
+  const c = a.club || null;
+  const ids = asArray(proposal.news_ids);
+  const verdict = c?.verdict || "neutral";
+  return (
+    <section className="gvn-stakes" aria-label="What this motion means for you">
+      <div className={`${P}-col-head`}>Your stakes</div>
+      {c ? (
+        <>
+          <p className={`gvn-verdict is-${verdict}`}>
+            <b>{club?.abbr || c.abbr || "You"}</b>{" "}
+            {verdict === "good" || verdict === "pro" ? "gain from this" : verdict === "bad" || verdict === "con" ? "lose from this" : "are roughly even on this"}
+            {c.net_m != null && Math.abs(num(c.net_m)) >= 0.05 ? <span> · {signedM(c.net_m)} a year</span> : null}
+          </p>
+          {asArray(c.because).length ? (
+            <ul className="gvn-because">{asArray(c.because).slice(0, 3).map((b) => <li key={b}>{b}</li>)}</ul>
+          ) : null}
+        </>
+      ) : (
+        <p className={`${P}-muted`}>No direct effect on your club.</p>
+      )}
+      {ids.length ? (
+        <>
+          <div className="gvn-sub">Why it's on the table</div>
+          <NewsList items={news} highlight={ids} compact />
+        </>
+      ) : null}
+    </section>
+  );
+}
+
+function LobbyCalls({ lobbied }) {
+  const calls = asArray(lobbied?.calls);
+  if (!calls.length) return null;
+  return (
+    <ul className="gvn-calls" aria-label="Your lobbying calls">
+      {calls.map((c) => (
+        <li key={c.abbr}>
+          <Logo abbr={c.abbr} name={c.name} size={24} />
+          <span><b>{c.abbr}</b> “{c.line}”</span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function VotingArchive({ gov, onBack }) {
+  const hist = asArray(gov?.history);
+  const [filter, setFilter] = React.useState("all");
+  const shown = hist.filter((h) => filter === "all" || (filter === "mine" ? h.user_vote && h.user_vote !== "abstain" && ((h.user_vote === "yes") === (h.status === "passed")) : filter === "lost" ? h.user_vote && h.user_vote !== "abstain" && ((h.user_vote === "yes") !== (h.status === "passed")) : h.status === filter));
+  const seasons = [...new Set(shown.map((h) => h.season))].sort((a, b) => b - a);
+  const won = hist.filter((h) => h.user_vote && h.user_vote !== "abstain" && ((h.user_vote === "yes") === (h.status === "passed"))).length;
+  const cast = hist.filter((h) => h.user_vote && h.user_vote !== "abstain").length;
+  return (
+    <div className="gvn-archive">
+      <header className="gvn-archive-head">
+        <div>
+          <span className="gvx-kicker">Voting record</span>
+          <div className="gvx-title" role="heading" aria-level={2}>The archive</div>
+          <p>{hist.length} motions decided · you were on the winning side {won} of {cast} times you voted</p>
+        </div>
+        <button type="button" className="gvx-go" onClick={onBack}>Back to the meeting</button>
+      </header>
+      <div className="gvn-filters" role="tablist">
+        {[["all", "Everything"], ["passed", "Passed"], ["failed", "Failed"], ["mine", "You won"], ["lost", "You lost"]].map(([k, l]) => (
+          <button key={k} type="button" className={filter === k ? "is-on" : ""} onClick={() => setFilter(k)}>{l}</button>
+        ))}
+      </div>
+      {!shown.length ? <p className={`${P}-muted`}>Nothing here yet. Decided motions are kept season by season.</p> : null}
+      {seasons.map((yr) => (
+        <section key={yr} className="gvn-season">
+          <h3>{yr}-{String((Number(yr) + 1) % 100).padStart(2, "0")}</h3>
+          <table className="gvn-table">
+            <thead><tr><th>Motion</th><th>Type</th><th>Result</th><th>Vote</th><th>You</th></tr></thead>
+            <tbody>
+              {shown.filter((h) => h.season === yr).map((h) => (
+                <tr key={h.proposal_id} className={`is-${h.status}`}>
+                  <td>{h.title}</td>
+                  <td>{h.category_label || h.kind}</td>
+                  <td><b className={h.status === "passed" ? "up" : "down"}>{h.status === "passed" ? "Passed" : "Failed"}</b></td>
+                  <td>{h.yes}–{h.no} <small>({h.votes_needed} needed)</small></td>
+                  <td>{h.user_vote === "yes" ? "Yes" : h.user_vote === "no" ? "No" : "Abstained"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </section>
+      ))}
     </div>
   );
 }
@@ -1442,6 +1589,13 @@ export default function BoardOfGovernorsMenu({ franchiseState = {}, eventData = 
         <div className={`${P}-top-right`}>
           <button
             type="button"
+            className={`${P}-fac-open${stage === "archive" ? " is-on" : ""}`}
+            onClick={() => setStage(stage === "archive" ? (allDone ? "adjourned" : "intro") : "archive")}
+          >
+            {stage === "archive" ? "Back to the meeting" : "Voting archive"}
+          </button>
+          <button
+            type="button"
             className={`${P}-fac-open${stage === "fa_class" ? " is-on" : ""}`}
             onClick={() => setStage(stage === "fa_class" ? (allDone ? "adjourned" : "floor") : "fa_class")}
           >
@@ -1455,7 +1609,6 @@ export default function BoardOfGovernorsMenu({ franchiseState = {}, eventData = 
           </span>
         </div>
       </header>
-      <FanTicker rows={gov?.fan_ticker} />
 
       {stage === "intro" ? (
         <Intro gov={gov || {}} proposals={proposals} allDone={allDone} error={error} onStart={() => setStage(allDone ? "adjourned" : "floor")} />
@@ -1491,8 +1644,8 @@ export default function BoardOfGovernorsMenu({ franchiseState = {}, eventData = 
                 Close the meeting
               </button>
             ) : null}
-            <ClubSnapshot gov={gov || {}} club={club} />
-            <RulesInForce gov={gov || {}} compact />
+            <ProposalStakes proposal={current} news={gov?.political_news} club={club} />
+            <FanList rows={gov?.fan_ticker} compact />
           </nav>
 
           <div className={`${P}-center`}>
@@ -1516,6 +1669,8 @@ export default function BoardOfGovernorsMenu({ franchiseState = {}, eventData = 
           <RoomPanel proposal={current} />
         </div>
       ) : null}
+
+      {stage === "archive" ? <VotingArchive gov={gov || {}} onBack={() => setStage(allDone ? "adjourned" : "intro")} /> : null}
 
       {stage === "fa_class" ? <FaClassView onBack={() => setStage(allDone ? "adjourned" : "floor")} /> : null}
 

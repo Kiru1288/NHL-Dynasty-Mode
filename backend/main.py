@@ -1413,12 +1413,12 @@ def post_negotiation_meeting(body: dict[str, Any] = Body(...), x_franchise_sessi
 
 
 @app.get("/api/franchise/international")
-def get_international_hub(x_franchise_session: Optional[str] = Header(default=None)) -> dict[str, Any]:
+def get_international_hub(season: Optional[int] = None, x_franchise_session: Optional[str] = Header(default=None)) -> dict[str, Any]:
     from services.international_tournaments import hub_payload
     from services.json_safe import json_safe
 
     s = _session_or_404(x_franchise_session)
-    return json_safe(hub_payload(s))
+    return json_safe(hub_payload(s, season))
 
 
 @app.get("/api/franchise/international/{tournament_id}")
@@ -3376,3 +3376,8 @@ app.include_router(_prospect_talk_router)
 from services.player_tracking_sim import router as _live_sim_router  # noqa: E402
 
 app.include_router(_live_sim_router)
+
+# Local editor for backend/data/dynasty_ratings.txt.
+from services.dynasty_ratings_editor import router as _dynasty_ratings_router  # noqa: E402
+
+app.include_router(_dynasty_ratings_router)

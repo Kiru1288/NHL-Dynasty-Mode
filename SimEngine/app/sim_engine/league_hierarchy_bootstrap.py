@@ -206,13 +206,24 @@ def _is_first_year_draft_eligible(player: Any, draft_year: int) -> bool:
     return _player_sept15_age(player, int(draft_year)) == 18
 
 
+# Bump when the historical hit-rate curve changes, so an already-shaped
+# incoming class is rebuilt once instead of keeping the old ceilings.
+HISTORICAL_TALENT_CURVE = 1
+
+
 def _pipeline_already_shaped(player: Any) -> bool:
-    return getattr(player, "_pipeline_shaped_year", None) is not None
+    if getattr(player, "_pipeline_shaped_year", None) is None:
+        return False
+    try:
+        return int(getattr(player, "_historical_talent_curve", 0) or 0) >= HISTORICAL_TALENT_CURVE
+    except (TypeError, ValueError):
+        return False
 
 
 def _stamp_pipeline_shaped(player: Any, draft_year: int) -> None:
     try:
         setattr(player, "_pipeline_shaped_year", int(draft_year))
+        setattr(player, "_historical_talent_curve", HISTORICAL_TALENT_CURVE)
     except Exception:
         _swallowed_log.debug("suppressed exception", exc_info=True)
 
@@ -1425,11 +1436,10 @@ def bootstrap_full_league_hierarchy(
         _swallowed_log.debug("suppressed exception", exc_info=True)
 
 
-# Star-power tiers: (label, weight, franchise/elite/top slot counts, top target ovr)
-# Current ability is NHL-scale. Top picks should look like near-NHL talents a GM
-# would promote within 1–3 years (~78–86 current), not mid-60s juniors.
-# Years stay in the same band. A class can be a little deeper than the last one.
-# A "weak" roll used to strip the top of the draft after the real first class.
+# Star-power tiers: (label, weight, franchise/elite/top slot counts, legacy ovr band).
+# Counts still name the future-board tags. Draft-day overall and potential come
+# from draft_historical_talent, which follows the real hit-rate curve: a steep
+# drop after the top of round 1, then a long flat tail. Not a linear cut.
 _CLASS_STRENGTH_TIERS = [
     ("average", 0.55, 3, 6, 12, (0.82, 0.87)),
     ("strong", 0.35, 3, 7, 13, (0.83, 0.88)),
@@ -1439,10 +1449,12 @@ _CLASS_STRENGTH_TIERS = [
 # Minimum current OVR (0–1) for shaped pipeline stars — used to repair older saves
 # that were generated under the too-low 0.50–0.58 franchise bands.
 _PIPELINE_OVR_REPAIR = {
-    "transcendent": (0.995, 1.0, 1.0),
-    "franchise": (0.78, 0.79, 0.86),
-    "elite": (0.74, 0.74, 0.82),
-    "top": (0.70, 0.70, 0.78),
+    "transcendent": (0.90, 0.92, 0.98),
+    # Only the old ~50-overall stars get lifted. A normal first-rounder now
+    # sits in the high 60s or low 70s and must be left there.
+    "franchise": (0.68, 0.72, 0.80),
+    "elite": (0.64, 0.67, 0.76),
+    "top": (0.60, 0.63, 0.72),
 }
 
 # Depth quality is independent of star power — a class can be top-heavy or deep.
@@ -1628,38 +1640,26 @@ def _assign_residual_dev_potential(
     ovr99 = _player_ovr_frac(player) * 99.0
     depth_shift = {"weak": -3, "average": 0, "strong": 2, "elite": 4}.get(depth_label, 0)
     roll = rng.random()
-
-    if roll < upside_pct * 0.28:
-        pot = rng.randint(82, 93)
+    # Undrafted leftovers. A few can play. Almost none become long careers.
+    if roll < 0.03:
+        pot = rng.randint(82, 88)
         setattr(player, "pipeline_steal", True)
         setattr(player, "dev_type", "elite")
         setattr(player, "pipeline_tier", "pool_upside")
-    elif roll < upside_pct * 0.75:
-        pot = rng.randint(77, 86)
+    elif roll < 0.08 + upside_pct * 0.15:
+        pot = rng.randint(76, 82)
         setattr(player, "pipeline_tier", "pool_upside")
-    elif roll < upside_pct:
-        pot = rng.randint(73, 82)
-        setattr(player, "pipeline_tier", "pool_upside")
-    elif roll < 0.20:
-        pot = rng.randint(76, 86)
+    elif roll < 0.28:
+        pot = rng.randint(70, 76)
         setattr(player, "pipeline_tier", "pool")
-    elif roll < 0.42:
-        pot = rng.randint(72, 82)
-        setattr(player, "pipeline_tier", "pool")
-    elif roll < 0.64:
-        pot = rng.randint(68, 78)
-        setattr(player, "pipeline_tier", "pool")
-    elif roll < 0.82:
-        pot = rng.randint(64, 74)
-        setattr(player, "pipeline_tier", "pool")
-    elif roll < 0.93:
-        pot = rng.randint(62, 72)
+    elif roll < 0.55:
+        pot = rng.randint(64, 72)
         setattr(player, "pipeline_tier", "pool")
     else:
-        pot = rng.randint(60, 70)
+        pot = rng.randint(58, 66)
         setattr(player, "pipeline_tier", "pool")
 
-    pot = int(min(99, pot + depth_shift))
+    pot = int(min(90, pot + max(-2, min(2, depth_shift))))
     # A year of junior growth left many draft-age kids at or above this ceiling, so
     # "pot = max(ovr + 2, pot)" stamped potential right on top of overall and the
     # class read as capped. Re-base them to a draft-age overall under the ceiling,
@@ -1692,7 +1692,7 @@ def _assign_residual_dev_potential(
                     ovr99 = _player_ovr_frac(player) * 99.0
         except Exception:
             _swallowed_log.debug("suppressed exception", exc_info=True)
-    pot = int(max(ovr99 + 4, pot))
+    pot = int(min(90, max(ovr99 + 2, pot)))
     ratings["dev_potential"] = pot
     try:
         from app.sim_engine.progression.development import assign_prospect_realization
@@ -1715,10 +1715,11 @@ def _shape_draft_class_pipeline(
     """
     Post-spawn pass: builds a full draft-class talent pool with star power AND depth.
 
-    Star-power tiers control the very top of the class. Depth-quality tiers control
-    how many NHL-calibre ceilings exist in rounds 2–7. Residual dev_potential is
-    assigned to every remaining draft-age player so the class is never a flat cliff
-    after pick ~15.
+    Overall and potential follow the historical draft, not a flat tier ladder.
+    Round 1 is mostly players who can reach the NHL, and only about a quarter
+    of them have a 500-game ceiling. That career rate falls off a cliff in
+    round 2 and then thins out through round 7. Depth changes the tail.
+    Strength changes the top. Neither one shifts every pick by the same amount.
 
     Each prospect is shaped exactly once (``_pipeline_shaped_year``) when they enter
     their first draft year (Sept 15 age = 18). Returning players and 17-year-olds are
@@ -1829,53 +1830,44 @@ def _shape_draft_class_pipeline(
     if getattr(league, "goalie_class_strength", "") in ("elite", "generational") and generational_goalie is None:
         generational_goalie = _next_goalie(0.95)
 
-    chosen: List[tuple] = []
-
-    # Future-class kids were given their tier years ago (youth_pipeline): honour it, so
-    # the "Franchise" 15-year-old from the U15s becomes this class's franchise prospect.
+    # Future-class kids keep the tier they were given at 15. The numbers still
+    # come off the historical curve — a "franchise" tag takes a top profile,
+    # it does not get a free 93–98 ceiling.
+    _PREROLL_RANK = {
+        "transcendent": 0, "franchise": 1, "elite": 2, "top": 3,
+        "round1_tail": 4, "nhl_floor": 5,
+    }
     pre_counts: Dict[str, int] = {}
     _youth_meta = (getattr(league, "youth_class_meta", None) or {}).get(dy)
-    _pre_bands = {
-        "transcendent": (1.0, 1.0, 99, 99),
-        "franchise": (top_range[0], top_range[1], 93, 98),
-        "elite": (top_range[0] - 0.04, top_range[1] - 0.04, 89, 95),
-        "top": (top_range[0] - 0.07, top_range[1] - 0.07, 86, 92),
-        "round1_tail": (top_range[0] - 0.10, top_range[0] - 0.04, 84, 91),
-        "nhl_floor": (0.64, 0.71, 76, 82),
-    }
+    tagged: List[Tuple[int, Any]] = []
+    transcendent_players: List[Any] = []
     for _pp in list(draft_age):
         _pt = str(getattr(_pp, "_preroll_tier", "") or "")
-        if int(getattr(_pp, "_youth_draft_year", 0) or 0) != dy or _pt not in _pre_bands:
+        if int(getattr(_pp, "_youth_draft_year", 0) or 0) != dy or _pt not in _PREROLL_RANK:
             continue
-        _lo, _hi, _plo, _phi = _pre_bands[_pt]
-        chosen.append((_pp, _pt, _lo, _hi, _plo, _phi))
         pre_counts[_pt] = pre_counts.get(_pt, 0) + 1
-        if _pp in skaters:
-            skaters.remove(_pp)
-        if _pp in goalies:
-            goalies.remove(_pp)
         if generational_goalie is _pp:
             generational_goalie = None
         if _pt == "transcendent":
+            transcendent_players.append(_pp)
             for _k, _v in (("is_transcendent", True), ("transcendent_talent", True), ("aura_tier", "gold"),
                            ("draft_hype_tier", "mythic"), ("tank_target", True), ("storyline_priority", "legendary"),
                            ("pipeline_tier", "transcendent")):
                 setattr(_pp, _k, _v)
             setattr(_pp, "backstory_key", rng.choice(_TRANSCENDENT_BACKSTORY_KEYS))
+        else:
+            tagged.append((_PREROLL_RANK[_pt], _pp))
     if _youth_meta is not None:
-        # The class's transcendent (or lack of one) was decided when it was built.
         transcendent_roll = False
         league.has_transcendent_talent = bool(pre_counts.get("transcendent"))
         if _youth_meta.get("strength"):
-            league.draft_class_strength = str(_youth_meta["strength"])
-    n_franchise = max(0, int(n_franchise) - pre_counts.get("franchise", 0))
-    n_elite = max(0, int(n_elite) - pre_counts.get("elite", 0))
-    n_top = max(0, int(n_top) - pre_counts.get("top", 0))
+            tier_label = str(_youth_meta["strength"])
+            league.draft_class_strength = tier_label
 
     if transcendent_roll:
         tp = _next_skater(0.99)
         if tp is not None:
-            chosen.append((tp, "transcendent", 1.0, 1.0, 99, 99))
+            transcendent_players.append(tp)
             setattr(tp, "is_transcendent", True)
             setattr(tp, "transcendent_talent", True)
             setattr(tp, "aura_tier", "gold")
@@ -1885,115 +1877,110 @@ def _shape_draft_class_pipeline(
             setattr(tp, "pipeline_tier", "transcendent")
             setattr(tp, "backstory_key", rng.choice(_TRANSCENDENT_BACKSTORY_KEYS))
 
-    for _ in range(n_franchise):
-        sp = _next_skater(0.94)
-        if sp is None:
-            break
-        chosen.append((sp, "franchise", top_range[0], top_range[1], 93, 98))
-    if generational_goalie is not None:
-        chosen.append((generational_goalie, "franchise", top_range[0], top_range[1], 90, 98))
-        setattr(generational_goalie, "generational_goalie", True)
-
-    _goalie_shape = {
-        "weak": (1, 4),
-        "normal": (2, 6),
-        "strong": (3, 8),
-        "elite": (4, 8),
-        "generational": (3, 6),
-    }
-    n_elite_g, n_top_g = _goalie_shape.get(g_label, (0, 2))
-    if n_elite_g > 0:
-        for _ in range(n_elite_g):
-            gp = _next_goalie(0.90)
-            if gp is None:
-                break
-            chosen.append((gp, "elite", top_range[0] - 0.03, top_range[1] - 0.02, 86, 93))
-    for _ in range(n_top_g):
-        gp = _next_goalie(0.88)
-        if gp is None:
-            break
-        chosen.append((gp, "top", top_range[0] - 0.08, top_range[0] - 0.02, 80, 89))
-
-    for _ in range(n_elite):
-        sp = _next_skater(0.92)
-        if sp is None:
-            break
-        chosen.append((sp, "elite", top_range[0] - 0.04, top_range[1] - 0.04, 89, 95))
-    for _ in range(n_top):
-        sp = _next_skater(0.90)
-        if sp is None:
-            break
-        chosen.append((sp, "top", top_range[0] - 0.07, top_range[1] - 0.07, 86, 92))
-
-    n_round1_tail = max(0, int(depth_slots.get("round1_tail", 38)) - pre_counts.get("round1_tail", 0))
-    for _ in range(n_round1_tail):
-        sp = _next_skater(0.86)
-        if sp is None:
-            break
-        chosen.append((sp, "round1_tail", top_range[0] - 0.10, top_range[0] - 0.04, 84, 91))
-
-    n_nhl_floor = max(0, int(depth_slots.get("nhl_floor", 16)) - pre_counts.get("nhl_floor", 0))
-    for _ in range(n_nhl_floor):
-        sp = _next_skater(0.78)
-        if sp is None:
-            break
-        # Solid NHL-bound depth — below top-of-class current ability.
-        chosen.append((sp, "nhl_floor", 0.64, 0.71, 76, 82))
-
-    n_round2 = int(depth_slots.get("round2", 28))
-    for _ in range(n_round2):
-        sp = _next_skater(0.70)
-        if sp is None:
-            break
-        chosen.append((sp, "round2", 0.66, 0.75, 79, 87))
-
-    n_round3_4 = int(depth_slots.get("round3_4", 40))
-    for _ in range(n_round3_4):
-        sp = _next_skater(0.58)
-        if sp is None:
-            break
-        chosen.append((sp, "round3_4", 0.62, 0.71, 75, 84))
-
-    n_round5_7 = int(depth_slots.get("round5_7", 48))
-    upside_pct = float(depth_slots.get("upside_pct", 0.08))
-    for _ in range(n_round5_7):
-        sp = _next_skater(0.48)
-        if sp is None:
-            break
-        if rng.random() < upside_pct * 0.70:
-            chosen.append((sp, "hidden_upside", 0.60, 0.69, 82, 92))
-        elif rng.random() < 0.45:
-            chosen.append((sp, "round5_7", 0.58, 0.67, 73, 82))
-        else:
-            chosen.append((sp, "round5_7", 0.56, 0.65, 70, 79))
-
-    # Spread real goalie prospects through the class. Non-franchise goalies stay
-    # out of round 1 via the board scatter; these bands are rounds 2-7.
-    for i in range(26):
-        gp = _next_goalie(0.72)
-        if gp is None:
-            break
-        if i < 8:
-            chosen.append((gp, "round2", 0.64, 0.73, 78, 87))
-        elif i < 16:
-            chosen.append((gp, "round3_4", 0.60, 0.69, 74, 83))
-        else:
-            chosen.append((gp, "round5_7", 0.56, 0.65, 70, 79))
+    from app.sim_engine.generation.draft_historical_talent import build_draft_manifest
 
     shaped_ids = set()
-    for p, tier, lo, hi, pot_lo, pot_hi in chosen:
-        shaped_ids.add(id(p))
+    for tp in transcendent_players:
+        shaped_ids.add(id(tp))
         _apply_shaped_player(
-            p,
-            tier=tier,
-            lo=lo,
-            hi=hi,
-            pot_lo=pot_lo,
-            pot_hi=pot_hi,
+            tp,
+            tier="transcendent",
+            lo=0.96,
+            hi=0.99,
+            pot_lo=99,
+            pot_hi=99,
             rng=rng,
             code_by_id=code_by_id,
             rng_inst=rng,
         )
+        _stamp_pipeline_shaped(tp, dy)
+
+    roster = [p for p in draft_age if id(p) not in shaped_ids]
+    profiles = build_draft_manifest(
+        len(roster),
+        rng,
+        strength=str(tier_label or "average"),
+        depth=str(depth_label or "average"),
+    )
+    by_id: Dict[int, Any] = {}
+    used_profiles: set = set()
+    quality = sorted(
+        range(len(profiles)),
+        key=lambda i: (
+            0 if profiles[i].kind == "career" else 1 if profiles[i].kind == "fringe" else 2,
+            -profiles[i].potential,
+            profiles[i].slot,
+        ),
+    )
+    qi = 0
+    tagged.sort(key=lambda row: row[0])
+    for _rank, _pp in tagged:
+        if qi >= len(quality):
+            break
+        idx = quality[qi]
+        qi += 1
+        by_id[id(_pp)] = profiles[idx]
+        used_profiles.add(idx)
+
+    if generational_goalie is not None and id(generational_goalie) not in by_id:
+        best_i = None
+        for i, prof in enumerate(profiles):
+            if i in used_profiles or prof.kind != "career":
+                continue
+            if prof.slot <= 24 and (best_i is None or prof.potential > profiles[best_i].potential):
+                best_i = i
+        if best_i is None:
+            for i, prof in enumerate(profiles):
+                if i not in used_profiles and prof.kind == "career":
+                    best_i = i
+                    break
+        if best_i is not None:
+            by_id[id(generational_goalie)] = profiles[best_i]
+            used_profiles.add(best_i)
+            setattr(generational_goalie, "generational_goalie", True)
+
+    left_players = [p for p in roster if id(p) not in by_id]
+    left_profiles = [profiles[i] for i in range(len(profiles)) if i not in used_profiles]
+    rng.shuffle(left_players)
+    pairs: List[List[Any]] = [[p, pr] for p, pr in zip(left_players, left_profiles)]
+    goalie_early = [
+        row for row in pairs
+        if getattr(getattr(row[0], "identity", None), "position", None) == Position.G
+        and row[1].slot <= 32
+        and row[0] is not generational_goalie
+    ]
+    skater_late = [
+        row for row in pairs
+        if getattr(getattr(row[0], "identity", None), "position", None) != Position.G
+        and row[1].slot > 32
+    ]
+    for g_row, s_row in zip(goalie_early, skater_late):
+        g_row[1], s_row[1] = s_row[1], g_row[1]
+    for p, prof in pairs:
+        by_id[id(p)] = prof
+
+    for p in roster:
+        prof = by_id.get(id(p))
+        if prof is None:
+            continue
+        shaped_ids.add(id(p))
+        ovr01 = max(0.42, min(0.90, float(prof.overall) / 99.0))
+        _apply_shaped_player(
+            p,
+            tier=str(prof.tier),
+            lo=ovr01,
+            hi=ovr01,
+            pot_lo=int(prof.potential),
+            pot_hi=int(prof.potential),
+            rng=rng,
+            code_by_id=code_by_id,
+            rng_inst=rng,
+        )
+        if prof.kind == "career" and prof.slot > 48:
+            try:
+                setattr(p, "later_round_upside", True)
+            except Exception:
+                _swallowed_log.debug("suppressed exception", exc_info=True)
         _stamp_pipeline_shaped(p, dy)
 
     upside_pct = float(depth_slots.get("upside_pct", 0.08))
@@ -2094,12 +2081,11 @@ def _enforce_high_end_draft_ceilings(
             _stamp_pipeline_shaped(p, draft_year)
             short -= 1
 
-    # The top of the class is a roll. A fixed four at 93 made every draft look the same.
-    n93 = rng.randint(2, 7)
-    n89 = rng.randint(n93 + 4, n93 + 14)
-    _fill(93, n93, "franchise", 0.80, 0.86, 93, 98)
-    _fill(89, n89, "elite", 0.74, 0.82, 89, 95)
-    _plant_later_round_ceilings(skaters, rng, draft_year=draft_year)
+    # The historical curve already plants the top. This only repairs a class
+    # that came out with nobody a team would actually build around.
+    if sum(1 for p in skaters if _stored_potential99(p) >= 88) >= 1:
+        return
+    _fill(88, 1, "franchise", 0.72, 0.78, 90, 95)
 
 
 def _display_ovr99(player: Any) -> float:
@@ -2164,14 +2150,12 @@ def _plant_later_round_ceilings(
             _stamp(p, int(rng.randint(pot_lo, pot_hi)))
             short -= 1
 
-    # Same idea as the year-1 class: a deep, uneven group of real ceilings
-    # behind the first-round talent, not a fixed handful. The roll changes
-    # with the class. Current ability stays a later-round number.
-    room = len(later)
-    n90 = min(room, rng.randint(14, 28))
-    n86 = min(room, rng.randint(max(n90 + 10, 26), max(n90 + 24, 46)))
-    _plant(90, n90, 90, 95)
-    _plant(86, n86, 86, 92)
+    # A handful of later-round ceilings, matching the thin 500-game tail.
+    # The old 14–46 plants turned every round into a star factory.
+    have = sum(1 for p in later if _stored_potential99(p) >= 85.0)
+    if have >= 4:
+        return
+    _plant(85, rng.randint(3, 6), 84, 89)
 
 
 #: Chance a draft class gets one oddball (and a smaller chance of a second).
@@ -2347,15 +2331,13 @@ def lift_shallow_draft_depth(
                         pot = int(float(ratings.get("dev_potential") or 0))
                     except (TypeError, ValueError):
                         pot = 0
-                if ovr >= 0.60 and pot >= 70:
+                # Shaped prospects already sit on the historical curve, including
+                # late-round misses in the high 40s and low 50s. Only a card that
+                # never received ratings (stuck near 40 with no ceiling) is lifted,
+                # and not into an 80–90 potential.
+                if ovr >= 0.44 or pot >= 64:
                     continue
-                roll = rng_inst.random()
-                if roll < 0.18:
-                    lo, hi, plo, phi, shaped = 0.62, 0.72, 80, 90, "hidden_upside"
-                elif roll < 0.50:
-                    lo, hi, plo, phi, shaped = 0.60, 0.69, 75, 84, "round3_4"
-                else:
-                    lo, hi, plo, phi, shaped = 0.56, 0.66, 70, 80, "round5_7"
+                lo, hi, plo, phi, shaped = 0.46, 0.54, 62, 74, "round5_7"
                 _apply_shaped_player(
                     p,
                     tier=shaped,
@@ -2494,6 +2476,35 @@ def replenish_junior_entry_class(
     return {"age_16": added_16, "first_year": added_first_year}
 
 
+def ensure_historical_draft_talent(
+    league: Any,
+    rng: Optional[random.Random] = None,
+    *,
+    draft_year: Optional[int] = None,
+) -> bool:
+    """Rebuild undrafted first-year ratings once onto the historical curve.
+
+    Already-drafted players are left alone. Returns True when a class was rewritten.
+    """
+    if league is None:
+        return False
+    try:
+        current = int(getattr(league, "_historical_talent_curve", 0) or 0)
+    except (TypeError, ValueError):
+        current = 0
+    if current >= HISTORICAL_TALENT_CURVE:
+        return False
+    if rng is None:
+        anchor = int(getattr(league, "season_year", 0) or getattr(league, "season_start_year", 0) or 1)
+        rng = random.Random(anchor * 7919 + 17)
+    _shape_draft_class_pipeline(league, rng, draft_year=draft_year)
+    try:
+        setattr(league, "_historical_talent_curve", HISTORICAL_TALENT_CURVE)
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
+    return True
+
+
 def prepare_draft_class_for_season(
     league: Any,
     rng: random.Random,
@@ -2512,6 +2523,13 @@ def prepare_draft_class_for_season(
         out["ok"] = False
         return out
     if int(getattr(league, "_draft_class_prepared_year", 0) or 0) == draft_year:
+        if int(getattr(league, "_historical_talent_curve", 0) or 0) < HISTORICAL_TALENT_CURVE:
+            _shape_draft_class_pipeline(league, rng, draft_year=draft_year)
+            try:
+                setattr(league, "_historical_talent_curve", HISTORICAL_TALENT_CURVE)
+            except Exception:
+                _swallowed_log.debug("suppressed exception", exc_info=True)
+            out["reshaped"] = True
         out["ok"] = True
         out["skipped"] = True
         return out
@@ -2584,6 +2602,7 @@ def prepare_draft_class_for_season(
         _swallowed_log.debug("suppressed exception", exc_info=True)
     try:
         setattr(league, "_draft_class_prepared_year", draft_year)
+        setattr(league, "_historical_talent_curve", HISTORICAL_TALENT_CURVE)
     except Exception:
         _swallowed_log.debug("suppressed exception", exc_info=True)
     out["ok"] = True
@@ -2621,14 +2640,16 @@ def repair_undervalued_draft_pipeline_stars(league: Any, rng: Optional[random.Ra
                     continue
                 # Preserve high ceilings that were already rolled for these stars.
                 pot = int(getattr(p, "ratings", {}) and p.ratings.get("dev_potential") or 0)
-                if tier == "transcendent":
+                if pot >= 78:
+                    pot_lo, pot_hi = pot, pot
+                elif tier == "transcendent":
                     pot_lo, pot_hi = 99, 99
                 elif tier == "franchise":
-                    pot_lo, pot_hi = max(91, pot), max(97, pot, 91)
+                    pot_lo, pot_hi = 90, 96
                 elif tier == "elite":
-                    pot_lo, pot_hi = max(88, pot), max(94, pot, 88)
+                    pot_lo, pot_hi = 86, 92
                 else:
-                    pot_lo, pot_hi = max(85, pot), max(91, pot, 85)
+                    pot_lo, pot_hi = 82, 88
                 code_by_id[id(p)] = code
                 _apply_shaped_player(
                     p,
@@ -2660,10 +2681,11 @@ def ensure_board_prospect_ovr_floors(
         return 0
     rng_inst = rng if rng is not None else random.Random(42)
     floors = (
-        (3, "franchise", 0.79, 0.80, 0.86, 92, 98),
-        (10, "elite", 0.75, 0.76, 0.83, 88, 94),
-        (20, "top", 0.71, 0.73, 0.80, 85, 91),
-        (32, "round1_tail", 0.68, 0.70, 0.77, 82, 88),
+        # Lift only a broken card (a ~50 overall sitting at #1). A normal
+        # first-rounder in the mid-60s is already where the hit rates put him.
+        (5, "franchise", 0.66, 0.70, 0.78, 88, 95),
+        (16, "elite", 0.60, 0.64, 0.72, 82, 90),
+        (32, "round1_tail", 0.54, 0.58, 0.66, 74, 84),
     )
     repaired = 0
     lookup = player_by_key or {}

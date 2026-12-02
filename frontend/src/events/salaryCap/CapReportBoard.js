@@ -10,7 +10,7 @@ import {
   normalizeMoneyToMillions,
   pickCapReport,
   seasonCapLabel,
-  statusTone,
+
 } from "./capReportHelpers";
 
 /* ------------------------------------------------------------------ helpers */
@@ -393,135 +393,6 @@ function ContractTable({ contracts, cap }) {
   );
 }
 
-function PositionSplit({ byPosition, cap, note }) {
-  const capV = m(cap) || 0;
-  const total = (byPosition || []).reduce((a, r) => a + (m(r.total) || 0), 0);
-  if (!total) return null;
-  return (
-    <section className="capr2-block">
-      <SectionHead title="Cap by position" note={note || "NHL contracts on next season's books."} />
-      <div className="capr2-posbars">
-        {POS_GROUPS.map((g) => {
-          const row = (byPosition || []).find((r) => r.group === g.key) || {};
-          const v = m(row.total) || 0;
-          return (
-            <div key={g.key} className="capr2-posrow" title={`${g.label}: ${money2(v)}`}>
-              <div className="capr2-posrow-top">
-                <b>{g.label}</b>
-                <span className="capr2-posrow-val">{money(v)}</span>
-              </div>
-              <div className="capr2-hbar">
-                <i className={`is-${g.key}`} style={{ width: `${(v / total) * 100}%` }} />
-              </div>
-              <div className="capr2-posrow-sub">
-                {pct((v / total) * 100, 0)} of payroll
-                {capV > 0 ? ` · ${pct((v / capV) * 100)} of cap` : ""} · {row.count || 0} players · avg {money2(row.avg)}
-                {row.top ? ` · top: ${row.top}` : ""}
-              </div>
-            </div>
-          );
-        })}
-      </div>
-    </section>
-  );
-}
-
-function TopHits({ contracts, cap }) {
-  const top = [...(contracts || [])].sort((a, b) => (num(b.cap_hit) || 0) - (num(a.cap_hit) || 0)).slice(0, 6);
-  if (!top.length) return null;
-  const capV = m(cap) || 0;
-  return (
-    <section className="capr2-block">
-      <SectionHead title="Biggest cap hits" note="Where the money goes." />
-      <ol className="capr2-tophits">
-        {top.map((r) => {
-          const hit = num(r.cap_hit) || 0;
-          return (
-            <li key={r.player_id || r.name}>
-              <span className="capr2-face capr2-face--sm">
-                <PlayerHeadshot player={headshotPlayer(r)} size="sm" preferPhoto showFlag={false} />
-              </span>
-              <span className="capr2-who-text">
-                <b>{r.name}</b>
-                <span>
-                  {r.position} · {r.years_remaining != null ? `${r.years_remaining} yr${Number(r.years_remaining) === 1 ? "" : "s"} left` : ""}
-                  {r.clause ? ` · ${r.clause}` : ""}
-                </span>
-              </span>
-              <span className="capr2-tophits-money">
-                <b>{money2(hit)}</b>
-                <span>{capV > 0 ? pct((hit / capV) * 100) : ""}</span>
-              </span>
-            </li>
-          );
-        })}
-      </ol>
-    </section>
-  );
-}
-
-function Commitments({ commitments, note }) {
-  if (!commitments?.length) return null;
-  const scale = Math.max(...commitments.map((c) => m(c.cap) || 0), 1);
-  return (
-    <section className="capr2-block">
-      <SectionHead title="Future commitments" note={note || "Signed NHL money by season against the cap (later caps are league projections)."} />
-      <div className="capr2-commit">
-        {commitments.map((c) => {
-          const cv = m(c.committed) || 0;
-          const capV = m(c.cap) || 0;
-          return (
-            <div key={c.season} className="capr2-commit-row" title={`${shortSeason(c.season)}: ${money2(cv)} committed, ${money2(c.space)} open`}>
-              <span className="capr2-commit-season">{shortSeason(c.season)}</span>
-              <div className="capr2-commit-track" style={{ width: `${(capV / scale) * 100}%` }}>
-                <i style={{ width: `${capV > 0 ? Math.min(100, (cv / capV) * 100) : 0}%` }} />
-              </div>
-              <span className="capr2-commit-val">
-                <b>{money(cv)}</b> · {c.players} players · {money(c.space)} open
-                {c.projected_cap ? " · cap est." : ""}
-              </span>
-            </div>
-          );
-        })}
-      </div>
-    </section>
-  );
-}
-
-function CapHistory({ history, floor }) {
-  if (!history?.length) return null;
-  const max = Math.max(...history.map((h) => m(h.upper) || 0), 1);
-  return (
-    <section className="capr2-block">
-      <SectionHead title="Cap history" note={`Upper limit by season, floor marked inside each bar${floor != null ? ` (this year ${money(floor)})` : ""}.`} />
-      <div className="capr2-hist">
-        {history.map((h) => {
-          const up = m(h.upper) || 0;
-          const lo = m(h.lower) || 0;
-          return (
-            <div
-              key={h.season}
-              className={`capr2-hist-col${h.is_current ? " is-current" : ""}${h.projected ? " is-projected" : ""}`}
-              title={`${shortSeason(h.season)}: cap ${money(up)}, floor ${money(lo)}${h.projected ? " (projected)" : ""}`}
-            >
-              <span className="capr2-hist-val">{money(up)}</span>
-              <div className="capr2-hist-bar-wrap">
-                <div className="capr2-hist-bar" style={{ height: `${(up / max) * 100}%` }}>
-                  <i className="capr2-hist-floor" style={{ bottom: `${up > 0 ? (lo / up) * 100 : 0}%` }} />
-                </div>
-              </div>
-              <span className="capr2-hist-season">{shortSeason(h.season)}</span>
-              <span className={`capr2-hist-chg${num(h.change_pct) < 0 ? " is-down" : ""}`}>
-                {h.change_pct != null ? formatCapPercent(h.change_pct) : "—"}
-              </span>
-            </div>
-          );
-        })}
-      </div>
-    </section>
-  );
-}
-
 function Obligations({ obligations, deadCap, retained, bonus }) {
   const o = obligations || {};
   const rows = [
@@ -707,6 +578,271 @@ function LeagueTable({ rows, cap, rank, teamCount }) {
 
 /* --------------------------------------------------------------------- main */
 
+
+/* ------------------------------------------------------------- ledger v3 */
+
+/** Every NHL contract across the next five seasons: who expires together, ELCs, extensions. */
+function ContractHorizon({ contracts, commitments, cap }) {
+  const seasons = (commitments || []).slice(0, 5);
+  const nhl = (contracts || []).filter((r) => (r.level || "NHL") === "NHL");
+  if (!nhl.length || !seasons.length) return null;
+  const capV = m(cap) || 0;
+  const groups = POS_GROUPS.map((g) => ({
+    ...g,
+    rows: nhl.filter((r) => posGroup(r) === g.key).sort((a, b) => (num(b.cap_hit) || 0) - (num(a.cap_hit) || 0)),
+  })).filter((g) => g.rows.length);
+  const cellFor = (r, k) => {
+    const pending = r.pending_july1 || (num(r.years_remaining) || 0) <= 0;
+    const yrs = pending ? 0 : num(r.years_remaining) || 0;
+    if (k < yrs) return { kind: r.entry_level ? "elc" : "on", v: num(r.cap_hit) };
+    if (r.extension_signed && num(r.extension_aav) && k < yrs + (num(r.extension_years) || 0)) return { kind: "ext", v: num(r.extension_aav) };
+    if (k === yrs) return { kind: "free", rights: String(r.rights || "").toUpperCase() || "UFA", est: pending ? num(r.est_aav) : null };
+    return { kind: "none" };
+  };
+  return (
+    <section className="cx-horizon">
+      <div className="cx-h">
+        <span>Contract horizon</span>
+        <em>
+          <i className="cx-key is-on" /> Signed <i className="cx-key is-elc" /> Entry-level <i className="cx-key is-ext" /> Extension
+          <i className="cx-key is-free" /> Becomes RFA/UFA
+        </em>
+      </div>
+      <div className="cx-scroll">
+        <table className="cx-table">
+          <thead>
+            <tr>
+              <th className="is-name">Player</th>
+              <th>Age</th>
+              <th>Cap hit</th>
+              {seasons.map((c) => (
+                <th key={c.season} className="is-season">{shortSeason(c.season)}</th>
+              ))}
+            </tr>
+          </thead>
+          {groups.map((g) => (
+            <tbody key={g.key} className={`is-${g.key}`}>
+              <tr className="cx-group">
+                <td colSpan={3 + seasons.length}>{g.label} <small>{g.rows.length}</small></td>
+              </tr>
+              {g.rows.map((r) => {
+                const pending = r.pending_july1 || (num(r.years_remaining) || 0) <= 0;
+                return (
+                  <tr key={r.player_id || r.name} className={pending ? "is-pending" : ""}>
+                    <td className="is-name">
+                      <strong>{r.name}</strong>
+                      <small>{r.position}{r.clause ? ` · ${r.clause}` : ""}{r.two_way ? " · two-way" : ""}</small>
+                    </td>
+                    <td className="is-num">{r.age ?? "—"}</td>
+                    <td className="is-num">
+                      {pending ? <span className="cx-muted">expiring</span> : money2(r.cap_hit)}
+                      {!pending && capV > 0 && num(r.cap_hit) ? <small>{((num(r.cap_hit) / capV) * 100).toFixed(1)}%</small> : null}
+                    </td>
+                    {seasons.map((c, k) => {
+                      const cell = cellFor(r, k);
+                      if (cell.kind === "none") return <td key={c.season} className="cx-cell" />;
+                      if (cell.kind === "free") {
+                        return (
+                          <td key={c.season} className="cx-cell">
+                            <span className={`cx-free is-${cell.rights.toLowerCase()}`} title={cell.est ? `Estimated new deal ${money2(cell.est)}` : undefined}>
+                              {cell.rights}
+                              {cell.est ? <small> ~{money(cell.est)}</small> : null}
+                            </span>
+                          </td>
+                        );
+                      }
+                      return (
+                        <td key={c.season} className="cx-cell">
+                          <span className={`cx-bar is-${cell.kind}`}>{cell.v != null ? cell.v.toFixed(2) : ""}</span>
+                        </td>
+                      );
+                    })}
+                  </tr>
+                );
+              })}
+            </tbody>
+          ))}
+          <tfoot>
+            <tr>
+              <td colSpan={3}>Committed</td>
+              {seasons.map((c) => <td key={c.season}>{money(c.committed)}</td>)}
+            </tr>
+            <tr className="is-sub">
+              <td colSpan={3}>Ceiling{seasons.some((c) => c.projected_cap) ? " (later years projected)" : ""}</td>
+              {seasons.map((c) => <td key={c.season}>{money(c.cap)}</td>)}
+            </tr>
+            <tr className="is-open">
+              <td colSpan={3}>Uncommitted · players signed</td>
+              {seasons.map((c) => <td key={c.season}>{money(c.space)} <small>· {c.players}</small></td>)}
+            </tr>
+          </tfoot>
+        </table>
+      </div>
+    </section>
+  );
+}
+
+function PositionLedger({ byPosition, contracts, payroll, league = [], teamCount = 32 }) {
+  const rows = byPosition || [];
+  if (!rows.length) return null;
+  const onBooks = (contracts || []).filter((r) => (r.level || "NHL") === "NHL" && !r.pending_july1 && (num(r.years_remaining) || 0) > 0);
+  const payV = m(payroll) || rows.reduce((a, r) => a + (m(r.total) || 0), 0) || 1;
+  return (
+    <section className="cx-block">
+      <div className="cx-h"><span>Spending by position</span>{(league || []).length ? <em>League rank: 1st = biggest spender of {teamCount}</em> : null}</div>
+      <table className="cx-mini">
+        <thead>
+          <tr><th /><th>Total</th><th>Share</th><th>League</th><th>Players</th><th>Avg age</th><th>Expire 1 yr</th></tr>
+        </thead>
+        <tbody>
+          {POS_GROUPS.map((g) => {
+            const r = rows.find((x) => x.group === g.key) || {};
+            const list = onBooks.filter((c) => posGroup(c) === g.key);
+            const ages = list.map((c) => num(c.age)).filter((a) => a != null);
+            const avgAge = ages.length ? (ages.reduce((a, b) => a + b, 0) / ages.length).toFixed(1) : "—";
+            const exp1 = list.filter((c) => num(c.years_remaining) === 1).length;
+            const lg = (league || []).find((x) => x.group === g.key);
+            const vsAvg = lg ? (m(lg.total) || 0) - (m(lg.league_avg) || 0) : null;
+            return (
+              <tr key={g.key} className={`is-${g.key}`}>
+                <th>{g.label}</th>
+                <td>{money(r.total)}</td>
+                <td>{(((m(r.total) || 0) / payV) * 100).toFixed(0)}%</td>
+                <td title={lg ? `League average ${money(lg.league_avg)} · range ${money(lg.league_min)}–${money(lg.league_max)}` : ""}>
+                  {lg ? <>{ordinal(lg.rank)}<small className={vsAvg >= 0 ? "is-up" : "is-down"}> {vsAvg >= 0 ? "+" : "−"}{money(Math.abs(vsAvg))}</small></> : "—"}
+                </td>
+                <td>{r.count ?? list.length}</td>
+                <td>{avgAge}</td>
+                <td className={exp1 >= 3 ? "is-warn" : ""}>{exp1}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </section>
+  );
+}
+
+function CapGrowth({ history, contracts, commitments }) {
+  const h = (history || []).slice(-6);
+  if (!h.length) return null;
+  const max = Math.max(...h.map((x) => num(x.upper) || 0), 1);
+  const min = Math.min(...h.map((x) => num(x.lower) || num(x.upper) || 0)) * 0.8;
+  const top = [...(contracts || [])].filter((r) => (r.level || "NHL") === "NHL" && !r.pending_july1 && (num(r.years_remaining) || 0) > 1).sort((a, b) => (num(b.cap_hit) || 0) - (num(a.cap_hit) || 0))[0];
+  const c0 = (commitments || [])[0];
+  const cN = (commitments || [])[Math.min((num(top?.years_remaining) || 1) - 1, (commitments || []).length - 1)];
+  return (
+    <section className="cx-block">
+      <div className="cx-h"><span>League cap growth</span></div>
+      <div className="cx-growth">
+        {h.map((x) => {
+          const up = num(x.upper) || 0;
+          const lo = num(x.lower);
+          return (
+            <div key={x.season} className={`cx-gcol${x.is_current ? " is-now" : ""}${x.projected ? " is-proj" : ""}`} title={`${x.season}: ceiling ${money(up)}${lo != null ? `, floor ${money(lo)}` : ""}`}>
+              <b>{money(up).replace(/\.\dM$/, "M")}</b>
+              <span className="cx-gtrack">
+                <i style={{ height: `${((up - min) / (max - min || 1)) * 100}%` }} />
+                {lo != null ? <u style={{ bottom: `${((lo - min) / (max - min || 1)) * 100}%` }} /> : null}
+              </span>
+              <small>{shortSeason(x.season)}</small>
+            </div>
+          );
+        })}
+      </div>
+      {top && c0 && cN && num(c0.cap) && num(cN.cap) ? (
+        <p className="cx-note">
+          {top.name}'s {money2(top.cap_hit)} is {((num(top.cap_hit) / num(c0.cap)) * 100).toFixed(1)}% of the cap now and about{" "}
+          {((num(top.cap_hit) / num(cN.cap)) * 100).toFixed(1)}% by {shortSeason(cN.season)} as the ceiling rises.
+        </p>
+      ) : null}
+    </section>
+  );
+}
+
+/** Try signings and departures against the real books before committing to anything. */
+function CapSandbox({ contracts, commitments, cap, capSpace, rosterCount, rosterMax, minSalary }) {
+  const [adds, setAdds] = useState([{ id: 1, label: "", aav: "", years: "3" }]);
+  const [cuts, setCuts] = useState([]);
+  const onBooks = (contracts || []).filter((r) => (r.level || "NHL") === "NHL" && !r.pending_july1 && (num(r.years_remaining) || 0) > 0);
+  const rows = (commitments || []).slice(0, 5);
+  const addList = adds.map((a) => ({ ...a, aavN: Math.max(0, parseFloat(a.aav) || 0), yrs: Math.max(1, Math.min(8, parseInt(a.years, 10) || 1)) })).filter((a) => a.aavN > 0);
+  const cutList = cuts.map((id) => onBooks.find((c) => String(c.player_id || c.id) === String(id))).filter(Boolean);
+  const nowDelta = addList.reduce((t, a) => t + a.aavN, 0) - cutList.reduce((t, c) => t + (m(c.cap_hit) || 0), 0);
+  const spaceNow = capSpace != null ? capSpace - nowDelta : null;
+  const rosterAfter = rosterCount != null ? rosterCount + addList.length - cutList.length : null;
+  const openAfter = rosterAfter != null ? Math.max(0, (rosterMax || 23) - rosterAfter) : null;
+  const perSpot = spaceNow != null && openAfter ? spaceNow / openAfter : null;
+  const years = rows.map((r, k) => {
+    const add = addList.filter((a) => a.yrs > k).reduce((t, a) => t + a.aavN, 0);
+    const cut = cutList.filter((c) => (num(c.years_remaining) || 0) > k).reduce((t, c) => t + (m(c.cap_hit) || 0), 0);
+    const committed = (m(r.committed) || 0) + add - cut;
+    const capY = m(r.cap) || cap || 0;
+    return { season: r.season, committed, space: capY - committed, base: m(r.space) };
+  });
+  const setAdd = (id, k, v) => setAdds((list) => list.map((a) => (a.id === id ? { ...a, [k]: v } : a)));
+  return (
+    <section className="cx-block cx-sandbox">
+      <div className="cx-h"><span>Signing sandbox</span><em>Nothing here is signed. It only does the math.</em></div>
+      <div className="cx-sb-grid">
+        <div className="cx-sb-col">
+          <h4>Bring in</h4>
+          {adds.map((a) => (
+            <div key={a.id} className="cx-sb-row">
+              <input placeholder="Player (optional)" value={a.label} onChange={(e) => setAdd(a.id, "label", e.target.value)} />
+              <label><span>$M AAV</span><input type="number" min="0" step="0.25" value={a.aav} onChange={(e) => setAdd(a.id, "aav", e.target.value)} /></label>
+              <label><span>Years</span><input type="number" min="1" max="8" value={a.years} onChange={(e) => setAdd(a.id, "years", e.target.value)} /></label>
+              <button type="button" className="cx-sb-x" onClick={() => setAdds((list) => (list.length > 1 ? list.filter((x) => x.id !== a.id) : [{ ...a, label: "", aav: "" }]))} aria-label="Remove">×</button>
+            </div>
+          ))}
+          <button type="button" className="cx-sb-add" onClick={() => setAdds((list) => [...list, { id: Date.now(), label: "", aav: "", years: "2" }])}>+ Another signing</button>
+          {minSalary ? <small className="cx-sb-hint">League minimum {money2(minSalary)}</small> : null}
+        </div>
+        <div className="cx-sb-col">
+          <h4>Move out</h4>
+          <select value="" onChange={(e) => { const v = e.target.value; if (v) setCuts((list) => (list.includes(v) ? list : [...list, v])); }}>
+            <option value="">Trade or buy out…</option>
+            {onBooks.filter((c) => !cuts.includes(String(c.player_id || c.id))).map((c) => (
+              <option key={c.player_id || c.id} value={String(c.player_id || c.id)}>{c.name} · {money2(c.cap_hit)} × {c.years_remaining}</option>
+            ))}
+          </select>
+          <ul className="cx-sb-cuts">
+            {cutList.map((c) => (
+              <li key={c.player_id || c.id}>
+                <span>{c.name}</span><b>−{money2(c.cap_hit)}</b>
+                <button type="button" onClick={() => setCuts((list) => list.filter((x) => x !== String(c.player_id || c.id)))} aria-label="Undo">×</button>
+              </li>
+            ))}
+          </ul>
+          <small className="cx-sb-hint">Buyouts leave dead cap; this treats the player as fully off the books.</small>
+        </div>
+        <div className="cx-sb-col cx-sb-out">
+          <h4>Result</h4>
+          <dl>
+            <dt>Cap space now</dt><dd className={spaceNow != null && spaceNow < 0 ? "is-bad" : ""}>{spaceNow != null ? money(spaceNow) : "—"}</dd>
+            <dt>Roster</dt><dd>{rosterAfter != null ? `${rosterAfter} / ${rosterMax || 23}` : "—"}</dd>
+            <dt>Per open spot</dt><dd>{perSpot != null ? money2(perSpot) : openAfter === 0 ? "Roster full" : "—"}</dd>
+          </dl>
+          {years.length ? (
+            <table className="cx-mini">
+              <thead><tr><th>Season</th><th>Committed</th><th>Space</th></tr></thead>
+              <tbody>
+                {years.map((y) => (
+                  <tr key={y.season}>
+                    <th>{shortSeason(y.season)}</th>
+                    <td>{money(y.committed)}</td>
+                    <td className={y.space < 0 ? "is-bad" : ""}>{money(y.space)}{y.base != null && Math.abs(y.space - y.base) > 0.005 ? <small> ({y.space - y.base >= 0 ? "+" : "−"}{money(Math.abs(y.space - y.base))})</small> : null}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          ) : null}
+        </div>
+      </div>
+    </section>
+  );
+}
+
 export default function CapReportBoard({ franchiseState = {}, eventData = {}, onContinue, onBack }) {
   const raw = pickFranchiseData(franchiseState, eventData, ["salary_cap", "cap", "offseason.salary_cap"]) || {};
 
@@ -771,11 +907,9 @@ export default function CapReportBoard({ franchiseState = {}, eventData = {}, on
   const teamName = report.userTeam.teamName || "Your club";
   const abbrev = capPayload?.user_team?.abbrev || "";
   const teamLogo = logoFor(teamName, abbrev);
-  const tone = statusTone(report.userTeam.capStatus);
   const rank = d.cap_space_rank;
   const teamCount = d.league_team_count || (d.league_table || []).length;
   const change = m(report.capChange);
-  const reason = String(report.movementReason || report.notes?.[0] || "").trim();
 
   // What the cap means for this club -- every line is derived from payload numbers.
   const meaning = [];
@@ -823,23 +957,40 @@ export default function CapReportBoard({ franchiseState = {}, eventData = {}, on
     meaning.push(`${d.contract_count} of ${d.contract_max || 50} standard player contracts used.`);
   }
 
-  const spaceSub =
-    capSpace == null
-      ? ""
-      : capSpace < 0
-        ? "Over the ceiling, must shed salary"
-        : capSpace <= 1
-          ? "Almost no room to add"
-          : capSpace <= 4
-            ? "Room for depth only"
-            : capSpace >= 10
-              ? "Room for an impact signing"
-              : "Usable room";
+  // Obligations first, observations second. Severity drives the order and colour.
+  const expNow = Array.isArray(d.expiring_now) ? d.expiring_now : [];
+  const rfas = expNow.filter((r) => String(r.rights || "").toUpperCase() === "RFA");
+  const ufas = expNow.filter((r) => String(r.rights || "").toUpperCase() !== "RFA");
+  const rfaEst = rfas.reduce((a, r) => a + (m(r.est_aav) || 0), 0);
+  const signedNext = num(d.signed_next_count);
+  const openSpots = rosterCount != null ? Math.max(0, rosterMax - rosterCount) : null;
+  const fillSpots = signedNext != null ? Math.max(0, rosterMax - signedNext - rfas.length) : openSpots;
+  const realRoom = capSpace != null ? capSpace - rfaEst - (fillSpots || 0) * (minSalary || 0.85) : null;
+  const obligations = [];
+  if (capSpace != null && capSpace < 0) obligations.push({ tone: "bad", label: "Over the ceiling", value: money(-capSpace), note: "Salary has to come off before opening night." });
+  if (floor != null && payroll && payroll < floor) obligations.push({ tone: "bad", label: "Below the salary floor", value: money(floor - payroll), note: `Payroll must reach ${money(floor)} by opening night.` });
+  if (d.contract_count != null) {
+    const max = d.contract_max || 50;
+    const over = d.contract_count > max;
+    obligations.push({ tone: over ? "bad" : d.contract_count >= max - 3 ? "warn" : "ok", label: over ? "Contract limit exceeded" : "Standard contracts", value: `${d.contract_count} / ${max}`, note: over ? "Release, trade or bury contracts to get back under 50." : `${Math.max(0, max - d.contract_count)} slots free for signings and ELCs.` });
+  }
+  if (expNow.length) obligations.push({ tone: "warn", label: "Expiring this summer", value: String(expNow.length), note: `${rfas.length} RFA${rfas.length === 1 ? "" : "s"} (~${money(rfaEst)} to keep) · ${ufas.length} UFA${ufas.length === 1 ? "" : "s"}` });
+  if (openSpots != null) obligations.push({ tone: openSpots > 0 ? "info" : "ok", label: "Roster spots open", value: String(openSpots), note: `${rosterCount} of ${rosterMax} on the roster${signedNext != null ? `, ${signedNext} signed for next season` : ""}.` });
+  if (change != null && Math.abs(change) > 0.0001) obligations.push({ tone: "info", label: change > 0 ? "Cap went up" : "Cap went down", value: formatCapChange(change), note: `${formatCapPercent(report.capChangePercent)} from ${money(report.previousCap)}.` });
+  const assessment =
+    capSpace != null && capSpace < 0 ? "Over the ceiling. Moving a contract out comes before anything else."
+      : floor != null && payroll && payroll < floor ? `Below the floor by ${money(floor - payroll)}: that money has to be spent before opening night.`
+        : realRoom != null && realRoom < 2 ? "Re-signing your RFAs and filling the roster uses up nearly all of the space."
+          : realRoom != null && realRoom >= 8 ? "Real room for a top player even after the RFAs are re-signed."
+            : realRoom != null ? "Room for depth or one mid-range signing after the RFAs."
+              : "";
+
 
   const tabs = [
-    ["overview", "Overview"],
+    ["overview", "Cap ledger"],
     contracts.length ? ["contracts", `Contracts · ${contracts.length}`] : null,
     d.expiring_now || d.expiring_next ? ["decisions", "Key decisions"] : null,
+    ["sandbox", "Signing sandbox"],
     asArrayLen(d.league_table) ? ["league", "League cap space"] : null,
   ].filter(Boolean);
   const tab = tabs.some(([k]) => k === tabRaw) ? tabRaw : "overview";
@@ -867,53 +1018,56 @@ export default function CapReportBoard({ franchiseState = {}, eventData = {}, on
       </header>
 
       <main className="capr2-main">
-        <section className="capr2-hero is-v3">
-          {/* The three numbers that matter, big: what you spend, what you have left, and the ceiling. */}
-          <div className="capr2-big3">
-            <div className="capr2-big is-hit">
-              <span className="capr2-big-lab">Cap hit</span>
-              <strong className="capr2-big-val">{money(payroll)}</strong>
-              <span className="capr2-big-sub">{currentCap > 0 ? `${pct((payroll / currentCap) * 100, 0)} of the cap used` : "Payroll"}</span>
-            </div>
-            <div className={`capr2-big is-space${capSpace != null && capSpace < 0 ? " is-danger" : ""}`}>
-              <span className="capr2-big-lab">Cap space</span>
-              <strong className="capr2-big-val">{money(capSpace)}</strong>
-              <span className="capr2-big-sub">{spaceSub}</span>
-              {change != null && Math.abs(change) > 0.0001 ? (
-                <span className={`capr2-big-jump${change < 0 ? " is-down" : ""}`}>
-                  {change > 0 ? "▲" : "▼"} {formatCapChange(change)} {change > 0 ? "more room" : "less room"} from the new cap
-                </span>
-              ) : null}
-            </div>
-            <div className="capr2-big is-cap">
-              <span className="capr2-big-lab">{capSeason || "League"} salary cap</span>
-              <strong className="capr2-big-val">{money(currentCap)}</strong>
-              <span className={`capr2-big-jump${change != null && change < 0 ? " is-down" : ""}`}>
-                {change != null && change < 0 ? "▼" : "▲"} {formatCapChange(change)} ({formatCapPercent(report.capChangePercent)}) from {money(report.previousCap)}
-              </span>
-            </div>
-          </div>
-          <aside className="capr2-hero-side">
-            <div className="capr2-club">
-              <TeamLogoBadge teamLogo={teamLogo} teamName={teamName} size={72} variant="badge" />
-              <div className="capr2-club-text">
-                <div className="capr2-club-name" role="heading" aria-level={2}>{teamName}</div>
-                <p className={`capr2-club-status is-${tone}`}>
-                  {report.userTeam.capStatus || "Cap status"}
-                  {rank ? ` · ${ordinal(rank)} in cap space` : ""}
-                </p>
+        <section className="cx-statement">
+          <div className="cx-st-main">
+            <div className="cx-st-id">
+              <TeamLogoBadge teamLogo={teamLogo} teamName={teamName} size={52} variant="badge" />
+              <div>
+                <strong>{teamName}</strong>
+                <span>{capSeason || "Next season"} payroll position{rank ? ` · ${ordinal(rank)} of ${teamCount} in cap space` : ""}</span>
               </div>
             </div>
-            <dl className="capr2-side-kv">
-              <dt>Cap floor</dt>
-              <dd>
-                {floor != null ? money(floor) : "—"}
-                {floor != null && payroll ? <small> {formatCapChange(payroll - floor)} vs payroll</small> : null}
-              </dd>
-            </dl>
-            {reason ? <p className="capr2-club-reason">{reason}</p> : null}
+            <div className="cx-st-figs">
+              <div className={`cx-fig is-main${capSpace != null && capSpace < 0 ? " is-bad" : ""}`}>
+                <span>Cap space</span>
+                <b>{money(capSpace)}</b>
+              </div>
+              <div className="cx-fig">
+                <span>Committed</span>
+                <b>{money(payroll)}</b>
+              </div>
+              <div className="cx-fig">
+                <span>Ceiling</span>
+                <b>{money(currentCap)}</b>
+              </div>
+              <div className={`cx-fig${floor != null && payroll < floor ? " is-bad" : ""}`}>
+                <span>Floor</span>
+                <b>{floor != null ? money(floor) : "—"}</b>
+              </div>
+              {realRoom != null ? (
+                <div className={`cx-fig${realRoom < 0 ? " is-bad" : ""}`} title="Cap space minus estimated RFA re-signings and filling the rest of the roster at the league minimum">
+                  <span>Realistic room</span>
+                  <b>{money(realRoom)}</b>
+                </div>
+              ) : null}
+            </div>
+            {assessment ? <p className="cx-assess">{assessment}</p> : null}
+            <CapMeter cap={currentCap} floor={floor} payroll={payroll} byPosition={d.by_position} />
+          </div>
+          <aside className="cx-obl">
+            <div className="cx-h"><span>Before opening night</span></div>
+            <ul>
+              {obligations.map((o) => (
+                <li key={o.label} className={`is-${o.tone}`}>
+                  <div>
+                    <strong>{o.label}</strong>
+                    <small>{o.note}</small>
+                  </div>
+                  <b>{o.value}</b>
+                </li>
+              ))}
+            </ul>
           </aside>
-          <CapMeter cap={currentCap} floor={floor} payroll={payroll} byPosition={d.by_position} />
         </section>
 
         <nav className="capr2-tabs" role="tablist" aria-label="Cap report sections">
@@ -933,45 +1087,39 @@ export default function CapReportBoard({ franchiseState = {}, eventData = {}, on
 
         <div className={`capr2-panel is-${tab}`}>
           {tab === "overview" ? (
-            <div className={`capr2-ov${contracts.length ? "" : " is-thin"}`}>
-              <div className="capr2-ov-col">
-                {meaning.length ? (
-                  <section className="capr2-means">
-                    <div className="capr2-means-head" role="heading" aria-level={2}>What the new cap means for you</div>
-                    <ul>
-                      {meaning.map((line) => (
-                        <li key={line}>{line}</li>
-                      ))}
-                    </ul>
-                  </section>
-                ) : null}
-                {!serverContracts.length && !contracts.length ? (
-                  <p className="capr2-plain">
-                    The full contract breakdown is not in this save's cap report yet. It is built when the salary-cap stage runs on the
-                    updated server.
-                  </p>
-                ) : null}
-                <PositionSplit byPosition={d.by_position || fallback?.byPosition} cap={currentCap} note={d.by_position ? "" : "Every contract on your current roster, today. The payroll above was taken when the cap stage ran."} />
-              </div>
-              {d.commitments || fallback ? (
-                <div className="capr2-ov-col">
-                  <Commitments commitments={d.commitments || fallback?.commitments} note={d.commitments ? "" : "Current roster contracts by season, against this year's cap."} />
-                </div>
-              ) : null}
-              <div className="capr2-ov-col">
-                <CapHistory history={d.cap_history} floor={floor} />
+            <div className="cx-ledger">
+              {contracts.length ? (
+                <ContractHorizon contracts={contracts} commitments={d.commitments || fallback?.commitments} cap={currentCap} />
+              ) : (
+                <p className="capr2-plain">
+                  The full contract breakdown is not in this save's cap report yet. It is built when the salary-cap stage runs on the updated server.
+                </p>
+              )}
+              <div className="cx-rail">
+                <PositionLedger byPosition={d.by_position || fallback?.byPosition} contracts={contracts} payroll={payroll} league={d.position_league} teamCount={teamCount} />
+                <CapGrowth history={d.cap_history} contracts={contracts} commitments={d.commitments || fallback?.commitments} />
                 <Obligations
                   obligations={d.obligations}
                   deadCap={report.userTeam.deadCap}
                   retained={report.userTeam.retainedSalary}
                   bonus={report.userTeam.bonusOverages}
                 />
-                {!d.cap_history ? <TopHits contracts={contracts} cap={currentCap} /> : null}
               </div>
             </div>
           ) : null}
           {tab === "contracts" ? <ContractTable contracts={contracts} cap={currentCap} /> : null}
           {tab === "decisions" ? <Decisions expiringNow={d.expiring_now} expiringNext={d.expiring_next} capSpace={capSpace} /> : null}
+          {tab === "sandbox" ? (
+            <CapSandbox
+              contracts={contracts}
+              commitments={d.commitments || fallback?.commitments}
+              cap={currentCap}
+              capSpace={capSpace}
+              rosterCount={rosterCount}
+              rosterMax={rosterMax}
+              minSalary={minSalary}
+            />
+          ) : null}
           {tab === "league" ? <LeagueTable rows={d.league_table} cap={currentCap} rank={rank} teamCount={teamCount} /> : null}
         </div>
       </main>

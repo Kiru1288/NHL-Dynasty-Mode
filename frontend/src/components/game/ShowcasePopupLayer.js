@@ -917,7 +917,7 @@ function FitToScreen({ children }) {
 }
 
 function TradeCallBody({ pop, onDismiss, queueCount = 0 }) {
-  const { franchiseState, setScreen, setPendingTradeSeed, openScreenAfterSim } = useGameUI();
+  const { franchiseState, setScreen, setPendingTradeSeed, openScreenAfterSim, cancelSimResume } = useGameUI();
   const offer = pop.trade_offer || {};
   const [busy, setBusy] = useState(false);
   const today = Number(franchiseState?.calendar_cursor ?? franchiseState?.calendar_idx);
@@ -925,6 +925,9 @@ function TradeCallBody({ pop, onDismiss, queueCount = 0 }) {
   const team = { id: offer.partner_team_id, name: offer.partner_name, abbr: pop.team_abbr };
   const load = () => {
     setPendingTradeSeed?.({ partnerId: String(offer.partner_team_id || ""), inboundOffer: offer });
+    // Opening the desk ends a paused bulk sim. Cancel the resume BEFORE closing the alert:
+    // closing the last alert is "Continue", which restarted the sim behind the Trade Desk.
+    cancelSimResume?.();
     onDismiss();
     // Mid-sim: finish today's games first, then open the desk with the offer loaded.
     if (openScreenAfterSim) openScreenAfterSim(SCREENS.TRADE, `Stopping after today's games to open the ${team.name || "trade"} call…`);
@@ -1487,10 +1490,16 @@ export function ShowcasePopupLayer() {
     window.addEventListener("nhl-live-sim", on);
     return () => window.removeEventListener("nhl-live-sim", on);
   }, []);
-  const { franchiseState, onDismissShowcasePopups, setScreen, resumeInterruptedSim, cancelSimResume, setStatsCentralTab, onResolveDecision, refreshFranchise, mergeFranchiseState } = useGameUI();
+  const { franchiseState, onDismissShowcasePopups, setScreen, screen, resumeInterruptedSim, cancelSimResume, setStatsCentralTab, onResolveDecision, refreshFranchise, mergeFranchiseState } = useGameUI();
   const userTeamId = franchiseState?.user_team_id || franchiseState?.team?.team_id || "";
+  const onTradeDesk = screen === SCREENS.TRADE;
   const rawQueue = (franchiseState?.pending_ui_popups || []).filter(
-    (p) => p && !isFranchiseCinematicPopup(p) && isImportantPopup(p, userTeamId)
+    (p) =>
+      p &&
+      !isFranchiseCinematicPopup(p) &&
+      isImportantPopup(p, userTeamId) &&
+      // Incoming trade calls don't stack on top of the Trade Desk; they come back on the next screen.
+      !(onTradeDesk && p.trade_offer && Array.isArray(p.trade_offer.user_gets))
   );
   const hasPendingDecisions =
     Array.isArray(franchiseState?.pending_decisions) && franchiseState.pending_decisions.length > 0;

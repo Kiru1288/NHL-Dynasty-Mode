@@ -8,7 +8,7 @@ import { OAR_FLAG_URL, flagApiUrl } from "../../utils/countryFlags";
  * Backend: services/international_tournaments.py (GET /api/franchise/international[/id]).
  */
 
-const KIND_ICON = { four_nations: "4N", olympics: "OLY", worlds: "IIHF", u15: "U15", u16: "U16", u17: "U17", u18: "U18" };
+const KIND_ICON = { wjc: "U20", four_nations: "4N", olympics: "OLY", worlds: "IIHF", u15: "U15", u16: "U16", u17: "U17", u18: "U18" };
 const STAGE_ORDER = ["qualification", "quarterfinal", "semifinal", "bronze", "final"];
 
 function Flag({ nation, size = 28 }) {
@@ -38,6 +38,11 @@ function statusChip(status) {
 
 export default function InternationalTournamentMenu({ onClose, initialId = "", youthOnly = false }) {
   const [hub, setHub] = React.useState(null);
+  const [season, setSeason] = React.useState(() => {
+    // A tournament id ends in its year (worlds_2027 = the 2026-27 season).
+    const y = Number(String(initialId || "").split("_").pop());
+    return Number.isFinite(y) && y > 2000 ? y - 1 : null;
+  });
   const [tid, setTid] = React.useState(initialId);
   const [data, setData] = React.useState(null);
   const [tab, setTab] = React.useState("overview");
@@ -47,21 +52,26 @@ export default function InternationalTournamentMenu({ onClose, initialId = "", y
 
   React.useEffect(() => {
     let off = false;
-    getInternationalHub()
+    getInternationalHub(season)
       .then((h) => {
         if (off) return;
         setHub(h);
-        if (!initialId) {
-          const rows = (h?.tournaments || []).filter((t) => !youthOnly || t.youth);
-          const pick = rows.find((t) => t.status === "live") || rows.find((t) => t.status !== "complete") || rows[0];
-          if (pick) setTid(pick.id);
-        }
+        const rows = (h?.tournaments || []).filter((t) => !youthOnly || t.youth);
+        setTid((prev) => {
+          if (prev && rows.some((t) => t.id === prev)) return prev;
+          const pick =
+            rows.find((t) => t.status === "live") ||
+            [...rows].reverse().find((t) => t.status === "complete") ||
+            rows.find((t) => t.status !== "complete") ||
+            rows[0];
+          return pick ? pick.id : "";
+        });
       })
       .catch((e) => setError(String(e?.message || "Couldn't load the international hub.")));
     return () => {
       off = true;
     };
-  }, [initialId, youthOnly]);
+  }, [season, youthOnly]);
 
   React.useEffect(() => {
     if (!tid) return undefined;
@@ -114,6 +124,20 @@ export default function InternationalTournamentMenu({ onClose, initialId = "", y
           <span>International hockey</span>
           <strong>{data?.name || "Best on best"}</strong>
         </div>
+        {(hub?.seasons || []).length > 1 ? (
+          <nav className="intl-seasons" aria-label="Season">
+            {hub.seasons.map((y) => (
+              <button
+                key={y}
+                type="button"
+                className={y === hub.season ? "is-on" : ""}
+                onClick={() => { setSeason(y); setTab("overview"); setNation(""); }}
+              >
+                {y}-{String(y + 1).slice(-2)}
+              </button>
+            ))}
+          </nav>
+        ) : null}
         <nav className="intl-pick" aria-label="Tournaments this season">
           {(hub?.tournaments || []).filter((t) => !youthOnly || t.youth).map((t) => (
             <button key={t.id} type="button" className={t.id === tid ? "is-on" : ""} onClick={() => { setTid(t.id); setTab("overview"); setNation(""); }}>
@@ -224,6 +248,28 @@ export default function InternationalTournamentMenu({ onClose, initialId = "", y
                         <p>Frosty dressing rooms: {data.tension.frost.join(", ")}</p>
                       ) : (
                         <p>Heated, but no one has asked out yet.</p>
+                      )}
+                    </div>
+                  ) : data.wjc ? (
+                    <div className="intl-card">
+                      <span className="intl-lab">{data.status === "complete" ? "Tournament awards" : "World Juniors"}</span>
+                      {data.status === "complete" ? (
+                        <ul className="intl-risers">
+                          {Object.entries(data.awards || {}).map(([k, a]) => (
+                            <li key={k}>
+                              <b>{a.name}</b>
+                              <span>{k.replace(/_/g, " ")} · {a.country} · {a.line}</span>
+                            </li>
+                          ))}
+                          {(data.user_lines || []).filter((u) => Number(u.gp) > 0).map((u) => (
+                            <li key={u.player_id} className="is-user">
+                              <b>{u.name}</b>
+                              <span>yours · {u.wjc_country} · {u.g || 0}G {u.a || 0}A in {u.gp} GP</span>
+                            </li>
+                          ))}
+                        </ul>
+                      ) : (
+                        <p>{data.note || "Played Dec 26 - Jan 5. Follow it live on the World Juniors desk in the calendar."}</p>
                       )}
                     </div>
                   ) : data.youth ? (

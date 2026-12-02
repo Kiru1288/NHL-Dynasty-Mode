@@ -1229,6 +1229,9 @@ def lock_transcendent_overall(player: Any) -> None:
             continue
         ratings[key] = 99
     ratings["dev_potential"] = 99
+    inval = getattr(player, "_invalidate_ovr_memo", None)
+    if callable(inval):
+        inval()
     try:
         setattr(player, "potential", 1.0)
         setattr(player, "is_transcendent", True)
@@ -2576,7 +2579,7 @@ def _update_career_momentum(player: Any, *, net_growth: float, dev_phase: str) -
         delta += 1.6
     elif gp < 28:
         delta -= 2.6
-    if scratches >= 15:
+    if scratches >= 15 and _get_player_age(player) <= 25:
         delta -= 3.0
     if injury_days >= 35:
         delta -= 3.5
@@ -2876,10 +2879,11 @@ def _ice_time_modifier(player: Any, *, full_season: bool = False) -> float:
     base *= max(0.78, min(1.24, 0.82 + toi_q * 0.36))
     base *= max(0.86, min(1.16, 0.92 + (pp_u * 0.16 + pk_u * 0.08)))
     base *= max(0.80, min(1.12, 0.88 + role_stability * 0.24))
-    if scratches >= 10:
-        base *= 0.90
-    if scratches >= 20:
-        base *= 0.84
+    if _get_player_age(player) <= 25:
+        if scratches >= 10:
+            base *= 0.90
+        if scratches >= 20:
+            base *= 0.84
     if full_season or gp >= 70:
         return base * 1.0
     if gp >= 50:
@@ -3564,10 +3568,11 @@ def calculate_season_growth_budget(
     pot01 = _potential(player)
     runway_pts = max(0.0, (pot01 - current) * 99.0)
     scratches = _safe_attr_int(player, ["healthy_scratches", "_healthy_scratches"], 0)
-    if scratches >= 20:
-        ice_mod *= 0.55
-    elif scratches >= 10:
-        ice_mod *= 0.78
+    if age <= 25:
+        if scratches >= 20:
+            ice_mod *= 0.55
+        elif scratches >= 10:
+            ice_mod *= 0.78
     # A full year in a sheltered role is normal at 23 and under. The old ice
     # factor (about 0.70) stacked with the scoring benchmark and wiped the year.
     # A five-game sample does not get that floor.

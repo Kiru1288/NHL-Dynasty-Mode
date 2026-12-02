@@ -69,6 +69,14 @@ Trevor Moore: 83 ovr, 82 cha, 78 off, 85 def, 82 tra, 80 men, 74 phy, 76 pot
     assert entry is not None
     assert entry.chapters["overall"] == 85
     assert entry.patched is True
+    # A later edit in dynasty_ratings.txt wins over a stale patch.
+    moved = parse_dynasty_ratings(sample.replace("83 ovr", "84 ovr"))
+    n_skip = apply_overall_patches(moved, patches)
+    kept = moved.match_player("LAK", "nhl", "Trevor Moore", last_name="Moore")
+    assert n_skip == 0
+    assert kept is not None
+    assert kept.chapters["overall"] == 84
+    assert kept.patched is False
 
 
 def test_full_file_loads():

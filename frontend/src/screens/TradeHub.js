@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useGameUI } from "../game/GameUIContext";
-import { SCREENS, normalizeNhlAbbr } from "../game/constants";
+import { SCREENS, normalizeNhlAbbr, teamNameToNhlAbbr, NHL_ABBR_SET } from "../game/constants";
 import {
   evaluateTradePackage,
   findTradeOffers,
@@ -562,6 +562,12 @@ function FanReasonChips({ factors }) {
 }
 
 function inferLogoAbbr(teamId, teamName) {
+  // Full names first: the three-letter fallback turned "Columbus" into COL (Colorado's
+  // code) and every New York / New Jersey club into "NEW".
+  const exactId = String(teamId || "").trim().toUpperCase();
+  if (NHL_ABBR_SET.has(exactId)) return exactId;
+  const byName = teamNameToNhlAbbr(teamName);
+  if (byName) return byName;
   const a = normalizeNhlAbbr(teamId);
   if (a) return a;
   const b = normalizeNhlAbbr(teamName);
@@ -1547,6 +1553,15 @@ function numericPotential(row) {
 }
 
 /** Young players and draft rights show their ceiling next to OVR. */
+/** Unsigned draftees show a scouting grade, never the exact potential. */
+function potShown(item) {
+  const pot = Number(item?.potentialScore) || 0;
+  const unsigned = item?.isDraftRights || item?.unsigned || item?.draft_rights;
+  if (!unsigned) return { text: String(item?.potentialScore ?? ""), title: "Potential (projected peak)" };
+  const g = pot >= 90 ? "A" : pot >= 84 ? "B+" : pot >= 78 ? "B" : pot >= 72 ? "C+" : "C";
+  return { text: g, title: "Scouting grade — unsigned draftee, exact ceiling unknown" };
+}
+
 function showPotFor(item) {
   const pot = Number(item?.potentialScore);
   if (!pot) return false;
@@ -1736,7 +1751,7 @@ function buildTeamsMeta(franchiseState, tradeAssets, tradeMarket = null) {
     const intelBase = {
       id: tid,
       name,
-      abbr: inferLogoAbbr(tid, name),
+      abbr: inferLogoAbbr(org.abbreviation || org.abbr || org.team_abbrev || tid, org.full_name || name),
       hue: teamHueFromId(tid),
       isUser,
       gp: Number(stRow?.gp) || Number(ranks.gp) || 0,
@@ -2063,7 +2078,7 @@ function AssetCard({
             {asset.protection ? <span className="kd-term tone-mid">{asset.protection}</span> : null}
           </span>
         </span>
-        <span className="kd-card-value"><em>VALUE</em><b>{valueTxt}</b></span>
+        <span className="kd-card-value"><em>TRADE VALUE</em><b>{valueTxt}</b></span>
         {removeBtn}
       </div>
     );
@@ -2119,12 +2134,12 @@ function AssetCard({
         <b>{ovrText}</b>
       </span>
       {showPotFor(asset) ? (
-        <span className="kd-pot" title="Potential (projected peak)">
+        <span className="kd-pot" title={potShown(asset).title}>
           <em>POT</em>
-          <b>{asset.potentialScore}</b>
+          <b>{potShown(asset).text}</b>
         </span>
       ) : null}
-      <span className="kd-card-value"><em>VALUE</em><b>{valueTxt}</b></span>
+      <span className="kd-card-value"><em>TRADE VALUE</em><b>{valueTxt}</b></span>
       {removeBtn}
     </div>
   );
@@ -2597,7 +2612,7 @@ function PickValueMeter({ item, showLabel = true, className = "" }) {
   const tierClass = assetValueTierClass(valueItem);
   return (
     <div className={`trade-pick-value-meter ${tierClass} ${className}`.trim()}>
-      {showLabel && <span className="trade-pick-value-label">VALUE</span>}
+      {showLabel && <span className="trade-pick-value-label">TRADE VALUE</span>}
       <div className="trade-pick-value-track" aria-hidden="true">
         <div className="trade-pick-value-fill" style={{ width: `${pct}%` }} />
       </div>
@@ -2656,7 +2671,7 @@ function PlayerValueFocus({ item, peakValue = null }) {
   return (
     <div className={`trade-player-value-focus value-${tier} ${isPick ? "is-pick-value" : ""}`.trim()}>
       <div className="trade-player-value-head">
-        <span>VALUE</span>
+        <span>TRADE VALUE</span>
         <strong>{tv != null ? tv.toFixed(1) : "—"}</strong>
       </div>
       <div className="trade-player-value-track" aria-hidden="true">
@@ -2803,7 +2818,7 @@ function AssetPoolRow({
             </span>
           </span>
           <span className="kd-row-value" title="Trade value">
-            <em>VALUE</em>
+            <em>TRADE VALUE</em>
             <b>{valueNum != null ? valueNum.toFixed(1) : "—"}</b>
             <i><s style={{ width: `${valuePct}%` }} /></i>
           </span>
@@ -2851,13 +2866,13 @@ function AssetPoolRow({
             <b>{ovrText}</b>
           </span>
           {showPotFor(item) ? (
-            <span className="kd-pot" title="Potential (projected peak)">
+            <span className="kd-pot" title={potShown(item).title}>
               <em>POT</em>
-              <b>{item.potentialScore}</b>
+              <b>{potShown(item).text}</b>
             </span>
           ) : null}
           <span className="kd-row-value" title="Trade value">
-            <em>VALUE</em>
+            <em>TRADE VALUE</em>
             <b>{valueNum != null ? valueNum.toFixed(1) : "—"}</b>
             <i><s style={{ width: `${valuePct}%` }} /></i>
           </span>
@@ -3396,7 +3411,7 @@ function AssetContextMenu({
             <>
               <div><span>CAP</span><strong>{formatPlayerCapLabel(asset)}</strong></div>
               <div><span>YEARS</span><strong>{asset.years > 0 ? asset.years : "—"}</strong></div>
-              <div><span>VALUE</span><strong>{assetValueLabel(asset)}</strong></div>
+              <div><span>TRADE VALUE</span><strong>{assetValueLabel(asset)}</strong></div>
               <div><span>ROLE</span><strong>{asset.role || roleFromOverall(asset.ovr, asset.pos)}</strong></div>
               <div><span>POT</span><strong>{asset.potentialScore ? `${asset.potentialScore} · ${asset.potentialGrade || ""}` : asset.potentialGrade || "—"}</strong></div>
               <div><span>CLAUSE</span><strong>{clauseTimingText(asset) || "—"}</strong></div>
@@ -6428,7 +6443,10 @@ export function FinderOfferCard({ offer, team, onLoad, onDecline = null, lookup 
         </div>
       ) : null}
       {offer.desperate ? (
-        <p className="kd-offer-hot"><b>Offer you can't refuse.</b> {offer.desperate_note || "A desperate club is overpaying. It won't last."}</p>
+        <>
+          <p className="kd-offer-hot"><b>Offer you can't refuse.</b></p>
+          <p className="kd-offer-note"><b>Why they're desperate.</b> {offer.desperation?.reason || offer.desperate_note || "A desperate club is overpaying. It won't last."}</p>
+        </>
       ) : null}
       <div className="kd-offer-body">
         <div className="kd-offer-side is-give">
@@ -6656,7 +6674,7 @@ function TradeFinder({ meta, partnerId, onLoadOffer, tradeHistory = [], onOpenTa
                   {kind === "player" ? (
                     <span className={`kd-ovr tier-${ovr >= 90 ? "s" : ovr >= 84 ? "a" : ovr >= 78 ? "b" : "c"}`}><em>OVR</em><b>{ovr || "—"}</b></span>
                   ) : null}
-                  <span className="kd-row-value"><em>VALUE</em><b>{val != null && Number.isFinite(val) ? val.toFixed(1) : "—"}</b></span>
+                  <span className="kd-row-value"><em>TRADE VALUE</em><b>{val != null && Number.isFinite(val) ? val.toFixed(1) : "—"}</b></span>
                 </button>
               );
             })
@@ -6992,6 +7010,64 @@ function TeamPlayersDrawer({
         </div>
       </div>
     </div>
+  );
+}
+
+function TradeImpactPreview({ userTeam, userOutgoing, partnerOutgoing, userAfterCap }) {
+  const out = safeArray(userOutgoing).filter(Boolean);
+  const inn = safeArray(partnerOutgoing).filter(Boolean);
+  if (!out.length && !inn.length) return null;
+  const grp = (a) => {
+    const p = String(a?.pos || a?.position || "").toUpperCase();
+    return p === "G" ? "g" : /D/.test(p) ? "d" : "f";
+  };
+  const isRosterPlayer = (a) => a?.type !== "pick" && !a?.isDraftRights && a?.type !== "prospect";
+  const rc = userTeam?.rosterCapacity || {};
+  const base = { f: Number(rc.forwards), d: Number(rc.defense), g: Number(rc.goalies) };
+  const delta = { f: 0, d: 0, g: 0 };
+  out.filter(isRosterPlayer).forEach((a) => { delta[grp(a)] -= 1; });
+  inn.filter(isRosterPlayer).forEach((a) => { delta[grp(a)] += 1; });
+  const capNow = Number(userTeam?.capSpace);
+  const capAfter = Number(userAfterCap);
+  const ages = (list) => list.filter(isRosterPlayer).map((a) => Number(a.age)).filter((n) => n > 0);
+  const avg = (xs) => (xs.length ? xs.reduce((x, y) => x + y, 0) / xs.length : null);
+  const ageOut = avg(ages(out));
+  const ageIn = avg(ages(inn));
+  const bestOvr = (list) => Math.max(0, ...list.filter(isRosterPlayer).map((a) => parseInt(displayOvr(a), 10) || 0));
+  const picks = (list) => list.filter((a) => a?.type === "pick").length;
+  const rows = [];
+  ["f", "d", "g"].forEach((k) => {
+    if (!delta[k]) return;
+    const label = { f: "Forwards", d: "Defence", g: "Goalies" }[k];
+    const now = Number.isFinite(base[k]) ? base[k] : null;
+    rows.push({ k, label, before: now != null ? String(now) : "—", after: now != null ? String(now + delta[k]) : `${delta[k] > 0 ? "+" : ""}${delta[k]}`, tone: delta[k] > 0 ? "up" : "down" });
+  });
+  if (Number.isFinite(capNow) && Number.isFinite(capAfter) && Math.abs(capAfter - capNow) >= 0.005) {
+    rows.push({ k: "cap", label: "Cap room", before: formatMoneyM(capNow), after: formatMoneyM(capAfter), tone: capAfter < 0 ? "bad" : capAfter > capNow ? "up" : "down" });
+  }
+  if (ageOut != null || ageIn != null) {
+    rows.push({ k: "age", label: "Avg age moved", before: ageOut != null ? ageOut.toFixed(1) : "—", after: ageIn != null ? ageIn.toFixed(1) : "—", tone: "flat", note: "out → in" });
+  }
+  const bo = bestOvr(out);
+  const bi = bestOvr(inn);
+  if (bo || bi) rows.push({ k: "ovr", label: "Best player", before: bo ? `${bo} OVR` : "—", after: bi ? `${bi} OVR` : "—", tone: bi > bo ? "up" : bi < bo ? "down" : "flat", note: "out → in" });
+  const pk = picks(inn) - picks(out);
+  if (picks(inn) || picks(out)) rows.push({ k: "picks", label: "Draft picks", before: `${picks(out)} out`, after: `${picks(inn)} in`, tone: pk > 0 ? "up" : pk < 0 ? "down" : "flat" });
+  if (!rows.length) return null;
+  return (
+    <section className="kd-impact" aria-label="What this trade does to your club">
+      <header><strong>What it does to {userTeam?.abbr || "you"}</strong><span>before → after</span></header>
+      <ul>
+        {rows.map((r) => (
+          <li key={r.k} className={`tone-${r.tone}`}>
+            <em>{r.label}{r.note ? <small> ({r.note})</small> : null}</em>
+            <span>{r.before}</span>
+            <i aria-hidden="true">→</i>
+            <b>{r.after}</b>
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }
 
@@ -8597,11 +8673,16 @@ export default function TradeHub() {
             }}
           >
             {!partnerId && <option value="">Select trade partner</option>}
-            {partnerOptions.map((t) => (
-              <option key={t.id} value={t.id}>
-                {t.name}
-              </option>
-            ))}
+            {partnerOptions.map((t) => {
+              const dir = t.tradeDirectionLabel || t.direction || "";
+              const room = t.capSpace != null && Number.isFinite(Number(t.capSpace)) ? `${formatMoneyM(t.capSpace)} room` : "";
+              const status = [dir, room].filter(Boolean).join(" · ");
+              return (
+                <option key={t.id} value={t.id}>
+                  {status ? `${t.name} — ${status}` : t.name}
+                </option>
+              );
+            })}
           </select>
         </label>
       </header>
@@ -8762,6 +8843,13 @@ export default function TradeHub() {
               evaluation={hasProposed ? evaluation : null}
               hasProposed={hasProposed}
               onReviewClick={() => setSelectedTradeReview(true)}
+            />
+
+            <TradeImpactPreview
+              userTeam={userTeam}
+              userOutgoing={userOutgoing}
+              partnerOutgoing={partnerOutgoing}
+              userAfterCap={userAfterCap}
             />
 
             <div className="kd-propose">

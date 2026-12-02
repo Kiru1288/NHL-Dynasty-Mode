@@ -146,6 +146,8 @@ def pick_value_tier(total: float) -> str:
 
 
 def _protection_discount(protection: Any, rnd: int) -> float:
+    """Scales with how much is protected. A flat 8 made "top-31" (a pick that almost
+    surely rolls a year) cost the same as "top-3"."""
     if not protection:
         return 0.0
     prot = str(protection).lower().replace("_", "-")
@@ -153,8 +155,12 @@ def _protection_discount(protection: Any, rnd: int) -> float:
         return 3.0
     if "lottery" in prot:
         return 12.0
-    if "top" in prot:
-        return 8.0
+    import re as _re
+
+    m = _re.search(r"top-?(\d+)", prot)
+    if m:
+        n = max(1, min(32, int(m.group(1))))
+        return round(3.0 + 0.95 * n, 1)  # top-3 ~6, top-10 ~12.5, top-20 ~22
     return 8.0
 
 
@@ -2266,7 +2272,9 @@ def evaluate_pick_asset_value(
     prot_discount = _protection_discount(protection, rnd)
     risk_mod = -prot_discount if prot_discount else 0.0
     if conditions:
-        risk_mod -= 3.0
+        # In this game a condition can only upgrade the pick a round (gm_powers): it adds
+        # value for the receiver. It was priced -3, so the giver charged less for it.
+        risk_mod += 5.0 if rnd == 2 else 2.0
 
     injury_factor = 0.0
     if original_team is not None:
@@ -2392,7 +2400,7 @@ def evaluate_pick_asset_value(
             "projected_range": projected_range,
             "projected_slot": projected_slot,
             "pick_value_context": pick_context,
-            "condition_discount": -3.0 if conditions else 0.0,
+            "condition_upgrade_value": (5.0 if rnd == 2 else 2.0) if conditions else 0.0,
             "market_factor": round(market_mod, 2),
             "acquiring_team_window_factor": round(window_mod, 2),
             "final_value": round(total, 2),
@@ -2592,6 +2600,28 @@ def evaluate_package_value(
     # middling pieces no longer add up to one star (roster spots and contracts are finite).
     out_total = effective_package_total([v.get("total", 0.0) for v in out_vals])
     in_total = effective_package_total([v.get("total", 0.0) for v in incoming_vals])
+    # Retained salary is dead cap the retaining club carries for the rest of the deal.
+    # It cost nothing before: nets were identical at 0%, 25% and 50%, so a CPU club
+    # would eat half of every contract it sent the user for free.
+    retention_cost = 0.0
+    if src_team is not None:
+        for asset in package.outgoing_by_team.get(tid, []):
+            pct = float(getattr(asset, "retained_pct", 0.0) or 0.0)
+            if getattr(asset, "type", "") != "player" or pct <= 0:
+                continue
+            try:
+                from app.sim_engine.trades.trade_asset import find_player_in_organization
+
+                pl, _l, _i = find_player_in_organization(src_team, str(getattr(asset, "player_id", "") or ""))
+            except Exception:
+                pl = None
+            if pl is None:
+                continue
+            dead_m_years = player_cap_hit_millions(pl) * (pct / 100.0) * max(1, _contract_years(pl))
+            per = 1.3 if _team_window(src_team) == "contender" else 1.1
+            retention_cost += dead_m_years * per
+    if retention_cost > 0:
+        out_total = round(out_total + retention_cost, 2)
     # Back-channel leverage (services.espionage): only in deals with the user's club.
     esp = (context or {}).get("espionage_mults") or {}
     esp_note = None
@@ -2617,6 +2647,7 @@ def evaluate_package_value(
         "incoming_raw_total": round(raw_in, 2),
         "outgoing_raw_total": round(raw_out, 2),
         "net": round(net, 2),
+        **({"retention_cost": round(retention_cost, 2)} if retention_cost > 0 else {}),
         **({"back_channel": esp_note} if esp_note else {}),
     }
 

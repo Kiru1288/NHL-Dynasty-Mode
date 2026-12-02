@@ -41,15 +41,17 @@ NATION_PLAN: List[Tuple[str, str, int]] = [
 NAT_CODE = {"Canada": "CAN", "USA": "USA", "Sweden": "SWE", "Finland": "FIN", "Czechia": "CZE", "Slovakia": "SVK",
             "Switzerland": "SUI", "Germany": "GER", "Russia": "OAR", "Norway": "NOR", "Latvia": "LAT", "Denmark": "DEN"}
 
-# Tier -> (current OVR fraction at 18 (lo, hi), potential (lo, hi))
+# Tier -> (current OVR fraction at 18 (lo, hi), potential (lo, hi)).
+# Draft day overwrites these with the historical hit-rate curve. The bands
+# stay in the same neighbourhood so a 16-year-old isn't already an 85.
 TIER_BAND: Dict[str, Tuple[Tuple[float, float], Tuple[int, int]]] = {
-    "transcendent": ((0.92, 0.95), (99, 99)),
-    "franchise": ((0.82, 0.87), (93, 98)),
-    "elite": ((0.78, 0.83), (89, 95)),
-    "top": ((0.75, 0.80), (86, 92)),
-    "round1_tail": ((0.72, 0.78), (84, 91)),
-    "nhl_floor": ((0.64, 0.71), (76, 82)),
-    "pool": ((0.50, 0.64), (60, 80)),
+    "transcendent": ((0.88, 0.94), (99, 99)),
+    "franchise": ((0.74, 0.81), (91, 97)),
+    "elite": ((0.70, 0.77), (86, 92)),
+    "top": ((0.66, 0.73), (82, 88)),
+    "round1_tail": ((0.62, 0.69), (76, 83)),
+    "nhl_floor": ((0.56, 0.64), (72, 78)),
+    "pool": ((0.46, 0.58), (58, 72)),
 }
 TIER_ORDER = ["transcendent", "franchise", "elite", "top", "round1_tail", "nhl_floor", "pool"]
 TAG_FOR_TIER = {"transcendent": "Transcendent", "franchise": "Franchise", "elite": "Elite", "top": "Good",

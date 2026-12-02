@@ -435,7 +435,7 @@ def apply_overall_patches(registry: DynastyRatingsRegistry, patch_text: str) -> 
     pending_name: Optional[str] = None
     applied = 0
 
-    def _apply_to_name(name: str, new_ovr: int) -> None:
+    def _apply_to_name(name: str, old_ovr: int, new_ovr: int) -> None:
         nonlocal applied
         key = normalize_player_name(name)
         hits = registry.by_name.get(key, [])
@@ -444,13 +444,17 @@ def apply_overall_patches(registry: DynastyRatingsRegistry, patch_text: str) -> 
             last = normalize_player_name(name.split()[-1] if name else "")
             hits = registry.by_name.get(last, [])
         for entry in hits:
-            old = int(entry.chapters.get("overall") or new_ovr)
+            # dynasty_ratings.txt is the source of truth once its overall has moved.
+            # A patch is "83 → 85": it applies only while the file still says 83.
+            current = int(entry.chapters.get("overall") or 0)
+            if current != int(old_ovr):
+                continue
             pot = entry.chapters.get("potential")
             if pot is not None:
                 pot = int(pot)
-                if new_ovr < old:
+                if new_ovr < current:
                     # A downgrade lowers the ceiling by the same amount (never below the new OVR).
-                    pot = max(int(new_ovr), pot - (old - int(new_ovr)))
+                    pot = max(int(new_ovr), pot - (current - int(new_ovr)))
                 pot = max(pot, int(new_ovr))
                 entry.chapters["potential"] = pot
             entry.chapters["overall"] = int(new_ovr)
@@ -466,7 +470,7 @@ def apply_overall_patches(registry: DynastyRatingsRegistry, patch_text: str) -> 
             continue
         patch_m = PATCH_LINE_RE.match(line)
         if patch_m and pending_name:
-            _apply_to_name(pending_name, int(patch_m.group(2)))
+            _apply_to_name(pending_name, int(patch_m.group(1)), int(patch_m.group(2)))
             pending_name = None
             continue
         if patch_m:

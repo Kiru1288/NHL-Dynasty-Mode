@@ -467,8 +467,17 @@ def build_training_camp(session: Any) -> Dict[str, Any]:
         "last_season": last,
         "expectation": _expectation(last),
         "outlook": _safe_outlook(session, uid),
-        "outlook_version": 1,
+        "preview": _safe_preview(session, uid),
+        "outlook_version": 2,
     }
+
+
+def _safe_preview(session: Any, uid: str) -> Dict[str, Any]:
+    try:
+        return _season_preview(session, uid)
+    except Exception:
+        log.warning("camp season preview failed", exc_info=True)
+        return {}
 
 
 def _safe_outlook(session: Any, uid: str) -> Dict[str, Any]:
@@ -488,10 +497,454 @@ def attach_training_camp(session: Any) -> Dict[str, Any]:
     if (
         not isinstance(camp, dict)
         or int(_f(camp.get("season_year"))) != int(_f(ns.get("season_year")))
-        or not camp.get("outlook_version")
+        or int(_f(camp.get("outlook_version"))) < 2
     ):
         try:
             ns["training_camp"] = build_training_camp(session)
         except Exception:
             log.warning("training camp build failed", exc_info=True)
     return ns
+
+
+# =====================================================================================
+# Season preview (outlook_version 2): projected standings, team directions, the summer's
+# moves and a storyline feed. Everything is read from the save; empty sections drop out.
+# =====================================================================================
+
+def _ce():
+    from services import contract_economy as ce
+
+    return ce
+
+
+def _pid(p: Any) -> str:
+    return str(getattr(p, "id", None) or getattr(p, "player_id", "") or "")
+
+
+def _player_card(session: Any, p: Any, tid: str = "", **extra: Any) -> Dict[str, Any]:
+    ce = _ce()
+    row = {
+        "player_id": _pid(p),
+        "name": ce._player_name(p),
+        "position": str(ce._player_pos(p) or ""),
+        "age": _age(p),
+        "ovr": round(_ovr(p)),
+        "cap_hit": round(_f(ce._contract_cap_hit_m(p)), 2),
+        "years_left": ce._contract_years_remaining(p),
+    }
+    if tid:
+        row["team"] = _team_label(session, tid)
+    try:
+        from app.sim_engine.generation.player_headshots import merge_headshot_into_row, nhl_headshot_fields_from_player
+
+        row = merge_headshot_into_row(row, p)
+        row.update({k: v for k, v in (nhl_headshot_fields_from_player(p) or {}).items() if v})
+    except Exception:
+        pass
+    row.update({k: v for k, v in extra.items() if v is not None})
+    return row
+
+
+def _nhl_players(session: Any) -> List[tuple]:
+    out = []
+    for tid, team in (getattr(session, "team_by_id", None) or {}).items():
+        for p in getattr(team, "roster", None) or []:
+            if not getattr(p, "retired", False):
+                out.append((str(tid), team, p))
+    return out
+
+
+def _strength_map(session: Any) -> Dict[str, float]:
+    sm = dict(getattr(session, "strength_map", None) or {})
+    if sm:
+        return {str(k): float(v) for k, v in sm.items()}
+    try:
+        sim = getattr(session, "sim", None)
+        teams = list(getattr(getattr(sim, "league", None), "teams", None) or [])
+        return {str(k): float(v) for k, v in sim._build_strength_map(teams).items()}
+    except Exception:
+        return {}
+
+
+def _projected_points(strength: float) -> int:
+    # Calibrated on the light game model (map value -> 82-game points):
+    # .82 -> ~114, .72 -> ~107, .64 -> ~99, .56 -> ~90, .48 -> ~81, .40 -> ~72.
+    return int(round(max(55.0, min(125.0, 90.0 + 112.0 * (float(strength) - 0.56)))))
+
+
+def _direction(session: Any, tid: str, team: Any, strength: float, cap_space: Optional[float]) -> Dict[str, str]:
+    try:
+        from app.sim_engine.trades.trade_value import _team_window
+
+        window = str(_team_window(team) or "")
+    except Exception:
+        window = ""
+    ages = [a for a in (_age(p) for p in getattr(team, "roster", None) or []) if a]
+    avg_age = sum(ages) / len(ages) if ages else 27.0
+    if cap_space is not None and cap_space < 0.75 and strength >= 0.60:
+        return {"key": "all_in", "label": "All in", "line": "Capped out and chasing the Cup now."}
+    if window == "contender":
+        return {"key": "contend", "label": "Contending", "line": "Built to win this year."}
+    if window == "rebuild" or (strength < 0.48 and avg_age < 26.5):
+        return {"key": "rebuild", "label": "Rebuilding", "line": "Kids play, picks matter, patience asked."}
+    if strength < 0.50 and avg_age >= 28.5:
+        return {"key": "crossroads", "label": "Crossroads", "line": "Old and middling: sell at the deadline or push?"}
+    return {"key": "push", "label": "On the rise" if avg_age < 27 else "Bubble push", "line": "Fighting for a playoff spot."}
+
+
+def _offseason_trades(session: Any) -> List[Dict[str, Any]]:
+    league = getattr(getattr(session, "sim", None), "league", None)
+    hist = list(getattr(league, "trade_history", None) or [])
+    prev_season = int(_f(getattr(session, "season_calendar_year", 0))) - 1
+    out = []
+    for h in hist:
+        if not isinstance(h, dict):
+            continue
+        # Summer deals: no in-season calendar day, from the season that just ended.
+        if h.get("calendar_day") is not None or int(_f(h.get("season_year"))) not in (prev_season, prev_season + 1):
+            continue
+        moved = [m for m in (h.get("moved_players") or []) if isinstance(m, dict)]
+        weight = 0.0
+        names = []
+        for m in moved:
+            ce = _ce()
+            p, _t = ce._find_player_in_league(league, str(m.get("asset_id") or ""))
+            o = _ovr(p) if p is not None else 0.0
+            weight += max(0.0, o - 70.0)
+            if p is not None:
+                names.append({"name": ce._player_name(p), "ovr": round(o), "to": _team_label(session, str(m.get("acquiring_team_id") or ""))})
+        weight += 4.0 * len(h.get("moved_picks") or [])
+        out.append({
+            "headline": str(h.get("headline") or "").replace("TRADE EXECUTED: ", ""),
+            "teams": [_team_label(session, str(t)) for t in (h.get("participating_teams") or [])],
+            "players": sorted(names, key=lambda r: -r["ovr"])[:3],
+            "user": bool(h.get("user_involved")),
+            "weight": round(weight, 1),
+        })
+    out.sort(key=lambda r: -r["weight"])
+    return out[:6]
+
+
+def _departures(session: Any) -> Dict[str, List[Dict[str, Any]]]:
+    """Free agents who left a club this summer (signed elsewhere)."""
+    book = getattr(session, "fa_market_book", None) or {}
+    out: Dict[str, List[Dict[str, Any]]] = {}
+    for e in (book.get("entries") or {}).values():
+        if not isinstance(e, dict) or e.get("state") != "signed":
+            continue
+        frm = str(e.get("ufa_from_team_id") or e.get("previous_team_id") or e.get("from_team_id") or "")
+        to = str(e.get("signed_team_id") or "")
+        if frm and to and frm != to:
+            out.setdefault(frm, []).append({"name": e.get("name"), "ovr": round(_f(e.get("overall"))), "to": _team_label(session, to)})
+    for v in out.values():
+        v.sort(key=lambda r: -r["ovr"])
+    return out
+
+
+def _unhappy(session: Any) -> List[Dict[str, Any]]:
+    ents = getattr(session, "universe_players", None) or {}
+    rows = []
+    for tid, team, p in _nhl_players(session):
+        o = _ovr(p)
+        if o < 76:
+            continue
+        st = ((ents.get(_pid(p)) or {}).get("state") or {}) if isinstance(ents, dict) else {}
+        morale = _f(st.get("morale"), 60)
+        role = _f(st.get("role_satisfaction"), 70)
+        trust = _f(st.get("gm_trust"), 60)
+        gripe = None
+        if role < 35:
+            gripe = "unhappy with his role"
+        elif trust < 25:
+            gripe = "has lost trust in management"
+        elif morale < 33:
+            gripe = "morale has bottomed out"
+        if gripe:
+            rows.append(_player_card(session, p, tid, gripe=gripe, morale=round(morale)))
+    try:
+        from services.trade_demand_engine import ensure_trade_demands
+
+        demands = ensure_trade_demands(session) or {}
+        active = demands.get("active") or demands.get("demands") or {}
+        for d in (active.values() if isinstance(active, dict) else active or []):
+            if isinstance(d, dict) and d.get("player_name"):
+                rows.append({"name": d.get("player_name"), "gripe": "has asked for a trade", "team": _team_label(session, str(d.get("team_id") or "")), "ovr": round(_f(d.get("ovr")))})
+    except Exception:
+        pass
+    rows.sort(key=lambda r: -_f(r.get("ovr")))
+    return rows[:8]
+
+
+def _contract_years(session: Any, uid: str) -> Dict[str, Any]:
+    ce = _ce()
+    league_rows, mine = [], []
+    for tid, team, p in _nhl_players(session):
+        if ce._contract_years_remaining(p) != 1:
+            continue
+        try:
+            rights = ce.resolved_rights_status(p)
+        except Exception:
+            rights = "UFA"
+        card = _player_card(session, p, tid, rights=rights)
+        league_rows.append(card)
+        if tid == uid:
+            mine.append(card)
+    league_rows.sort(key=lambda r: -r["ovr"])
+    mine.sort(key=lambda r: -r["ovr"])
+    ufa = [r for r in league_rows if r.get("rights") == "UFA"]
+    return {"headliners": ufa[:8], "total": len(league_rows), "ufa_total": len(ufa), "yours": mine[:8]}
+
+
+def _holdouts(session: Any) -> List[Dict[str, Any]]:
+    out = []
+    for tid, team, p in _nhl_players(session):
+        src = str((_contract(p) or {}).get("source") or "")
+        if src in ("rfa_holdout_settled", "rfa_bridge", "arbitration"):
+            label = {"rfa_holdout_settled": "ended his holdout", "rfa_bridge": "signed an RFA bridge deal", "arbitration": "went to arbitration"}[src]
+            out.append(_player_card(session, p, tid, note=label))
+    league = getattr(getattr(session, "sim", None), "league", None)
+    for team in list(getattr(league, "teams", None) or []):
+        for e in list(getattr(team, "rfa_rights", None) or []):
+            if isinstance(e, dict) and e.get("qualified_unsigned"):
+                out.append({"name": e.get("name"), "ovr": e.get("overall"), "note": "is still unsigned (QO tendered)",
+                            "team": _team_label(session, str(getattr(team, "team_id", "")))})
+    out.sort(key=lambda r: -_f(r.get("ovr")))
+    return out[:6]
+
+
+def _retirements(session: Any) -> List[Dict[str, Any]]:
+    league = getattr(getattr(session, "sim", None), "league", None)
+    sy = int(_f(getattr(session, "season_calendar_year", 0)))
+    rows = []
+    for p in list(getattr(league, "retired_players", None) or []):
+        yr = int(_f(getattr(p, "retired_year", None) or getattr(p, "retirement_year", None)))
+        if yr and yr >= sy - 1:
+            rows.append({"name": _ce()._player_name(p), "ovr": round(_ovr(p)), "age": _age(p), "position": str(_ce()._player_pos(p) or "")})
+    rows.sort(key=lambda r: -r["ovr"])
+    return rows[:6]
+
+
+def _watch_lists(session: Any, strength: Dict[str, float]) -> Dict[str, Any]:
+    ce = _ce()
+    try:
+        from services.season_carryover import calder_history
+
+        rookie_facts = calder_history(session, int(_f(getattr(session, "season_calendar_year", 0))))
+    except Exception:
+        rookie_facts = {}
+    breakout, decline, rookies, skaters, goalies, dmen, forwards = [], [], [], [], [], [], []
+    for tid, team, p in _nhl_players(session):
+        o, a = _ovr(p), _age(p) or 27
+        grp = _group(ce._player_pos(p))
+        delta = _f(getattr(p, "season_ovr_delta", 0.0))
+        try:
+            pot = float(getattr(p, "potential", None) or getattr(p, "pot", None) or 0)
+            pot = pot * 99 if pot <= 1.5 else pot
+        except (TypeError, ValueError):
+            pot = 0.0
+        if a <= 23 and o >= 74 and (delta >= 2.5 or pot - o >= 7):
+            breakout.append(_player_card(session, p, tid, delta=round(delta, 1), pot=round(pot) if pot else None))
+        if a >= 34 and o >= 80:
+            decline.append(_player_card(session, p, tid))
+        facts = rookie_facts.get(_pid(p)) if isinstance(rookie_facts, dict) else None
+        is_rookie = bool(facts.get("is_rookie")) if isinstance(facts, dict) and "is_rookie" in facts else (a <= 21 and bool(_contract(p).get("is_entry_level")))
+        if is_rookie and o >= 70:
+            rookies.append(_player_card(session, p, tid))
+        team_s = float(strength.get(tid, 0.56))
+        if grp == "G":
+            goalies.append((o + 18.0 * (team_s - 0.56), _player_card(session, p, tid)))
+        else:
+            skaters.append((o + 22.0 * (team_s - 0.56), _player_card(session, p, tid)))
+            (dmen if grp == "D" else forwards).append((o, _player_card(session, p, tid)))
+    for lst in (breakout, decline, rookies):
+        lst.sort(key=lambda r: -r["ovr"])
+    top = lambda rows, n=3: [r for _, r in sorted(rows, key=lambda t: -t[0])[:n]]  # noqa: E731
+    return {
+        "breakout": breakout[:6],
+        "decline": decline[:5],
+        "rookies": rookies[:6],
+        "awards": [
+            {"award": "Hart", "favorites": top(skaters)},
+            {"award": "Art Ross", "favorites": top(forwards)},
+            {"award": "Norris", "favorites": top(dmen)},
+            {"award": "Vezina", "favorites": top(goalies)},
+            {"award": "Calder", "favorites": rookies[:3]},
+        ],
+    }
+
+
+def _international(session: Any) -> Dict[str, Any]:
+    try:
+        from services import international_tournaments as it
+    except Exception:
+        return {}
+    sy = int(_f(getattr(session, "season_calendar_year", 0)))
+    st = getattr(session, "international", None) or {}
+    upcoming = []
+    for m in it.tournaments_for_season(sy):
+        if m.get("kind") in ("four_nations", "olympics", "worlds"):
+            upcoming.append({"name": m.get("name"), "kind": m.get("kind"), "start": m.get("start"), "end": m.get("end"),
+                             "host": m.get("host_label") or m.get("host"),
+                             "nhl_pause": m.get("kind") in ("four_nations", "olympics")})
+    upcoming.append({"name": f"{sy + 1} World Juniors", "kind": "wjc", "start": f"{sy}-12-26", "end": f"{sy + 1}-01-05", "nhl_pause": False})
+    upcoming.sort(key=lambda r: str(r.get("start") or ""))
+    results, tension = [], []
+    for h in list(st.get("history") or [])[-8:]:
+        if int(_f(h.get("year"))) == sy and h.get("podium"):
+            results.append({"name": h.get("name"), "gold": (it.NATIONS.get(h["podium"][0], (h["podium"][0],))[0]), "mvp": h.get("mvp")})
+    for b in (st.get("tournaments") or {}).values():
+        t = b.get("tension") if isinstance(b, dict) else None
+        if int(_f((b or {}).get("year"))) == sy and isinstance(t, dict) and t.get("heated"):
+            tension.append({
+                "event": b.get("name"),
+                "pair": [it.NATIONS.get(c, (c,))[0] for c in (t.get("pair") or [])],
+                "demands": [{"name": d.get("name"), "team": d.get("team"), "wants": d.get("wants")} for d in (t.get("demands") or [])][:4],
+                "frost": list(t.get("frost") or [])[:4],
+            })
+    wjc = [h for h in (getattr(session, "wjc_history", None) or []) if int(_f(h.get("year"))) == sy]
+    if wjc:
+        results.insert(0, {"name": f"{sy} World Juniors", "gold": wjc[-1].get("gold"), "mvp": (wjc[-1].get("mvp") or {}).get("name")})
+    russia = None
+    try:
+        nxt = next((u for u in upcoming if u["kind"] in ("olympics", "four_nations")), None)
+        if nxt:
+            russia = bool(it.russia_reinstated(session, sy + 1))
+    except Exception:
+        russia = None
+    return {"upcoming": upcoming, "results": results[:5], "tension": tension, "russia_reinstated": russia}
+
+
+def _storylines(session: Any, uid: str, pre: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """The feed: the biggest few items from every section, as headline cards."""
+    out: List[Dict[str, Any]] = []
+    cy = pre.get("contract_years") or {}
+    for r in (cy.get("headliners") or [])[:2]:
+        out.append({"kind": "contract", "tone": "gold", "title": f"{r['name']} plays for his next deal",
+                    "body": f"{r['ovr']} OVR, UFA next summer. The biggest name in a {cy.get('ufa_total', 0)}-player UFA class.", "player": r})
+    for r in (pre.get("unhappy") or [])[:2]:
+        out.append({"kind": "unhappy", "tone": "red", "title": f"{r['name']} {r.get('gripe')}",
+                    "body": f"{(r.get('team') or {}).get('name', '')}: watch for a trade request.", "player": r})
+    for r in (pre.get("holdouts") or [])[:2]:
+        out.append({"kind": "holdout", "tone": "blue", "title": f"{r['name']} {r.get('note')}", "body": (r.get("team") or {}).get("name", ""), "player": r})
+    for t in (pre.get("international") or {}).get("tension") or []:
+        names = ", ".join(f"{d['name']} ({d['team']})" for d in t.get("demands") or [])
+        out.append({"kind": "tension", "tone": "red", "title": f"Bad blood: {' vs '.join(t.get('pair') or [])}",
+                    "body": f"Carried over from the {t.get('event')}." + (f" Trade requests: {names}." if names else "")})
+    for u in ((pre.get("international") or {}).get("upcoming") or []):
+        if u.get("nhl_pause"):
+            out.append({"kind": "intl", "tone": "blue", "title": f"{u['name']} in February",
+                        "body": f"The NHL pauses {u.get('start')} to {u.get('end')}" + (f" · {u.get('host')}" if u.get("host") else "") + "."})
+    for tr in (pre.get("trades") or [])[:2]:
+        out.append({"kind": "trade", "tone": "neutral", "title": "Summer blockbuster" if tr.get("weight", 0) >= 20 else "Summer trade", "body": tr.get("headline")})
+    for r in (pre.get("retirements") or [])[:1]:
+        out.append({"kind": "retire", "tone": "neutral", "title": f"{r['name']} hangs them up", "body": f"Retired at {r.get('age')} as a {r['ovr']} OVR {r.get('position', '')}."})
+    proj = pre.get("projections") or []
+    all_in = [p for p in proj if (p.get("direction") or {}).get("key") == "all_in"]
+    if all_in:
+        out.append({"kind": "direction", "tone": "gold", "title": "Pushing every chip in",
+                    "body": ", ".join(p["name"] for p in all_in[:4]) + ": capped to the ceiling for a run."})
+    rebuild = [p for p in proj if (p.get("direction") or {}).get("key") == "rebuild"]
+    if rebuild:
+        out.append({"kind": "direction", "tone": "neutral", "title": "Tearing it down",
+                    "body": ", ".join(p["name"] for p in rebuild[:4]) + ": the kids get the ice time this year."})
+    for r in ((pre.get("watch") or {}).get("breakout") or [])[:1]:
+        out.append({"kind": "breakout", "tone": "gold", "title": f"Breakout watch: {r['name']}", "body": f"{r['ovr']} OVR at {r.get('age')}" + (f", up {r['delta']} this summer." if _f(r.get("delta")) > 0 else "."), "player": r})
+    return out
+
+
+def _season_preview(session: Any, uid: str) -> Dict[str, Any]:
+    strength = _strength_map(session)
+    teams = getattr(session, "team_by_id", None) or {}
+    signings = _offseason_signings(session)
+    added: Dict[str, List[Dict[str, Any]]] = {}
+    for s in signings:
+        added.setdefault(s["team"]["id"], []).append(s)
+    left = _departures(session)
+    trades = _offseason_trades(session)
+    traded_in: Dict[str, List[Dict[str, Any]]] = {}
+    traded_out: Dict[str, List[Dict[str, Any]]] = {}
+    league = getattr(getattr(session, "sim", None), "league", None)
+    for h in list(getattr(league, "trade_history", None) or []):
+        if not isinstance(h, dict) or h.get("calendar_day") is not None:
+            continue
+        for m in h.get("moved_players") or []:
+            p, _t = _ce()._find_player_in_league(league, str((m or {}).get("asset_id") or ""))
+            if p is None:
+                continue
+            rec = {"name": _ce()._player_name(p), "ovr": round(_ovr(p)), "via": "trade"}
+            traded_in.setdefault(str(m.get("acquiring_team_id") or ""), []).append(rec)
+            traded_out.setdefault(str(m.get("source_team_id") or ""), []).append(rec)
+    offseason_year = int(_f(getattr(session, "season_calendar_year", 0))) - 1
+    for tid0, team0 in teams.items():
+        for p in list(getattr(team0, "roster", None) or []):
+            c0 = _contract(p)
+            prev_club = str(getattr(p, "ufa_from_team_id", "") or "")
+            if not prev_club:
+                # Last archived NHL line says where he played last season.
+                cs = getattr(p, "career_stats", None)
+                lines = [x for x in (cs.get("seasons") or []) if isinstance(x, dict) and str(x.get("league") or "NHL").upper() == "NHL"] if isinstance(cs, dict) else []
+                if lines and lines[-1].get("team_id") is not None:
+                    prev_club = str(lines[-1].get("team_id"))
+            moved_fa = (
+                str(c0.get("source") or "") in ("signed", "free_agent", "contract_desk", "user", "professional_tryout")
+                and int(_f(c0.get("effective_season"))) == offseason_year + 1
+                and prev_club and prev_club != str(tid0)
+            )
+            if moved_fa or _arrival(p, offseason_year) in ("Free agency", "Tryout"):
+                if moved_fa:
+                    left.setdefault(prev_club, []).append({"name": _ce()._player_name(p), "ovr": round(_ovr(p)), "to": _team_label(session, str(tid0))})
+                rec = {"name": _ce()._player_name(p), "ovr": round(_ovr(p)), "via": "signed"}
+                lst = added.setdefault(str(tid0), [])
+                if not any(r.get("name") == rec["name"] for r in lst):
+                    lst.append(rec)
+    proj = []
+    for tid, team in teams.items():
+        tid = str(tid)
+        s = float(strength.get(tid, 0.56))
+        cap_space = None
+        try:
+            from services.franchise_sim import _team_cap_snapshot
+
+            cap_space = _f(_team_cap_snapshot(team, getattr(session, "sim", None)).get("cap_space"), 0.0)
+        except Exception:
+            cap_space = None
+        ins = sorted([{"name": a["name"], "ovr": round(_f(a.get("ovr"))), "via": "signed"} for a in added.get(tid, [])] + traded_in.get(tid, []), key=lambda r: -r["ovr"])
+        outs = sorted([{**d, "via": "left"} for d in left.get(tid, [])] + traded_out.get(tid, []), key=lambda r: -r["ovr"])
+        pts = _projected_points(s)
+        proj.append({
+            **_team_label(session, tid),
+            "conference": str(getattr(team, "conference", "") or ""),
+            "strength": round(s, 3),
+            "proj_pts": pts,
+            "range": [pts - 9, pts + 9],
+            "direction": _direction(session, tid, team, s, cap_space),
+            "cap_space": round(cap_space, 2) if cap_space is not None else None,
+            "adds": ins[:3],
+            "losses": outs[:3],
+            "is_user": tid == uid,
+        })
+    proj.sort(key=lambda r: -r["proj_pts"])
+    by_conf: Dict[str, List[Dict[str, Any]]] = {}
+    for r in proj:
+        by_conf.setdefault(r["conference"] or "League", []).append(r)
+    for rows in by_conf.values():
+        for i, r in enumerate(rows):
+            r["conf_rank"] = i + 1
+            r["in_playoffs"] = i < 8
+    pre: Dict[str, Any] = {
+        "projections": proj,
+        "conferences": [{"name": k, "teams": v} for k, v in sorted(by_conf.items())],
+        "trades": trades,
+        "contract_years": _contract_years(session, uid),
+        "unhappy": _unhappy(session),
+        "holdouts": _holdouts(session),
+        "retirements": _retirements(session),
+        "international": _international(session),
+        "watch": _watch_lists(session, strength),
+    }
+    # Cup favourites: top projections with a simple share of the strength.
+    top = proj[:8]
+    tot = sum(max(0.01, (r["strength"] - 0.40)) ** 2 for r in top) or 1.0
+    pre["cup_odds"] = [{**_team_label(session, r["id"]), "pct": round(100.0 * max(0.01, (r["strength"] - 0.40)) ** 2 / tot * 0.55, 1)} for r in top[:6]]
+    pre["storylines"] = _storylines(session, uid, pre)
+    return pre
