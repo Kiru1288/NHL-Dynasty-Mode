@@ -25,9 +25,14 @@ def get_team_momentum(team: Any) -> float:
 
 
 def team_strength_modifier(team: Any) -> float:
-    """~0.95 at min momentum, ~1.05 at max."""
+    """~0.988 at min momentum, ~1.012 at max.
+
+    Was ±5%: momentum is built from the last few results, so a lucky streak made a club
+    5% stronger (bigger than the talent gap between most teams), which won more games,
+    which kept it hot. In a sample season it sat at the clamp for streaking clubs and
+    correlated 0.92 with points %. Kept as flavour, not a second strength rating."""
     m = _get(team)
-    return 1.0 + 0.05 * m
+    return 1.0 + 0.012 * m
 
 
 def init_team_momentum(team: Any) -> None:

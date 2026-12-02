@@ -11,7 +11,19 @@ import { chapterAttributeRows } from "../utils/chapterAttributes";
 import { formatProspectLeague, formatProspectTeam } from "../events/prospectDevelopment/prospectDevelopmentHelpers";
 import DevelopmentOutlook from "../components/dossier/DevelopmentOutlook";
 import { resolveFranchiseTeamLogo, getPlayerTeamLogoSrc, toLogoUrl } from "../utils/teamLogos";
-import { lookupHumanDossier, playerRoomLine } from "../utils/lockerRoomPulse";
+import { lookupHumanDossier } from "../utils/lockerRoomPulse";
+import {
+  RosterInspector,
+  RosterViewBar,
+  DepthChart,
+  buildDeploymentMap,
+  deploymentFor,
+  viewHeaders,
+  viewCells,
+  contractRead,
+  rosterShape,
+  ageBands,
+} from "./rosterRegister";
 import { api } from "../services/api";
 import { nationalityCode, ensurePlayerHeadshotFields } from "../utils/playerHeadshots";
 import { nearestFlagApiSize } from "../utils/countryFlags";
@@ -62,9 +74,44 @@ const PLAYER_SEARCH_MODES = {
 };
 
 const PLAYER_SEARCH_MODE_OPTIONS = [
-  { value: PLAYER_SEARCH_MODES.TEAM_ROSTERS, label: "Team Rosters" },
-  { value: PLAYER_SEARCH_MODES.NHL_LEAGUE, label: "NHL Roster" },
+  { value: PLAYER_SEARCH_MODES.TEAM_ROSTERS, label: "This club" },
+  { value: PLAYER_SEARCH_MODES.NHL_LEAGUE, label: "All NHL" },
 ];
+
+// Overall buckets the roster used to print as if they were lineup jobs.
+// A 86 overall is not a first-line assignment. Real slots (L1, PP1) still show.
+const CALIBRE_BUCKETS = new Set([
+  "Top Line",
+  "Top Pair",
+  "Top 6",
+  "Top 4",
+  "Middle 6",
+  "Third Pair",
+  "Bottom 6",
+  "Depth Forward",
+  "Depth Defense",
+]);
+
+function rosterJobLabel(player) {
+  const raw = safeStr(player?.explicitRole || player?.roleLabel || player?.role, "");
+  if (raw && !CALIBRE_BUCKETS.has(raw)) return raw;
+  return player?.stage || "—";
+}
+
+function developmentOutlook(player) {
+  const ovr = safeNum(getUniversalOverall(player), 0);
+  const pot = safeNum(player?.potentialScore, 0);
+  const age = safeNum(player?.age, 0);
+  if (!pot || !ovr) return "";
+  const gap = pot - ovr;
+  if (age >= 33 && gap < 2) return "Established veteran";
+  if (gap < 1) return age >= 29 ? "In his prime" : "At his level";
+  if (age <= 23 && gap >= 6) return "Significant upside";
+  if (age <= 25 && gap >= 3) return "Still developing";
+  if (gap <= 2 && age >= 30) return "Prime, little room left";
+  if (gap <= 2) return "Nearing his prime";
+  return "Room left to develop";
+}
 
 const VIEW_MODES = {
   BOARD: "board",
@@ -2110,7 +2157,8 @@ function lastCareerSeasonSummary(player) {
   const pts = safeNum(pickFirstDefined(last?.pts, last?.points), 0);
   if (!gp && !goals && !assists && !pts) return null;
 
-  return seasonLabel ? `${seasonLabel}: ${pts} pts` : `${goals}-${assists}-${pts} pts`;
+  const body = gp ? `${pts} pts in ${gp} GP` : `${pts} pts`;
+  return seasonLabel ? `${seasonLabel}: ${body}` : body;
 }
 
 function minorSeasonSummary(player) {
@@ -3635,7 +3683,7 @@ function suspBadgeText(player) {
   return health.gamesRemaining > 0 ? `${tag} · ${health.gamesRemaining}g` : tag;
 }
 
-function PremiumPlayerRow({ player, selected, onSelect, showTeam = false }) {
+function PremiumPlayerRow({ player, selected, onSelect, showTeam = false, view = "overview", deploy = null }) {
   const healthBand = getHealthBand(player);
   const concernLevel = Number(player?.tradeStabilityConcern?.escalationLevel ?? 0);
   const concernClass =
@@ -3644,20 +3692,19 @@ function PremiumPlayerRow({ player, selected, onSelect, showTeam = false }) {
   const hurt = susp || healthBand.tone !== "good";
   const contract = player?.contract || EMPTY_OBJECT;
   const term = safeNum(contract.term, 0);
-  const ht = formatHeightDisplay(player.hgt);
-  const wt = formatWeightDisplay(player.wgt);
-  const body = [ht && ht !== "—" ? ht : null, wt && wt !== "—" ? wt : null].filter(Boolean).join(" · ");
-  const ovr = safeNum(getUniversalOverall(player), 0);
-  const pot = safeNum(player.potentialScore, 0);
   const season = compactBoardStats(player);
-  const teamLogo = (() => {
-    try {
-      return toLogoUrl(getPlayerTeamLogoSrc(player))
-        || toLogoUrl(getPlayerTeamLogoSrc({ team_abbr: player.teamAbbr || player.team_abbr, team_name: player.teamName || player.team_name }));
-    } catch (e) { return ""; }
-  })();
-  const subLine = playerRoomLine(player.humanDossier)
-    || (showTeam && player.teamName && player.teamName !== "—" ? player.teamName : "");
+  const outlook = developmentOutlook(player);
+  const job = rosterJobLabel(player);
+  const teamNote = showTeam && player.teamName && player.teamName !== "—" ? player.teamName : "";
+  const money = contractRead(player);
+  const cells = viewCells(player, view, deploy);
+  if (cells && view === "development") cells[1] = outlook || "—";
+  const variable = cells || [
+    player.age ? round0(player.age) : "—",
+    capHitDisplay(player),
+    job,
+    season === "—" ? "No games yet" : season,
+  ];
 
   return (
     <button
@@ -3668,7 +3715,6 @@ function PremiumPlayerRow({ player, selected, onSelect, showTeam = false }) {
       <span className="rbx-row__name">
         <span className="rbx-face">
           <PlayerAvatar player={player} size="sm" />
-          {teamLogo ? <img className="rbx-face__logo" src={teamLogo} alt="" draggable="false" /> : null}
         </span>
         <span className="rbx-row__id">
           <span className="rbx-row__line">
@@ -3678,10 +3724,11 @@ function PremiumPlayerRow({ player, selected, onSelect, showTeam = false }) {
             {player.tradeStabilityConcern ? <TradeStabilityConcernBadge player={player} compact /> : null}
             {hurt ? <span className="rbx-hurt" title={healthBand.label}>{susp || healthBand.label}</span> : null}
           </span>
-          <span className="rbx-row__meta">
-            {body ? <i>{body}</i> : null}
-            {subLine ? String(subLine).split(/\s*·\s*/).filter(Boolean).map((t) => <em key={t}>{t}</em>) : null}
-          </span>
+          {teamNote ? (
+            <span className="rbx-row__meta">
+              <em>{teamNote}</em>
+            </span>
+          ) : null}
         </span>
       </span>
 
@@ -3689,30 +3736,19 @@ function PremiumPlayerRow({ player, selected, onSelect, showTeam = false }) {
 
       <span className="rbx-row__ovr">
         <OvrPill player={player} />
-        {pot > 0 ? (
-          <span className="rbx-pot" title={`Potential ${round0(pot)}`}>
-            <b>
-              POT {round0(pot)}
-              {formatGrowthLabel(player.potential_change_season) ? (
-                <em className={safeNum(player.potential_change_season, 0) > 0 ? "is-up" : "is-down"} title="Potential change this season">{formatGrowthLabel(player.potential_change_season)}</em>
-              ) : null}
-            </b>
-            {pot - ovr >= 1 ? <small>+{round0(pot - ovr)} to grow</small> : <small>maxed</small>}
-          </span>
-        ) : null}
+        {outlook ? <span className="rbx-outlook">{outlook}</span> : null}
       </span>
 
-      <span className="rbx-row__age"><b>{player.age ? round0(player.age) : "—"}</b><small>age</small></span>
+      <span className={`rbx-row__age${view === "financial" ? ` is-${money.tone}` : ""}`}><b>{variable[0]}</b></span>
 
-      <span className="rbx-row__contract">
-        <b>{capHitDisplay(player)}</b>
-        {contract.isSigned && term > 0 ? <small className={term <= 1 ? "is-expiring" : ""}>{term <= 1 ? "Final year" : `${term} yrs left`}</small> : null}
+      <span className={`rbx-row__contract is-${money.tone}`}>
+        <b>{variable[1]}</b>
+        {view === "overview" && contract.isSigned && term > 0 ? <small className={term <= 1 ? "is-expiring" : ""}>{term <= 1 ? "Final year" : `${term} yrs`}</small> : null}
       </span>
 
-      <span className="rbx-row__role">{player.roleLabel || player.role || "—"}</span>
+      <span className="rbx-row__role" title={view === "overview" ? "Career stage. A saved lineup slot shows on the Deployment view." : undefined}>{variable[2]}</span>
 
-      <span className={`rbx-row__stats${season === "—" ? " is-empty" : ""}`}>{season === "—" ? "No games yet" : season}</span>
-      {teamLogo ? <img className="rbx-wm" src={teamLogo} alt="" aria-hidden="true" draggable="false" /> : null}
+      <span className={`rbx-row__stats${variable[3] === "No games yet" ? " is-empty" : ""}${view === "financial" ? ` is-${money.tone}` : ""}`}>{variable[3]}</span>
 
     </button>
   );
@@ -3740,7 +3776,7 @@ function RightsTalkExtras({ player, interest, onTalk }) {
   );
 }
 
-function RosterBoardView({ players, selectedPlayerKey, onSelectPlayer, showTeam = false, rightsTalk = null }) {
+function RosterBoardView({ players, selectedPlayerKey, onSelectPlayer, showTeam = false, rightsTalk = null, view = "overview", deployment = null }) {
   if (!players.length) {
     return (
       <EmptyPanel
@@ -3753,13 +3789,7 @@ function RosterBoardView({ players, selectedPlayerKey, onSelectPlayer, showTeam 
   return (
     <div className="nhlrost-board nhlrost-board-sheet rbx">
       <div className="rbx-head" aria-hidden="true">
-        <span>Player</span>
-        <span>Pos</span>
-        <span>OVR · Pot</span>
-        <span>Age</span>
-        <span>Contract</span>
-        <span>Role</span>
-        <span>Season</span>
+        {viewHeaders(view).map((label) => <span key={label}>{label}</span>)}
       </div>
       <div className="nhlrost-board-list">
         {players.map((player, index) =>
@@ -3770,6 +3800,8 @@ function RosterBoardView({ players, selectedPlayerKey, onSelectPlayer, showTeam 
                 selected={player.key === selectedPlayerKey}
                 onSelect={onSelectPlayer}
                 showTeam={showTeam}
+                view={view}
+                deploy={deploymentFor(deployment, player)}
               />
               <RightsTalkExtras player={player} interest={rightsTalk.interest} onTalk={rightsTalk.onTalk} />
             </div>
@@ -3780,6 +3812,8 @@ function RosterBoardView({ players, selectedPlayerKey, onSelectPlayer, showTeam 
               selected={player.key === selectedPlayerKey}
               onSelect={onSelectPlayer}
               showTeam={showTeam}
+              view={view}
+              deploy={deploymentFor(deployment, player)}
             />
           )
         )}
@@ -4892,8 +4926,6 @@ function DevelopmentPanel({ player }) {
   const hasGrowth = player.growth != null && Number.isFinite(Number(player.growth));
   const seasonStartOvr = safeNumOrNull(player.season_start_ovr);
   const ovrChangeSeason = safeNumOrNull(player.ovr_change_season);
-  const potentialChangeSeason = safeNumOrNull(player.potential_change_season);
-  const potScore = safeNum(player.potentialScore, 0);
   const deltaTone = (n) => (n > 0 ? "good" : n < 0 ? "warn" : "neutral");
 
   const rawHistory = Array.isArray(player.development_history) ? player.development_history : EMPTY_ARRAY;
@@ -4935,17 +4967,9 @@ function DevelopmentPanel({ player }) {
             <DossierTile label="Growth" value={formatSignedNumber(player.growth)} tone={deltaTone(Number(player.growth))} />
           ) : null}
           <DossierTile
-            label="Potential"
-            value={potScore > 0 ? round0(potScore) : player.potential || "—"}
-            sub={potScore > 0 && player.potential ? player.potential : null}
+            label="Outlook"
+            value={developmentOutlook(player) || player.stage || "—"}
           />
-          {potentialChangeSeason !== null ? (
-            <DossierTile
-              label="POT this season"
-              value={formatSignedNumber(potentialChangeSeason, 0)}
-              tone={deltaTone(potentialChangeSeason)}
-            />
-          ) : null}
           <DossierTile label="Stage" value={player.stage || "—"} />
           <DossierTile label="Age" value={player.age || "—"} />
           <DossierTile label="Rating confidence" value={humanizeDossierValue(player.overallConfidence)} />
@@ -5140,8 +5164,9 @@ function UsagePanel({ player, onRefresh, canManage = true }) {
     <section className="pdx-stack">
       <DossierCard eyebrow="Usage" title="Deployment read" aside={<DossierChip>{player.roleLabel || player.role}</DossierChip>}>
         <DossierTiles>
-          <DossierTile label="Role" value={player.roleLabel || player.role} />
-          <DossierTile label="Special teams" value={player.specialTeams} />
+          <DossierTile label="Saved slot" value={player.deployment?.slot || "Not in the saved lineup"} />
+          <DossierTile label="Career stage" value={player.stage || rosterJobLabel(player)} />
+          <DossierTile label="Special teams" value={(player.deployment?.special || []).join(", ") || player.specialTeams} />
           <DossierTile label="Average TOI" value={formatDossierToi(toi)} />
           <DossierTile label="Status" value={player.status} tone={getHealthBand(player).tone} />
           <DossierTile label="League" value={humanizeDossierValue(player.league)} />
@@ -6244,7 +6269,7 @@ export function AnyPlayerDossier({ playerId, seed = null, franchiseState, onClos
 const UPS_LEVEL_CLASS = { NHL: "nhl", AHL: "ahl", ECHL: "echl", PROSPECT: "prospect", JUNIOR: "junior", FA: "fa", "FA-EU": "fa" };
 
 // League-wide search: NHL, AHL/ECHL, prospect pools, junior leagues, free agents.
-export function UniversalPlayerSearch({ franchiseState, placeholder = "Find any player…" }) {
+export function UniversalPlayerSearch({ franchiseState, placeholder = "Find any player in the league…" }) {
   const [q, setQ] = useState("");
   const [res, setRes] = useState({ loading: false, rows: [], count: 0 });
   const [open, setOpen] = useState(false);
@@ -6762,6 +6787,7 @@ export function RosterScreen() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [tablePage, setTablePage] = useState(0);
   const [selectedPlayerKey, setSelectedPlayerKey] = useState("");
+  const [rosterView, setRosterView] = useState("overview");
 
   const defaultOrgId = useMemo(() => {
     const userOrg = organizations.find((org) => {
@@ -7103,10 +7129,17 @@ export function RosterScreen() {
     }
   }, [filteredPlayers, selectedPlayerKey, setRosterRowIndex]);
 
+  const deploymentMap = useMemo(
+    () => buildDeploymentMap(franchiseState?.lines),
+    [franchiseState?.lines]
+  );
+
   const selectedPlayer = useMemo(() => {
     if (!selectedPlayerKey) return null;
-    return filteredPlayers.find((player) => player.key === selectedPlayerKey) || null;
-  }, [filteredPlayers, selectedPlayerKey]);
+    const found = filteredPlayers.find((player) => player.key === selectedPlayerKey) || null;
+    if (!found) return null;
+    return { ...found, deployment: deploymentFor(deploymentMap, found) };
+  }, [filteredPlayers, selectedPlayerKey, deploymentMap]);
 
   const selectedPlayerIndex = useMemo(() => {
     if (!selectedPlayer) return -1;
@@ -7132,7 +7165,6 @@ export function RosterScreen() {
       if (!player) return;
 
       highlightPlayer(player);
-      setProfileOpen(true);
       setActiveTab("overview");
     },
     [highlightPlayer]
@@ -7336,7 +7368,7 @@ export function RosterScreen() {
     const subParts = [`NHL ${nhl}`, `AHL ${ahl}`];
 
     if (prospects != null) {
-      subParts.push(`PRO ${prospects}`);
+      subParts.push(`${prospects} prospects`);
     } else {
       subParts.push("PRO —");
     }
@@ -7753,7 +7785,7 @@ export function RosterScreen() {
           <div className="nhlrost-command-bar__metrics">
             <article className="nhlrost-hud-tile">
               <div className="nhlrost-hud-tile__body">
-                <small>Roster</small>
+                <small>Active NHL</small>
                 <strong>
                   {filteredPlayers.length}/{players.length}
                 </strong>
@@ -7773,7 +7805,7 @@ export function RosterScreen() {
 
             <article className="nhlrost-hud-tile nhlrost-hud-tile--system">
               <div className="nhlrost-hud-tile__body">
-                <small>Roster Spots</small>
+                <small>Contracts</small>
                 <strong>{systemSummary.rosterSpotsLine}</strong>
                 <em>{systemSummary.subLine}</em>
               </div>
@@ -7781,22 +7813,24 @@ export function RosterScreen() {
 
             <article className={`nhlrost-hud-tile ${statsLite.injured ? "is-warn" : "is-good"}`}>
               <div className="nhlrost-hud-tile__body">
-                <small>Inj</small>
+                <small>Injured</small>
                 <strong>{statsLite.injured}</strong>
               </div>
             </article>
 
             <article className="nhlrost-hud-tile">
               <div className="nhlrost-hud-tile__body">
-                <small>OVR</small>
-                <strong>{statsLite.avgOVR ? round1(statsLite.avgOVR) : "—"}</strong>
+                <small>Roster shape</small>
+                <strong>{rosterShape(players).headline}</strong>
+                <em>{rosterShape(players).detail}{statsLite.avgOVR ? ` · avg ${round1(statsLite.avgOVR)}` : ""}</em>
               </div>
             </article>
 
             <article className="nhlrost-hud-tile">
               <div className="nhlrost-hud-tile__body">
-                <small>Age</small>
+                <small>Avg age</small>
                 <strong>{statsLite.avgAge ? round1(statsLite.avgAge) : "—"}</strong>
+                <em>{ageBands(players)}</em>
               </div>
             </article>
 
@@ -7852,12 +7886,30 @@ export function RosterScreen() {
               compact
               value={searchTerm}
               onChange={(event) => setSearchTerm(event.target.value)}
-              placeholder="Search player…"
+              placeholder="Filter this roster…"
             />
+
+            <div className="rreg-pos" role="group" aria-label="Position group">
+              {[
+                ["ALL", "All"],
+                ["F", "Forwards"],
+                ["D", "Defence"],
+                ["G", "Goalies"],
+              ].map(([value, label]) => (
+                <button
+                  key={value}
+                  type="button"
+                  className={positionFilter === value ? "is-active" : ""}
+                  onClick={() => setPositionFilter(value)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
 
             <ToolbarSelect
               id="roster-position"
-              label="Position"
+              label="Slot"
               compact
               value={positionFilter}
               onChange={(event) => setPositionFilter(event.target.value)}
@@ -7875,7 +7927,9 @@ export function RosterScreen() {
           </div>
         </section>
 
-        <section className="nhlrost-board-shell">
+        <RosterViewBar value={rosterView} onChange={setRosterView} />
+
+        <section className="nhlrost-board-shell rreg-shell">
           <header className="nhlrost-board-shell__head">
             <span>
               {searchMode === PLAYER_SEARCH_MODES.NHL_LEAGUE
@@ -7884,13 +7938,22 @@ export function RosterScreen() {
             </span>
           </header>
 
-          <div className="nhlrost-board-shell__body">
+          <div className="nhlrost-board-shell__body rreg-body">
             {browseSource === PLAYER_POOLS.DRAFT_CLASS ? (
               <DraftBoardTable
                 players={displayPlayers}
                 selectedPlayerKey={selectedPlayerKey}
                 onSelectPlayer={handleSelectPlayer}
                 pageOffset={useFullList ? 0 : pageStart}
+              />
+            ) : rosterView === "depth" ? (
+              <DepthChart
+                linesRoot={franchiseState?.lines}
+                players={filteredPlayers}
+                onSelect={(id) => {
+                  const found = filteredPlayers.find((player) => String(player.id || player.player_id || player.key) === String(id));
+                  if (found) handleSelectPlayer(found);
+                }}
               />
             ) : (
               <RosterBoardView
@@ -7899,8 +7962,19 @@ export function RosterScreen() {
                 onSelectPlayer={handleSelectPlayer}
                 showTeam={showTeamColumn}
                 rightsTalk={rightsTalk}
+                view={rosterView}
+                deployment={deploymentMap}
               />
             )}
+            {browseSource !== PLAYER_POOLS.DRAFT_CLASS ? (
+              <RosterInspector
+                player={selectedPlayer}
+                deploy={selectedPlayer?.deployment}
+                teammates={filteredPlayers}
+                onOpenFile={() => setProfileOpen(true)}
+                onTrade={() => openScreen(SCREENS.TRADE)}
+              />
+            ) : null}
           </div>
 
           {needsPagination ? (
@@ -8178,8 +8252,8 @@ function RosterCommandDrawer({
                     </article>
 
                     <article>
-                      <span>Potential</span>
-                      <strong>{selectedPlayer.potentialScore || "—"}</strong>
+                      <span>Outlook</span>
+                      <strong>{developmentOutlook(selectedPlayer) || "—"}</strong>
                     </article>
 
                     <article>

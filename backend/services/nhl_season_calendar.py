@@ -114,6 +114,12 @@ def _four_nations_season(season_start_year: int) -> bool:
     return four_nations_year(_season_end_year(season_start_year))
 
 
+def trade_deadline_date(season_start_year: int) -> date:
+    """First Friday on/after Mar 2 (2023 Mar 3, 2024 Mar 8, 2025 Mar 7, 2026 Mar 6)."""
+    d = date(_season_end_year(season_start_year), 3, 2)
+    return d + timedelta(days=(4 - d.weekday()) % 7)
+
+
 def _all_star_window(season_start_year: int) -> Tuple[date, date]:
     end_year = _season_end_year(season_start_year)
 
@@ -249,8 +255,11 @@ def classify_calendar_day(
             ui_phase = "4 Nations Face-Off"
             ui_note = "International best-on-best · NHL schedule pause"
 
-        # Trade deadline.
-        if (d.month == 2 and d.day >= 25) or (d.month == 3 and d.day <= 10):
+        # Trade deadline window: the ten days up to deadline day (first Friday on/after
+        # Mar 2). Was a fixed Feb 25-Mar 10, so the engine's deadline was always Mar 10
+        # while the calendar marker said Mar 7.
+        _tdl = trade_deadline_date(season_start_year)
+        if _tdl - timedelta(days=10) <= d <= _tdl:
             tags.append("trade_deadline")
             if allows:
                 ui_phase = "Trade Deadline Window"
@@ -1304,7 +1313,7 @@ def season_anchor_event_markers(season_start_year: int) -> List[Dict[str, Any]]:
         *[mk(*row) for row in _international_marker_rows(y)],
         mk("heritage", f"{y1}-02-18", "heritage_classic", "Heritage Classic", "HIGH"),
         mk("stadium", f"{y1}-02-24", "stadium_series", "Stadium Series", "HIGH"),
-        mk("trade_deadline", f"{y1}-03-07", "trade_deadline", "Trade Deadline", "CRITICAL"),
+        mk("trade_deadline", trade_deadline_date(y).isoformat(), "trade_deadline", "Trade Deadline", "CRITICAL"),
         mk("playoff_push", f"{y1}-03-20", "playoff_push", "Playoff Push Begins", "MEDIUM"),
         mk("reg_finale", f"{y1}-04-17", "regular_season_finale", "Regular Season Finale", "HIGH"),
         mk("playoffs_start", f"{y1}-04-20", "playoffs_start", "Stanley Cup Playoffs Begin", "CRITICAL"),

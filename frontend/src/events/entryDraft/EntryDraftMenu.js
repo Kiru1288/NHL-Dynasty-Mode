@@ -3842,8 +3842,8 @@ function TradeDownOfferCard({ offer, expanded, onToggle, onAccept, accepting }) 
         </span>
         <span className={`${PREFIX}-trade-badges`}>
           {offer.value ? <Chip icon="target">{offer.value}</Chip> : null}
-          {offer.slot_value_gap != null ? (
-            <Chip icon="chart">{`Gap ${Number(offer.slot_value_gap).toFixed(1)}`}</Chip>
+          {offer.value_ratio != null ? (
+            <Chip icon="chart">{`+${Math.round((Number(offer.value_ratio) - 1) * 100)}% value`}</Chip>
           ) : null}
         </span>
       </button>

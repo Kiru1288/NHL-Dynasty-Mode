@@ -947,6 +947,404 @@ DESPERATE_GLOBAL_GAP_DAYS = 12  # at most one new desperate deal in the finder e
 DESPERATE_TTL_DAYS = 3
 
 
+def _draft_live(session: Any) -> bool:
+    state = getattr(session, "draft_state", None) or {}
+    if not isinstance(state, dict):
+        return False
+    return bool(state.get("draft_started")) and not bool(state.get("draft_completed") or getattr(session, "draft_completed", False))
+
+
+def _untouchable_ids(team: Any) -> set:
+    """The three best NHLers are not sweeteners. There is no separate untouchable flag."""
+    roster = [(p, _player_label(p).get("ovr") or 0) for p in list(getattr(team, "roster", None) or []) if not getattr(p, "retired", False)]
+    roster.sort(key=lambda t: -float(t[1] or 0))
+    return {str(getattr(p, "id", "") or "") for p, _o in roster[:3] if getattr(p, "id", None)}
+
+
+def _top_prospect_ids(team: Any) -> set:
+    kids = list(getattr(team, "prospect_pool", None) or []) + list(getattr(team, "ahl_roster", None) or [])
+    ranked = []
+    for p in kids:
+        if getattr(p, "retired", False):
+            continue
+        try:
+            pot = float(_player_label(p).get("pot") or 0)
+        except Exception:
+            pot = 0.0
+        ranked.append((pot, str(getattr(p, "id", "") or "")))
+    ranked.sort(reverse=True)
+    return {pid for _pot, pid in ranked[:3] if pid}
+
+
+def _sweetener_blocked(
+    asset: Dict[str, Any],
+    *,
+    untouchable: set,
+    top_prospects: set,
+    allow_first: bool,
+    acquired_round: Optional[int],
+    fair_best_round: Optional[int],
+) -> bool:
+    aid = str(asset.get("id") or "")
+    if aid in untouchable or aid in top_prospects:
+        return True
+    if asset.get("type") != "pick":
+        return False
+    try:
+        rnd = int(asset.get("round") or 9)
+    except (TypeError, ValueError):
+        rnd = 9
+    if rnd <= 1 and not allow_first:
+        return True
+    # Adding a better round on top of the fair package is a round upgrade, not a sweetener.
+    if fair_best_round is not None and rnd < int(fair_best_round):
+        return True
+    if acquired_round is not None and rnd <= int(acquired_round) - 1:
+        return True
+    return False
+
+
+def _raw(assets: List[Dict[str, Any]]) -> float:
+    """Sticker value. The consolidated package total hides a round upgrade inside the headline cap."""
+    return sum(float(a.get("value") or 0.0) for a in assets)
+
+
+def _pick_sweetener(
+    fair: List[Dict[str, Any]],
+    pool: List[Dict[str, Any]],
+    *,
+    received: float,
+    severity: float,
+    untouchable: set,
+    top_prospects: set,
+    allow_first: bool,
+    acquired_round: Optional[int],
+    gap: Optional[float] = None,
+) -> Optional[Dict[str, Any]]:
+    """Smallest surplus piece whose sticker value covers ``gap`` and stays inside the cap."""
+    from services.desperation import overpay_ceiling, premium_pct
+
+    fair_raw = _raw(fair)
+    ceiling = overpay_ceiling(received, severity)
+    if gap is None:
+        gap = float(received) * premium_pct(severity)
+    gap = float(gap)
+    if fair_raw + gap > ceiling + 0.5:
+        return None
+    fair_rounds = [int(a.get("round") or 9) for a in fair if a.get("type") == "pick"]
+    fair_best = min(fair_rounds) if fair_rounds else None
+    fitting = []
+    for asset in pool:
+        if _sweetener_blocked(
+            asset,
+            untouchable=untouchable,
+            top_prospects=top_prospects,
+            allow_first=allow_first,
+            acquired_round=acquired_round,
+            fair_best_round=fair_best,
+        ):
+            continue
+        val = float(asset.get("value") or 0.0)
+        if val + 1e-6 < gap:
+            continue
+        if fair_raw + val > ceiling + 0.5:
+            continue
+        fitting.append((val, asset))
+    if not fitting:
+        return None
+    fitting.sort(key=lambda t: t[0])
+    return fitting[0][1]
+
+
+def _commit_desperate(
+    session: Any,
+    ctx: Dict[str, Any],
+    *,
+    partner: Any,
+    tid: str,
+    user_tid: str,
+    user_team: Any,
+    user_gives: List[Dict[str, Any]],
+    user_gets: List[Dict[str, Any]],
+    need: Dict[str, Any],
+    reason: str,
+    ttl_days: int,
+    cursor: int,
+) -> Optional[Dict[str, Any]]:
+    from services.desperation import package_sane, public_desperation
+    from app.sim_engine.trades.trade_evaluator import package_signature
+
+    kind = str(need.get("kind") or "")
+    sev = float(need.get("severity") or 0.0)
+    if kind == "CAP_CRISIS":
+        # They receive cap relief. The payment is the sweetener, priced against the
+        # fair dump cost stored on the package as _relief.
+        relief = float(need.get("_relief") or 0.0)
+        paid = _raw([a for a in user_gets if str(a.get("id")) != str(need.get("_dump_id") or "")])
+        if not package_sane(paid, relief, sev):
+            return None
+    else:
+        got = _raw(user_gives) or _eff(user_gives)
+        if not package_sane(_raw(user_gets), got, sev):
+            return None
+    league = ctx["league"]
+    user_room = _nhl_room(user_team, league)
+    abt = {
+        tid: [_payload_asset(a) for a in user_gives],
+        user_tid: [_payload_asset(a) for a in user_gets],
+    }
+    sig = package_signature(abt)
+    store = dict(getattr(session, "_desperate_offers", None) or {})
+    store = {k: v for k, v in store.items() if int(v or 0) >= cursor}
+    store[sig] = cursor + max(1, int(ttl_days))
+    session._desperate_offers = store
+    ctx2 = dict(ctx)
+    ctx2["desperate_offer_keys"] = set(ctx.get("desperate_offer_keys") or ()) | {sig}
+    result = _evaluate(user_tid, tid, user_gives, user_gets, ctx2)
+    if not result.get("accepted"):
+        store.pop(sig, None)
+        session._desperate_offers = store
+        return None
+    row = _offer_row(partner, tid, user_gives, user_gets, result)
+    row["send_downs"] = _send_down_names(user_team, user_room, user_gives, user_gets)
+    row["desperate"] = True
+    row["archetype"] = "Desperate offer"
+    row["desperate_note"] = reason
+    row["desperation"] = public_desperation(need, reason)
+    try:
+        session._last_desperate_finder_day = cursor
+    except Exception:
+        pass
+    return row
+
+
+def _price_sell_need(
+    session: Any,
+    ctx: Dict[str, Any],
+    *,
+    partner: Any,
+    tid: str,
+    user_tid: str,
+    user_team: Any,
+    anchor_base: Dict[str, Any],
+    received: float,
+    need: Dict[str, Any],
+    fit: Dict[str, Any],
+    exclude: set,
+    ttl_days: int,
+    cursor: int,
+) -> Optional[Dict[str, Any]]:
+    """Fair package for the asset, then one surplus sweetener that covers the premium."""
+    from services.desperation import compose_reason, premium_pct
+
+    if received <= 4.0:
+        return None
+    league = ctx["league"]
+    sev = float(need.get("severity") or 0.0)
+    user_room, user_flex = _nhl_room(user_team, league), _flex(user_team)
+    user_budget = _cap_budget(user_team, ctx)
+    partner_room, partner_flex = _nhl_room(partner, league), _flex(partner)
+    partner_budget = _cap_budget(partner, ctx)
+    give_side = [dict(anchor_base, value=round(received, 2), retained=0)]
+    pool = _pool(partner, tid, user_team, league, ctx, exclude=exclude, max_value=received * SELL_MARGIN)
+
+    def fits(combo, ur=user_room, pr=partner_room, ub=user_budget, pb=partner_budget, pf=partner_flex):
+        if not _roster_fits(ur, pr, give_side, combo, user_flex, pf):
+            return False
+        return _plan_cap(ub, pb, give_side, list(combo)) is not None
+
+    cands = _sell_candidates(received, pool, fits, anchor_type=str(anchor_base.get("type") or "player"))
+    if not cands:
+        return None
+    gap = received * premium_pct(sev)
+    ceiling = received * (1.0 + premium_pct(sev))
+    usable = [c for c in cands if _raw(c) + gap <= ceiling + 0.5]
+    if not usable:
+        return None
+    fair = min(usable, key=lambda c: abs(_raw(c) - received * SELL_MARGIN))
+    allow_first = sev >= 0.85 and bool(fit.get("premium_piece")) and anchor_base.get("type") == "player"
+    acquired_round = int(anchor_base["round"]) if anchor_base.get("type") == "pick" and anchor_base.get("round") else None
+    room = max(0.0, received * (1.0 + premium_pct(sev)) - _raw(fair))
+    sweet_pool = _pool(
+        partner, tid, user_team, league, ctx,
+        exclude=exclude | {str(a.get("id")) for a in fair},
+        max_value=max(room * 1.35, received * premium_pct(sev)),
+    )
+    sweet = _pick_sweetener(
+        fair, sweet_pool, received=received, severity=sev,
+        untouchable=_untouchable_ids(partner), top_prospects=_top_prospect_ids(partner),
+        allow_first=allow_first, acquired_round=acquired_round,
+    )
+    if sweet is None:
+        return None
+    user_gets = list(fair) + [sweet]
+    gain = fit.get("lineup_gain")
+    role = fit.get("role") or "lineup"
+    extra = f"your {anchor_base.get('name') or 'player'} becomes their {role} (+{float(gain):.1f} lineup)"
+    reason = compose_reason(need, extra=extra)
+    return _commit_desperate(
+        session, ctx, partner=partner, tid=tid, user_tid=user_tid, user_team=user_team,
+        user_gives=give_side, user_gets=user_gets, need=need, reason=reason,
+        ttl_days=ttl_days, cursor=cursor,
+    )
+
+
+def _price_cap_dump(
+    session: Any,
+    ctx: Dict[str, Any],
+    *,
+    partner: Any,
+    tid: str,
+    user_tid: str,
+    user_team: Any,
+    anchor_base: Dict[str, Any],
+    dump_value: float,
+    need: Dict[str, Any],
+    fit: Dict[str, Any],
+    exclude: set,
+    ttl_days: int,
+    cursor: int,
+) -> Optional[Dict[str, Any]]:
+    """User receives the contract plus the smallest sweetener that covers the dump."""
+    from services.desperation import compose_reason, overpay_ceiling, premium_pct
+
+    if dump_value > 6.0:
+        return None
+    relief = max(6.0, abs(min(0.0, float(dump_value))))
+    sev = float(need.get("severity") or 0.0)
+    ceiling = overpay_ceiling(relief, sev)
+    hit = float(fit.get("cap_m") or 0.0)
+    league = ctx["league"]
+    if _cap_budget(user_team, ctx) + 0.05 < hit:
+        return None
+    user_room, partner_room = _nhl_room(user_team, league), _nhl_room(partner, league)
+    user_flex, partner_flex = _flex(user_team), _flex(partner)
+    user_budget, partner_budget = _cap_budget(user_team, ctx), _cap_budget(partner, ctx)
+    player = dict(anchor_base, value=round(dump_value, 2), retained=0)
+    pool = _pool(
+        partner, tid, user_team, league, ctx,
+        exclude=exclude | {str(anchor_base.get("id") or "")},
+        max_value=ceiling + 0.5,
+    )
+    fitting = []
+    blocked_untouch = _untouchable_ids(partner)
+    blocked_kids = _top_prospect_ids(partner)
+    for asset in pool:
+        if _sweetener_blocked(
+            asset, untouchable=blocked_untouch, top_prospects=blocked_kids,
+            allow_first=False, acquired_round=None, fair_best_round=None,
+        ):
+            continue
+        val = float(asset.get("value") or 0.0)
+        if val + 1e-6 < relief or val > ceiling + 0.5:
+            continue
+        gets = [player, asset]
+        if not _roster_fits(user_room, partner_room, [], gets, user_flex, partner_flex):
+            continue
+        if _plan_cap(user_budget, partner_budget, [], gets) is None:
+            continue
+        fitting.append((val, asset))
+    if not fitting:
+        return None
+    fitting.sort(key=lambda t: t[0])
+    sweet = fitting[0][1]
+    priced = dict(need)
+    priced["_relief"] = relief
+    priced["_dump_id"] = str(anchor_base.get("id") or "")
+    cap = float(fit.get("cap_m") or 0.0)
+    extra = f"they'll attach {sweet.get('name') or 'a pick'} to move {anchor_base.get('name') or 'the contract'} (${cap:.1f}M)"
+    reason = compose_reason(need, extra=extra)
+    return _commit_desperate(
+        session, ctx, partner=partner, tid=tid, user_tid=user_tid, user_team=user_team,
+        user_gives=[], user_gets=[player, sweet], need=priced, reason=reason,
+        ttl_days=ttl_days, cursor=cursor,
+    )
+
+
+def _price_draft_climb(
+    session: Any,
+    ctx: Dict[str, Any],
+    *,
+    partner: Any,
+    tid: str,
+    user_tid: str,
+    user_team: Any,
+    anchor_base: Dict[str, Any],
+    anchor_value: Any,
+    need: Dict[str, Any],
+    exclude: set,
+    ttl_days: int,
+    cursor: int,
+) -> Optional[Dict[str, Any]]:
+    """Pick-for-pick only. A whole-round jump has to clear the draft value chart."""
+    from services.desperation import compose_reason, package_sane, whole_round_upgrade_allowed
+
+    cpu_pick_id = str(need.get("cpu_pick_id") or "")
+    if not cpu_pick_id or cpu_pick_id in exclude:
+        return None
+    sev = float(need.get("severity") or 0.0)
+    if not whole_round_upgrade_allowed(
+        cpu_round=need.get("cpu_round"),
+        user_round=anchor_base.get("round") or need.get("user_round"),
+        cpu_slot=need.get("cpu_slot"),
+        user_slot=need.get("user_slot"),
+        severity=sev,
+    ):
+        return None
+    league = ctx["league"]
+    cpu_row = next((r for r in _team_picks(league, tid, ctx) if str(r.get("pick_id")) == cpu_pick_id), None)
+    if cpu_row is None:
+        return None
+    received = float(anchor_value(partner) or 0.0)
+    cpu_val = _value_pick(cpu_row, partner, user_team, league, ctx)
+    if received <= 1.0 or cpu_val <= 1.0:
+        return None
+    from services.desperation import overpay_ceiling
+
+    # Their pick is already a richer round than the need can pay for. Do not
+    # paper over that by adding more — a 1st for a 2nd has to stand on the chart.
+    if cpu_val > overpay_ceiling(received, sev) + 0.5:
+        return None
+    user_pick = dict(anchor_base, value=round(received, 2))
+    cpu_asset = {
+        "type": "pick",
+        "id": cpu_pick_id,
+        "team": tid,
+        "value": round(cpu_val, 2),
+        "name": str(cpu_row.get("display") or cpu_pick_id),
+        "year": cpu_row.get("year"),
+        "round": cpu_row.get("round"),
+        "original_team_id": cpu_row.get("original_team_id"),
+    }
+    package = [cpu_asset]
+    short = received - cpu_val
+    if short > 0.5:
+        pool = _pool(
+            partner, tid, user_team, league, ctx,
+            exclude=exclude | {cpu_pick_id},
+            max_value=max(short * 1.35, 1.0),
+        )
+        sweet = _pick_sweetener(
+            package, pool, received=received, severity=sev, gap=short,
+            untouchable=_untouchable_ids(partner), top_prospects=_top_prospect_ids(partner),
+            allow_first=False,
+            acquired_round=int(anchor_base.get("round") or need.get("user_round") or 7),
+        )
+        if sweet is None:
+            return None
+        package = [cpu_asset, sweet]
+    if not package_sane(_raw(package), received, sev):
+        return None
+    if _raw(package) + 0.5 < received:
+        return None
+    reason = compose_reason(need, extra=f"for {need.get('prospect_name') or 'their guy'}")
+    return _commit_desperate(
+        session, ctx, partner=partner, tid=tid, user_tid=user_tid, user_team=user_team,
+        user_gives=[user_pick], user_gets=package, need=need, reason=reason,
+        ttl_days=ttl_days, cursor=cursor,
+    )
+
+
 def _desperate_offer(
     session: Any,
     ctx: Dict[str, Any],
@@ -962,15 +1360,24 @@ def _desperate_offer(
     ttl_days: int = DESPERATE_TTL_DAYS,
     seed_tag: str = "",
 ) -> Optional[Dict[str, Any]]:
-    """Rarely, a desperate club makes an offer you can't refuse.
+    """A desperate club calls only when this asset fills a real need.
 
-    Sell: a contender/needy club overpays (~1.15-1.3x value) for your player or pick.
-    Buy: a cash-strapped seller lets the target go for ~75-88% of his value.
-    Rolled once per asset per 3-day window, so re-searching doesn't re-roll; the deal
-    is stored on the session so the evaluator honours it when you propose it.
+    The seeded roll decides whether anyone calls in this window. It does not
+    pick a random overpay. No qualifying need means no desperate offer.
     """
     import random as _random
-    from app.sim_engine.trades.trade_evaluator import package_signature
+
+    from services.desperation import cached_team_needs, dump_fits_need, pick_fits_need, player_fits_need
+
+    kind = str(anchor_base.get("type") or "")
+    level = str(anchor_base.get("level") or "")
+    # Picks and non-NHL prospects are never the target outside a live draft.
+    if kind == "player" and level in ("AHL", "Prospect"):
+        return None
+    if kind == "pick" and not _draft_live(session):
+        return None
+    if kind not in ("player", "pick"):
+        return None
 
     league = ctx["league"]
     cursor = int(ctx.get("calendar_cursor") or 0)
@@ -984,87 +1391,64 @@ def _desperate_offer(
         if cursor - last < DESPERATE_GLOBAL_GAP_DAYS and last != cursor:
             return None
 
-    user_room, user_flex, user_budget = _nhl_room(user_team, league), _flex(user_team), _cap_budget(user_team, ctx)
-    order = list(partners)
-    rng.shuffle(order)
-    for tid, partner in order[:8]:
+    qualifying: List[Tuple[float, str, Any, Dict[str, Any], Dict[str, Any]]] = []
+    for tid, partner in partners:
         tid = str(tid)
-        partner_room, partner_flex, partner_budget = _nhl_room(partner, league), _flex(partner), _cap_budget(partner, ctx)
-        if mode == "sell":
-            base_val = float(anchor_value(partner) or 0.0)
-            if base_val <= 4.0:
-                continue
-            target = base_val * rng.uniform(1.06, 1.16)
-            pool = _pool(partner, tid, user_team, league, ctx, exclude=exclude)
-            give_side, get_side_pool = [dict(anchor_base, value=round(base_val, 2), retained=0)], pool
-        else:
-            base_val = float(anchor_value(user_team) or 0.0)
-            if base_val <= 4.0:
-                continue
-            target = base_val * rng.uniform(0.86, 0.94)
-            pool = _pool(user_team, user_tid, partner, league, ctx, exclude=exclude)
-            give_side, get_side_pool = None, pool
-        # Greedy package: biggest pieces first until the target is met (max 4 assets).
-        combo: List[Dict[str, Any]] = []
-        for a in sorted(get_side_pool, key=lambda r: -float(r.get("value") or 0.0)):
-            if len(combo) >= 4 or _eff(combo) >= target:
-                break
-            if mode == "buy" and _eff(combo) + float(a.get("value") or 0.0) > base_val * 0.95:
-                continue  # stay a genuine discount
-            trial = combo + [a]
-            if mode == "sell" and _eff(trial) > base_val * 1.2:
-                continue  # an overpay, not a franchise heist
-            if mode == "sell":
-                if not _roster_fits(user_room, partner_room, give_side, trial, user_flex, partner_flex):
-                    continue
-                if _plan_cap(user_budget, partner_budget, give_side, trial) is None:
-                    continue
-            else:
-                get_side = [dict(anchor_base, value=round(base_val, 2), retained=0)]
-                if not _roster_fits(user_room, partner_room, trial, get_side, user_flex, partner_flex):
-                    continue
-                if _plan_cap(user_budget, partner_budget, trial, get_side) is None:
-                    continue
-            combo = trial
-        if not combo:
-            continue
-        if mode == "sell" and _eff(combo) < base_val * 1.1:
-            continue
-        if mode == "sell":
-            user_gives, user_gets = give_side, combo
-        else:
-            user_gives, user_gets = combo, [dict(anchor_base, value=round(base_val, 2), retained=0)]
-        abt = {
-            tid: [_payload_asset(a) for a in user_gives],
-            user_tid: [_payload_asset(a) for a in user_gets],
-        }
-        sig = package_signature(abt)
-        store = dict(getattr(session, "_desperate_offers", None) or {})
-        store = {k: v for k, v in store.items() if int(v or 0) >= cursor}
-        store[sig] = cursor + max(1, int(ttl_days))
-        session._desperate_offers = store
-        ctx2 = dict(ctx)
-        ctx2["desperate_offer_keys"] = set(ctx.get("desperate_offer_keys") or ()) | {sig}
-        result = _evaluate(user_tid, tid, user_gives, user_gets, ctx2)
-        if not result.get("accepted"):
-            store.pop(sig, None)
-            session._desperate_offers = store
-            continue
-        row = _offer_row(partner, tid, user_gives, user_gets, result)
-        row["send_downs"] = _send_down_names(user_team, user_room, user_gives, user_gets)
-        row["desperate"] = True
         try:
-            session._last_desperate_finder_day = cursor
+            needs = cached_team_needs(session, partner)
         except Exception:
-            pass
-        team_name = str(getattr(partner, "name", "") or tid)
-        row["archetype"] = "Desperate offer"
-        row["desperate_note"] = (
-            f"{team_name} is desperate — this offer expires in {int(ttl_days)} days."
-            if mode == "sell"
-            else f"{team_name} needs to move him now — take him at a discount before it's gone ({int(ttl_days)} days)."
-        )
-        return row
+            _swallowed_log.debug("need scan failed", exc_info=True)
+            continue
+        for need in needs:
+            fit: Optional[Dict[str, Any]] = None
+            if mode == "sell" and kind == "player" and need.get("kind") in ("INJURY_HOLE", "CONTENDER_GAP"):
+                found = _find_player(user_team, str(anchor_base.get("id") or ""))
+                if found and found[1] == "NHL":
+                    fit = player_fits_need(need, found[0], partner, user_team)
+            elif mode == "sell" and kind == "pick" and need.get("kind") == "DRAFT_TARGET":
+                if pick_fits_need(need, str(anchor_base.get("id") or "")):
+                    fit = {"draft": True}
+            elif mode == "buy" and kind == "player" and need.get("kind") == "CAP_CRISIS":
+                fit = dump_fits_need(
+                    need, str(anchor_base.get("id") or ""),
+                    user_cap_room=_cap_budget(user_team, ctx),
+                )
+            if not fit:
+                continue
+            qualifying.append((float(need.get("severity") or 0.0), tid, partner, need, fit))
+    if not qualifying:
+        return None
+    # The roll already fired. It now only chooses which qualifying club is on the phone.
+    weights = [max(0.05, sev) for sev, _t, _p, _n, _f in qualifying]
+    order_idx = list(range(len(qualifying)))
+    rng.shuffle(order_idx)
+    order_idx.sort(key=lambda i: -weights[i] + rng.random() * 0.15)
+    for i in order_idx[:6]:
+        _sev, tid, partner, need, fit = qualifying[i]
+        try:
+            if need.get("kind") == "DRAFT_TARGET":
+                row = _price_draft_climb(
+                    session, ctx, partner=partner, tid=tid, user_tid=user_tid, user_team=user_team,
+                    anchor_base=anchor_base, anchor_value=anchor_value, need=need, exclude=exclude,
+                    ttl_days=ttl_days, cursor=cursor,
+                )
+            elif need.get("kind") == "CAP_CRISIS":
+                row = _price_cap_dump(
+                    session, ctx, partner=partner, tid=tid, user_tid=user_tid, user_team=user_team,
+                    anchor_base=anchor_base, dump_value=float(anchor_value(user_team) or 0.0),
+                    need=need, fit=fit, exclude=exclude, ttl_days=ttl_days, cursor=cursor,
+                )
+            else:
+                row = _price_sell_need(
+                    session, ctx, partner=partner, tid=tid, user_tid=user_tid, user_team=user_team,
+                    anchor_base=anchor_base, received=float(anchor_value(partner) or 0.0),
+                    need=need, fit=fit, exclude=exclude, ttl_days=ttl_days, cursor=cursor,
+                )
+        except Exception:
+            _swallowed_log.debug("desperate price failed", exc_info=True)
+            row = None
+        if row:
+            return row
     return None
 
 

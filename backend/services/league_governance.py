@@ -26,7 +26,7 @@ from __future__ import annotations
 import math
 import random
 import zlib
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from services.league_rule_catalog import (
     ABSOLUTE_EFFECTS,
@@ -1395,10 +1395,13 @@ def lobby_proposal(session: Any, proposal_id: str, side: str) -> Dict[str, Any]:
     swing = LOBBY_SWING * fan_lobby_mult(fan)
     targets = LOBBY_TARGETS + (1 if fan >= 80 else 0)
     swayed = []
+    calls = []
     for _score, b in scored[:targets]:
+        calls.append({"abbr": b["abbr"], "name": b.get("name") or b["abbr"], "line": _lobby_line(session, b, want_yes, str(proposal_id)),
+                      "was": round(float(b["p"]), 2)})
         b["lobbied"] = round(swing if want_yes else -swing, 3)
         swayed.append(b["abbr"])
-    prop["lobbied"] = {"side": "yes" if want_yes else "no", "teams": swayed, "fan_confidence": round(fan, 1)}
+    prop["lobbied"] = {"side": "yes" if want_yes else "no", "teams": swayed, "calls": calls, "fan_confidence": round(fan, 1)}
     meeting["lobby_tokens"] = int(meeting.get("lobby_tokens") or 0) - 1
     prop["forecast"] = _forecast(prop)
     return build_governance_payload(session)
@@ -3248,9 +3251,11 @@ def build_governance_payload(session: Any) -> Dict[str, Any]:
     rulebook.sort(key=lambda r: (-int(r.get("season") or 0), r["rule_id"]))
     rows = _safe(lambda: _team_rows(session), None)
     ctx = _safe(lambda: _analysis_context(session, rows), None)
+    news = _safe(lambda: political_news(session), [])
     public_props = []
     for p in meeting.get("proposals") or []:
         pub = public_proposal(p, reveal=True)
+        pub["news_ids"] = _safe(lambda p=p: news_for_proposal(p, news), [])
         if ctx is not None:
             a = _safe(lambda p=p: proposal_analysis(p, ctx), None)
             if a is not None:
@@ -3285,6 +3290,7 @@ def build_governance_payload(session: Any) -> Dict[str, Any]:
         "expansion_draft": _safe_protection_payload(session),
         "on_ice": _on_ice_summary(session),
         "fan_ticker": _safe(lambda: fan_ticker(session), []),
+        "political_news": news,
         "fan_report": _safe(lambda: user_fan_report(session), {}),
     }
 
@@ -3321,3 +3327,143 @@ def _on_ice_summary(session: Any) -> Dict[str, Any]:
         }
     except Exception:
         return {}
+
+
+# ---------------------------------------------------------------------------
+# Political climate — news built from the league as it stands, tied to motions
+# ---------------------------------------------------------------------------
+
+_TOPIC_KEYS = {
+    "money": {"rev_all", "rev_small", "rev_large", "revenue_share", "opex", "star_rev", "playoff_rev", "value_growth", "fan"},
+    "cap": {"cap_growth", "cap_adjust_m", "floor_ratio", "max_salary_pct", "max_term_own", "max_term_ufa", "bonus_pct", "bonus_floor_m", "min_salary_m", "fa_bonus_demand", "retention_slots", "retention_max_pct"},
+    "relocation": {"relocation_ease"},
+    "expansion": {"expansion_pressure"},
+    "scoring": {"scoring_pace", "penalty_rate", "pp_efficiency", "ot_minutes", "ties_allowed"},
+    "parity": {"pts_reg_win", "pts_ot_win", "pts_otl", "home_ice", "revenue_share"},
+    "trades": {"trade_volume", "trade_demand_rate", "retention_slots", "retention_max_pct"},
+    "injuries": {"injury_rate"},
+}
+
+
+def political_news(session: Any) -> List[Dict[str, Any]]:
+    """What governors are talking about, from the league's real numbers."""
+    traits = team_traits(session)
+    if not traits:
+        return []
+    items: List[Dict[str, Any]] = []
+    rows = list(traits.values())
+    poor = sorted((r for r in rows if r["profit"] < 0), key=lambda r: r["profit"])
+    rich = sorted((r for r in rows if r["profit"] >= 15.0), key=lambda r: -r["profit"])
+    if poor:
+        names = ", ".join(r["abbr"] for r in poor[:4]) + (f" and {len(poor) - 4} more" if len(poor) > 4 else "")
+        items.append({"id": "money_losers", "topic": "money", "tone": "con",
+                      "headline": f"{len(poor)} club{'s' if len(poor) != 1 else ''} lost money last season",
+                      "detail": f"{names}. Their governors will back anything that moves revenue their way.",
+                      "teams": [r["abbr"] for r in poor[:6]]})
+    if rich:
+        top = rich[0]
+        items.append({"id": "money_winners", "topic": "money", "tone": "info",
+                      "headline": f"{top['name']} cleared ${top['profit']:.0f}M",
+                      "detail": f"{len(rich)} clubs made $15M or more. They vote against sharing it.",
+                      "teams": [r["abbr"] for r in rich[:6]]})
+    tight = [r for r in rows if r["cap_space"] < 3.0]
+    if len(tight) >= 4:
+        items.append({"id": "cap_squeeze", "topic": "cap", "tone": "con",
+                      "headline": f"{len(tight)} clubs are within $3M of the cap",
+                      "detail": "Cap-tight teams want the ceiling up and looser retention; clubs with room like it tight.",
+                      "teams": [r["abbr"] for r in sorted(tight, key=lambda r: r["cap_space"])[:6]]})
+    risky = sorted((r for r in rows if r["relocation_risk"] >= RELOCATION_MIN_RISK), key=lambda r: -r["relocation_risk"])
+    if risky:
+        r0 = risky[0]
+        items.append({"id": "relocation_watch", "topic": "relocation", "tone": "con",
+                      "headline": f"Relocation talk around {r0['city'] or r0['name']}",
+                      "detail": f"Weak gate and a {r0['tier']} market. {len(risky)} club{'s' if len(risky) != 1 else ''} on the league's watch list.",
+                      "teams": [r["abbr"] for r in risky[:4]]})
+    gov = ensure_governance(session)
+    pend = (gov.get("expansion") or {}).get("pending") or []
+    if pend:
+        items.append({"id": "expansion_pending", "topic": "expansion", "tone": "info",
+                      "headline": f"Expansion: {', '.join(str(e.get('city') or '?') for e in pend[:2])} on the way",
+                      "detail": "Existing owners split the fee, then lose players in the expansion draft.", "teams": []})
+    recs = getattr(getattr(session, "standings", None), "records", None) or {}
+    try:
+        gp = sum(int(getattr(r, "gp", 0) or 0) for r in recs.values())
+        gf = sum(int(getattr(r, "gf", 0) or 0) for r in recs.values())
+        if gp >= 64:
+            gpg = gf * 2.0 / gp
+            tone = "con" if gpg < 5.6 else "info"
+            items.append({"id": "scoring_pace", "topic": "scoring", "tone": tone,
+                          "headline": f"League scoring at {gpg:.2f} goals a game",
+                          "detail": "Low scoring brings rule-change pressure from the league office and the TV partners." if gpg < 5.6 else "Scoring is healthy; on-ice changes face a skeptical room.",
+                          "teams": []})
+        pts = sorted((int(getattr(r, "points", 0) or 0), str(getattr(r, "abbr", "") or "")) for r in recs.values())
+        if len(pts) >= 8 and gp >= 64:
+            gap = pts[-1][0] - pts[0][0]
+            items.append({"id": "parity", "topic": "parity", "tone": "con" if gap >= 50 else "info",
+                          "headline": f"{gap}-point gap from first to last",
+                          "detail": f"{pts[-1][1]} on top, {pts[0][1]} at the bottom. Bottom clubs push for parity measures." if gap >= 50 else "A tight league. Little appetite for parity measures.",
+                          "teams": [pts[-1][1], pts[0][1]]})
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
+    try:
+        inj = 0
+        for t in list(getattr(_league(session), "teams", None) or []):
+            for p in list(getattr(t, "roster", None) or []):
+                if getattr(p, "injury", None) or int(getattr(p, "injury_days", 0) or getattr(p, "games_out", 0) or 0) > 0:
+                    inj += 1
+        if inj >= 40:
+            items.append({"id": "injuries", "topic": "injuries", "tone": "con",
+                          "headline": f"{inj} NHL players on injured reserve",
+                          "detail": "Player-safety motions get a friendlier hearing when the IR list is long.", "teams": []})
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
+    hist = list(gov.get("history") or [])
+    last = [h for h in hist if int(h.get("season") or 0) == _season(session) - 1]
+    if last:
+        passed = sum(1 for h in last if h.get("status") == "passed")
+        items.append({"id": "last_meeting", "topic": "record", "tone": "info",
+                      "headline": f"Last year's meeting passed {passed} of {len(last)}",
+                      "detail": "; ".join(f"{h['title']} ({'passed' if h['status'] == 'passed' else 'failed'} {h['yes']}-{h['no']})" for h in last[:3]),
+                      "teams": []})
+    return items
+
+
+def news_for_proposal(prop: Mapping[str, Any], news: List[Dict[str, Any]]) -> List[str]:
+    eff = prop.get("effects")
+    keys = set(eff.keys()) if isinstance(eff, dict) else set()
+    for row in (eff if isinstance(eff, list) else []) + list(prop.get("effect_rows") or []):
+        if isinstance(row, dict) and row.get("key"):
+            keys.add(str(row["key"]))
+    kind = str(prop.get("kind") or "")
+    out = []
+    for n in news:
+        topic = n.get("topic")
+        if topic == "relocation" and kind == "relocation":
+            out.append(n["id"])
+        elif topic == "expansion" and kind == "expansion":
+            out.append(n["id"])
+        elif keys & _TOPIC_KEYS.get(str(topic), set()):
+            out.append(n["id"])
+    return out[:3]
+
+
+_LOBBY_LINES = {
+    "for_yes": ("You're preaching to the choir. I'm with you.", "I was already leaning your way. Count me in.", "Fine by me. Don't make me regret it."),
+    "for_no": ("You're asking me to walk away from something that helps us. Convince me harder.", "My owner likes this one. I'll listen, but no promises.", "That's a big ask. I'll take it back to ownership."),
+    "mid": ("Honestly I'm on the fence. Your call helps.", "I can see your side. Let me sleep on it.", "Make the case to my owner and I can probably get there."),
+}
+
+
+def _lobby_line(session: Any, b: Mapping[str, Any], want_yes: bool, pid: str) -> str:
+    p = float(b.get("p") or 0.5)
+    if 0.35 <= p <= 0.65:
+        pool = _LOBBY_LINES["mid"]
+    elif (p > 0.65) == want_yes:
+        pool = _LOBBY_LINES["for_yes"]
+    else:
+        pool = _LOBBY_LINES["for_no"]
+    pick = int(_unit(_salt(session), pid, b.get("team_id"), "lobby") * len(pool)) % len(pool)
+    reason = b.get("reason")
+    why = reason.get("yes" if p >= 0.5 else "no") if isinstance(reason, dict) else reason
+    line = pool[pick]
+    return f"{line} ({why})" if why else line

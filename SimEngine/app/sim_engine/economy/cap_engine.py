@@ -931,6 +931,45 @@ def decrement_retained_salary_seasons(team: Any) -> int:
     return expired
 
 
+def prune_expired_buyout_cap_hits(team: Any, season_year: int) -> int:
+    """Drop buyout rows whose season has already been charged.
+
+    Rows are appended every buyout and nothing else removed them, so a cap
+    read with no season filter kept charging the biggest historical year.
+    """
+    records = _get(team, "buyout_cap_hits", None)
+    if not isinstance(records, list):
+        return 0
+    try:
+        live = int(season_year)
+    except (TypeError, ValueError):
+        return 0
+    if live < 2000:
+        return 0
+    kept: List[Any] = []
+    removed = 0
+    for item in records:
+        if not isinstance(item, dict):
+            kept.append(item)
+            continue
+        label = str(item.get("season") or "")
+        start = int(label[:4]) if len(label) >= 4 and label[:4].isdigit() else 0
+        if start and start < live:
+            removed += 1
+            continue
+        kept.append(item)
+    if removed:
+        setattr(team, "buyout_cap_hits", kept)
+    return removed
+
+
+def cleanup_league_buyout_cap_hits(league: Any, season_year: int) -> int:
+    removed = 0
+    for team in list(getattr(league, "teams", None) or []):
+        removed += prune_expired_buyout_cap_hits(team, season_year)
+    return removed
+
+
 def cleanup_league_retained_salary_records(league: Any) -> Dict[str, int]:
     """Run retention cleanup across all teams in a league."""
     report = {"teams": 0, "removed": 0, "decremented": 0}

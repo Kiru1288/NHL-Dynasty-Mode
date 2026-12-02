@@ -59,6 +59,7 @@ function readEvaluation(response) {
     return {
       interest: NaN,
       acceptCut: NaN,
+      accepted: null,
       agentMood: "",
       feedback: "",
       projectedAfter: null,
@@ -80,6 +81,8 @@ function readEvaluation(response) {
     wantYears: safeNum(ev.want_years ?? pr.want_years, NaN),
     stayInterest: safeNum(ev.stay_interest ?? pr.stay_interest, NaN),
     preferredClause: ev.preferred_clause || pr.preferred_clause || "",
+    securityPref: safeNum(ev.security_pref ?? pr.security_pref, NaN),
+    accepted: typeof (ev.accepted ?? pr.accepted) === "boolean" ? Boolean(ev.accepted ?? pr.accepted) : null,
   };
 }
 
@@ -220,6 +223,8 @@ export default function CapContractNegotiation({
         preferredClause,
         ntcMode: offerNtcMode,
         nmc: offerNmc,
+        securityPref: Number.isFinite(evalSnap.securityPref) ? evalSnap.securityPref : 0.55,
+        ovr: row?.overall ?? row?.ovr,
       }),
     [
       offerAavNum,
@@ -231,6 +236,9 @@ export default function CapContractNegotiation({
       preferredClause,
       offerNtcMode,
       offerNmc,
+      evalSnap.securityPref,
+      row?.overall,
+      row?.ovr,
     ],
   );
   const negoInterest =
@@ -553,7 +561,9 @@ export default function CapContractNegotiation({
   const interestDisplay = Number.isFinite(negoInterest) ? Math.round(negoInterest) : "—";
   const meterTone = Number.isFinite(negoInterest) ? interestMeterTone(negoInterest) : "mid";
   const meterWidth = Number.isFinite(negoInterest) ? negoInterest : 12;
-  const willAccept = Number.isFinite(negoInterest) && negoInterest >= acceptCut;
+  const willAccept = previewFresh && typeof evalSnap.accepted === "boolean"
+    ? evalSnap.accepted
+    : Number.isFinite(negoInterest) && negoInterest >= acceptCut;
   const askPct = sliderMax > sliderMin ? ((ask.aav - sliderMin) / (sliderMax - sliderMin)) * 100 : null;
   const offerVsAsk = offerAavNum - ask.aav;
   const ovr = row?.overall ?? row?.ovr ?? "—";

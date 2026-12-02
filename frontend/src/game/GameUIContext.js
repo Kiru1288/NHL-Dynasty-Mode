@@ -625,9 +625,19 @@ export function GameUIProvider({ children }) {
   }, []);
   // Set once openScreenAfterSim exists: opening the Trade Desk mid-sim stops the sim first.
   const simDeferRef = useRef(null);
+  // Remaining days of a bulk sim that paused for an alert (Continue on the last alert resumes it).
+  const simResumeRef = useRef(null);
+  // Bumped whenever a pending resume is cancelled, so a resume already scheduled with
+  // setTimeout is dropped too.
+  const simResumeTokenRef = useRef(0);
   const setScreen = useCallback((next) => {
     const to = typeof next === "function" ? next(screenRef.current) : next;
     const from = screenRef.current;
+    // Entering the Trade Desk ends a paused bulk sim for good: it must not resume behind the desk.
+    if (to === SCREENS.TRADE) {
+      simResumeRef.current = null;
+      simResumeTokenRef.current += 1;
+    }
     if (to !== from && to === SCREENS.TRADE && simDeferRef.current && simDeferRef.current(to)) return;
     if (to !== from && navGuardRef.current) {
       try {
@@ -676,7 +686,6 @@ export function GameUIProvider({ children }) {
   // of landing on a half-loaded screen under the sim overlay.
   const [afterSim, setAfterSim] = useState(null);
   const advancingDepthRef = useRef(0);
-  const simResumeRef = useRef(null);
   const franchiseStateRef = useRef(null);
   franchiseStateRef.current = franchiseState;
   const advancingSafetyTimerRef = useRef(null);
@@ -1437,8 +1446,15 @@ export function GameUIProvider({ children }) {
     // Stale resume (the calendar moved since the stop): drop it.
     if (r.cursor != null && st.calendar_cursor != null && Number(st.calendar_cursor) !== Number(r.cursor)) return false;
     if (r.cursor == null && r.iso && st.franchise_today_iso && st.franchise_today_iso !== r.iso) return false;
+    // The GM is on (or heading to) the Trade Desk: the paused sim stays stopped.
+    if (screenRef.current === SCREENS.TRADE) return false;
     const { cursor, iso, ...opts } = r;
+    const token = simResumeTokenRef.current;
     window.setTimeout(() => {
+      // Cancelled in the meantime (e.g. "Load trade" on the call opened the desk right after
+      // the alert closed), or the desk is open: do not restart the sim behind it.
+      if (token !== simResumeTokenRef.current) return;
+      if (screenRef.current === SCREENS.TRADE) return;
       onAdvanceFranchiseRef.current?.(opts);
     }, 300);
     return true;
@@ -1446,6 +1462,7 @@ export function GameUIProvider({ children }) {
 
   const cancelSimResume = useCallback(() => {
     simResumeRef.current = null;
+    simResumeTokenRef.current += 1;
   }, []);
 
   const onAdvanceDay = useCallback(async () => {

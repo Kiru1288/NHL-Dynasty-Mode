@@ -170,6 +170,7 @@ def test_user_on_clock_gets_trade_down_offers():
         ]
         fed.calculate_team_needs = lambda *_a, **_k: [{"position": "C"}]
         offers = generate_draft_day_trade_offers(session, state, max_offers=3)
+        again = generate_draft_day_trade_offers(session, state, max_offers=3)
     finally:
         fed._available_entries = orig_avail
         fed._ensure_draft_cache = orig_cache
@@ -177,17 +178,10 @@ def test_user_on_clock_gets_trade_down_offers():
         fed.calculate_team_needs = orig_needs
         fs.get_cached_draft_class_rankings = orig_rank
 
-    assert len(offers) >= 1, offers
-    assert all(o.get("trade_down") or o.get("user_on_clock") for o in offers)
-    assert offers[0].get("partner_overall_pick", 0) > 2
-    assert len(offers[0].get("target_candidates") or []) == 3
-    assert offers[0].get("true_target_prospect_id") == "pr1"
-    assert offers[0].get("target_prospect_name") is None
-    assert isinstance(offers[0].get("incoming_assets"), list)
-    assert len(offers[0].get("incoming_assets") or []) >= 1
-    assert offers[0].get("offer_id")
-    assert isinstance(offers[0].get("intel_lines"), list)
-    assert isinstance(offers[0].get("candidate_intel"), list)
+    # No owned capital: a club that cannot pay the floor does not call.
+    assert offers == []
+    assert again == offers
+    assert state.get("trade_offers_key")
 
 
 def test_solid_player_accepts_near_market_cheap_deal():
@@ -348,6 +342,16 @@ def test_hundred_k_does_not_flip_a_star_contract():
     under = offer(ask - 0.10)
     assert at_ask.get("accepted") is True, (ask, at_ask.get("interest"), at_ask.get("reason"))
     assert under.get("accepted") is True, (ask, under.get("interest"), under.get("reason"), under.get("agent_dialogue"))
+    # $100k is noise on a star deal. The meter moves with the dollars; it does not
+    # jump to a fixed score when the offer crosses the ask or the accept line.
+    prev_i = None
+    aav = round(ask - 2.0, 2)
+    while aav <= ask + 1.0 + 1e-9:
+        row = offer(aav)
+        if prev_i is not None:
+            assert abs(row["interest"] - prev_i) <= 3.0, (aav, prev_i, row["interest"])
+        prev_i = row["interest"]
+        aav = round(aav + 0.10, 2)
     from services.contract_economy import _agent_offer_dialogue
 
     spoken = _agent_offer_dialogue(
@@ -357,3 +361,158 @@ def test_hundred_k_does_not_flip_a_star_contract():
     assert "$100k" in spoken
     far = offer(ask - 1.5)
     assert far.get("accepted") is not True
+
+
+def test_clause_protection_moves_interest_by_how_much_he_cares():
+    """NMC / NTC / M-NTC are a real lever. A player who wants control moves a lot."""
+    import services.contract_economy as ce
+    from services.contract_economy import evaluate_contract_offer
+
+    def _player(pid, ovr, age):
+        return SimpleNamespace(
+            id=pid,
+            identity=SimpleNamespace(age=age, position="C", name=pid),
+            ratings={"overall": ovr, "dev_potential": 80},
+            ovr=ovr,
+            season_stats={"pts": 70, "gp": 80},
+            age=age,
+            position="C",
+            morale=70,
+            happiness=70,
+        )
+
+    team = SimpleNamespace(team_id="tor", roster=[], name="Toronto")
+    real_profile = ce._player_negotiation_profile
+
+    def _with_security(player, security):
+        def profile(p):
+            prof = dict(real_profile(p))
+            prof["security_pref"] = security
+            return prof
+        ce._player_negotiation_profile = profile
+        try:
+            demand = ce.compute_player_demand(player, team, None, context="re_sign")
+            years = int(demand["want_years"])
+            ask = float(demand["want_aav_m"])
+
+            def offer(**clause):
+                return evaluate_contract_offer(
+                    player, team,
+                    {"aav_m": ask, "years": years, **clause},
+                    None, context="re_sign",
+                )
+            bare = offer()
+            modified = offer(ntc=True, ntc_mode="MODIFIED", m_ntc=True)
+            full = offer(ntc=True, ntc_mode="FULL")
+            nmc = offer(nmc=True)
+            return bare, modified, full, nmc
+        finally:
+            ce._player_negotiation_profile = real_profile
+
+    star = _player("clause-star", 90, 28)
+    bare, modified, full, nmc = _with_security(star, 0.92)
+    assert bare["preferred_clause"] in ("NMC", "NTC"), bare["preferred_clause"]
+    assert nmc["interest"] > full["interest"] > modified["interest"] > bare["interest"]
+    # Withholding the clause he wants is a hole, not a couple of points.
+    assert nmc["interest"] - bare["interest"] >= 15, (
+        bare["interest"], modified["interest"], full["interest"], nmc["interest"],
+    )
+    assert full["interest"] - modified["interest"] >= 4
+    assert modified["interest"] - bare["interest"] >= 4
+
+    depth = _player("clause-depth", 72, 27)
+    d_bare, d_mod, d_full, d_nmc = _with_security(depth, 0.12)
+    assert d_bare["preferred_clause"] in (None, "", "None")
+    assert d_nmc["interest"] > d_full["interest"] > d_mod["interest"] >= d_bare["interest"]
+    # He did not ask. A no-move is still worth more than a rounding error,
+    # and it is not the swing a star makes.
+    sweet = d_nmc["interest"] - d_bare["interest"]
+    assert 5 <= sweet < nmc["interest"] - bare["interest"], (
+        d_bare["interest"], d_nmc["interest"], sweet,
+    )
+
+
+def test_burned_contract_year_is_not_restored_from_the_cap_grid():
+    from services.contract_economy import advance_dict_contract_one_season
+
+    deal = {
+        "years_remaining": 2,
+        "years": 6,
+        "aav_m": 8.0,
+        "cap_hit_m": 8.0,
+        "effective_season": 2026,
+        "expiry_year": 2028,
+        "season_cap_hits": [8.0, 8.0, 8.0, 8.0, 8.0, 8.0],
+    }
+    advance_dict_contract_one_season(deal, 2026)
+    assert deal["years_remaining"] == 1
+    assert deal["expiry_year"] == 2028
+    advance_dict_contract_one_season(deal, 2027)
+    assert deal["years_remaining"] == 0
+
+
+def test_offseason_minimum_uses_the_cap_book_season():
+    from services.contract_economy import league_minimum_aav
+
+    books = SimpleNamespace(season_year=2026, _session_cap_books={"season_year": 2027})
+    assert league_minimum_aav(books) == 0.90
+    assert league_minimum_aav(SimpleNamespace(season_year=2026)) == 0.85
+
+
+def test_expired_buyout_rows_leave_the_cap():
+    from app.sim_engine.economy.cap_engine import prune_expired_buyout_cap_hits
+
+    team = SimpleNamespace(buyout_cap_hits=[
+        {"season": "2026-27", "amount_m": 5.0},
+        {"season": "2027-28", "amount_m": 1.2},
+    ])
+    assert prune_expired_buyout_cap_hits(team, 2027) == 1
+    assert [row["season"] for row in team.buyout_cap_hits] == ["2027-28"]
+
+
+def test_awards_ignore_last_seasons_playoff_and_injury_ledger():
+    from services.franchise_offseason import _award_history_inputs, _current_playoff_award_rows
+
+    session = SimpleNamespace(
+        season_calendar_year=2027,
+        _playoff_stats_season=2026,
+        playoff_player_stats={"p1": {"player_id": "p1", "pts": 22}},
+        player_award_history={},
+        injury_log_all=[
+            {"player_id": "a", "calendar_day": 10, "games_initial": 40, "season_year": 2026},
+            {"player_id": "a", "calendar_day": 40, "games_initial": 12, "season_year": 2027},
+        ],
+        injury_log_major=[],
+    )
+    assert _current_playoff_award_rows(session) == []
+    hist = _award_history_inputs(session, lambda *_a, **_k: {})
+    assert hist["a"]["games_lost_to_injury"] == 12
+
+
+def test_masterton_winner_is_hidden_behind_a_perseverance_race():
+    from app.sim_engine.league.awards import _masterton_race, _try_masterton
+
+    rows = [
+        {"player_id": "young", "name": "Young Star", "team_id": "bad", "age": 23, "gp": 80, "g": 40, "a": 40, "pts": 80, "position": "C"},
+        {"player_id": "old", "name": "Old Hand", "team_id": "bad", "age": 39, "gp": 60, "g": 8, "a": 12, "pts": 20, "position": "D"},
+        {"player_id": "vet", "name": "Other Vet", "team_id": "good", "age": 36, "gp": 78, "g": 20, "a": 30, "pts": 50, "position": "C"},
+    ]
+    ctx = {
+        "bad": {"points": 60, "wins": 25, "goal_diff": -40},
+        "good": {"points": 110, "wins": 52, "goal_diff": 50},
+    }
+    race = _masterton_race(rows, [], ctx, limit=5)
+    assert race["leaders"][0]["player_id"] == "old"
+    assert {row["player_id"] for row in race["leaders"]} >= {"old", "young", "vet"}
+    shown = " ".join(
+        [race["blurb"]]
+        + [m["label"] for leader in race["leaders"] for m in leader["metrics"]]
+    ).lower()
+    assert "oldest" not in shown
+    assert "last-place" not in shown
+    assert "age" not in shown
+    award = _try_masterton(rows, [], ctx, {}, 2027, 1, 82, {})
+    assert award.winner_player_id == "old"
+    public = f"{award.eligibility_summary} {award.public_rationale}".lower()
+    assert "oldest" not in public
+    assert "last-place" not in public

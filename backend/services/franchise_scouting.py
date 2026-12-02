@@ -521,6 +521,15 @@ def _scout_speed_mult(session: FranchiseSession, assigned: str, entry: Mapping[s
     spec = str(sc.get("region") or "")
     if (spec == "Goaltending" and pos == "G") or (spec and spec == region and pos != "G"):
         mult *= REGION_SPECIALIST_BONUS
+    pers = SCOUT_PERSONALITIES.get(_scout_personality(session, sc), {})
+    if pers.get("producer_speed"):
+        try:
+            if float(entry.get("nhle") or 0) >= 22.0:
+                mult *= float(pers["producer_speed"])
+        except (TypeError, ValueError):
+            pass
+    if pers.get("sleeper_speed") and int(entry.get("rank") or 0) > 64:
+        mult *= float(pers["sleeper_speed"])
     return mult
 
 
@@ -642,12 +651,9 @@ def _apply_film_study_reveals(
     compete = skills.get("compete") if isinstance(skills, dict) else None
     if compete is None:
         compete = entry.get("compete") or entry.get("competitiveness")
-    if iq is not None:
-        reveals.append(f"Hockey IQ reads as {float(iq):.0f} on tape")
-    if coach is not None:
-        reveals.append(f"Coachability grade {float(coach):.0f}")
-    if compete is not None:
-        reveals.append(f"Compete level {float(compete):.0f}")
+    # Exact numbers used to print here. The graded, scout-read version now lives
+    # in the file's evidence (see _add_evidence); tape only names the role.
+    del iq, coach, compete
     role = str(entry.get("player_type") or entry.get("projection") or "").strip()
     if role:
         reveals.append(f"System fit: {role}")
@@ -770,6 +776,28 @@ def _register_coverage_deployment(
         "since_cursor": int(getattr(session, "calendar_cursor", 0) or 0),
     })
     state["active_deployments"] = deployments[-MAX_ACTIVE_DEPLOYMENTS:]
+
+
+def _weeks_until_draft_for(session: Any, month: Optional[int]) -> Optional[float]:
+    """Weeks to the draft from the same calendar date and draft marker the header
+    countdown uses, so Scouting HQ can never say "9 weeks" while the header says
+    "1 day" (the month-only estimate read a stale regular-season cursor in the
+    offseason). Falls back to the month estimate if the calendar isn't available."""
+    try:
+        from services.franchise_sim import _event_days_payload, _entry_draft_is_live, _scouting_calendar_iso
+
+        if _entry_draft_is_live(session):
+            return 0.0
+        now_iso = _scouting_calendar_iso(session)
+        season_year = int(getattr(session, "season_calendar_year", 0) or 0)
+        if now_iso and season_year:
+            row = _event_days_payload("draft", "Draft", now_iso, season_year)
+            days = row.get("days_until")
+            if days is not None:
+                return round(max(0.0, float(days)) / 7.0, 1)
+    except Exception:
+        pass
+    return _weeks_until_draft(month)
 
 
 def _weeks_until_draft(month: Optional[int]) -> Optional[float]:
@@ -899,7 +927,7 @@ def _scout_file_timeline(
     # project against the unlocked cap instead of reporting "never".
     if assigned and cap < 100.0:
         cap = 100.0
-    weeks_draft = _weeks_until_draft(month)
+    weeks_draft = _weeks_until_draft_for(session, month)
 
     def _days_to(target: float) -> Optional[int]:
         if daily <= 0.0 or current >= min(target, cap):
@@ -1014,6 +1042,11 @@ def apply_passive_scouting_progress(session: FranchiseSession, *, days: int = 1)
     }
 
     allowed_assigned = _assigned_within_cap(state)
+    try:
+        obj_targets = _objective_targets(session, state, entries)
+    except Exception:
+        obj_targets = {}
+        _swallowed_log.debug("suppressed exception", exc_info=True)
 
     changed = _charge_deployment_salary(session, state, cur_cursor=cur_cursor) or class_changed or expired
     sync_desk_budget(session)
@@ -1045,6 +1078,9 @@ def apply_passive_scouting_progress(session: FranchiseSession, *, days: int = 1)
             gain += PASSIVE_WATCHLIST_DAILY
         if is_target:
             gain += PASSIVE_TARGET_BONUS
+        obj_scout = obj_targets.get(pid)
+        if obj_scout is not None:
+            gain += OBJECTIVE_DAILY * _scout_speed_mult(session, str(obj_scout.get("id") or ""), entry)
 
         country_slug = _slug(str(entry.get("country") or ""))
         region_slug = _slug(str(entry.get("region") or ""))
@@ -1084,9 +1120,20 @@ def apply_passive_scouting_progress(session: FranchiseSession, *, days: int = 1)
             cap = min(cap, AUTO_FILE_CAP)
         if baseline_only:
             cap = min(cap, PASSIVE_BASELINE_CAP)
+        obj_cap, obj_mark = (OBJECTIVE_FILE_CAP, DRAFT_OVR_REVEAL_THRESHOLD)
+        if obj_scout is not None:
+            _okey = str(((state.get("scout_objectives") or {}).get(str(obj_scout.get("id") or "")) or {}).get("key") or "")
+            obj_cap, obj_mark = _objective_cap(_okey)
+            cap = max(cap, obj_cap)
         new_pct = min(cap, current + gain)
         if new_pct <= current + 0.005:
             continue
+        if obj_scout is not None and current < obj_mark <= new_pct:
+            try:
+                _set_prospect_overlay(state, pid, {"evidence_scout": str(obj_scout.get("id") or "")})
+                _file_objective_report(session, state, obj_scout, entry, pid, entries)
+            except Exception:
+                _swallowed_log.debug("suppressed exception", exc_info=True)
 
         _set_prospect_overlay(state, pid, {"scouted_percentage": round(new_pct, 1)})
         _maybe_award_discovery(session, state, pid, overlay, entry, new_pct)
@@ -1098,13 +1145,20 @@ def apply_passive_scouting_progress(session: FranchiseSession, *, days: int = 1)
     if milestones:
         milestones.sort(key=lambda m: m.get("rank") or 999)
         parts = []
+        # Reads like a scouting report, not a field-unlock log.
+        _phrase = {
+            "OVR range": "First full evaluations in on",
+            "exact OVR": "Second viewings confirm the read on",
+            "full file": "Final dossiers delivered for",
+        }
         for _thr, label in FILE_MILESTONES:
             grp = [m["name"] for m in milestones if m["unlock"] == label]
             if grp:
-                parts.append(f"{label}: " + ", ".join(grp[:3]) + (f" +{len(grp) - 3}" if len(grp) > 3 else ""))
+                lead = _phrase.get(label, f"{label}:")
+                parts.append(f"{lead} " + ", ".join(grp[:3]) + (f" and {len(grp) - 3} more" if len(grp) > 3 else ""))
         _log_scouting(
             session, state, "milestone",
-            "Files unlocked — " + " · ".join(parts),
+            " · ".join(parts),
             gains=milestones[:8], count=len(milestones),
         )
     for d in list(state.get("discoveries") or [])[disc_before:]:
@@ -1424,6 +1478,7 @@ def _normalize_prospect(
         or (session is not None and pid in _spotlight_ids(_ensure_scouting_state(session))),
         "public_miss_type": str(overlay.get("public_miss_type") or "") if discovered else "",
         "film_study_complete": bool(overlay.get("film_study_complete")),
+        "evidence": [dict(x) for x in list(overlay.get("evidence") or [])[-18:] if isinstance(x, dict)],
         "miss_discovered": bool(overlay.get("miss_discovered")),
         "draft_stock": stock,
         "combine_status": str(overlay.get("combine_status") or "Not started"),
@@ -1614,6 +1669,77 @@ def _projected_pick(session: FranchiseSession) -> int:
     return 16
 
 
+def _team_standings_slot(session: FranchiseSession, team_id: str) -> Optional[int]:
+    """Worst-record-first position of any club (1 = first pick), from live standings."""
+    st = getattr(session, "standings", None)
+    recs = getattr(st, "records", None) if st is not None else None
+    if not isinstance(recs, dict) or str(team_id) not in recs:
+        return None
+    if not any(int(getattr(r, "gp", 0) or 0) > 0 for r in recs.values()):
+        return None
+    rows = []
+    for tid, rec in recs.items():
+        try:
+            pct = float(rec.point_pct()) if hasattr(rec, "point_pct") else 0.5
+        except Exception:
+            pct = 0.5
+        rows.append((pct, str(tid)))
+    rows.sort()
+    for i, (_pct, tid) in enumerate(rows):
+        if tid == str(team_id):
+            return i + 1
+    return None
+
+
+def _owned_picks(session: FranchiseSession, draft_year: int) -> List[Dict[str, Any]]:
+    """The user's real picks for this draft, from the pick registry (traded picks
+    included, traded-away picks excluded). Overall slot is the live draft order when
+    it exists, otherwise an estimate from the original club's standings."""
+    uid = str(getattr(session, "user_team_id", "") or "")
+    sim = getattr(session, "sim", None)
+    league = getattr(sim, "league", None) if sim is not None else getattr(session, "league", None)
+    reg = getattr(league, "draft_pick_registry", None) or {}
+    rows = list(reg.values()) if isinstance(reg, dict) else list(reg or [])
+    n_teams = max(1, len(getattr(session, "team_by_id", {}) or {}) or 32)
+    live: Dict[str, int] = {}
+    for slot in list((getattr(session, "draft_state", None) or {}).get("draft_order") or []):
+        if isinstance(slot, dict) and slot.get("pick_id"):
+            try:
+                live[str(slot["pick_id"])] = int(slot.get("overall_pick") or 0)
+            except (TypeError, ValueError):
+                pass
+    out: List[Dict[str, Any]] = []
+    for r in rows:
+        if not isinstance(r, dict):
+            continue
+        try:
+            yr = int(r.get("year") or 0)
+            rnd = int(r.get("round") or 0)
+        except (TypeError, ValueError):
+            continue
+        owner = str(r.get("current_owner_team_id") or r.get("original_team_id") or "")
+        if yr != int(draft_year) or owner != uid or r.get("resolved"):
+            continue
+        orig = str(r.get("original_team_id") or owner)
+        overall = live.get(str(r.get("pick_id") or ""))
+        estimated = False
+        if not overall:
+            slot = _team_standings_slot(session, orig) or (n_teams // 2)
+            overall = (rnd - 1) * n_teams + slot
+            estimated = True
+        team = (getattr(session, "team_by_id", {}) or {}).get(orig)
+        out.append({
+            "pick_id": r.get("pick_id"),
+            "round": rnd,
+            "overall": int(overall),
+            "estimated": estimated,
+            "original_team_id": orig,
+            "via": None if orig == uid else str(getattr(team, "abbreviation", "") or getattr(team, "abbr", "") or getattr(team, "name", "") or orig),
+        })
+    out.sort(key=lambda x: (x["overall"], x["round"]))
+    return out
+
+
 def _draft_range_keys(entries: List[Mapping[str, Any]], pick: int, n_teams: int = 32) -> List[str]:
     """Prospects realistically there at the user's first two picks."""
     lo1, hi1 = max(1, pick - 6), pick + 12
@@ -1664,6 +1790,11 @@ def get_scouting_state(session: FranchiseSession) -> Dict[str, Any]:
     sy = int(getattr(session, "season_calendar_year", 2025) or 2025)
     month = ctx.get("month")
     pick = _projected_pick(session)
+    try:
+        _dy = sy + 1 if (month is None or month >= 7) else sy
+        owned = _owned_picks(session, int(_dy))
+    except Exception:
+        owned = []
     budget = float(state.get("budget") or DEFAULT_SCOUTING_BUDGET)
     used = float(state.get("used_budget") or 0.0)
     revealed = sum(
@@ -1697,10 +1828,12 @@ def get_scouting_state(session: FranchiseSession) -> Dict[str, Any]:
         "scouting_phase": _scouting_phase(session),
         "period_label": _draft_period_label(month),
         "draft_year": sy + 1 if (month is None or month >= 7) else sy,
-        "weeks_until_draft": _weeks_until_draft(month),
+        "weeks_until_draft": _weeks_until_draft_for(session, month),
         "intel_rules": _scouting_intel_rules(),
-        "scouts": scouts,
+        "scouts": _decorate_scouts(session, state, scouts),
         "staff": scouts,
+        "objective_catalog": [{"key": k, **v} for k, v in SCOUT_OBJECTIVES.items()],
+        "objective_reports": list(reversed(list(state.get("objective_reports") or [])))[:20],
         "budget": budget,
         "used_budget": used,
         "budget_remaining": max(0.0, budget - used),
@@ -1729,7 +1862,8 @@ def get_scouting_state(session: FranchiseSession) -> Dict[str, Any]:
         "auto_manage": bool(state.get("auto_manage")),
         "prospect_meta": prospect_meta,
         "desk": {
-            "projected_pick": pick,
+            "projected_pick": (owned[0]["overall"] if owned else pick),
+            "owned_picks": owned,
             "draft_range": _draft_range_keys(entries, pick, max(1, len(getattr(session, "team_by_id", {}) or {}) or 32)),
             "files_revealed": revealed,
             "files_full": full,
@@ -2066,6 +2200,10 @@ def _apply_to_targets(
             patch["traits"] = traits[-8:]
         elif action == "film_study":
             _apply_film_study_reveals(entry, patch, session=session, prospect_id=pid)
+        try:
+            _add_evidence(session, state, pid, entry, action, patch)
+        except Exception:
+            _swallowed_log.debug("suppressed exception", exc_info=True)
 
         _set_prospect_overlay(state, pid, patch)
         _maybe_award_discovery(session, state, pid, {**overlay, **patch}, entry, new_pct)
@@ -2402,6 +2540,9 @@ def apply_scouting_command(
     route_action: str,
 ) -> Dict[str, Any]:
     state = _ensure_scouting_state(session)
+    if str(body.get("action") or "") == "set_objective":
+        ctx = body.get("context") if isinstance(body.get("context"), dict) else {}
+        return set_scout_objective(session, str(body.get("scout_id") or ctx.get("scout_id") or ""), str(ctx.get("objective") or body.get("target_id") or ""))
     meta_result = _apply_scouting_meta_patch(session, state, body)
     if meta_result is not None:
         return meta_result
@@ -3483,10 +3624,11 @@ def build_prospect_war_room(session: FranchiseSession, prospect_id: str, entries
         "watchlist": bool(overlay.get("watchlist")) or pid in [str(x) for x in (state.get("watchlist") or [])],
         "target": bool(overlay.get("target")),
         "do_not_draft": bool(overlay.get("do_not_draft")),
-        "film_study_done": bool((overlay.get("requested_reports") or {}).get("film_study")) if isinstance(overlay.get("requested_reports"), dict) else False,
+        "film_study_done": bool(overlay.get("film_study_complete")) or (bool((overlay.get("requested_reports") or {}).get("film_study")) if isinstance(overlay.get("requested_reports"), dict) else False),
         "interview_status": overlay.get("interview_status"),
         "medical_status": overlay.get("medical_status"),
         "notes": [str(n) for n in list(overlay.get("notes") or [])[-6:]],
+        "evidence": [dict(x) for x in list(overlay.get("evidence") or [])[-18:] if isinstance(x, dict)],
         "red_flags": [str(n) for n in list(overlay.get("red_flags") or [])[-4:]],
         "recommended_scout_id": str((recommended or {}).get("id") or ""),
     }
@@ -3501,6 +3643,10 @@ def build_prospect_war_room(session: FranchiseSession, prospect_id: str, entries
             "load": int(load.get(str(sc.get("id")), 0)),
             "days_to_72": int(sc.get("speed_days_to_72") or 0),
             "recommended": str(sc.get("id")) == file_block["recommended_scout_id"],
+            "personality": SCOUT_PERSONALITIES[_scout_personality(session, sc)]["label"],
+            "personality_blurb": SCOUT_PERSONALITIES[_scout_personality(session, sc)]["blurb"],
+            "hit_rate": _scout_track_record(session, sc)["hit_rate"],
+            "years": _scout_track_record(session, sc)["years"],
         }
         for sc in scouts
     ]
@@ -3509,7 +3655,7 @@ def build_prospect_war_room(session: FranchiseSession, prospect_id: str, entries
     budget = float(state.get("budget") or DEFAULT_SCOUTING_BUDGET)
     used = float(state.get("used_budget") or 0.0)
     prices = {}
-    for act in ("player_focus", "film_study", "interview", "medical_review"):
+    for act in ("player_focus", "live_viewing", "film_study", "interview", "medical_review"):
         try:
             prices[act] = round(_estimate_cost({"intensity": "normal"}, act, state, n_targets=1))
         except Exception:
@@ -3637,3 +3783,317 @@ def build_prospect_war_room(session: FranchiseSession, prospect_id: str, entries
         "projected_season": projected,
         "context": context,
     }
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Scout staff — personalities, track records, regional objectives, evidence
+# ═══════════════════════════════════════════════════════════════════════════
+# Each scout has a personality that changes what he is good at (and how he leans),
+# a career record, and — instead of a hand-picked player list — an objective for his
+# region. Objectives pull matching files forward every day and the scout files a
+# report when he has seen enough. Every in-person or tape action now leaves typed
+# evidence on the file, read through that scout's accuracy and lean.
+
+SCOUT_PERSONALITIES: Dict[str, Dict[str, Any]] = {
+    "tools": {
+        "label": "Tools guy",
+        "blurb": "Lives in the rink. His live viewings are the sharpest on staff; he shrugs at box scores.",
+        "visit_noise": 0.6, "film_noise": 1.2, "talk_noise": 1.0, "lean": 0.0,
+    },
+    "numbers": {
+        "label": "Numbers guy",
+        "blurb": "Starts with league-adjusted scoring. Builds files faster on producers; reads tape well.",
+        "visit_noise": 1.15, "film_noise": 0.75, "talk_noise": 1.1, "lean": 0.0, "producer_speed": 1.18,
+    },
+    "character": {
+        "label": "Character hawk",
+        "blurb": "Talks to billets, coaches and trainers. Interviews and dinners come back with real detail.",
+        "visit_noise": 1.0, "film_noise": 1.15, "talk_noise": 0.55, "lean": 0.0,
+    },
+    "optimist": {
+        "label": "Believer",
+        "blurb": "Falls for upside. Finds the late bloomers, and grades everyone a touch high.",
+        "visit_noise": 1.0, "film_noise": 1.0, "talk_noise": 1.0, "lean": 3.0, "sleeper_speed": 1.2,
+    },
+    "skeptic": {
+        "label": "Skeptic",
+        "blurb": "Hard grader. Rarely wrong on a bust, sometimes low on a star.",
+        "visit_noise": 0.85, "film_noise": 0.85, "talk_noise": 0.9, "lean": -2.5,
+    },
+}
+
+SCOUT_OBJECTIVES: Dict[str, Dict[str, Any]] = {
+    "verify_top": {"label": "Verify the top of the board", "blurb": "Second and third looks at the region's first-round names."},
+    "our_range": {"label": "Cover our pick range", "blurb": "Everyone projected around where we pick first."},
+    "sleepers": {"label": "Dig for sleepers", "blurb": "Ranks 65–250. Finds the players the public board is low on."},
+    "defense": {"label": "Find a defenceman", "blurb": "Top-160 defencemen in his region."},
+    "goalie": {"label": "Find a goalie", "blurb": "Top-200 goalies. The goalie scout works every region."},
+    "character": {"label": "Check the character risks", "blurb": "Top-200 names with character or translation flags."},
+}
+
+OBJECTIVE_DAILY = 1.15          # per file, before the scout's speed
+OBJECTIVE_WORKLOAD = 4          # files a scout works at once under an objective
+OBJECTIVE_FILE_CAP = 80.0       # objective work alone takes a file past the OVR reveal
+# "Second looks" objectives keep going to a full file and report at the exact-OVR mark.
+OBJECTIVE_DEEP = {"verify_top": (100.0, 92.0), "our_range": (100.0, 92.0)}
+
+
+def _objective_cap(key: str) -> Tuple[float, float]:
+    """(file cap, report threshold) for an objective."""
+    return OBJECTIVE_DEEP.get(key, (OBJECTIVE_FILE_CAP, DRAFT_OVR_REVEAL_THRESHOLD))
+OBJECTIVE_REPORTS_MAX = 40
+
+_TRACK_FINDS = (
+    "Pounded the table for a {r}-rounder who became a top-four defenceman.",
+    "Had a {r}-round winger in his top 40. He's a 25-goal man now.",
+    "Flagged a {r}-round goalie nobody else had seen. Started 50 games at 24.",
+    "Talked the room off a trade-down and into a future captain.",
+    "Found an overage centre in the {r}th round who stuck as a third-line pivot.",
+)
+_TRACK_MISSES = (
+    "Had a first-round winger who never played an NHL game.",
+    "Was low on a {r}-round pick who became an All-Star elsewhere.",
+    "Signed off on a medical that turned into three lost seasons.",
+    "Pushed for a 'safe' defenceman who topped out in the AHL.",
+    "Wrote off a small forward who scored 30 in the league two years later.",
+)
+
+
+def _scout_seed(session: Any, sid: str) -> int:
+    return abs(_stable_hash(f"{getattr(session, 'session_id', '')}|staff|{sid}"))
+
+
+def _scout_personality(session: Any, sc: Mapping[str, Any]) -> str:
+    sid = str(sc.get("id") or "")
+    if str(sc.get("region") or "") == "Goaltending":
+        return "skeptic" if _scout_seed(session, sid) % 2 else "tools"
+    keys = list(SCOUT_PERSONALITIES.keys())
+    return keys[_scout_seed(session, sid) % len(keys)]
+
+
+def _scout_track_record(session: Any, sc: Mapping[str, Any]) -> Dict[str, Any]:
+    h = _scout_seed(session, str(sc.get("id") or ""))
+    q = int(sc.get("quality") or 70)
+    years = 3 + h % 21
+    calls = 8 + years * (2 + (h >> 3) % 3)
+    hit = max(28, min(74, int(round(30 + (q - 55) * 0.95 + ((h >> 5) % 9) - 4))))
+    r_find = 3 + (h >> 7) % 5
+    r_miss = 2 + (h >> 9) % 4
+    return {
+        "years": years,
+        "calls": calls,
+        "hit_rate": hit,
+        "best_find": _TRACK_FINDS[(h >> 11) % len(_TRACK_FINDS)].format(r=r_find),
+        "biggest_miss": _TRACK_MISSES[(h >> 13) % len(_TRACK_MISSES)].format(r=r_miss),
+    }
+
+
+def _decorate_scouts(session: Any, state: Mapping[str, Any], scouts: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    objectives = state.get("scout_objectives") if isinstance(state.get("scout_objectives"), dict) else {}
+    reports = list(state.get("objective_reports") or [])
+    disc_ids = {str(d.get("prospect_id")) for d in (state.get("discoveries") or []) if isinstance(d, dict)}
+    prospects = state.get("prospects") if isinstance(state.get("prospects"), dict) else {}
+    for sc in scouts:
+        sid = str(sc.get("id") or "")
+        key = _scout_personality(session, sc)
+        p = SCOUT_PERSONALITIES[key]
+        sc["personality"] = {"key": key, "label": p["label"], "blurb": p["blurb"]}
+        sc["track_record"] = _scout_track_record(session, sc)
+        obj = objectives.get(sid) if isinstance(objectives.get(sid), dict) else None
+        if obj and obj.get("key") in SCOUT_OBJECTIVES:
+            o = SCOUT_OBJECTIVES[obj["key"]]
+            sc["objective"] = {"key": obj["key"], "label": o["label"], "blurb": o["blurb"], "working": list(obj.get("working") or [])[:OBJECTIVE_WORKLOAD]}
+        else:
+            sc["objective"] = None
+        names = {sid.lower(), str(sc.get("name") or "").lower()}
+        mine = [pid for pid, ov in prospects.items() if isinstance(ov, dict) and str(ov.get("evidence_scout") or ov.get("assigned_scout") or "").strip().lower() in names]
+        sc["season"] = {
+            "reports": sum(1 for r in reports if str(r.get("scout_id")) == sid),
+            "files": len(mine),
+            "discoveries": sum(1 for pid in mine if pid in disc_ids),
+        }
+    return scouts
+
+
+def _objective_matches(entry: Mapping[str, Any], key: str, scout_region: str, pick: int) -> bool:
+    pos = str(entry.get("position") or "").upper()
+    rank = int(entry.get("rank") or 999)
+    region = str(entry.get("region") or "") or _region_for_country(str(entry.get("country") or ""))
+    goalie_scout = scout_region == "Goaltending"
+    if key == "goalie":
+        return pos == "G" and rank <= 200 and (goalie_scout or region == scout_region)
+    if goalie_scout:
+        return pos == "G" and rank <= 224
+    if region != scout_region:
+        return False
+    if pos == "G":
+        return False
+    if key == "verify_top":
+        return rank <= 40
+    if key == "our_range":
+        return abs(rank - max(1, pick)) <= 12
+    if key == "sleepers":
+        return 65 <= rank <= 250
+    if key == "defense":
+        return pos == "D" and rank <= 160
+    if key == "character":
+        flag = bool(entry.get("character_concerns")) or str(entry.get("translation_risk") or "") == "High" or str(entry.get("risk") or "").startswith("High")
+        return flag and rank <= 200
+    return False
+
+
+def _objective_targets(session: Any, state: Dict[str, Any], entries: List[Mapping[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    """pid -> scout dict for files being pulled forward by an objective today."""
+    objectives = state.get("scout_objectives") if isinstance(state.get("scout_objectives"), dict) else {}
+    if not objectives:
+        return {}
+    try:
+        pick = int(_projected_pick(session) or 16)
+    except Exception:
+        pick = 16
+    prospects = state.get("prospects") if isinstance(state.get("prospects"), dict) else {}
+    out: Dict[str, Dict[str, Any]] = {}
+    for sc in _scout_pool(session):
+        sid = str(sc.get("id") or "")
+        obj = objectives.get(sid)
+        if not isinstance(obj, dict) or obj.get("key") not in SCOUT_OBJECTIVES:
+            continue
+        pool = []
+        for e in entries:
+            pid = str(e.get("key") or e.get("id") or "")
+            if not pid or pid in out:
+                continue
+            ov = prospects.get(pid) if isinstance(prospects.get(pid), dict) else {}
+            if float(ov.get("scouted_percentage") or 0.0) >= _objective_cap(obj["key"])[0]:
+                continue
+            if _objective_matches(e, obj["key"], str(sc.get("region") or ""), pick):
+                pool.append((int(e.get("rank") or 999), pid))
+        pool.sort()
+        working = [pid for _, pid in pool[:OBJECTIVE_WORKLOAD]]
+        obj["working"] = working
+        for pid in working:
+            out[pid] = sc
+    return out
+
+
+def _scout_read(session: Any, sc: Mapping[str, Any], true_val: Any, channel: str, seed: str) -> Optional[int]:
+    """A scout's read of one hidden number: truth + accuracy-scaled noise + his lean."""
+    try:
+        t = float(true_val)
+    except (TypeError, ValueError):
+        return None
+    p = SCOUT_PERSONALITIES.get(_scout_personality(session, sc), {})
+    acc = float(sc.get("accuracy") or 75)
+    spread = max(1.5, (100.0 - acc) / 3.2) * float(p.get(f"{channel}_noise", 1.0))
+    u = (abs(_stable_hash(seed)) % 10_000) / 10_000.0
+    noise = (u * 2.0 - 1.0) * spread
+    return int(round(max(25.0, min(99.0, t + noise + float(p.get("lean", 0.0)) * 0.6))))
+
+
+_EVIDENCE_PLAN = {
+    # channel, [(skill key, what it is called on the file)]
+    "visit": ("visit", [("skating", "Skating"), ("physical", "Strength & battles"), ("compete", "Compete")]),
+    "film": ("film", [("hockey_iq", "Hockey sense"), ("passing", "Playmaking"), ("shooting", "Shot & release"), ("defense", "Positioning")]),
+    "talk": ("talk", [("coachability", "Coachability"), ("work_ethic", "Work habits"), ("mental_toughness", "Maturity")]),
+    "workout": ("visit", [("skating", "Speed testing"), ("physical", "Strength testing")]),
+}
+_ACTION_EVIDENCE = {
+    "live_viewing": "visit", "player_focus": "visit", "private_workout": "workout", "combine": "workout",
+    "film_study": "film", "video_review": "film", "analytics_deep_dive": "film",
+    "interview": "talk", "dinner": "talk", "character_check": "talk",
+}
+_SOURCE_LABEL = {"visit": "In person", "film": "Tape", "talk": "Interview", "workout": "Testing"}
+
+
+def _grade_word(v: int) -> str:
+    return "Elite" if v >= 90 else "Plus" if v >= 80 else "Average" if v >= 68 else "Below average" if v >= 55 else "Weak"
+
+
+def _add_evidence(session: Any, state: Dict[str, Any], pid: str, entry: Mapping[str, Any], action: str, patch: Dict[str, Any], scout: Optional[Mapping[str, Any]] = None) -> None:
+    kind = _ACTION_EVIDENCE.get(action)
+    if not kind:
+        return
+    channel, plan = _EVIDENCE_PLAN[kind]
+    overlay = _prospect_overlay(state, pid)
+    sc = scout or _scout_lookup(session, str(overlay.get("assigned_scout") or "")) or (_scout_pool(session) or [{}])[0]
+    priv = _private_record(session, pid)
+    skills = priv.get("skills") if isinstance(priv.get("skills"), dict) else {}
+    cur = int(getattr(session, "calendar_cursor", 0) or 0)
+    try:
+        iso = _calendar_iso(session, cur)
+    except Exception:
+        iso = ""
+    ev = list(patch.get("evidence") or overlay.get("evidence") or [])
+    for key, label in plan:
+        true_val = skills.get(key) if isinstance(skills, dict) else None
+        if true_val is None:
+            true_val = entry.get(key)
+        read = _scout_read(session, sc, true_val, channel, f"{pid}|{key}|{sc.get('id')}|{cur}")
+        if read is None:
+            continue
+        ev = [x for x in ev if not (x.get("trait") == label and x.get("source") == _SOURCE_LABEL[kind])]
+        ev.append({"source": _SOURCE_LABEL[kind], "kind": kind, "trait": label, "grade": _grade_word(read), "read": read,
+                   "scout": str(sc.get("name") or ""), "date": iso})
+    patch["evidence"] = ev[-18:]
+    patch["evidence_scout"] = str(sc.get("id") or "")
+
+
+def _file_objective_report(session: Any, state: Dict[str, Any], sc: Mapping[str, Any], entry: Mapping[str, Any], pid: str, entries: List[Mapping[str, Any]]) -> None:
+    sid = str(sc.get("id") or "")
+    obj = (state.get("scout_objectives") or {}).get(sid) or {}
+    priv = _private_record(session, pid)
+    rank = int(entry.get("rank") or 999)
+    read = _scout_read(session, sc, priv.get("true_potential") or entry.get("potential_score"), "visit", f"{pid}|report|{sid}")
+    # What players ranked around here usually turn into (median of ranks ±12): the
+    # verdict says whether the public rank undersells or oversells him.
+    near = []
+    for e in entries:
+        try:
+            if abs(int(e.get("rank") or 999) - rank) <= 12:
+                tv = _private_record(session, str(e.get("key") or "")).get("true_potential")
+                if tv is not None:
+                    near.append(float(tv))
+        except (TypeError, ValueError):
+            continue
+    near.sort()
+    pub = near[len(near) // 2] if near else 0.0
+    gap = (read or 0) - pub if pub else 0
+    verdict = "Better than the public board" if gap >= 4 else "Buyer beware" if gap <= -4 else "Matches the public read"
+    try:
+        iso = _calendar_iso(session, int(getattr(session, "calendar_cursor", 0) or 0))
+    except Exception:
+        iso = ""
+    rep = {"scout_id": sid, "scout": str(sc.get("name") or ""), "objective": obj.get("key"),
+           "prospect_id": pid, "name": str(entry.get("name") or ""), "rank": rank,
+           "position": str(entry.get("position") or ""), "league": str(entry.get("league_display") or entry.get("league") or ""),
+           "verdict": verdict, "ceiling_read": read, "date": iso}
+    reps = [r for r in list(state.get("objective_reports") or []) if str(r.get("prospect_id")) != pid]
+    reps.append(rep)
+    state["objective_reports"] = reps[-OBJECTIVE_REPORTS_MAX:]
+    _log_scouting(session, state, "objective",
+                  f"{rep['scout']} reports on {rep['name']} (#{rank} {rep['position']}): {verdict.lower()}.",
+                  prospect_id=pid)
+
+
+def set_scout_objective(session: Any, scout_id: str, key: str) -> Dict[str, Any]:
+    state = _ensure_scouting_state(session)
+    sc = _scout_lookup(session, scout_id)
+    if sc is None:
+        return {"ok": False, "message": "No such scout."}
+    objs = state.get("scout_objectives") if isinstance(state.get("scout_objectives"), dict) else {}
+    sid = str(sc.get("id"))
+    if not key or key == "none":
+        objs.pop(sid, None)
+        msg = f"{sc.get('name')} is back on your assignment list."
+    elif key not in SCOUT_OBJECTIVES:
+        return {"ok": False, "message": "Unknown objective."}
+    else:
+        objs[sid] = {"key": key, "since": int(getattr(session, "calendar_cursor", 0) or 0), "working": []}
+        msg = f"{sc.get('name')}: {SCOUT_OBJECTIVES[key]['label'].lower()}."
+    state["scout_objectives"] = objs
+    try:
+        _objective_targets(session, state, _draft_entries(session, background=True))
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
+    session._cached_scouting_prospects_payload = None
+    return {"ok": True, "message": msg, "scouts": _decorate_scouts(session, state, _scout_pool(session))}

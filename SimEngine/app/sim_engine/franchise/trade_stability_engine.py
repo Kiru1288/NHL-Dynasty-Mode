@@ -911,12 +911,23 @@ def _infer_role_satisfaction_raw(
     if deploy.scratched:
         if knows_his_place:
             # The regulars are better than him and he knows it — sitting is expected.
-            return 66.0
-        if standing.get("bubble"):
-            return 46.0
-        if ovr >= 80:
-            return 22.0
-        return 30.0
+            base = 66.0
+        elif standing.get("bubble"):
+            base = 46.0
+        elif ovr >= 80:
+            base = 22.0
+        else:
+            base = 30.0
+        try:
+            from app.sim_engine.franchise.role_acceptance import scratch_tolerance  # noqa: WPS433
+
+            tol = float(scratch_tolerance(player, team, session) or 0.0)
+        except Exception:
+            tol = 0.0
+        sat = base + (66.0 - base) * tol
+        if tol >= 0.6:
+            sat = max(sat, 62.0)
+        return round(sat, 2)
 
     scale, team_top = _team_toi_scale(session, team, player)
     expected = _fair_expected_toi(deploy, ovr=ovr, is_defense=is_defense, standing=standing, scale=scale)

@@ -1683,4 +1683,11 @@ def finish_live_playoffs(session: FranchiseSession) -> Dict[str, Any]:
             "already_done": True,
         }
 
+    try:
+        # Worlds wrap up when the Cup is decided, whatever path finished the bracket.
+        from services.international_tournaments import playoff_tick
+
+        playoff_tick(session, 4, True)
+    except Exception:
+        pass
     return complete_playoffs_from_live_result(session, live)

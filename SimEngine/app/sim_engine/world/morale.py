@@ -78,4 +78,5 @@ def team_avg_morale(team: Any) -> float:
 
 def team_morale_strength_factor(team: Any) -> float:
     avg = team_avg_morale(team)
-    return max(0.955, min(1.045, 1.0 + 0.00090 * (avg - 50.0)))
+    # Halved: morale follows results, so a steep slope fed winning streaks back into strength.
+    return max(0.978, min(1.022, 1.0 + 0.00045 * (avg - 50.0)))

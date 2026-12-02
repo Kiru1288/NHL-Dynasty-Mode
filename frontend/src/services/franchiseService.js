@@ -709,8 +709,8 @@ export async function auditBooks() {
   return data;
 }
 
-export async function getInternationalHub() {
-  const { data } = await api.get("/api/franchise/international");
+export async function getInternationalHub(season) {
+  const { data } = await api.get("/api/franchise/international", season ? { params: { season } } : undefined);
   return data;
 }
 

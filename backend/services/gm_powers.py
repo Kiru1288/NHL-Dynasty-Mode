@@ -2467,7 +2467,23 @@ def ntc_detail(session: Any, player_id: str) -> Optional[Dict[str, Any]]:
     teams = _teams(session)
     season = _season(session)
     listed = [str(x).upper() for x in (c.get("ntc_teams") or [])]
-    approved = [str(x).upper() for x in (cl.get("approved_destinations") or c.get("approved_trade_teams") or [])]
+    # Clause lists are stored as team ids on many contracts and as abbreviations on others.
+    # Normalise both to abbreviations, or the grid shows "must ask" for clubs he approved
+    # (the summary said 20 approved while the grid showed 9).
+    _id_to_ab = {str(tid): _abbr(t).upper() for tid, t in teams.items()}
+    for _tid_k, _t in teams.items():
+        _id_to_ab.setdefault(str(getattr(_t, "id", "") or ""), _abbr(_t).upper())
+        _id_to_ab.setdefault(str(getattr(_t, "team_id", "") or ""), _abbr(_t).upper())
+    def _to_ab(x: Any) -> str:
+        k = str(x).strip()
+        return _id_to_ab.get(k, k.upper())
+    approved = [_to_ab(x) for x in (cl.get("approved_destinations") or c.get("approved_trade_teams") or [])]
+    listed = [_to_ab(x) for x in listed]
+    # Stored lists can hold each club twice (id and abbreviation) and his own club;
+    # count real destinations once so the summary matches the grid.
+    _own = _abbr(team).upper()
+    approved = [a for a in dict.fromkeys(approved) if a and a != _own]
+    listed = [a for a in dict.fromkeys(listed) if a and a != _own]
     if cl.get("mntc") and not listed and not approved:
         # Modified NTCs carry a yearly list; build this season's from his preferences.
         key = f"gm_ntc_list_{season}"
@@ -2618,20 +2634,35 @@ def market_guide(session: Any) -> Dict[str, Any]:
         for tid, t in teams.items():
             for p, loc in _org(t):
                 players.append((p, t, loc))
+        # Groups by role on his own club, not fixed OVR bands: the rating scale moved
+        # ("80+ OVR rental" now caught 90+ stars, so a rental read as 4.5 firsts while a
+        # top-six forward capped at 86 read as half of one).
+        role: Dict[int, Tuple[str, int]] = {}
+        for tid, t in teams.items():
+            nhl = [p for p, loc in _org(t) if loc == "NHL"]
+            for b in ("F", "D", "G"):
+                ranked = sorted([p for p in nhl if _bucket(p) == b], key=lambda p: -_ovr(p))
+                for i, p in enumerate(ranked):
+                    role[id(p)] = (b, i + 1)
+        def _role(p):
+            return role.get(id(p), ("", 99))
+        prospect_pots = sorted((_pot(p) for p, t, loc in players if loc in ("AHL", "Prospect", "ECHL")), reverse=True)
+        top_pot = prospect_pots[min(len(prospect_pots) - 1, 60)] if prospect_pots else 85
         groups = {
-            "Top prospect (pot 85+)": lambda p, loc: loc in ("AHL", "Prospect", "ECHL") and _pot(p) >= 85,
-            "Rental: 80+ OVR, expiring": lambda p, loc: loc == "NHL" and _years(p) <= 1 and _ovr(p) >= 80,
-            "Top-four D (78–84)": lambda p, loc: loc == "NHL" and _bucket(p) == "D" and 78 <= _ovr(p) < 85,
-            "Top-six F (80–86)": lambda p, loc: loc == "NHL" and _bucket(p) == "F" and 80 <= _ovr(p) < 87,
-            "Starting G (80+)": lambda p, loc: loc == "NHL" and _bucket(p) == "G" and _ovr(p) >= 80,
-            "Depth F (70–75)": lambda p, loc: loc == "NHL" and _bucket(p) == "F" and 70 <= _ovr(p) < 76,
+            "Top prospect": lambda p, loc: loc in ("AHL", "Prospect", "ECHL") and _pot(p) >= top_pot,
+            "Rental: expiring top-six F / top-four D": lambda p, loc: loc == "NHL" and _years(p) <= 1 and (
+                (_role(p)[0] == "F" and _role(p)[1] <= 6) or (_role(p)[0] == "D" and _role(p)[1] <= 4)),
+            "Top-four D (signed)": lambda p, loc: loc == "NHL" and _years(p) > 1 and _role(p)[0] == "D" and _role(p)[1] <= 4,
+            "Top-six F (signed)": lambda p, loc: loc == "NHL" and _years(p) > 1 and _role(p)[0] == "F" and _role(p)[1] <= 6,
+            "Starting G": lambda p, loc: loc == "NHL" and _role(p) == ("G", 1),
+            "Depth F (10th-12th)": lambda p, loc: loc == "NHL" and _role(p)[0] == "F" and 10 <= _role(p)[1] <= 12,
         }
         pbuck: Dict[str, List[float]] = {k: [] for k in groups}
         r = _rng("market", _cur(session))
         r.shuffle(players)
         for p, t, loc in players:
             for k, fn in groups.items():
-                if len(pbuck[k]) >= 8:
+                if len(pbuck[k]) >= 14:
                     continue
                 try:
                     if fn(p, loc):
@@ -2639,7 +2670,7 @@ def market_guide(session: Any) -> Dict[str, Any]:
                         pbuck[k].append(float((v or {}).get("total") or 0))
                 except Exception:
                     continue
-            if all(len(v) >= 8 for v in pbuck.values()):
+            if all(len(v) >= 14 for v in pbuck.values()):
                 break
         allb = dict(buckets)
         allb.update(pbuck)
@@ -2712,6 +2743,21 @@ def cap_forecast(session: Any, tid: str, partner: str = "") -> Dict[str, Any]:
                 except (TypeError, ValueError, AttributeError):
                     continue
             cap = _cap_limit(t, league, y)
+            if k == 0:
+                # This season uses the official cap engine (buried money, LTIR, bonuses),
+                # the same number the Trade Desk shows, so the two screens can't disagree.
+                try:
+                    from services.contract_economy import get_team_cap_snapshot_full
+
+                    snap = get_team_cap_snapshot_full(t, league)
+                    off_space = snap.get("capSpace", snap.get("usableCapSpace"))
+                    off_cap = snap.get("upperLimit")
+                    if off_space is not None:
+                        if off_cap:
+                            cap = float(off_cap)
+                        committed = max(0.0, cap - float(off_space) - retained)
+                except Exception:
+                    pass
             rfa_cost = sum(e["ask_m"] for e in expiring if e["status"] == "RFA" and e["ovr"] >= 72)
             years.append({"season": f"{y}-{str(y + 1)[-2:]}", "cap": round(cap, 2), "committed": round(committed, 2),
                           "retained": round(retained, 2), "space": round(cap - committed - retained, 2), "contracts": n,
@@ -2774,6 +2820,7 @@ def buyers_sellers(session: Any) -> List[Dict[str, Any]]:
     out = []
     league = _league(session)
     dl = _deadline(session)
+    staged = []
     for tid, t in _teams(session).items():
         r = rows.get(tid) or {}
         gp = int(r.get("gp") or 0)
@@ -2787,12 +2834,17 @@ def buyers_sellers(session: Any) -> List[Dict[str, Any]]:
             if ep > 0:
                 proj = max(0.3, min(0.75, ep / 164.0))
                 pct = proj if gp == 0 else (pct * gp + proj * (5 - gp)) / 5.0
+        staged.append((tid, t, r, gp, pct))
+    # Score against the league average, not a flat .500: early-season projections are
+    # compressed (every club 91-108 pts), which left 30 of 32 clubs "on the fence".
+    mean_pct = sum(x[4] for x in staged) / max(1, len(staged))
+    for tid, t, r, gp, pct in staged:
         d = _direction(session, tid)
         space = _cap_limit(t, league) - _team_payroll(t)
         l10 = r.get("last_10") or []
         hot = sum(1 for x in l10 if x == "W") - sum(1 for x in l10 if x == "L")
-        score = (pct - 0.5) * 4 + (0.8 if d == "contend" else -0.8 if d == "rebuild" else 0) + hot * 0.08
-        label = "Buyer" if score >= 0.6 else "Seller" if score <= -0.6 else "On the fence"
+        score = (pct - mean_pct) * 6 + (0.8 if d == "contend" else -0.8 if d == "rebuild" else 0) + hot * 0.08
+        label = "Buyer" if score >= 0.5 else "Seller" if score <= -0.5 else "On the fence"
         needs = getattr(t, "needs", None) or {}
         need = max(needs.items(), key=lambda kv: kv[1])[0] if isinstance(needs, dict) and needs and max(needs.values()) > 0.2 else ""
         out.append({"team_id": tid, "abbr": _abbr(t), "label": label, "score": round(score, 2), "pct": round(pct, 3), "projected": gp < 5,

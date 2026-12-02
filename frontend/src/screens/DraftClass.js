@@ -432,8 +432,18 @@ function resolvePotentialEstimate(player) {
   const hi = range?.high != null ? Math.round(Number(range.high)) : NaN;
   const hasRange = Number.isFinite(lo) && Number.isFinite(hi) && hi >= lo;
 
-  // The column is a range unless the band has actually closed. Coverage changes
-  // how wide the range is, not whether a range is shown.
+  // Scouts don't know a teenager's peak to the point: until the file is complete the
+  // band stays at least 4-10 points wide (wider the thinner the file), so a ceiling
+  // range never reads like a settled number.
+  if (hasRange && pct < 100) {
+    const minW = Math.round(4 + (100 - pct) * 0.18);
+    if (hi - lo < minW) {
+      const mid = (lo + hi) / 2;
+      const wlo = Math.max(40, Math.round(mid - minW / 2));
+      const whi = Math.min(99, wlo + minW);
+      return { text: `${wlo}–${whi}`, value: mid, exact: false, tier: potentialTier(mid), detail: "Ceiling range (scout estimate)" };
+    }
+  }
   if (hasRange && hi - lo <= 1 && hasScore) {
     const v = Math.round(score);
     return { text: String(v), value: v, exact: true, tier: potentialTier(v), detail: "Projected ceiling" };
@@ -732,6 +742,7 @@ function scoutingMetaFromProspect(prospect) {
     lastViewed: null,
     requestedReports: prospect.requested_reports || prospect.requestedReports || {},
     notes: Array.isArray(prospect.notes) ? prospect.notes : [],
+    evidence: Array.isArray(prospect.evidence) ? prospect.evidence : [],
   };
 }
 
@@ -763,6 +774,7 @@ function scoutingStoreFromFranchiseState(franchiseState) {
       lastViewed: overlay.last_viewed || overlay.lastViewed || null,
       requestedReports: overlay.requested_reports || overlay.requestedReports || {},
       notes: Array.isArray(overlay.notes) ? overlay.notes : [],
+      evidence: Array.isArray(overlay.evidence) ? overlay.evidence : [],
     };
   });
   return store;
@@ -772,7 +784,10 @@ function mergeScoutingStores(...stores) {
   return stores.reduce((acc, store) => {
     if (!store || typeof store !== "object") return acc;
     Object.entries(store).forEach(([id, meta]) => {
-      acc[id] = { ...getScoutingMeta(acc, id), ...(meta || {}) };
+      const prev = getScoutingMeta(acc, id);
+      const next = { ...prev, ...(meta || {}) };
+      if (!(meta?.evidence || []).length && (prev.evidence || []).length) next.evidence = prev.evidence;
+      acc[id] = next;
     });
     return acc;
   }, {});
@@ -1027,6 +1042,61 @@ function splitName(fullName) {
   return { firstName: parts.slice(0, -1).join(" "), lastName: parts[parts.length - 1] };
 }
 
+/** A trait the backend actually sent, or null (never the placeholder stub's 65). */
+function attrOrNull(row, keys) {
+  for (const k of keys) {
+    const v = row?.[k];
+    if (v != null && v !== "" && Number.isFinite(Number(v))) {
+      const n = Number(v);
+      return n <= 1.5 ? n * 100 : n;
+    }
+  }
+  return null;
+}
+
+const ARCHETYPE_LABELS = {
+  PLAYMAKER: "Playmaker",
+  SNIPER: "Sniper",
+  POWER_FORWARD: "Power forward",
+  GRINDER: "Grinder",
+  ENFORCER: "Enforcer",
+  SCORER: "Scoring forward",
+  OFFENSIVE_D: "Offensive defenceman",
+  OFFENSIVE_DEFENSEMAN: "Offensive defenceman",
+  DEFENSIVE_D: "Shutdown defenceman",
+  DEFENSIVE_DEFENSEMAN: "Shutdown defenceman",
+  PUCK_MOVER: "Puck-moving defenceman",
+  BUTTERFLY_G: "Butterfly goalie",
+  HYBRID_G: "Hybrid goalie",
+  STANDUP_G: "Positional goalie",
+  ATHLETIC_G: "Athletic goalie",
+};
+
+/** Position-aware player type from the backend's archetype / playstyle. The board used
+ *  to fall back to the stub's "Two-Way Forward" for everyone, goalies included. */
+function prospectTypeLabel(row, pos) {
+  const p = String(pos || "").toUpperCase();
+  const isG = p === "G";
+  const isD = p === "D" || p === "LD" || p === "RD";
+  const explicit = String(row?.player_type || row?.playerType || "").trim();
+  if (explicit) return explicit;
+  const arch = String(row?.archetype || row?.dossier_archetype || "").trim().toUpperCase();
+  if (arch === "TWO_WAY" || arch === "TWO_WAY_FORWARD" || arch === "TWO_WAY_D") {
+    return isG ? "Goaltender" : isD ? "Two-way defenceman" : "Two-way forward";
+  }
+  if (ARCHETYPE_LABELS[arch]) return ARCHETYPE_LABELS[arch];
+  const style = String(row?.playstyle || row?.dossier_play_style || "").trim();
+  if (style) {
+    const t = style.replace(/_/g, " ").replace(/defenseman/gi, "defenceman").toLowerCase();
+    return t.charAt(0).toUpperCase() + t.slice(1);
+  }
+  if (arch) {
+    const t = arch.replace(/_/g, " ").toLowerCase();
+    return t.charAt(0).toUpperCase() + t.slice(1);
+  }
+  return isG ? "Goaltender" : isD ? "Defenceman" : p === "C" ? "Centre" : "Winger";
+}
+
 function mapBackendDraftBoard(entries, dateContext) {
   const rows = Array.isArray(entries) ? entries : [];
   if (!rows.length) return [];
@@ -1119,7 +1189,7 @@ function mapBackendDraftBoard(entries, dateContext) {
       leagueDisplay: formatProspectLeague(fixedRow),
       projection: coalesce(row?.projection, base.projection),
       talent: String(coalesce(row?.talent_grade, row?.scout_tier, base.talent) || "B"),
-      playerType: coalesce(row?.player_type, row?.playerType, base.playerType),
+      playerType: prospectTypeLabel(row, pos),
       completion,
       dedicatedScoutingPct,
       publicScoutingConfidence,
@@ -1184,12 +1254,12 @@ function mapBackendDraftBoard(entries, dateContext) {
       defense: attrFromBackend(row, base, "defense", "defense"),
       physical: attrFromBackend(row, base, "physical", "physical"),
       hockeyIQ: attrFromBackend(row, base, "hockey_iq", "hockeyIQ"),
-      compete: attrFromBackend(row, base, "compete", "compete"),
+      compete: attrOrNull(row, ["compete", "work_ethic"]),
       leadership: attrFromBackend(row, base, "leadership", "leadership"),
       workEthic: attrFromBackend(row, base, "work_ethic", "workEthic"),
-      coachability: attrFromBackend(row, base, "coachability", "coachability"),
-      consistency: attrFromBackend(row, base, "consistency", "consistency"),
-      poise: attrFromBackend(row, base, "poise", "poise"),
+      coachability: attrOrNull(row, ["coachability"]),
+      consistency: attrOrNull(row, ["consistency"]),
+      poise: attrOrNull(row, ["poise", "mental_toughness"]),
       glove: attrFromBackend(row, base, "glove", "glove"),
       blocker: attrFromBackend(row, base, "blocker", "blocker"),
       reflexes: attrFromBackend(row, base, "reflexes", "reflexes"),
@@ -1213,6 +1283,7 @@ function mapBackendDraftBoard(entries, dateContext) {
       scoringEnvironment: coalesce(row?.scoring_environment, row?.scoringEnvironment),
       leagueDifficulty: coalesce(row?.league_difficulty, row?.leagueDifficulty),
       productionAdjustedScore: row?.production_adjusted_score ?? row?.productionAdjustedScore ?? null,
+      nhle: Number.isFinite(Number(row?.nhle)) && row?.nhle != null ? Number(row.nhle) : null,
       ppg: stats.ppg != null
         ? Number(stats.ppg)
         : stats.gp > 0
@@ -1741,6 +1812,8 @@ const LEADER_METRICS = {
   assists: { key: "assists", label: "A", group: "production", format: (v) => formatLeaderValue(v) },
   points: { key: "points", label: "PTS", group: "production", format: (v) => formatLeaderValue(v) },
   ppg: { key: "ppg", label: "PPG", group: "production", format: (v) => (v == null ? "—" : Number(v).toFixed(2)) },
+  nhle: { key: "nhle", label: "NHLe", group: "adjusted", format: (v) => (v == null ? "—" : Number(v).toFixed(0)) },
+  adj_ppg: { key: "adj_ppg", label: "Adj PPG", group: "adjusted", format: (v) => (v == null ? "—" : Number(v).toFixed(2)) },
   shooting_pct: { key: "shooting_pct", label: "SH%", group: "efficiency", format: (v) => formatLeaderPct(v) },
   plus_minus: {
     key: "plus_minus",
@@ -1780,6 +1853,7 @@ const LEADER_GOALIE_SORT_BAR = ["wins", "save_pct", "gaa", "gp", "shutouts", "gs
 
 const LEADER_ROW_METRICS_SKATER = {
   production: ["gp", "goals", "assists", "points", "ppg"],
+  adjusted: ["nhle", "adj_ppg"],
   efficiency: ["shooting_pct", "plus_minus"],
   analytics: ["xgf_pct", "cf_pct", "war", "offensive_war", "defensive_war"],
 };
@@ -1807,6 +1881,8 @@ function getLeaderMetricRaw(row, metricKey) {
   if (metricKey === "assists") return leaderNum(row.assists);
   if (metricKey === "points") return leaderNum(row.points);
   if (metricKey === "ppg") return row.ppg != null ? leaderNum(row.ppg) : null;
+  if (metricKey === "nhle") return row.nhle != null ? leaderNum(row.nhle) : null;
+  if (metricKey === "adj_ppg") return row.adjPpg != null ? leaderNum(row.adjPpg) : null;
   if (metricKey === "draft_rank") return leaderNum(row.draftRank);
   if (metricKey === "stock_delta") return leaderNum(row.stockDelta);
   if (metricKey === "scout_pct") return leaderNum(row.scoutPct);
@@ -1942,6 +2018,18 @@ function sortProspectsForLeaderMode(prospects, leaderMode) {
   return [...skaters].sort((a, b) => b.points - a.points);
 }
 
+/**
+ * League-adjusted scoring. NHLe is points per 82 NHL games (the backend translates
+ * each league's scoring environment, OHL factor 0.30). Adj PPG restates it as an
+ * OHL-equivalent points per game so a Liiga 0.6 and an OHL 1.4 read on one scale.
+ */
+function leagueAdjusted(player) {
+  if (!player || isGoaliePosition(player.position)) return { nhle: null, adjPpg: null };
+  const n = Number(player.nhle);
+  if (player.nhle == null || !Number.isFinite(n)) return { nhle: null, adjPpg: null };
+  return { nhle: Math.round(n * 10) / 10, adjPpg: Math.round((n / 82 / 0.3) * 100) / 100 };
+}
+
 function buildLeaderDisplayRow(player, profilesById) {
   const profile = profilesById?.[player.id];
   const gp = Number(player.gp) || 0;
@@ -1963,6 +2051,8 @@ function buildLeaderDisplayRow(player, profilesById) {
     assists: player.assists,
     points: player.points,
     ppg,
+    nhle: leagueAdjusted(player).nhle,
+    adjPpg: leagueAdjusted(player).adjPpg,
     plusMinus: analytics.plus_minus,
     shootingPct: analytics.shooting_pct,
     scoutPct: player.scoutingConfidence ?? player.completion,
@@ -2142,6 +2232,79 @@ function LeaderModalRow({
 
 
 
+
+const LEADER_GROUP_LABEL = { production: "Production", adjusted: "League-adjusted", efficiency: "Efficiency", analytics: "Analytics" };
+const LEADER_DRAFT_KEYS = ["draft_rank", "scout_pct", "stock_delta"];
+
+/** Prospect stats as one sortable table: shared headers, one row per player. */
+function LeaderTable({ rows, leaderMode, onSelect, activeSortMetric, sortDir, onMetricSort, heroMetricKey }) {
+  const groups = Object.entries(leaderMode === "goalies" ? LEADER_ROW_METRICS_GOALIE : LEADER_ROW_METRICS_SKATER);
+  const keys = [...groups.flatMap(([, k]) => k), ...LEADER_DRAFT_KEYS];
+  return (
+    <div className="dkl-tablewrap">
+      <table className="dkl-table">
+        <thead>
+          <tr className="dkl-groups">
+            <th colSpan={2} />
+            {groups.map(([g, k]) => <th key={g} colSpan={k.length} className={`is-${g}`}>{LEADER_GROUP_LABEL[g] || g}</th>)}
+            <th colSpan={LEADER_DRAFT_KEYS.length} className="is-draft">Draft</th>
+          </tr>
+          <tr>
+            <th className="is-rank">#</th>
+            <th className="is-player">Player</th>
+            {keys.map((key) => {
+              const def = LEADER_METRICS[key];
+              if (!def) return null;
+              const on = activeSortMetric === key || (!activeSortMetric && heroMetricKey === key);
+              return (
+                <th key={key} className={`is-num${on ? " is-sorted" : ""}`}>
+                  <button type="button" onClick={() => onMetricSort?.(key)} title={`Sort by ${def.label}`}>
+                    {def.label}{on && activeSortMetric ? (sortDir === "asc" ? " ▲" : " ▼") : ""}
+                  </button>
+                </th>
+              );
+            })}
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((row, index) => {
+            const hand = row.handedness ? String(row.handedness)[0] : "";
+            const deep = Number(row.draftRank ?? row.draft_rank) > 100 && index < 15;
+            return (
+              <tr key={row.id} className={index < 3 ? "is-podium" : ""} onClick={() => onSelect(row)}>
+                <td className="is-rank">{index + 1}</td>
+                <td className="is-player">
+                  {row.player ? <span className="dkl-face"><DraftClassHeadshot player={row.player} size="sm" board /></span> : null}
+                  <span className="dkl-who">
+                    <b>{row.name}</b>
+                    <small>{row.position || "—"}{hand ? ` ${hand}` : ""} · {row.league || "—"}{row.team ? ` · ${row.team}` : ""}</small>
+                  </span>
+                </td>
+                {keys.map((key) => {
+                  const on = activeSortMetric === key || (!activeSortMetric && heroMetricKey === key);
+                  if (key === "stock_delta") {
+                    const st = formatLeaderStockDisplay(row, { emphasize: true });
+                    return <td key={key} className={`is-num is-stock ${st.cls || ""}${on ? " is-sorted" : ""}`}>{st.text}</td>;
+                  }
+                  return (
+                    <td
+                      key={key}
+                      className={`is-num${on ? " is-sorted" : ""}${key === "draft_rank" && deep ? " is-deep" : ""}`}
+                      title={key === "draft_rank" && deep ? "Producing like a much higher pick. Worth asking why." : undefined}
+                    >
+                      {formatLeaderMetric(row, key)}
+                    </td>
+                  );
+                })}
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
 function getScoutingMeta(store, id) {
   return store[id] || EMPTY_SCOUTING_META;
 }
@@ -2183,11 +2346,15 @@ const DK_TABS = [
   ["future", "Future classes"],
 ];
 
-function TopHeader({ onBack, dateContext, franchiseState, workspace, setWorkspace, onOpenWjc }) {
+function TopHeader({ onBack, dateContext, franchiseState, workspace, setWorkspace, onOpenWjc, ownedPicks = null }) {
   const logoUrl = resolveTeamLogo(franchiseState);
   const initials = resolveTeamToken(franchiseState);
   const record = resolveRecord(franchiseState);
-  const ownedPickCount = resolveOwnedPickCount(franchiseState, dateContext?.draftYear);
+  // Real picks from the pick registry (Scouting HQ payload) win over the trade-asset guess,
+  // which could read "0 picks" while the desk showed your pick at #30.
+  const realPicks = Array.isArray(ownedPicks) ? ownedPicks : null;
+  const ownedPickCount = realPicks ? realPicks.length : resolveOwnedPickCount(franchiseState, dateContext?.draftYear);
+  const firstPick = realPicks && realPicks.length ? realPicks[0] : null;
   const hud = franchiseState?.draft_class_hud || {};
   const draftLive = dateContext?.draftLive || isDraftLive(franchiseState);
   const draftValue = resolveHudEventDisplay(franchiseState, hud, { eventKey: "draft", hudRow: hud?.events?.draft, draftLive });
@@ -2218,7 +2385,10 @@ function TopHeader({ onBack, dateContext, franchiseState, workspace, setWorkspac
         </span>
         <span className="dk-team-text">
           <strong>Class of {dateContext?.draftYear || "—"}</strong>
-          <em>{ownedPickCount ?? 0} picks · {record} · {status}{period ? ` · ${period}` : ""}</em>
+          <em>
+            {ownedPickCount == null ? "Picks loading" : `${ownedPickCount} pick${ownedPickCount === 1 ? "" : "s"}`}
+            {firstPick ? ` · first ${firstPick.estimated ? "~" : ""}#${firstPick.overall}` : ""} · {record} · {status}{period ? ` · ${period}` : ""}
+          </em>
         </span>
       </div>
       <nav className="dk-tabs" role="tablist" aria-label="Draft workspace">
@@ -2313,11 +2483,27 @@ function sxqGemVerdict(p, pct) {
   return { key: "pass", label: "Pass", est, v };
 }
 
+/** Older wire rows were written as field unlocks ("Files unlocked — exact OVR: X").
+ *  Read them back as scouting news. */
+function wireText(raw) {
+  let s = String(raw || "");
+  if (!/^Files unlocked/i.test(s)) return s;
+  s = s.replace(/^Files unlocked\s*[—-]\s*/i, "");
+  return s
+    .split(" · ")
+    .map((part) => part
+      .replace(/^OVR range:\s*/i, "First full evaluations in on ")
+      .replace(/^exact OVR:\s*/i, "Second viewings confirm the read on ")
+      .replace(/^full file:\s*/i, "Final dossiers delivered for ")
+      .replace(/\s\+(\d+)$/, " and $1 more"))
+    .join(" · ");
+}
+
 function sxqBulkCost(price, n) {
   return n > 0 ? price * (1 + 0.55 * (n - 1)) : 0;
 }
 
-function ScoutingOps({ prospects, scoutingStore, activeDeployments, onDeploy, deployBusy, deployNotice, onBulk, bulkBusy, bulkNote, onOpenProspect, franchiseState, desk, onAuto }) {
+function ScoutingOps({ prospects, scoutingStore, activeDeployments, onDeploy, deployBusy, deployNotice, onBulk, bulkBusy, bulkNote, onOpenProspect, franchiseState, desk, onAuto, onObjective }) {
   const cursor = Number(franchiseState?.calendar_cursor || 0);
   const st = franchiseState?.scouting_state || {};
   const d = desk || {};
@@ -2338,6 +2524,7 @@ function ScoutingOps({ prospects, scoutingStore, activeDeployments, onDeploy, de
   const autoOn = d.auto_manage !== undefined ? Boolean(d.auto_manage) : Boolean(st.auto_manage);
   const weeksLeft = d.weeks_until_draft;
   const pick = Number(d?.desk?.projected_pick) || 16;
+  const ownedPicks = Array.isArray(d?.desk?.owned_picks) ? d.desk.owned_picks : [];
   const log = Array.isArray(d.log) ? [...d.log].reverse() : [];
   const discoveries = Array.isArray(d.discoveries) ? d.discoveries : [];
   const rep = Number(d.scout_reputation ?? 50);
@@ -2408,7 +2595,8 @@ function ScoutingOps({ prospects, scoutingStore, activeDeployments, onDeploy, de
     if (!next) return { tone: "done", text: "Full file" };
     const sc = scoutForProspect(p);
     if (!sc) {
-      if (pct >= 62) return { tone: "stall", text: "Stuck at 62% · needs a scout" };
+      if (pct >= 86) return { tone: "stall", text: `Staff file at ${pct}% · a scout finishes it` };
+      if (pct >= 62) return { tone: "stall", text: `Holding at ${pct}% · a scout takes it further` };
       return { tone: "warn", text: `${next[1]} at ${next[0]}% · no scout` };
     }
     const isG = String(p.position).toUpperCase() === "G";
@@ -2506,7 +2694,7 @@ function ScoutingOps({ prospects, scoutingStore, activeDeployments, onDeploy, de
       title: `${goalNoScout.length} key file${goalNoScout.length === 1 ? " has" : "s have"} no scout`,
       sub: slotsFull
         ? `All ${slotsMax} scout slots are in use.${autoOn ? " Turn auto-scout off to pick who they follow." : " Free a slot first."}`
-        : "Without a scout a file stops at 62%. Assigning is free.",
+        : "These are the players around your pick. Assigning a scout is free.",
       label: slotsFull ? "Slots full" : `Assign ${assignN} · free`,
       disabled: bulkBusy || slotsFull || !assignN,
       run: () => onBulk("assign", goalNoScout.slice(0, assignN)),
@@ -2515,8 +2703,8 @@ function ScoutingOps({ prospects, scoutingStore, activeDeployments, onDeploy, de
   if (gemsToStar.length) {
     nextMoves.push({
       key: "gems", tone: "gold",
-      title: `You found ${gemsToStar.length} late-round gem${gemsToStar.length === 1 ? "" : "s"}`,
-      sub: "Ceiling 82+ past pick 64 — the other clubs don't know. Star them so they follow you to the draft floor.",
+      title: `Scouts flag ${gemsToStar.length} late prospect${gemsToStar.length === 1 ? "" : "s"} as possibly underrated`,
+      sub: "Their files read higher than the public boards. That's a hunch, not a promise: star the ones you believe in.",
       label: `★ Star ${gemsToStar.length}`,
       disabled: bulkBusy,
       run: () => onBulk("shortlist", gemsToStar),
@@ -2550,10 +2738,10 @@ function ScoutingOps({ prospects, scoutingStore, activeDeployments, onDeploy, de
     });
   }
   const heroState = goalSet.length && goalPct >= 90
-    ? { tone: "good", line: "Your board is ready for the draft.", sub: "Every key file can see an OVR range. Use what's left of the budget hunting late-round gems." }
+    ? { tone: "good", line: "Your board is ready for the draft.", sub: "Every priority file has a full evaluation. Spend what's left on late-round long shots." }
     : goalNoScout.length
-      ? { tone: "bad", line: `${goalNoScout.length} of your ${goalSet.length} key prospects have nobody watching them.`, sub: `Your key prospects are the players around your pick (#${lo}–#${hi}) plus your shortlist.` }
-      : { tone: "ok", line: `Scouts are on every key file. ${goalDone} of ${goalSet.length} are ready.`, sub: "Files fill about 1% a day. Keep simming, or speed up the slow ones." };
+      ? { tone: "bad", line: `${goalNoScout.length} priority file${goalNoScout.length === 1 ? " needs" : "s need"} coverage`, sub: `Players around your pick (#${lo}–#${hi}) and your shortlist.` }
+      : { tone: "ok", line: `Scouts are on every priority file. ${goalDone} of ${goalSet.length} are ready.`, sub: "Keep simming, or send scouts to the slow ones." };
 
   return (
     <div className="dks sxq">
@@ -2563,10 +2751,12 @@ function ScoutingOps({ prospects, scoutingStore, activeDeployments, onDeploy, de
             <b>{goalDone}</b><small>of {goalSet.length} ready</small>
           </div>
           <div className="sxq-hero__txt">
-            <em>Scouting HQ · pick #{pick}{weeksLeft != null ? ` · draft in ${Math.round(weeksLeft)} wks` : ""}</em>
+            <em>
+              Scouting director's briefing · {ownedPicks.length ? `picks ${ownedPicks.slice(0, 4).map((x) => `${x.estimated ? "~" : ""}#${x.overall}`).join(", ")}${ownedPicks.length > 4 ? ` +${ownedPicks.length - 4}` : ""}` : `pick #${pick}`}
+              {weeksLeft != null ? ` · draft in ${Math.round(weeksLeft) < 1 ? `${Math.max(0, Math.round(Number(weeksLeft) * 7))} days` : `${Math.round(weeksLeft)} wks`}` : ""}
+            </em>
             <h2>{heroState.line}</h2>
             <p>{heroState.sub}</p>
-            <span className="sxq-hero__legend">A file at <b>72%</b> shows his OVR range · <b>92%</b> the exact OVR</span>
           </div>
         </div>
         <div className="sxq-hero__moves">
@@ -2589,7 +2779,11 @@ function ScoutingOps({ prospects, scoutingStore, activeDeployments, onDeploy, de
       <section className="sxq-score" aria-label="Scouting status">
         <div className="sxq-score__cell is-clock">
           <em>Draft in</em>
-          <strong>{weeksLeft != null ? Math.round(weeksLeft) : "—"}<small>wks</small></strong>
+          {weeksLeft != null && Number(weeksLeft) < 1 ? (
+            <strong>{Math.max(0, Math.round(Number(weeksLeft) * 7))}<small>{Math.round(Number(weeksLeft) * 7) === 1 ? "day" : "days"}</small></strong>
+          ) : (
+            <strong>{weeksLeft != null ? Math.round(weeksLeft) : "—"}<small>wks</small></strong>
+          )}
           <span>{d.period_label || "Scouting season"}</span>
         </div>
         <div className="sxq-score__cell is-cash">
@@ -2740,7 +2934,7 @@ function ScoutingOps({ prospects, scoutingStore, activeDeployments, onDeploy, de
                   <span className="sxq-card__rank">#{rank}</span>
                   {starred ? <span className="sxq-card__star" title="On your shortlist">★</span> : null}
                   <span className="sxq-card__photo"><DraftClassHeadshot player={p} size="md" /></span>
-                  <span className="sxq-card__stamp">{state === "read" ? "Read" : state === "onfile" ? "Scouting" : "No scout"}</span>
+                  <span className="sxq-card__stamp">{sc ? "Scouting" : state === "read" ? "Read · no scout" : pct >= 30 ? "Seen · no scout" : "No scout"}</span>
                   <strong><small>{p.firstName}</small>{p.lastName}</strong>
                   <em>{p.position} · {p.league || "—"}</em>
                 </button>
@@ -2777,15 +2971,15 @@ function ScoutingOps({ prospects, scoutingStore, activeDeployments, onDeploy, de
         <header className="sxq-gems__head">
           <div>
             <em>Rounds 3–7 · past public #{SXQ_GEM_LINE}</em>
-            <h2>◆ Gem hunt</h2>
-            <p>The public board only reads the top 45 clearly. Past #{SXQ_GEM_LINE} it guesses. Get a late prospect's file to <b>72%</b> and you see his real ceiling range. A late pick with a <b>82+</b> ceiling is a gem the other 31 teams don't know about.</p>
+            <h2>◆ Late-round long shots</h2>
+            <p>The public boards thin out after the first two rounds. These are the late prospects your scouts think deserve a second look. Some will be real finds and some won't. Your scouts are guessing too.</p>
           </div>
-          <div className="sxq-gems__count"><b>{gemsFound.length}</b><small>gem{gemsFound.length === 1 ? "" : "s"} found</small></div>
+          <div className="sxq-gems__count"><b>{gemsFound.length}</b><small>flagged by scouts</small></div>
         </header>
 
         <div className="sxq-hunt">
           <article className="sxq-stage is-lead">
-            <header><b>1</b><div><strong>Leads</strong><small>Unscouted late picks with signs: big production, young, rising, or your board likes him</small></div></header>
+            <header><b>1</b><div><strong>Worth a look</strong><small>Nobody on him yet, but something stands out: production, age, a rising stock, or your own board</small></div></header>
             <ul>
               {gemLeads.length ? gemLeads.map(({ p, lead }) => (
                 <li key={p.id} className="sxq-gem">
@@ -2811,7 +3005,7 @@ function ScoutingOps({ prospects, scoutingStore, activeDeployments, onDeploy, de
           <span className="sxq-hunt__arrow" aria-hidden="true">➜</span>
 
           <article className="sxq-stage is-check">
-            <header><b>2</b><div><strong>Checking</strong><small>A scout is on the file. Visits and film get you to 72% faster.</small></div></header>
+            <header><b>2</b><div><strong>Being watched</strong><small>A scout is on him. Visits and film bring a report back sooner.</small></div></header>
             <ul>
               {gemChecking.length ? gemChecking.map((p) => {
                 const pct = fileOf(p);
@@ -2835,20 +3029,20 @@ function ScoutingOps({ prospects, scoutingStore, activeDeployments, onDeploy, de
           <span className="sxq-hunt__arrow" aria-hidden="true">➜</span>
 
           <article className="sxq-stage is-verdict">
-            <header><b>3</b><div><strong>Verdict</strong><small>File at 72%+: ceiling revealed. Gem = 82+ ceiling, Maybe = 77–81.</small></div></header>
+            <header><b>3</b><div><strong>Scout's call</strong><small>The scout has seen enough to give an opinion. It can still be wrong.</small></div></header>
             <ul>
               {gemVerdicts.length ? gemVerdicts.map(({ p, v }) => (
                 <li key={p.id} className={`sxq-gem is-${v.key}`}>
                   <button type="button" onClick={() => onOpenProspect(p)}>
                     <b>#{pubRankOf(p)}</b>
-                    <span>{p.firstName} {p.lastName}<em>Ceiling {v.est?.text || "—"}</em></span>
-                    <i><u className={`sxq-verdict is-${v.key}`}>{v.key === "gem" ? "◆ " : ""}{v.label}</u></i>
+                    <span>{p.firstName} {p.lastName}<em>{v.key === "gem" ? "Scout believes he goes higher than the public has him" : v.key === "maybe" ? "Something there, more viewings needed" : "Doesn't stand out"}</em></span>
+                    <i><u className={`sxq-verdict is-${v.key}`}>{v.key === "gem" ? "Push him up" : v.key === "maybe" ? "Worth a flyer" : "Pass"}</u></i>
                   </button>
                 </li>
               )) : <li className="sxq-empty">No verdicts yet. Late files land here at 72%.</li>}
             </ul>
             <div className="sxq-stage__acts">
-              <button type="button" className="dkb-dock-btn is-go" disabled={bulkBusy || !gemsToStar.length} onClick={() => onBulk("shortlist", gemsToStar)}>★ Star {gemsToStar.length} gem{gemsToStar.length === 1 ? "" : "s"}</button>
+              <button type="button" className="dkb-dock-btn is-go" disabled={bulkBusy || !gemsToStar.length} onClick={() => onBulk("shortlist", gemsToStar)}>★ Star {gemsToStar.length} flagged</button>
             </div>
           </article>
         </div>
@@ -2894,18 +3088,42 @@ function ScoutingOps({ prospects, scoutingStore, activeDeployments, onDeploy, de
         </section>
 
         <section className="sxq-block sxq-block--bench">
-          <header className="sxq-block__head"><h3>Scout bench</h3><span>Even out the load: a busy scout reads slowly</span></header>
+          <header className="sxq-block__head"><h3>Scout bench</h3><span>Give a scout an objective and he picks his own files in his region</span></header>
           <ul className="sxq-bench">
             {scoutCards.length ? scoutCards.map(({ sc, open }) => {
               const load = Number(sc.workload) || 0;
               const heavy = load >= Math.max(20, maxLoad * 0.8);
+              const tr = sc.track_record || null;
+              const per = sc.personality || null;
+              const catalog = Array.isArray(d.objective_catalog) ? d.objective_catalog : [];
+              const working = (sc.objective?.working || []).map((id) => prospects.find((p) => String(p.id) === String(id))).filter(Boolean);
               return (
-                <li key={sc.id} className={`sxq-scout${heavy ? " is-heavy" : ""}`}>
+                <li key={sc.id} className={`sxq-scout${heavy ? " is-heavy" : ""}${sc.objective ? " has-objective" : ""}`}>
                   <span className="sxq-scout__badge">{String(sc.name || sc.title || "?").split(" ").map((x) => x[0]).join("").slice(0, 2)}</span>
                   <div className="sxq-scout__id">
                     <strong>{sc.name || sc.title}</strong>
-                    <small>{sc.region} · {sc.scout_tier || "Scout"}</small>
+                    <small>{sc.region}{per ? <> · <span className="sxq-scout__per" title={per.blurb}>{per.label}</span></> : ` · ${sc.scout_tier || "Scout"}`}</small>
                   </div>
+                  {tr ? (
+                    <div className="sxq-scout__record" title={`Best find: ${tr.best_find}\nBiggest miss: ${tr.biggest_miss}`}>
+                      <b>{tr.hit_rate}%</b><small>hit rate · {tr.years} yrs · {tr.calls} calls</small>
+                    </div>
+                  ) : null}
+                  {catalog.length && onObjective ? (
+                    <label className="sxq-scout__obj">
+                      <span>Objective</span>
+                      <select value={sc.objective?.key || "none"} onChange={(e) => onObjective(sc.id, e.target.value)}>
+                        <option value="none">None (your list)</option>
+                        {catalog.map((o) => <option key={o.key} value={o.key} title={o.blurb}>{o.label}</option>)}
+                      </select>
+                    </label>
+                  ) : null}
+                  {sc.objective ? (
+                    <p className="sxq-scout__working">
+                      {working.length ? <>On: {working.map((p, i) => <button key={p.id} type="button" onClick={() => onOpenProspect?.(p)}>{p.lastName}{i < working.length - 1 ? "," : ""}</button>)}</> : "Nothing left in his region for this objective."}
+                      {sc.season?.reports ? <em> · {sc.season.reports} report{sc.season.reports === 1 ? "" : "s"} filed</em> : null}
+                    </p>
+                  ) : null}
                   <span className="sxq-scout__q" title="Scout quality"><b>{sc.quality || "—"}</b><small>skill</small></span>
                   <div className="sxq-scout__load">
                     <i><s style={{ width: `${(load / maxLoad) * 100}%` }} /></i>
@@ -2931,13 +3149,34 @@ function ScoutingOps({ prospects, scoutingStore, activeDeployments, onDeploy, de
           </div>
         </section>
 
+        {Array.isArray(d.objective_reports) && d.objective_reports.length ? (
+          <section className="sxq-block sxq-block--reports">
+            <header className="sxq-block__head"><h3>Objective reports</h3><span>What your scouts found on their own</span></header>
+            <ul className="sxq-reports">
+              {d.objective_reports.slice(0, 10).map((r) => {
+                const p = prospects.find((x) => String(x.id) === String(r.prospect_id));
+                const tone = /better/i.test(r.verdict) ? "up" : /beware/i.test(r.verdict) ? "down" : "flat";
+                return (
+                  <li key={`${r.prospect_id}-${r.date}`} className={`tone-${tone}`}>
+                    <button type="button" onClick={() => p && onOpenProspect?.(p)} disabled={!p}>
+                      <b>{r.name}</b><small>#{r.rank} {r.position} · {r.league}</small>
+                    </button>
+                    <span>{r.verdict}</span>
+                    <em>{r.scout}{r.date ? ` · ${String(r.date).slice(5)}` : ""}</em>
+                  </li>
+                );
+              })}
+            </ul>
+          </section>
+        ) : null}
+
         <section className="sxq-block sxq-block--wire">
           <header className="sxq-block__head"><h3>Scout wire</h3><span>What your scouting has turned up</span></header>
           <ul className="sxq-wire">
             {log.length ? log.slice(0, 14).map((row, i) => (
               <li key={`${row.cursor}-${i}`} className={`is-${row.kind}`}>
                 <time>{String(row.date || "").slice(5) || "—"}</time>
-                <span>{row.text}</span>
+                <span>{wireText(row.text)}</span>
                 {row.cost ? <b>−{opsMoney(row.cost)}</b> : null}
               </li>
             )) : (
@@ -2996,7 +3235,7 @@ function formatDaysUntil(rawDays) {
   if (!Number.isFinite(n)) return "—";
   if (n < 0) return "PASSED";
   if (n === 0) return "TODAY";
-  return `${Math.floor(n)} DAYS`;
+  return `${Math.floor(n)} DAY${Math.floor(n) === 1 ? "" : "S"}`;
 }
 
 function inferEventDaysFallback(franchiseState, eventKey) {
@@ -3161,7 +3400,7 @@ function toolLetter(v) {
 /** Middle of the board row: what a scout would tell you at a glance. Tool grades
  *  stay fogged until your own file is 40%+, so the board never leaks unscouted ratings. */
 function scoutTraitWord(v, hi, mid, lo) {
-  if (!Number.isFinite(v)) return "";
+  if (v == null || !Number.isFinite(v) || v <= 0) return "";
   return v >= 78 ? hi : v >= 60 ? mid : lo;
 }
 
@@ -3190,9 +3429,14 @@ function ScoutReadCell({ player, you, star }) {
   const notes = [];
   if (player.playerType && !star) notes.push(String(player.playerType));
   if (known) {
-    const motor = scoutTraitWord(Number(player.compete), "relentless motor", "steady compete", "motor questions");
-    const coach = scoutTraitWord(Number(player.coachability), "very coachable", "", "hard to coach");
-    const poise = scoutTraitWord(Number(player.poise ?? player.consistency), "calm under pressure", "", "runs hot and cold");
+    const num = (v) => (v == null || v === "" ? null : Number(v));
+    const motor = goalie
+      ? scoutTraitWord(num(player.compete), "battles for every puck", "", "effort runs hot and cold")
+      : scoutTraitWord(num(player.compete), "relentless motor", "", "motor questions");
+    const coach = scoutTraitWord(num(player.coachability), "very coachable", "", "hard to coach");
+    const poise = goalie
+      ? scoutTraitWord(num(player.poise ?? player.consistency), "resets well after goals", "", "rattled by bad goals")
+      : scoutTraitWord(num(player.poise ?? player.consistency), "calm under pressure", "", "runs hot and cold");
     const ch = [motor, coach, poise].filter(Boolean);
     if (ch.length) notes.push(ch.join(", "));
   }
@@ -3200,7 +3444,11 @@ function ScoutReadCell({ player, you, star }) {
     // floor_score is on the OVR scale (a 0-1 value is scaled up).
     const raw = Number(player.floorScore);
     const f = raw <= 1.5 ? raw * 100 : raw;
-    notes.push(f >= 72 ? "High floor — likely NHLer" : f >= 64 ? "Projectable floor" : "Low floor — long road");
+    notes.push(
+      goalie
+        ? (f >= 72 ? "Safe bet to be an NHL backup or better" : f >= 64 ? "Projects as a pro goalie" : "Long development road in net")
+        : (f >= 72 ? "High floor — likely NHLer" : f >= 64 ? "Projectable floor" : "Low floor — long road")
+    );
   }
   if (player.isGem && !star) notes.push("Sleeper: your staff has him higher than the market");
   if (player.isBustRisk && !star) notes.push("Bust watch");
@@ -3233,7 +3481,7 @@ function ScoutReadCell({ player, you, star }) {
   );
 }
 
-function ProspectBoardRow({ player, index, selected, onSelect, onPrefetch, meta, showConsensus, checked = false, onToggleCheck, onToggleWatch }) {
+function ProspectBoardRow({ player, index, selected, onSelect, onOpen, onPrefetch, meta, showConsensus, checked = false, onToggleCheck, onToggleWatch }) {
   const star = Boolean(player?.isTranscendent);
   const nowCount = useCountUp(99, star);
   const ceilCount = useCountUp(99, star);
@@ -3263,7 +3511,8 @@ function ProspectBoardRow({ player, index, selected, onSelect, onPrefetch, meta,
     const gp = Number(player?.gp ?? player?.gamesPlayed ?? 0);
     if (!gp) return "";
     if (isGoaliePosition(pos)) return `${gp} GP${player?.savePct ? ` · ${player.savePct} SV%` : ""}`;
-    return `${player?.goals ?? 0}G ${player?.assists ?? 0}A ${player?.points ?? 0}P · ${gp} GP`;
+    const adj = leagueAdjusted(player);
+    return `${player?.goals ?? 0}G ${player?.assists ?? 0}A ${player?.points ?? 0}P · ${gp} GP${adj.nhle != null ? ` · NHLe ${adj.nhle.toFixed(0)}` : ""}`;
   })();
   const projection = String(player.scoutProjection || "").replace(/ Projection$/i, "");
 
@@ -3273,7 +3522,8 @@ function ProspectBoardRow({ player, index, selected, onSelect, onPrefetch, meta,
       tabIndex={0}
       className={`dkb-row rank-${rankTone}${selected ? " is-open" : ""}${checked ? " is-checked" : ""}${meta?.doNotDraft ? " is-dnd" : ""}${star ? " is-transcendent" : ""}`}
       onClick={onSelect}
-      onKeyDown={(e) => { if (e.key === "Enter") onSelect?.(); }}
+      onDoubleClick={() => (onOpen || onSelect)?.()}
+      onKeyDown={(e) => { if (e.key === "Enter") (onOpen || onSelect)?.(); else if (e.key === " ") { e.preventDefault(); onSelect?.(); } }}
       onMouseEnter={() => onPrefetch?.(player)}
       style={tier ? { "--tier-color": tier.color } : undefined}
     >
@@ -3303,15 +3553,22 @@ function ProspectBoardRow({ player, index, selected, onSelect, onPrefetch, meta,
           <span>{player.age || "—"} yrs</span>
           {statLine ? <span className="dkb-stat">{statLine}</span> : null}
         </span>
-        <span className="dkb-chips">
-          {star ? null : projection ? <i className="dkb-chip is-proj">{projection}</i> : null}
-          {star ? null : Array.isArray(player.scoutTags) ? player.scoutTags.slice(0, 2).map((t) => <i key={t} className="dkb-chip">{t}</i>) : null}
-          {star || !player.scoutConfidence ? null : <i className={`dkb-chip is-conf conf-${String(player.scoutConfidence).toLowerCase()}`}>{player.scoutConfidence} conf.</i>}
-          {player.overager && !star ? <i className="dkb-chip is-warn">Overager</i> : null}
-          {player.characterConcerns && !star ? <i className="dkb-chip is-bad">Character</i> : null}
-          {star || !reasonLabel ? null : <i className="dkb-chip">{reasonLabel}</i>}
-          {star || !divergence ? null : <i className="dkb-chip is-div">You #{divergence.scoutRank} · Pub #{divergence.publicRank}</i>}
-        </span>
+        {star ? null : (() => {
+          // Two observations at most; the rest live in the dossier.
+          const chips = [
+            divergence ? { k: "div", cls: "is-div", t: `You #${divergence.scoutRank} · Pub #${divergence.publicRank}` } : null,
+            player.characterConcerns ? { k: "char", cls: "is-bad", t: "Character" } : null,
+            player.overager ? { k: "over", cls: "is-warn", t: "Overager" } : null,
+            projection ? { k: "proj", cls: "is-proj", t: projection } : null,
+            Array.isArray(player.scoutTags) && player.scoutTags[0] ? { k: "tag", cls: "", t: player.scoutTags[0] } : null,
+            reasonLabel ? { k: "why", cls: "", t: reasonLabel } : null,
+          ].filter(Boolean).slice(0, 2);
+          return chips.length ? (
+            <span className="dkb-chips">
+              {chips.map((c) => <i key={c.k} className={`dkb-chip ${c.cls}`.trim()}>{c.t}</i>)}
+            </span>
+          ) : null;
+        })()}
       </span>
       <ScoutReadCell player={player} you={you} star={star} />
       <span className={`dkb-pos pos-${posGroup}`}>{pos}</span>
@@ -3408,7 +3665,7 @@ const BOARD_LIST_FILTERS = [
   ["risers", "Risers"],
 ];
 
-function BulkDock({ count, busy, note, onAction, onClear }) {
+function BulkDock({ count, busy, note, onAction, onClear, onCompare = null }) {
   if (!count && !note) return null;
   return (
     <div className={`dkb-dock${count ? " is-live" : ""}`} role="region" aria-label="Bulk scouting actions">
@@ -3416,9 +3673,202 @@ function BulkDock({ count, busy, note, onAction, onClear }) {
       <button type="button" className="dkb-dock-btn" disabled={busy || !count} onClick={() => onAction("shortlist")}>☆ Shortlist all</button>
       <button type="button" className="dkb-dock-btn" disabled={busy || !count} onClick={() => onAction("unshortlist")}>Remove from shortlist</button>
       <button type="button" className="dkb-dock-btn is-blue" disabled={busy || !count} onClick={() => onAction("assign")}>Assign best scouts</button>
+      {onCompare ? <button type="button" className="dkb-dock-btn is-blue" onClick={onCompare}>Compare {count}</button> : null}
       <button type="button" className="dkb-dock-btn is-go" disabled={busy || !count} onClick={() => onAction("scout")}>{busy ? "Scouting…" : `Scout trip ×${count}`}</button>
       <span className="dkb-dock-note" aria-live="polite">{note}</span>
       {count ? <button type="button" className="dkb-dock-x" onClick={onClear} aria-label="Clear selection">×</button> : null}
+    </div>
+  );
+}
+
+const EVIDENCE_SOURCES = [
+  ["In person", "Live viewings: skating, battles, compete"],
+  ["Tape", "Film: sense, playmaking, shot, positioning"],
+  ["Interview", "Interviews & dinners: coachability, habits, maturity"],
+  ["Testing", "Workouts & combine testing"],
+];
+
+function EvidenceList({ evidence, compact = false }) {
+  const rows = Array.isArray(evidence) ? evidence : [];
+  if (!rows.length) {
+    return <p className="dkd-ev-empty">No first-hand evidence yet. Live viewings, film study and interviews each turn up different things.</p>;
+  }
+  return (
+    <div className={`dkd-ev${compact ? " is-compact" : ""}`}>
+      {EVIDENCE_SOURCES.map(([src, hint]) => {
+        const items = rows.filter((e) => e.source === src);
+        if (!items.length) return null;
+        return (
+          <div key={src} className="dkd-ev-group">
+            <span className="dkd-ev-src" title={hint}>{src}</span>
+            <ul>
+              {items.map((e) => (
+                <li key={`${e.source}-${e.trait}`} className={`grade-${String(e.grade || "").toLowerCase().replace(/\s+/g, "-")}`}>
+                  <em>{e.trait}</em>
+                  <b>{e.grade}</b>
+                  {!compact && e.scout ? <small>{e.scout}{e.date ? ` · ${e.date}` : ""}</small> : null}
+                </li>
+              ))}
+            </ul>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function dossierFacts(player) {
+  const profile = player?.profile || null;
+  const ovr = resolveCurrentEstimate(player, profile, Boolean(player?.ceilingHidden), Boolean(profile?.dedicatedScoutFile));
+  const pot = resolvePotentialEstimate(player);
+  const adj = leagueAdjusted(player);
+  const gp = Number(player?.gp ?? 0);
+  const goalie = isGoaliePosition(player?.position);
+  return {
+    now: ovr.text,
+    ceiling: pot.text,
+    ceilingTier: pot.tier?.label || "",
+    league: player?.leagueDisplay || player?.league || "—",
+    team: player?.teamDisplay || player?.team || "",
+    line: !gp ? "No games yet" : goalie
+      ? `${gp} GP · ${player?.savePct || "—"} SV% · ${player?.gaa || "—"} GAA`
+      : `${player?.goals ?? 0}G ${player?.assists ?? 0}A ${player?.points ?? 0}P in ${gp}`,
+    ppg: !goalie && gp ? (Number(player?.ppg) || (Number(player?.points) || 0) / gp) : null,
+    nhle: adj.nhle,
+    adjPpg: adj.adjPpg,
+    you: prospectDedicatedPct(player) || 0,
+    pub: prospectPublicPct(player),
+    rank: player?.boardRank || player?.rank,
+    window: projectionForRank(player?.boardRank || player?.rank || 999),
+    projection: String(player?.scoutProjection || "").replace(/ Projection$/i, ""),
+    risk: player?.translationRisk || "",
+    stockWhy: player?.draftStock?.reason || player?.stockReason || "",
+  };
+}
+
+function ProspectDossierPanel({ player, meta, onOpen, onToggleWatch, onCompareToggle, inCompare, compareCount, pinned = false, onClose }) {
+  if (!player) {
+    return (
+      <aside className="dkd-panel is-empty">
+        <strong>Pick a prospect</strong>
+        <span>Click any row to read his file here. Double-click opens the full dossier.</span>
+      </aside>
+    );
+  }
+  const f = dossierFacts(player);
+  const watch = Boolean(meta?.watchlist);
+  return (
+    <aside className={`dkd-panel${pinned ? " is-pinned" : ""}`} aria-label={`Dossier: ${player.firstName} ${player.lastName}`}>
+      {onClose ? <button type="button" className="dkd-x" onClick={onClose} aria-label="Close dossier">×</button> : null}
+      <header className="dkd-head">
+        <DraftClassHeadshot player={player} size="md" board />
+        <div>
+          <span className="dkd-rank">#{f.rank} · {f.window}</span>
+          <h3>{player.firstName} {player.lastName}</h3>
+          <small>{player.position} · {player.age || "—"} yrs · {f.team ? `${f.team}, ` : ""}{f.league}</small>
+        </div>
+      </header>
+      <div className="dkd-grades">
+        <div><em>Now</em><b>{f.now}</b></div>
+        <div><em>Ceiling</em><b>{f.ceiling}</b>{f.ceilingTier ? <small>{f.ceilingTier}</small> : null}</div>
+        <div><em>Your file</em><b>{f.you}%</b><small>public {f.pub ?? "—"}%</small></div>
+      </div>
+      <section className="dkd-sec">
+        <h4>This season</h4>
+        <p className="dkd-line">{f.line}</p>
+        {f.nhle != null ? (
+          <div className="dkd-adj">
+            <span title="Points per 82 NHL games, from his league's scoring environment"><em>NHLe</em><b>{f.nhle.toFixed(0)}</b></span>
+            <span title="Raw points per game"><em>Raw PPG</em><b>{f.ppg != null ? f.ppg.toFixed(2) : "—"}</b></span>
+            <span title="OHL-equivalent points per game"><em>Adj PPG</em><b>{f.adjPpg.toFixed(2)}</b></span>
+          </div>
+        ) : null}
+        {f.risk && f.risk !== "Low" ? <p className="dkd-note">Translation risk: {f.risk.toLowerCase()}</p> : null}
+        {f.stockWhy ? <p className="dkd-note">{f.stockWhy}</p> : null}
+      </section>
+      <section className="dkd-sec">
+        <h4>Evidence on file</h4>
+        <EvidenceList evidence={meta?.evidence} />
+      </section>
+      {f.projection ? <p className="dkd-proj">Projects as: <b>{f.projection}</b></p> : null}
+      <footer className="dkd-actions">
+        <button type="button" className="dkd-btn is-go" onClick={() => onOpen?.(player)}>Open full file</button>
+        <button type="button" className={`dkd-btn${watch ? " is-on" : ""}`} onClick={() => onToggleWatch?.(player.id)}>{watch ? "★ Shortlisted" : "☆ Shortlist"}</button>
+        <button type="button" className={`dkd-btn${inCompare ? " is-on" : ""}`} disabled={!inCompare && compareCount >= 3} onClick={() => onCompareToggle?.(player.id)}>
+          {inCompare ? "In compare" : compareCount >= 3 ? "Compare full" : "Add to compare"}
+        </button>
+      </footer>
+    </aside>
+  );
+}
+
+function ProspectCompareModal({ players, scoutingStore, onClose, onOpen, onRemove }) {
+  const list = (players || []).filter(Boolean);
+  if (list.length < 2) return null;
+  const facts = list.map((p) => ({ p, f: dossierFacts(p), meta: getScoutingMeta(scoutingStore, p.id) }));
+  const best = (vals, dir = "max") => {
+    const nums = vals.map((v) => (v == null || Number.isNaN(Number(v)) ? null : Number(v)));
+    const live = nums.filter((v) => v != null);
+    if (live.length < 2) return -1;
+    const target = dir === "max" ? Math.max(...live) : Math.min(...live);
+    return nums.filter((v) => v === target).length === 1 ? nums.indexOf(target) : -1;
+  };
+  const num = (t) => { const n = parseFloat(String(t ?? "").replace(/[^\d.]/g, "")); return Number.isFinite(n) ? n : null; };
+  const rows = [
+    ["Board rank", facts.map((x) => `#${x.f.rank}`), best(facts.map((x) => x.f.rank), "min")],
+    ["Position · age", facts.map((x) => `${x.p.position} · ${x.p.age || "—"}`), -1],
+    ["League", facts.map((x) => x.f.league), -1],
+    ["Now", facts.map((x) => x.f.now), best(facts.map((x) => num(x.f.now)))],
+    ["Ceiling", facts.map((x) => x.f.ceiling), best(facts.map((x) => num(x.f.ceiling)))],
+    ["Season", facts.map((x) => x.f.line), -1],
+    ["Raw PPG", facts.map((x) => (x.f.ppg != null ? x.f.ppg.toFixed(2) : "—")), best(facts.map((x) => x.f.ppg))],
+    ["NHLe", facts.map((x) => (x.f.nhle != null ? x.f.nhle.toFixed(0) : "—")), best(facts.map((x) => x.f.nhle))],
+    ["Adj PPG", facts.map((x) => (x.f.adjPpg != null ? x.f.adjPpg.toFixed(2) : "—")), best(facts.map((x) => x.f.adjPpg))],
+    ["Your file", facts.map((x) => `${x.f.you}%`), best(facts.map((x) => x.f.you))],
+    ["Translation risk", facts.map((x) => x.f.risk || "—"), -1],
+  ];
+  const traits = [...new Set(facts.flatMap((x) => (x.meta.evidence || []).map((e) => e.trait)))];
+  const GRADE_ORDER = { Elite: 5, Plus: 4, Average: 3, "Below average": 2, Weak: 1 };
+  return (
+    <div className="dkc-overlay" role="dialog" aria-modal="true" aria-label="Compare prospects" onClick={onClose}>
+      <div className="dkc-modal" onClick={(e) => e.stopPropagation()}>
+        <header className="dkc-head">
+          <h3>Side by side</h3>
+          <ModalCloseButton onClick={onClose} />
+        </header>
+        <div className="dkc-table" style={{ "--cols": list.length }}>
+          <div className="dkc-row is-players">
+            <span />
+            {facts.map(({ p }) => (
+              <div key={p.id} className="dkc-player">
+                <DraftClassHeadshot player={p} size="md" board />
+                <b>{p.firstName} {p.lastName}</b>
+                <span className="dkc-player-btns">
+                  <button type="button" onClick={() => onOpen?.(p)}>File</button>
+                  <button type="button" onClick={() => onRemove?.(p.id)}>Remove</button>
+                </span>
+              </div>
+            ))}
+          </div>
+          {rows.map(([label, vals, win]) => (
+            <div key={label} className="dkc-row">
+              <span className="dkc-label">{label}</span>
+              {vals.map((v, i) => <span key={i} className={i === win ? "is-best" : ""}>{v}</span>)}
+            </div>
+          ))}
+          {traits.length ? <div className="dkc-row is-band"><span className="dkc-label">Evidence</span>{facts.map((x) => <span key={x.p.id} />)}</div> : null}
+          {traits.map((t) => {
+            const vals = facts.map((x) => (x.meta.evidence || []).filter((e) => e.trait === t).slice(-1)[0] || null);
+            const win = best(vals.map((e) => (e ? GRADE_ORDER[e.grade] || 0 : null)));
+            return (
+              <div key={t} className="dkc-row">
+                <span className="dkc-label">{t}</span>
+                {vals.map((e, i) => <span key={i} className={i === win ? "is-best" : ""}>{e ? `${e.grade}` : "Not seen"}{e ? <small> · {e.source}</small> : null}</span>)}
+              </div>
+            );
+          })}
+        </div>
+      </div>
     </div>
   );
 }
@@ -3451,7 +3901,13 @@ function ProspectBoardPanel({
   const [query, setQuery] = useState("");
   const [limit, setLimit] = useState(120);
   const [checked, setChecked] = useState(() => new Set());
+  const [focusId, setFocusId] = useState(selectedProspectId || null);
+  const [pinned, setPinned] = useState(false);
+  const [compareIds, setCompareIds] = useState([]);
+  const [compareOpen, setCompareOpen] = useState(false);
   useEffect(() => { setLimit(120); }, [activeBoardView, listFilter, region, query, boardSource, showConsensus]);
+  useEffect(() => { if (selectedProspectId) setFocusId(selectedProspectId); }, [selectedProspectId]);
+  const toggleCompare = (id) => setCompareIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : prev.length >= 3 ? prev : [...prev, id]));
 
   const regions = useMemo(() => {
     const m = new Map();
@@ -3495,8 +3951,9 @@ function ProspectBoardPanel({
       key={player.id}
       player={player}
       index={index}
-      selected={player.id === selectedProspectId}
-      onSelect={() => onOpenProspect(player)}
+      selected={player.id === (focusId || selectedProspectId)}
+      onSelect={() => { setFocusId(player.id); setPinned(true); }}
+      onOpen={() => onOpenProspect(player)}
       onPrefetch={onPrefetchProspect}
       meta={getScoutingMeta(scoutingStore, player.id)}
       showConsensus={showConsensus}
@@ -3564,23 +4021,25 @@ function ProspectBoardPanel({
         </div>
       </div>
 
-      <div className="dkb-head" aria-hidden="true">
-        <span />
-        <span>#</span>
-        <span />
-        <span>Prospect · {shown.length} shown</span>
-        <span>Scout read</span>
-        <span>Pos</span>
-        <span>League</span>
-        <span>Now</span>
-        <span>Ceiling</span>
-        <span>Window</span>
-        <span>Your file</span>
-        <span>Stock</span>
-        {showConsensus ? <span>Pub</span> : null}
-        <span />
-      </div>
+      <div className="dkb-body">
       <div className="dkb-list">
+        <div className="dkb-head" aria-hidden="true">
+          <span />
+          <span>#</span>
+          <span />
+          <span>Prospect · {shown.length} shown</span>
+          <span>Scout read</span>
+          <span>Pos</span>
+          <span>League</span>
+          <span>Now</span>
+          <span>Ceiling</span>
+          <span>Window</span>
+          <span>Your file</span>
+          <span>Stock</span>
+          {showConsensus ? <span>Pub</span> : null}
+          <span />
+        </div>
+
         {!shown.length ? (
           <div className="dkb-empty">
             <strong>{listFilter === "shortlist" ? "Your shortlist is empty" : "No prospects match"}</strong>
@@ -3605,7 +4064,46 @@ function ProspectBoardPanel({
           </button>
         ) : null}
       </div>
+      {(() => {
+        const focus = prospects.find((p) => p.id === focusId) || visible[0] || null;
+        return (
+          <ProspectDossierPanel
+            player={focus}
+            meta={focus ? getScoutingMeta(scoutingStore, focus.id) : null}
+            onOpen={onOpenProspect}
+            onToggleWatch={onToggleWatch}
+            onCompareToggle={toggleCompare}
+            inCompare={focus ? compareIds.includes(focus.id) : false}
+            compareCount={compareIds.length}
+            pinned={pinned}
+            onClose={() => setPinned(false)}
+          />
+        );
+      })()}
+      </div>
+      {compareIds.length ? (
+        <div className="dkc-tray">
+          <span>Compare</span>
+          {compareIds.map((id) => {
+            const p = prospects.find((x) => x.id === id);
+            return p ? <button key={id} type="button" onClick={() => toggleCompare(id)} title="Remove">{p.lastName} ×</button> : null;
+          })}
+          <button type="button" className="is-go" disabled={compareIds.length < 2} onClick={() => setCompareOpen(true)}>
+            {compareIds.length < 2 ? "Add one more" : `Compare ${compareIds.length}`}
+          </button>
+        </div>
+      ) : null}
+      {compareOpen ? (
+        <ProspectCompareModal
+          players={compareIds.map((id) => prospects.find((x) => x.id === id))}
+          scoutingStore={scoutingStore}
+          onClose={() => setCompareOpen(false)}
+          onOpen={(p) => { setCompareOpen(false); onOpenProspect(p); }}
+          onRemove={(id) => { toggleCompare(id); if (compareIds.length <= 2) setCompareOpen(false); }}
+        />
+      ) : null}
       <BulkDock
+        onCompare={checked.size >= 2 && checked.size <= 3 ? () => { setCompareIds([...checked]); setCompareOpen(true); } : null}
         count={checked.size}
         busy={bulkBusy}
         note={bulkNote}
@@ -3809,7 +4307,22 @@ function ProspectProfileModal({
 }
 
 function IntelFeed({ prospects }) {
-  const movers = useMemo(() => weeklyStockMovers(prospects, { minAbs: 1, limit: 80 }), [prospects]);
+  // Movement that matters first: top-64 players, crossings of the first-round line,
+  // and moves that come with a reason. A wall of identical capped -10s says nothing.
+  const movers = useMemo(() => {
+    const byId = new Map((prospects || []).map((p) => [p.id, p]));
+    return weeklyStockMovers(prospects, { minAbs: 2, limit: 200 })
+      .map((row) => {
+        const p = byId.get(row.key) || {};
+        const was = row.rank - row.delta;
+        const crossed = was > 32 && row.rank <= 32 ? "into the first round" : was <= 32 && row.rank > 32 ? "out of the first round" : "";
+        const why = String(p.stockReason || p.draftStock?.reason || "").trim();
+        const weight = Math.abs(row.delta) * (row.rank <= 32 ? 3 : row.rank <= 64 ? 2 : row.rank <= 128 ? 1 : 0.4) + (crossed ? 40 : 0) + (why ? 6 : 0);
+        return { ...row, crossed, why, weight };
+      })
+      .sort((a, b) => b.weight - a.weight)
+      .slice(0, 18);
+  }, [prospects]);
   const star = (prospects || []).find((p) => p.isTranscendent);
   const idle = !movers.length && !star;
   return (
@@ -3821,8 +4334,9 @@ function IntelFeed({ prospects }) {
           <li>No weekly movement reported yet</li>
         ) : (
           movers.map((row) => (
-            <li key={row.key} className={row.delta > 0 ? "is-up" : "is-down"}>
+            <li key={row.key} className={row.delta > 0 ? "is-up" : "is-down"} title={row.why || undefined}>
               #{row.rank} {row.name} {row.delta > 0 ? `+${row.delta}` : row.delta}
+              {row.crossed ? ` · ${row.crossed}` : row.why ? ` · ${row.why}` : ""}
             </li>
           ))
         )}
@@ -3908,43 +4422,19 @@ function StatsWorkspace({
           </button>
         ))}
       </div>
-      {leaderMode !== "goalies" ? (
-        <div className="dc-lm-view-toggle">
-          {LEADER_SORT_VIEW_MODES.map((mode) => (
-            <button
-              key={mode.key}
-              type="button"
-              className={`dc-lm-view-toggle__btn${sortViewMode === mode.key ? " is-active" : ""}`}
-              onClick={() => setSortViewMode(mode.key)}
-            >
-              {mode.label}
-            </button>
-          ))}
-        </div>
-      ) : null}
-      <LeadersSortBar
-        leaderMode={leaderMode}
-        sortViewMode={sortViewMode}
-        activeSortKey={metricSort?.key}
-        onSort={handleMetricSort}
-      />
-      <div className="dc-lm-row-stack">
+      <div className="dc-lm-row-stack is-table">
         {!leaders.length ? (
           <p className="dc-empty-note">Not enough tracked data for this view yet.</p>
         ) : (
-          leaders.slice(0, statsLimit).map((row, index) => (
-            <LeaderModalRow
-              key={row.id}
-              row={row}
-              index={index}
-              leaderMode={leaderMode}
-              onSelect={(r) => r?.player && onSelectPlayer(r.player)}
-              heroMetricKey={heroMetricKey}
-              activeSortMetric={metricSort?.key}
-              onMetricSort={handleMetricSort}
-              sortViewMode={sortViewMode}
-            />
-          ))
+          <LeaderTable
+            rows={leaders.slice(0, statsLimit)}
+            leaderMode={leaderMode}
+            onSelect={(r) => r?.player && onSelectPlayer(r.player)}
+            heroMetricKey={heroMetricKey}
+            activeSortMetric={metricSort?.key}
+            sortDir={metricSort?.dir}
+            onMetricSort={handleMetricSort}
+          />
         )}
         {leaders.length > statsLimit ? (
           <button type="button" className="dkl-more" onClick={() => setStatsLimit((n) => n + 50)}>
@@ -4049,27 +4539,6 @@ function LeagueLeadersModal({
           ))}
         </div>
 
-        {leaderMode !== "goalies" ? (
-          <div className="dc-lm-view-toggle">
-            {LEADER_SORT_VIEW_MODES.map((mode) => (
-              <button
-                key={mode.key}
-                type="button"
-                className={`dc-lm-view-toggle__btn${sortViewMode === mode.key ? " is-active" : ""}`}
-                onClick={() => setSortViewMode(mode.key)}
-              >
-                {mode.label}
-              </button>
-            ))}
-          </div>
-        ) : null}
-
-        <LeadersSortBar
-          leaderMode={leaderMode}
-          sortViewMode={sortViewMode}
-          activeSortKey={metricSort?.key}
-          onSort={handleMetricSort}
-        />
 
         <div className="dc-leaders-modal__body">
           <section className="dc-lm-section">
@@ -4077,20 +4546,16 @@ function LeagueLeadersModal({
               {!leaders.length ? (
                 <p className="dc-empty-note">Not enough tracked data for this view yet.</p>
               ) : (
-                <div className="dc-lm-row-stack">
-                  {leaders.map((row, index) => (
-                    <LeaderModalRow
-                      key={row.id}
-                      row={row}
-                      index={index}
-                      leaderMode={leaderMode}
-                      onSelect={handleRowClick}
-                      heroMetricKey={heroMetricKey}
-                      activeSortMetric={metricSort?.key}
-                      onMetricSort={handleMetricSort}
-                      sortViewMode={sortViewMode}
-                    />
-                  ))}
+                <div className="dc-lm-row-stack is-table">
+                  <LeaderTable
+                    rows={leaders}
+                    leaderMode={leaderMode}
+                    onSelect={handleRowClick}
+                    heroMetricKey={heroMetricKey}
+                    activeSortMetric={metricSort?.key}
+                    sortDir={metricSort?.dir}
+                    onMetricSort={handleMetricSort}
+                  />
                 </div>
               )}
             </div>
@@ -4390,6 +4855,16 @@ export default function DraftClass() {
     refreshFranchise();
     bumpDesk();
   }, [refreshFranchise, bumpDesk]);
+
+  const setScoutObjective = useCallback(async (scoutId, objective) => {
+    try {
+      const res = await api.post(SCOUTING_ENDPOINTS.assign, { action: "set_objective", scout_id: scoutId, context: { scout_id: scoutId, objective } });
+      setDeployNotice(res?.data?.message || "Objective set.");
+    } catch (err) {
+      setDeployNotice(err?.response?.data?.detail || err?.message || "Couldn't set that objective.");
+    }
+    bumpDesk();
+  }, [bumpDesk]);
 
   const [bulkBusy, setBulkBusy] = useState(false);
   const [bulkNote, setBulkNote] = useState("");
@@ -4700,6 +5175,7 @@ export default function DraftClass() {
             workspace={workspace}
             setWorkspace={setWorkspace}
             onOpenWjc={handleOpenWjc}
+            ownedPicks={scoutDesk?.desk?.owned_picks || null}
           />
 
           <div className={`dk-pane${workspace === "board" ? " is-on" : ""}`} aria-hidden={workspace !== "board"}>
@@ -4743,6 +5219,7 @@ export default function DraftClass() {
               franchiseState={franchiseState}
               desk={scoutDesk}
               onAuto={runScoutAuto}
+              onObjective={setScoutObjective}
             />
             </div>
           ) : null}

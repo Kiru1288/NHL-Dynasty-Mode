@@ -1,7 +1,7 @@
 """
 NHL trade deadline — one source of truth for the engine, CPU proposer and trade rules.
 
-The deadline is a real calendar day (Mar 10; the calendar tags Feb 25–Mar 10 as the
+The deadline is a real calendar day (first Friday on/after Mar 2; the calendar tags the 10 days before it as the
 deadline window). Franchise mode publishes the calendar index of that day on the league
 (``_trade_deadline_day_idx``); standalone engine runs fall back to the old fraction-of-
 season estimate.
@@ -18,7 +18,7 @@ DEADLINE_RAMP_DAYS = 35
 #: Final stretch where the market runs hot.
 DEADLINE_WEEK_DAYS = 7
 
-#: Phases where the deadline freeze applies (regular season after Mar 10, playoffs).
+#: Phases where the deadline freeze applies (regular season after deadline day, playoffs).
 _FREEZE_PHASES = frozenset({"regular", "regular_season", "in_season", "playoff_ready", "playoffs", "postseason"})
 
 POST_DEADLINE_BLOCK_REASON = "After the trade deadline only AHL players can be traded until the season ends."

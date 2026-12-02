@@ -114,6 +114,44 @@ def resolve_pick_id(raw_id: str, source_team_id: str = "") -> str:
     return rid
 
 
+_CONDITION_TRIGGERS = ("playoffs", "conf_final", "resign", "games", "points")
+_CONDITION_MIN_N = {"games": 20, "points": 15}
+
+
+def _validate_pick_conditions(assets: List[Any]) -> None:
+    """A conditional pick upgrades one round when its trigger is met, so the trigger has
+    to be about the club giving the pick and the player it gets in this deal. Before, the
+    client wrote any trigger: "games" for one of the receiver's own players with n=0 was
+    met at once and turned a CPU 2nd into its 1st (and conditions were priced as -3)."""
+    incoming_players: Dict[str, set] = {}
+    for a in assets:
+        if isinstance(a, PlayerTradeAsset):
+            incoming_players.setdefault(str(a.acquiring_team_id), set()).add(str(a.player_id))
+    for a in assets:
+        if not isinstance(a, DraftPickTradeAsset) or not a.conditions:
+            continue
+        conds = a.conditions if isinstance(a.conditions, list) else [a.conditions]
+        giver = str(a.source_team_id)
+        for c in conds:
+            if not isinstance(c, dict):
+                raise ValueError("Pick conditions must be structured (trigger, team, player, n)")
+            trig = str(c.get("trigger") or "")
+            if trig not in _CONDITION_TRIGGERS:
+                raise ValueError(f"Unknown pick condition '{trig}'")
+            if str(c.get("team_id") or giver) != giver:
+                raise ValueError("A pick condition has to be about the club giving the pick")
+            if trig in ("games", "points", "resign"):
+                if str(c.get("player_id") or "") not in incoming_players.get(giver, set()):
+                    raise ValueError("A player condition must name a player the pick's giver receives in this deal")
+            if trig in _CONDITION_MIN_N:
+                try:
+                    n = int(c.get("n") or 0)
+                except (TypeError, ValueError):
+                    n = 0
+                if n < _CONDITION_MIN_N[trig]:
+                    raise ValueError(f"A '{trig}' condition needs at least {_CONDITION_MIN_N[trig]}")
+
+
 def normalize_trade_package(
     assets_by_team: Dict[str, List[Dict[str, Any]]],
     *,
@@ -149,6 +187,12 @@ def normalize_trade_package(
                 raise ValueError(f"Unknown acquiring team in trade package: {acquiring_id}")
 
             if asset_type == "pick":
+                _prot = raw.get("protection")
+                if _prot not in (None, "", "none", "unprotected"):
+                    _ps = str(_prot).lower().replace("_", "-")
+                    _m = re.search(r"top-?(\d+)", _ps)
+                    if not ("lottery" in _ps or (_m and 1 <= int(_m.group(1)) <= 20)):
+                        raise ValueError(f"Pick protection '{_prot}' isn't allowed: use lottery or top-1 to top-20")
                 raw_pick_id = _safe_str(raw.get("id") or raw.get("pick_id"))
                 pick_id = resolve_pick_id(raw_pick_id, source_tid)
                 asset = DraftPickTradeAsset(
@@ -193,6 +237,7 @@ def normalize_trade_package(
 
     if not normalized:
         raise ValueError("Trade package contains no movable assets.")
+    _validate_pick_conditions(normalized)
 
     return TradePackage(
         assets_by_team=dict(assets_by_team),

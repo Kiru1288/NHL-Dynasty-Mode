@@ -93,9 +93,17 @@ def get_trade_deadline_context(session: Any) -> Dict[str, Any]:
         try:
             y, m, d = int(iso[0:4]), int(iso[5:7]), int(iso[8:10])
             deadline_year = y + 1 if m >= 7 else y
-            deadline_iso = f"{deadline_year}-03-10"
+            try:
+                from services.nhl_season_calendar import trade_deadline_date as _tdl_date
+
+                _tdl = _tdl_date(deadline_year - 1)
+            except Exception:
+                import datetime as _dt
+
+                _tdl = _dt.date(deadline_year, 3, 10)
+            deadline_iso = _tdl.isoformat()
             if in_season or in_playoffs:
-                if (m == 3 and d > 10) or (in_playoffs and m >= 3):
+                if (m == 3 and d > _tdl.day) or (in_playoffs and m >= 3):
                     past_in_season_deadline = True
                 elif 4 <= m <= 9 and in_season:
                     past_in_season_deadline = True

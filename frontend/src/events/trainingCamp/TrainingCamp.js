@@ -510,6 +510,273 @@ function LeagueOutlook({ outlook, seasonLabel }) {
   );
 }
 
+const SP_TABS = [
+  ["stories", "Storylines"],
+  ["standings", "Standings"],
+  ["moves", "Summer moves"],
+  ["drama", "Contracts & drama"],
+  ["players", "Players to watch"],
+  ["intl", "International"],
+];
+const DIR_TONE = { all_in: "gold", contend: "good", push: "sky", crossroads: "warn", rebuild: "red" };
+const STORY_ICON = { contract: "$", unhappy: "!", holdout: "✍", tension: "⚡", intl: "◎", trade: "⇄", retire: "★", direction: "➜", breakout: "▲" };
+
+function TeamChip({ t, small = false }) {
+  if (!t) return null;
+  const lg = teamLogo(t);
+  return (
+    <span className={`tcmp-sp-chip${small ? " is-small" : ""}`}>
+      {lg ? <img src={lg} alt="" draggable={false} /> : null}
+      <b>{t.abbr || t.name}</b>
+    </span>
+  );
+}
+
+function PlayerLine({ p, right }) {
+  if (!p) return null;
+  return (
+    <li className="tcmp-sp-pl">
+      <Face row={p} size={40} />
+      <span className="tcmp-sp-pl-name">
+        <strong>{p.name}</strong>
+        <small>
+          {[p.position, p.age ? `${p.age}y` : null, p.team?.abbr].filter(Boolean).join(" · ")}
+        </small>
+      </span>
+      <b className="tcmp-sp-ovr">{p.ovr}</b>
+      {right ? <em>{right}</em> : null}
+    </li>
+  );
+}
+
+function SpStories({ pre }) {
+  const rows = pre.storylines || [];
+  if (!rows.length) return <div className="tcmp-quiet">A quiet summer: no big storylines on file.</div>;
+  return (
+    <div className="tcmp-sp-feed">
+      {rows.map((s, i) => (
+        <article key={`${s.kind}-${i}`} className={`tcmp-sp-story is-${s.tone || "neutral"}`}>
+          <i className="tcmp-sp-story-ic" aria-hidden="true">{STORY_ICON[s.kind] || "•"}</i>
+          {s.player ? <Face row={s.player} size={56} /> : null}
+          <div>
+            <span className="tcmp-sp-kind">{s.kind === "unhappy" ? "Locker room" : s.kind === "tension" ? "Political tension" : s.kind === "intl" ? "International" : s.kind}</span>
+            <strong>{s.title}</strong>
+            {s.body ? <p>{s.body}</p> : null}
+          </div>
+        </article>
+      ))}
+    </div>
+  );
+}
+
+function SpStandings({ pre }) {
+  const confs = pre.conferences || [];
+  return (
+    <div className="tcmp-sp-confs">
+      {confs.map((c) => (
+        <div key={c.name} className="tcmp-sp-conf">
+          <span className="tcmp-marker">{c.name || "League"}</span>
+          <ol>
+            {c.teams.map((t) => {
+              const lg = teamLogo(t);
+              const lo = Math.max(55, t.range?.[0] ?? t.proj_pts - 9);
+              const hi = Math.min(125, t.range?.[1] ?? t.proj_pts + 9);
+              return (
+                <li key={t.id} className={`${t.is_user ? "is-me " : ""}${t.conf_rank === 8 ? "is-line" : ""}`}>
+                  <i>{t.conf_rank}</i>
+                  {lg ? <img src={lg} alt="" draggable={false} /> : <span />}
+                  <span className="tcmp-sp-tn">
+                    <strong>{t.name}</strong>
+                    <small className={`is-${DIR_TONE[t.direction?.key] || "sky"}`}>{t.direction?.label}</small>
+                  </span>
+                  <span className="tcmp-sp-range" title={`${lo}-${hi} points`}>
+                    <i style={{ left: `${((lo - 55) / 70) * 100}%`, width: `${((hi - lo) / 70) * 100}%` }} />
+                    <b style={{ left: `${((t.proj_pts - 55) / 70) * 100}%` }} />
+                  </span>
+                  <b className="tcmp-sp-pts">{t.proj_pts}</b>
+                </li>
+              );
+            })}
+          </ol>
+        </div>
+      ))}
+      <p className="tcmp-lo-note">Projected points from the same team-strength model the sim plays games with, ±9 for the bounces. Top 8 in each conference make it (the line is drawn under 8th).</p>
+    </div>
+  );
+}
+
+function SpMoves({ pre }) {
+  const teams = (pre.projections || []).filter((t) => (t.adds || []).length || (t.losses || []).length);
+  return (
+    <div className="tcmp-sp-two">
+      <div className="tcmp-sp-col">
+        <div className="tcmp-sec-hd">Who changed the most</div>
+        {teams.length ? teams.map((t) => (
+          <div key={t.id} className={`tcmp-lo-card tcmp-sp-move${t.is_user ? " is-me" : ""}`}>
+            <h4><TeamChip t={t} small /> <span className={`tcmp-sp-dir is-${DIR_TONE[t.direction?.key] || "sky"}`}>{t.direction?.label}</span></h4>
+            <div className="tcmp-sp-io">
+              <ul className="is-in">{(t.adds || []).map((a) => <li key={a.name}><b>+</b> {a.name} <small>{a.ovr} · {a.via}</small></li>)}</ul>
+              <ul className="is-out">{(t.losses || []).map((a) => <li key={a.name}><b>−</b> {a.name} <small>{a.ovr}{a.to ? ` → ${a.to.abbr}` : ""}</small></li>)}</ul>
+            </div>
+          </div>
+        )) : <div className="tcmp-quiet">Rosters barely moved this summer.</div>}
+      </div>
+      <div className="tcmp-sp-col">
+        <div className="tcmp-sec-hd">Summer trades</div>
+        {(pre.trades || []).length ? (pre.trades || []).map((tr, i) => (
+          <div key={i} className={`tcmp-lo-card${tr.user ? " is-pick" : ""}`}>
+            <h4>{tr.teams.map((t) => <TeamChip key={t.id} t={t} small />)}</h4>
+            <p>{tr.headline}</p>
+          </div>
+        )) : <div className="tcmp-quiet">No trades this summer.</div>}
+        {(pre.retirements || []).length ? (
+          <div className="tcmp-lo-card">
+            <h4>Retired this summer</h4>
+            <ul>{pre.retirements.map((r) => <li key={r.name}><span><strong>{r.name}</strong><small>{r.position} · {r.ovr} OVR · {r.age}</small></span></li>)}</ul>
+          </div>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+function SpDrama({ pre }) {
+  const cy = pre.contract_years || {};
+  return (
+    <div className="tcmp-sp-three">
+      <div className="tcmp-sp-col">
+        <div className="tcmp-sec-hd">Contract years · {cy.ufa_total || 0} UFAs next summer</div>
+        <ul className="tcmp-sp-list">{(cy.headliners || []).map((p) => <PlayerLine key={p.player_id} p={p} right={money(p.cap_hit)} />)}</ul>
+      </div>
+      <div className="tcmp-sp-col">
+        <div className="tcmp-sec-hd">Your players in a contract year</div>
+        {(cy.yours || []).length ? (
+          <ul className="tcmp-sp-list">{cy.yours.map((p) => <PlayerLine key={p.player_id} p={p} right={p.rights} />)}</ul>
+        ) : <div className="tcmp-quiet">Nobody on your roster is playing for a new deal.</div>}
+      </div>
+      <div className="tcmp-sp-col">
+        <div className="tcmp-sec-hd">Locker-room trouble</div>
+        {(pre.unhappy || []).length ? (
+          <ul className="tcmp-sp-list">{pre.unhappy.map((p, i) => <PlayerLine key={p.player_id || i} p={p} right={p.gripe} />)}</ul>
+        ) : <div className="tcmp-quiet">Every room is happy. For now.</div>}
+        {(pre.holdouts || []).length ? (
+          <>
+            <div className="tcmp-sec-hd">RFA drama</div>
+            <ul className="tcmp-sp-list">{pre.holdouts.map((p, i) => <PlayerLine key={p.player_id || i} p={p} right={p.note} />)}</ul>
+          </>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+function SpPlayers({ pre }) {
+  const w = pre.watch || {};
+  return (
+    <div className="tcmp-sp-three">
+      <div className="tcmp-sp-col">
+        <div className="tcmp-sec-hd">Award favourites</div>
+        {(w.awards || []).map((a) => (
+          <div key={a.award} className="tcmp-lo-card tcmp-sp-award">
+            <h4>{a.award}</h4>
+            <ol>{(a.favorites || []).map((p, i) => <li key={p.player_id || i}><i>{i + 1}</i><strong>{p.name}</strong><small>{p.team?.abbr} · {p.ovr}</small></li>)}</ol>
+          </div>
+        ))}
+      </div>
+      <div className="tcmp-sp-col">
+        <div className="tcmp-sec-hd">Breakout watch</div>
+        <ul className="tcmp-sp-list">{(w.breakout || []).map((p) => <PlayerLine key={p.player_id} p={p} right={Number(p.delta) > 0 ? `▲${p.delta}` : p.pot ? `POT ${p.pot}` : null} />)}</ul>
+        <div className="tcmp-sec-hd">Rookies to watch</div>
+        <ul className="tcmp-sp-list">{(w.rookies || []).map((p) => <PlayerLine key={p.player_id} p={p} />)}</ul>
+      </div>
+      <div className="tcmp-sp-col">
+        <div className="tcmp-sec-hd">Father Time watch</div>
+        <ul className="tcmp-sp-list">{(w.decline || []).map((p) => <PlayerLine key={p.player_id} p={p} right={`${p.age}y`} />)}</ul>
+        {(pre.cup_odds || []).length ? (
+          <div className="tcmp-lo-card tcmp-sp-cup">
+            <h4>Cup favourites (est.)</h4>
+            <ol>{pre.cup_odds.map((t) => <li key={t.id}><TeamChip t={t} small /><b>{t.pct}%</b></li>)}</ol>
+          </div>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+function SpIntl({ pre }) {
+  const it = pre.international || {};
+  return (
+    <div className="tcmp-sp-three">
+      <div className="tcmp-sp-col">
+        <div className="tcmp-sec-hd">On the international calendar</div>
+        <ul className="tcmp-sp-cal">
+          {(it.upcoming || []).map((u) => (
+            <li key={u.name} className={u.nhl_pause ? "is-pause" : ""}>
+              <b>{fmtDate(u.start)}</b>
+              <span><strong>{u.name}</strong><small>{u.host ? `${u.host} · ` : ""}{u.nhl_pause ? "NHL pauses" : "NHL keeps playing"}</small></span>
+            </li>
+          ))}
+        </ul>
+        {it.russia_reinstated != null ? (
+          <p className="tcmp-sp-note">{it.russia_reinstated ? "Russia is back in best-on-best play this season." : "Russia remains out of best-on-best play."}</p>
+        ) : null}
+      </div>
+      <div className="tcmp-sp-col">
+        <div className="tcmp-sec-hd">Last season's champions</div>
+        {(it.results || []).length ? (
+          <ul className="tcmp-sp-list">{it.results.map((r) => <li key={r.name} className="tcmp-sp-pl is-text"><span className="tcmp-sp-pl-name"><strong>{r.name}</strong><small>{r.mvp ? `MVP ${r.mvp}` : ""}</small></span><em>{r.gold}</em></li>)}</ul>
+        ) : <div className="tcmp-quiet">No international results on file from last season.</div>}
+      </div>
+      <div className="tcmp-sp-col">
+        <div className="tcmp-sec-hd">Political tension</div>
+        {(it.tension || []).length ? it.tension.map((t, i) => (
+          <div key={i} className="tcmp-lo-card tcmp-sp-tension">
+            <h4>{(t.pair || []).join(" vs ")} · {t.event}</h4>
+            {(t.demands || []).length ? <ul>{t.demands.map((d) => <li key={d.name}><strong>{d.name}</strong> ({d.team}) wants out to {d.wants}</li>)}</ul> : null}
+            {(t.frost || []).length ? <p>Frosty rooms: {t.frost.join(", ")}</p> : null}
+          </div>
+        )) : <div className="tcmp-quiet">No international grudges carried into this season.</div>}
+      </div>
+    </div>
+  );
+}
+
+function SeasonPreview({ preview, seasonLabel }) {
+  const pre = preview || {};
+  const [tab, setTab] = useState("stories");
+  const me = (pre.projections || []).find((t) => t.is_user);
+  return (
+    <main className="tcmp-main tcmp-sp">
+      <aside className="tcmp-sp-rail">
+        <div className="tcmp-sec-hd">Season preview · {seasonLabel}</div>
+        {me ? (
+          <div className={`tcmp-sp-me is-${DIR_TONE[me.direction?.key] || "sky"}`}>
+            <TeamChip t={me} />
+            <div className="tcmp-sp-me-pts"><b>{me.proj_pts}</b><small>projected points</small></div>
+            <p>
+              {me.conf_rank ? `#${me.conf_rank} in the ${me.conference || "conference"}` : ""} · {me.in_playoffs ? "in the playoffs on paper" : "outside the playoff line on paper"}.
+            </p>
+            <span className="tcmp-sp-dir">{me.direction?.label}: {me.direction?.line}</span>
+          </div>
+        ) : null}
+        <nav className="tcmp-sp-tabs" role="tablist">
+          {SP_TABS.map(([k, label]) => (
+            <button key={k} type="button" role="tab" aria-selected={tab === k} className={tab === k ? "is-on" : ""} onClick={() => setTab(k)}>{label}</button>
+          ))}
+        </nav>
+      </aside>
+      <section className="tcmp-sp-body">
+        {tab === "stories" ? <SpStories pre={pre} /> : null}
+        {tab === "standings" ? <SpStandings pre={pre} /> : null}
+        {tab === "moves" ? <SpMoves pre={pre} /> : null}
+        {tab === "drama" ? <SpDrama pre={pre} /> : null}
+        {tab === "players" ? <SpPlayers pre={pre} /> : null}
+        {tab === "intl" ? <SpIntl pre={pre} /> : null}
+      </section>
+    </main>
+  );
+}
+
 export default function TrainingCamp({ franchiseState = {}, eventData = {}, onContinue, onBack }) {
   const ns = eventData?.next_season || franchiseState?.next_season || {};
   const camp = useMemo(() => {
@@ -579,6 +846,9 @@ export default function TrainingCamp({ franchiseState = {}, eventData = {}, onCo
           <div className="tcmp-views" role="tablist">
             <button type="button" role="tab" aria-selected={view === "camp"} className={view === "camp" ? "is-on" : ""} onClick={() => setView("camp")}>Our camp</button>
             <button type="button" role="tab" aria-selected={view === "league"} className={view === "league" ? "is-on" : ""} onClick={() => setView("league")}>Around the league</button>
+            {camp.preview && Object.keys(camp.preview).length ? (
+              <button type="button" role="tab" aria-selected={view === "preview"} className={view === "preview" ? "is-on" : ""} onClick={() => setView("preview")}>Season preview</button>
+            ) : null}
           </div>
         ) : null}
         <div className="tcmp-facts">
@@ -611,7 +881,7 @@ export default function TrainingCamp({ franchiseState = {}, eventData = {}, onCo
         </div>
       </header>
 
-      {view === "league" ? <LeagueOutlook outlook={camp.outlook} seasonLabel={seasonLabel} /> : (
+      {view === "preview" ? <SeasonPreview preview={camp.preview} seasonLabel={seasonLabel} /> : view === "league" ? <LeagueOutlook outlook={camp.outlook} seasonLabel={seasonLabel} /> : (
       <main className="tcmp-main">
         <section className="tcmp-room" aria-label="Locker room">
           <div className="tcmp-sec-hd">Locker room</div>

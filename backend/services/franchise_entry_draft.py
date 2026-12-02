@@ -3083,81 +3083,62 @@ def _draft_swap_sweeteners(
     climber: Any,
     *,
     ctx: Dict[str, Any],
-    gap: float,
-    exclude: set,
+    gap: float = 0.0,
+    exclude: Optional[set] = None,
+    receiving_team: Any = None,
+    send_pick: Optional[Dict[str, Any]] = None,
+    recv_pick: Optional[Dict[str, Any]] = None,
+    draft_year: int = 0,
+    desperate: float = 0.0,
+    board_rank: int = 99,
+    slots_moved: int = 1,
+    rng: Any = None,
 ) -> Optional[List[Dict[str, Any]]]:
-    """Picks the climbing club adds to pay for a better slot.
+    """Sweeteners the climbing club adds, priced on the same floor as the user desk.
 
-    Returns [] when the slots are close enough to swap straight up, or None when
-    the club cannot cover the gap and the move should be abandoned.
-
-    Small chart gaps must never force a future 2nd — prefer late rounds that
-    actually match the value difference.
+    ``gap`` is ignored. The package has to land in the ratio band or the climb
+    does not happen. Returns the chosen asset dicts, or None when they cannot pay.
     """
-    if gap <= 3.0:
-        return []
-    if climber is None:
+    del gap
+    if league is None or climber is None or receiving_team is None or not send_pick or not recv_pick:
         return None
     try:
-        from app.sim_engine.trades.trade_pick_registry import get_team_owned_picks
-        from app.sim_engine.trades.trade_value import evaluate_pick_asset_value
+        from services.draft_day_trade_offers import (
+            _BAND_STANDARD,
+            _build_trade_down_package,
+            _offer_band,
+            _stable_hash,
+        )
     except Exception:
         return None
-
-    tid = str(getattr(climber, "team_id", None) or getattr(climber, "id", "") or "")
-    # Cap sweetener round by gap so tiny slides never attach a 1st/2nd.
-    if gap < 6.0:
-        max_rnd = 5
-    elif gap < 10.0:
-        max_rnd = 4
-    elif gap < 16.0:
-        max_rnd = 3
-    else:
-        max_rnd = 2
-
-    candidates: List[Tuple[float, int, Dict[str, Any]]] = []
-    for row in get_team_owned_picks(league, tid) or []:
-        pid = str(row.get("pick_id") or "")
-        if not pid or pid in exclude or bool(row.get("resolved")):
-            continue
-        try:
-            rnd = int(row.get("round") or 7)
-        except (TypeError, ValueError):
-            rnd = 7
-        if rnd < 1:
-            rnd = 7
-        if rnd < max_rnd:
-            # Prefer later-or-equal rounds; never attach a better round than the cap.
-            continue
-        try:
-            val = float(evaluate_pick_asset_value(row, climber, climber, league, context=ctx).get("total") or 0.0)
-        except Exception:
-            continue
-        # Skip assets wildly above the gap (future 2nds for a 3-point slide).
-        if val > max(gap * 1.45, 4.0) and gap < 14.0:
-            continue
-        candidates.append((val, rnd, row))
-    if not candidates:
+    if rng is None:
+        rng = __import__("random").Random(
+            _stable_hash(
+                (
+                    str((send_pick or {}).get("pick_id") or ""),
+                    str((recv_pick or {}).get("pick_id") or ""),
+                    "cpu-swap",
+                )
+            )
+        )
+    _tier, band = _offer_band(desperate, board_rank, slots_moved, cant_used=False)
+    if band[0] < _BAND_STANDARD[0]:
+        band = _BAND_STANDARD
+    built = _build_trade_down_package(
+        user_team=receiving_team,
+        partner_team=climber,
+        league=league,
+        ctx=ctx,
+        send_pick=send_pick,
+        partner_pick=recv_pick or {},
+        draft_year=int(draft_year or ctx.get("draft_year") or 0),
+        exclude=set(exclude or ()),
+        band=band,
+        rng=rng,
+    )
+    if built is None:
         return None
-
-    # Cheapest adequate late-round first for modest gaps; largest-first only for big climbs.
-    if gap < 12.0:
-        candidates.sort(key=lambda x: (x[1], x[0]))  # later round, then smaller value
-    else:
-        candidates.sort(key=lambda x: x[0], reverse=True)
-
-    chosen: List[Dict[str, Any]] = []
-    paid = 0.0
-    for val, _rnd, row in candidates:
-        if paid >= gap * 0.75 or len(chosen) >= 2:
-            break
-        if val <= 0.5 or paid + val > gap * 1.55:
-            continue
-        chosen.append(row)
-        paid += val
-    if paid < gap * 0.55:
-        return None
-    return chosen
+    return list(built.get("assets") or [])
 
 
 def _climb_profile(
@@ -3483,7 +3464,6 @@ def _maybe_cpu_draft_day_pick_swap(session: FranchiseSession) -> Optional[Dict[s
         from app.sim_engine.trades.trade_evaluator import evaluate_trade_package
         from app.sim_engine.trades.trade_executor import execute_validated_trade
         from app.sim_engine.trades.cpu_trade_proposer import build_league_trade_context
-        from app.sim_engine.trades.trade_value import slot_curve_value
         from services.draft_pick_ownership import sync_draft_clock_after_trade
         from services.franchise_sim import _enqueue_cpu_trade_popup
     except Exception:
@@ -3499,23 +3479,39 @@ def _maybe_cpu_draft_day_pick_swap(session: FranchiseSession) -> Optional[Dict[s
         ctx["cpu_ambient_trade"] = True
         ctx["draft_day_trade"] = True
         ctx["known_pick_slots"] = build_known_pick_slots(session)
+        try:
+            dy = int(state.get("draft_year") or 0)
+        except (TypeError, ValueError):
+            dy = 0
+        if dy > 0:
+            ctx["draft_year"] = dy
+            ctx["tradeable_draft_year"] = dy
 
-        # Slots are numbered, so the better slot costs real capital. The club
-        # climbing has to add sweeteners instead of swapping straight up.
+        # The club giving up the better slot has to be paid on the same floor
+        # as a user trade-down. A climb that cannot reach it does not happen.
         climber = on_clock if moving_up else partner_id
         counterparty = partner_id if moving_up else on_clock
+        if moving_up:
+            send_slot, recv_slot = partner_slot, on_slot
+        else:
+            send_slot, recv_slot = on_slot, partner_slot
         sweeteners = _draft_swap_sweeteners(
             league,
             team_by_id.get(climber),
             ctx=ctx,
-            gap=abs(slot_curve_value(partner_idx + 1) - slot_curve_value(overall)),
             exclude={pick_a, pick_b},
+            receiving_team=team_by_id.get(counterparty),
+            send_pick=send_slot,
+            recv_pick=recv_slot,
+            draft_year=dy,
+            slots_moved=abs((partner_idx + 1) - overall),
         )
         if sweeteners is None:
             return None
-        for row in sweeteners:
+        for asset in sweeteners:
+            kind = str(asset.get("kind") or "pick")
             package[counterparty].append(
-                {"type": "pick", "id": str(row.get("pick_id") or ""), "team": climber}
+                {"type": "player" if kind == "player" else "pick", "id": str(asset.get("id") or ""), "team": climber}
             )
 
         evaluation = evaluate_trade_package(
@@ -3542,7 +3538,7 @@ def _maybe_cpu_draft_day_pick_swap(session: FranchiseSession) -> Optional[Dict[s
     reason_codes = ["DRAFT_TRADE_UP" if moving_up else "DRAFT_TRADE_DOWN", "PICK_VALUE_REALLOCATION"]
     climb_from, climb_to = (overall, partner_overall) if moving_up else (partner_overall, overall)
     if sweeteners:
-        cost = " and ".join(str(r.get("display") or r.get("pick_id") or "a pick") for r in sweeteners)
+        cost = " and ".join(str(r.get("id") or "a pick") for r in sweeteners)
         reason_text = (
             f"Moved up from #{climb_from} to #{climb_to} to secure a priority target, paying {cost}."
             if moving_up
@@ -3650,6 +3646,24 @@ def accept_draft_day_trade_offer(session: FranchiseSession, offer: Dict[str, Any
         plid = str(plid or "").strip()
         if plid:
             package[user_id].append({"type": "player", "id": plid, "team": partner_id})
+
+    from app.sim_engine.trades.trade_evaluator import package_signature
+    from services.draft_day_trade_offers import trade_offers_cache_key
+
+    live_key = trade_offers_cache_key(session, state)
+    cached = list(state.get("trade_offers") or [])
+    offer_id = str(offer.get("offer_id") or "")
+    live = next((row for row in cached if str(row.get("offer_id") or "") == offer_id), None)
+    signature = package_signature(package)
+    if (
+        live is None
+        or str(state.get("trade_offers_key") or "") != live_key
+        or str(live.get("trade_offers_key") or "") != live_key
+        or str(live.get("validated_signature") or "") != signature
+        or str(offer.get("validated_signature") or "") != signature
+    ):
+        raise ValueError("Offer is stale. The desk has been refreshed.")
+
     ctx = build_league_trade_context(
         league,
         calendar_cursor=int(getattr(session, "calendar_cursor", 0) or 0),
@@ -3688,6 +3702,7 @@ def accept_draft_day_trade_offer(session: FranchiseSession, offer: Dict[str, Any
     state["trade_offers"] = []
     state["draft_day_trade_offers"] = []
     state["pick_trade_offers"] = []
+    state.pop("trade_offers_key", None)
     true_target = str(offer.get("true_target_prospect_id") or offer.get("target_prospect_id") or "").strip()
     if true_target and partner_id:
         intent = dict(state.get("cpu_draft_target_by_team") or {})

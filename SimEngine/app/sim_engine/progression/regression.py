@@ -204,7 +204,15 @@ def apply_regression(player: Any, rng: Any) -> None:
     reasons: List[str] = []
     morale = _morale(player)
     if morale < 0.35:
-        reasons.append("low morale")
+        try:
+            from app.sim_engine.franchise.role_acceptance import cached_scratch_tolerance
+
+            _scratch_tol = cached_scratch_tolerance(player)
+        except Exception:
+            _scratch_tol = 0.0
+        _scratches = int(getattr(player, "healthy_scratches", 0) or 0)
+        if not (_scratch_tol >= 0.5 and _scratches >= 5):
+            reasons.append("low morale")
     if getattr(player, "_trade_demand_active", False):
         reasons.append("trade demand")
     if getattr(player, "_conduct_incident_id", None):

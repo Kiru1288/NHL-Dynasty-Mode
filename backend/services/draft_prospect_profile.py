@@ -1393,30 +1393,37 @@ def _rank_nhl_prior(rank: int) -> float:
 def _analytics_model_grade(row: Dict[str, Any], analytics: Optional[Dict[str, Any]] = None) -> Optional[int]:
     """Stable analytics desk grade from production + rank (not random)."""
     analytics = analytics or {}
-    rank = _i(row.get("rank"), 99)
+    rank = _i(row.get("rank"), 0)
     ovr = _public_ovr(row)
-    score = ovr if ovr > 0 else 62.0
+    score = (ovr if ovr > 0 else 48.0) * 0.72 + 8.0
     war = _f(analytics.get("war"))
     gp = _i(row.get("gp") or row.get("games_played"))
     points = _i(row.get("points"))
     ppg = _f(row.get("ppg"))
     if ppg <= 0 and gp > 0 and points > 0:
         ppg = points / gp
-    if war:
-        score += war * 3.5
+    # Negative WAR pulls the grade. A zero used to be ignored, so a bad
+    # card could not fall.
+    if analytics.get("war") is not None:
+        score += war * 6.0
+    xgf = _f(analytics.get("xgf_pct"))
+    if xgf:
+        score += (xgf - 50.0) * 0.35
     if ppg >= 1.5:
-        score += 8.0
+        score += 6.0
     elif ppg >= 1.0:
-        score += 4.0
-    elif ppg >= 0.7:
-        score += 2.0
+        score += 3.0
+    elif gp >= 12 and ppg < 0.35:
+        score -= 6.0
     if rank <= 3:
-        score += 8.0
+        score += 6.0
     elif rank <= 8:
-        score += 5.0
-    elif rank <= 15:
-        score += 2.0
-    return int(max(52.0, min(96.0, round(score))))
+        score += 3.0
+    elif rank > 200:
+        score -= min(20.0, (rank - 200) / 35.0)
+    elif rank > 64:
+        score -= min(8.0, (rank - 64) / 20.0)
+    return int(max(28.0, min(96.0, round(score))))
 
 
 def _potential_block(row: Dict[str, Any]) -> Optional[Dict[str, Any]]:

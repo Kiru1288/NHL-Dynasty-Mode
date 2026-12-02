@@ -412,6 +412,33 @@ function OutlookTab({ model, profile, war }) {
   );
 }
 
+const KD_EVIDENCE_SOURCES = ["In person", "Tape", "Interview", "Testing"];
+
+function KartEvidence({ evidence }) {
+  const rows = Array.isArray(evidence) ? evidence : [];
+  if (!rows.length) return <p className="kdd-empty">Nothing first-hand yet. A live viewing reads skating and compete, film reads sense and skill, an interview reads character.</p>;
+  return (
+    <div className="dkd-ev">
+      {KD_EVIDENCE_SOURCES.map((src) => {
+        const items = rows.filter((e) => e.source === src);
+        if (!items.length) return null;
+        return (
+          <div key={src} className="dkd-ev-group">
+            <span className="dkd-ev-src">{src}</span>
+            <ul>
+              {items.map((e) => (
+                <li key={`${e.source}-${e.trait}`} className={`grade-${String(e.grade || "").toLowerCase().replace(/\s+/g, "-")}`}>
+                  <em>{e.trait}</em><b>{e.grade}</b>{e.scout ? <small>{e.scout}{e.date ? ` · ${e.date}` : ""}</small> : null}
+                </li>
+              ))}
+            </ul>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 function DeskTab({ war, busy, onAssign, onAction, meta }) {
   const file = war?.file || {};
   const scouts = Array.isArray(war?.scouts) ? war.scouts : [];
@@ -428,8 +455,8 @@ function DeskTab({ war, busy, onAssign, onAction, meta }) {
                 <div className="kdd-scout-face" aria-hidden="true">{s.name.split(" ").map((w) => w[0]).join("")}</div>
                 <div className="kdd-scout-main">
                   <b>{s.name}</b>
-                  <em>{s.region} · {s.tier}</em>
-                  <span>{s.load} on file · ~{s.days_to_72}d to exact OVR</span>
+                  <em>{s.region} · {s.personality || s.tier}</em>
+                  <span title={s.personality_blurb || ""}>{s.hit_rate != null ? `${s.hit_rate}% hit rate · ${s.years} yrs · ` : ""}{s.load} on file</span>
                 </div>
                 {s.recommended && !on ? <span className="kdd-rec">Best fit</span> : null}
                 <button type="button" className={`kdd-btn${on ? " is-on" : ""}`} disabled={busy} onClick={() => onAssign(on ? "" : s.id)}>
@@ -454,14 +481,21 @@ function DeskTab({ war, busy, onAssign, onAction, meta }) {
 
       <SectionCard title="Budget & trips" aside={`${money(budget.left)} left of ${money(budget.total)}`} tone="green">
         <div className="kdd-trips">
-          <button type="button" className="kdd-trip" disabled={busy} onClick={() => onAction("player_focus")}>
-            <b>Scout visit</b><span>+file now · {money(prices.player_focus)}</span>
+          <button type="button" className="kdd-trip" disabled={busy} onClick={() => onAction("live_viewing")}>
+            <b>Live viewing</b><span>Skating, battles, compete · {money(prices.live_viewing ?? prices.player_focus)}</span>
           </button>
           <button type="button" className="kdd-trip" disabled={busy || file.film_study_done} onClick={() => onAction("film_study")}>
-            <b>Film study</b><span>{file.film_study_done ? "Done" : `Needs a scout or shortlist · ${money(prices.film_study)}`}</span>
+            <b>Film study</b><span>{file.film_study_done ? "Done" : `Sense, playmaking, shot · ${money(prices.film_study)}`}</span>
+          </button>
+          <button type="button" className="kdd-trip" disabled={busy || file.interview_status === "Completed"} onClick={() => onAction("interview")}>
+            <b>Interview</b><span>{file.interview_status === "Completed" ? "Done" : `Coachability, habits, maturity · ${money(prices.interview)}`}</span>
           </button>
         </div>
         <i className="kdd-budgetbar"><s style={{ width: `${budget.total ? Math.min(100, (budget.used / budget.total) * 100) : 0}%` }} /></i>
+      </SectionCard>
+
+      <SectionCard title="Evidence on file" aside="Each kind of look turns up different things" tone="blue" className="is-span2">
+        <KartEvidence evidence={file.evidence || meta?.evidence} />
       </SectionCard>
 
       <SectionCard title="Scout notes" aside={file.red_flags?.length ? `${file.red_flags.length} red flag(s)` : ""} tone="red">
