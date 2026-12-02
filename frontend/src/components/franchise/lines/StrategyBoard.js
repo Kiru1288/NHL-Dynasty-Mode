@@ -1,19 +1,13 @@
 import React, { useMemo, useState } from "react";
 import SystemsPanel from "./SystemsPanel";
+import { PLANNING_MINUTES, shownShare as shareOf } from "../../../utils/lineDeployment";
 
-/* Strategy Board deck — sits above the line editor.
-   Five tabs, FHM-style: Identity · Tactics · Deployment · Performance · Adjustments.
-   Everything is read from data the screen already has (lines, roster rows with the
-   backend chemistry profile, the chemistry report, the coach archetype and record).
-   Controls call the editor's own handlers (onDeploy / onShareSet / onCoach), so the
-   lineup save path is unchanged. */
+/* Strategy and results use the same lineup state as the editor below. */
 
 const arr = (v) => (Array.isArray(v) ? v : []);
-const num = (v, d = null) => (Number.isFinite(Number(v)) ? Number(v) : d);
+const num = (v, d = null) => (v != null && Number.isFinite(Number(v)) ? Number(v) : d);
 const cap = (v) => (v ? String(v).charAt(0).toUpperCase() + String(v).slice(1) : "");
 const avg = (xs) => { const ok = xs.filter((x) => Number.isFinite(x)); return ok.length ? ok.reduce((a, b) => a + b, 0) / ok.length : null; };
-const FWD_SHARE_DEFAULT = [33, 28, 22, 17];
-const DEF_SHARE_DEFAULT = [45, 33, 22];
 
 /* Mirrors SimEngine systems/chemistry.py _COACH_SYSTEM_FIT (favoured, penalised). */
 const COACH_SYSTEMS = {
@@ -50,10 +44,6 @@ const STYLE_LABEL = {
 const SKILL_STYLES = new Set(["playmaker", "sniper", "offensive_defenseman", "puck_mover"]);
 const GRIT_STYLES = new Set(["grinder", "enforcer", "power_forward", "shutdown", "defensive_defenseman"]);
 
-function shareOf(line, i, group) {
-  const n = Number(line?.toi_share);
-  return Number.isFinite(n) ? n : ((group === "defense" ? DEF_SHARE_DEFAULT : FWD_SHARE_DEFAULT)[i] || 10);
-}
 function zoneOf(line, i) { return line?.zone || (i < 2 ? "offensive" : "defensive"); }
 function usageOf(line, i) { return line?.usage || (i < 2 ? "attack" : "checking"); }
 function pairRoleOf(line, i) { return line?.pair_role || (i === 0 ? "shutdown" : i === 1 ? "neutral" : "sheltered"); }
@@ -183,18 +173,15 @@ function Choice({ value, options, onPick }) {
   </div>;
 }
 
-const TABS = [["identity", "Identity"], ["systems", "Systems"], ["tactics", "Tactics"], ["deploy", "Deployment"], ["perf", "Performance"], ["adjust", "Adjustments"]];
+const TABS = [["systems", "Systems & identity"], ["deploy", "Deployment"], ["perf", "Performance"]];
 const TAB_INFO = {
-  identity: ["Who your lineup is", "Your identity is read from who dresses and how much they play. Drag the two dials to reshape every line at once: how aggressively they're deployed, and how ice time is spread."],
-  tactics: ["How each unit plays", "For every forward line pick its zone starts and style; for every D pair pick its matchup. Set how much your coach overrides you once the puck drops."],
   deploy: ["Who plays how much", "Split even-strength ice time between your units. Forwards and defence each have to add up to 100%. Use − / + per unit, or the minutes sliders on the lines."],
   perf: ["Is the plan working?", "Results, room chemistry and a report on every unit, from the same model the sim uses."],
   systems: ["How you play without the puck and with it", "Pick your forecheck, defensive coverage, breakout, zone attack, power play and penalty kill. See who fits each, who in the league fits best, and who would click on any of your lines. Systems change the chances you create and allow in every game."],
-  adjust: ["What to fix", "Your staff's red flags. Where a fix is simple, one click applies it."],
 };
 
-export default function StrategyBoard({ franchiseState, lineState, playerMap, chemistryByUnit, chemReport, onDeploy, onShareSet, onCoach, shareTotals, onApplyLines }) {
-  const [tab, setTab] = useState(() => { try { return window.localStorage.getItem("sbd.tab") || "identity"; } catch (e) { return "identity"; } });
+export default function StrategyBoard({ franchiseState, lineState, playerMap, chemistryByUnit, chemReport, onDeploy, onShareSet, onCoach, shareTotals, onApplyLines, getUnitResults }) {
+  const [tab, setTab] = useState(() => { try { const saved = window.localStorage.getItem("sbd.tab"); return TABS.some(([id]) => id === saved) ? saved : "systems"; } catch (e) { return "systems"; } });
   // Starts folded to its one-line summary: open, it pushed the lines half off the screen.
   const [open, setOpen] = useState(() => { try { return window.localStorage.getItem("sbd.open2") === "1"; } catch (e) { return false; } });
   const pickTab = (id) => {
@@ -221,7 +208,7 @@ export default function StrategyBoard({ franchiseState, lineState, playerMap, ch
         const chem = chemistryByUnit?.[`${group}:${line.id}`] || null;
         const fits = players.map(({ slot, p }) => ({ slot, p, fit: playerFit(p, group, line, i, system) }));
         const [role, roleWhy] = unitRole(group, line, i);
-        rows.push({ group, line, i, share, chem, fits, role, roleWhy, minutes: Math.round((share / 100) * 60), fitAvg: avg(fits.map((f) => f.fit.score)) });
+        rows.push({ group, line, i, share, chem, fits, role, roleWhy, minutes: (share / 100 * PLANNING_MINUTES.EV).toFixed(1), fitAvg: avg(fits.map((f) => f.fit.score)) });
       });
     }
     return rows;
@@ -319,7 +306,7 @@ export default function StrategyBoard({ franchiseState, lineState, playerMap, ch
         <nav className="ccx-tabs sbd-tabs" role="tablist" aria-label="Strategy sections">
           {TABS.map(([id, label]) => (
             <button key={id} type="button" role="tab" aria-selected={open && tab === id} className={`ccx-tab ${open && tab === id ? "is-active" : ""}`} onClick={() => pickTab(id)}>
-              {label}{id === "adjust" && suggestions.length ? <span className="ccx-tab__count">{suggestions.length}</span> : null}
+              {label}
             </button>
           ))}
         </nav>
@@ -331,18 +318,18 @@ export default function StrategyBoard({ franchiseState, lineState, playerMap, ch
             <span className="ccx-kicker">Strategy board · {TABS.find(([id]) => id === tab)?.[1]}</span>
             <h2>{TAB_INFO[tab]?.[0]}</h2>
             <p>{TAB_INFO[tab]?.[1]}</p>
-            <p className="sbd-hero__save">Changes here go into your lines. Hit <b>Save</b> (top right) to lock them in for the next game.</p>
+            {tab !== "perf" ? <p className="sbd-hero__save">{tab === "systems" ? <>Systems apply when you choose <b>Run this system</b>. Style dial changes use <b>Save lines</b>.</> : <>Use <b>Save lines</b> to keep deployment changes.</>}</p> : null}
           </div>
           <div className="sbd-hero__tiles">
             <div className="sbd-hero__tile"><small>Identity</small><b>{identity.label}</b></div>
-            <div className={`sbd-hero__tile is-${synergy.score == null ? "mid" : fitTone(synergy.score)}`}><small>System fit</small><b>{synergy.score ?? "—"}</b></div>
+            <div className={`sbd-hero__tile is-${synergy.score == null ? "mid" : fitTone(synergy.score)}`}><small>Coach alignment</small><b>{synergy.score == null ? "—" : synergy.score >= 70 ? "Strong" : synergy.score >= 52 ? "Mixed" : "Weak"}</b></div>
             <div className="sbd-hero__tile"><small>Coach</small><b>{system.label}</b></div>
             <div className="sbd-hero__tile"><small>Bench</small><b>{benchLabel}</b></div>
             <div className={`sbd-hero__tile ${fTot === 100 && dTot === 100 ? "is-good" : fTot == null ? "" : "is-bad"}`}><small>Ice time F / D</small><b>{fTot ?? "—"}% / {dTot ?? "—"}%</b></div>
           </div>
-          <button type="button" className="sbd-back" onClick={closeBoard}>◀ Back to lines</button>
+          <button type="button" className="sbd-back" onClick={closeBoard}>Collapse board</button>
         </div>
-        {tab === "identity" ? (
+        {tab === "systems" ? <details className="sbd-inline-details"><summary>Team identity and style</summary>
           <div className="sbd-grid sbd-grid--identity">
             <article className="sbd-card sbd-card--hero">
               <span className="ccx-kicker">Tactical identity</span>
@@ -370,9 +357,9 @@ export default function StrategyBoard({ franchiseState, lineState, playerMap, ch
               </div>
             </article>
           </div>
-        ) : null}
+        </details> : null}
 
-        {tab === "tactics" ? (
+        {tab === "deploy" ? <details className="sbd-inline-details"><summary>Unit tactics and coach autonomy</summary>
           <div className="sbd-grid sbd-grid--tactics">
             <article className="sbd-card sbd-span">
               <span className="ccx-kicker">Bench management</span>
@@ -399,11 +386,11 @@ export default function StrategyBoard({ franchiseState, lineState, playerMap, ch
               </article>
             ))}
           </div>
-        ) : null}
+        </details> : null}
 
         {tab === "deploy" ? (
           <div className="sbd-deploy">
-            {[["forwards", "Forward lines", "Of 60 minutes at even strength each line skates about"], ["defense", "Defence pairs", "Pairs split the night; the top pair usually plays 22–25 minutes"]].map(([group, title, note]) => {
+            {[["forwards", "Forward lines"], ["defense", "Defence pairs"]].map(([group, title]) => {
               const rows = units.filter((u) => u.group === group);
               const total = shareTotals ? Math.round(shareTotals[group]) : Math.round(rows.reduce((a, u) => a + u.share, 0));
               return (
@@ -412,7 +399,7 @@ export default function StrategyBoard({ franchiseState, lineState, playerMap, ch
                   <div className="sbd-stack" aria-hidden>
                     {rows.map((u) => <i key={u.line.id} style={{ flexGrow: Math.max(1, u.share) }} className={`is-${u.i}`}>{Math.round(u.share)}%</i>)}
                   </div>
-                  <p className="sbd-dim">{note}.</p>
+                  <p className="sbd-dim">Estimated for {PLANNING_MINUTES.EV} minutes at even strength.</p>
                   <table className="ccx-table sbd-toi">
                     <thead><tr><th>Unit</th><th>Role</th><th>Share</th><th>~Min</th><th>Fit</th><th /></tr></thead>
                     <tbody>
@@ -421,7 +408,7 @@ export default function StrategyBoard({ franchiseState, lineState, playerMap, ch
                           <td><b>{u.line.name || `${group === "defense" ? "Pair" : "Line"} ${u.i + 1}`}</b><small>{u.fits.map((f) => f.p.name.split(" ").slice(-1)[0]).join(" · ") || "Empty"}</small></td>
                           <td title={u.roleWhy}>{u.role}</td>
                           <td className="is-num">{Math.round(u.share)}%</td>
-                          <td className="is-num">{group === "defense" ? Math.round((u.share / 100) * 60 * 1.0) : u.minutes}</td>
+                          <td className="is-num">{u.minutes}</td>
                           <td className={`is-num is-${u.fitAvg == null ? "mid" : fitTone(u.fitAvg)}`}>{u.fitAvg == null ? "—" : Math.round(u.fitAvg)}</td>
                           <td className="sbd-steps">
                             <button type="button" className="ccx-btn ccx-btn--sm" onClick={() => onShareSet?.(group, u.line.id, Math.max(0, Math.round(u.share) - 1))} aria-label="Less ice time">−</button>
@@ -477,33 +464,34 @@ export default function StrategyBoard({ franchiseState, lineState, playerMap, ch
             <article className="sbd-card sbd-span">
               <span className="ccx-kicker">Unit report</span>
               <table className="ccx-table">
-                <thead><tr><th>Unit</th><th>Role</th><th>Chem</th><th>Coach fit</th><th>Usage happy</th><th>Morale</th><th>Read</th></tr></thead>
+                <thead><tr><th>Unit</th><th>Role</th><th>Modeled chemistry</th><th>Shared GP</th><th>GF–GA</th><th>xGF%</th><th>Read</th></tr></thead>
                 <tbody>
                   {units.map((u) => {
                     const c = u.chem || {};
-                    const read = c.concerns?.[0] || c.factors?.[0] || (num(c.score) >= 70 ? "Clicking." : num(c.score) < 45 ? "Not clicking yet." : "Finding its feet.");
+                    const results = getUnitResults?.(u.group, Object.values(u.line.slots || {}).map((id) => playerMap[id]));
+                    const read = c.concerns?.[0] || c.factors?.[0] || "";
                     return (
                       <tr key={`${u.group}-${u.line.id}`}>
                         <td><b>{u.line.name || `${u.group === "defense" ? "Pair" : "Line"} ${u.i + 1}`}</b></td>
                         <td>{u.role}</td>
                         <td className={`is-num is-${num(c.score) == null ? "mid" : fitTone(c.score)}`}>{num(c.score) ?? "—"}{c.projected ? "*" : ""}</td>
-                        <td className="is-num">{num(c.coachFit) ?? (u.fitAvg != null ? Math.round(u.fitAvg) : "—")}</td>
-                        <td className="is-num">{num(c.usageSatisfaction) ?? "—"}</td>
-                        <td className="is-num">{num(c.morale) ?? "—"}</td>
+                        <td className="is-num">{results?.gp ?? "—"}</td>
+                        <td className="is-num">{results?.gp ? `${results.gf}–${results.ga}` : "—"}</td>
+                        <td className="is-num">{results?.xgf_pct == null ? "—" : Math.round(results.xgf_pct)}</td>
                         <td className="sbd-read">{typeof read === "string" ? read : read?.text || read?.label || ""}</td>
                       </tr>
                     );
                   })}
                 </tbody>
               </table>
-              <p className="sbd-dim">* projected from unsaved changes. Chemistry, coach fit and usage come from the same model the sim uses.</p>
+              <p className="sbd-dim">* projected from unsaved changes. Shared results are recorded for the exact unit at even strength this season.</p>
             </article>
           </div>
         ) : null}
 
         {tab === "systems" ? <SystemsPanel lineState={lineState} playerMap={playerMap} /> : null}
 
-        {tab === "adjust" ? (
+        {tab === "deploy" && suggestions.length ? <details className="sbd-inline-details"><summary>Staff observations ({suggestions.length})</summary>
           <div className="sbd-adjust">
             {suggestions.length ? suggestions.map((sg) => (
               <div key={sg.key} className={`sbd-tip is-${sg.tone}`}>
@@ -515,7 +503,7 @@ export default function StrategyBoard({ franchiseState, lineState, playerMap, ch
               <div className="sbd-tip is-good"><span className="sbd-tip__mark" aria-hidden>✓</span><p>No red flags. Every unit has a job that suits it, and the coach is on board.</p></div>
             )}
           </div>
-        ) : null}
+        </details> : null}
       </div> : null}
     </section>
   );

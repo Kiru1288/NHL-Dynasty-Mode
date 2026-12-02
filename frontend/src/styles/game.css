@@ -96655,10 +96655,8 @@ html:not(#_) .showcase-popup__panel:has(.kd-popup-offer) .media-alert__body-scro
    lines), hero with what the tab does, special-teams ice-time panel,
    readable inspector and section headings.
    ========================================================================== */
-/* Strategy board: open = its own page, lines hidden behind "Back to lines" */
-html:not(#_) .linebuilder-root.kl .kl-shell:has(> .sbd.is-open) > .lb-workspace { display: none !important; }
-html:not(#_) .linebuilder-root.kl .kl-shell:has(> .sbd.is-open) > .kl-hero { display: none !important; }
-html:not(#_) .linebuilder-root.kl .kl-shell > .sbd.is-open { flex: 1 1 auto !important; min-height: 0 !important; display: flex !important; flex-direction: column !important; margin: 12px 18px 16px !important; overflow: hidden !important; }
+/* Keep the editor below the open strategy board. */
+html:not(#_) .linebuilder-root.kl .kl-shell > .sbd.is-open { flex: 0 1 38vh !important; max-height: 38vh; min-height: 0 !important; display: flex !important; flex-direction: column !important; margin: 8px 18px !important; overflow: hidden !important; }
 html:not(#_) .linebuilder-root.kl .sbd.is-open .sbd-body { position: static !important; flex: 1 1 auto !important; max-height: none !important; min-height: 0 !important; overflow: auto !important; margin: 10px 0 0 !important; padding: 0 4px 12px !important; background: none !important; border: 0 !important; box-shadow: none !important; border-radius: 0 !important; }
 html:not(#_) .sbd-hero { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1.6fr) auto; gap: 16px; align-items: center; margin: 0 0 16px; padding: 16px 20px; border-radius: 16px; background: linear-gradient(135deg, var(--ccx-paper), var(--ccx-cream)); box-shadow: var(--ccx-outline), var(--ccx-drop); color: var(--ccx-ink); }
 html:not(#_) .sbd-hero .ccx-kicker { color: #b2361f !important; }
@@ -96667,6 +96665,52 @@ html:not(#_) .sbd-hero p { margin: 0 0 6px !important; font: 600 14px/1.45 var(-
 html:not(#_) .sbd-hero .sbd-hero__save { font-size: 12.5px !important; color: #4b5a82 !important; }
 html:not(#_) .sbd-hero__tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 8px; }
 html:not(#_) .sbd-hero__tile { display: flex; flex-direction: column; gap: 4px; padding: 9px 11px; border-radius: 11px; background: var(--ccx-ink); box-shadow: var(--ccx-drop-sm); }
+html:not(#_) .linebuilder-root.kl .kl-hero--lineup { grid-template-columns: repeat(auto-fit, minmax(min(225px, 100%), 1fr)); gap: 8px; padding-top: 8px; }
+html:not(#_) .linebuilder-root.kl .kl-hero--lineup .kl-tile { padding: 6px 10px; }
+html:not(#_) .linebuilder-root.kl .kl-cards .kl-card { flex: 0 1 170px; }
+html:not(#_) .linebuilder-root.kl .kl-card-stats { flex-wrap: wrap; font-size: 10px; }
+html:not(#_) .linebuilder-root.kl .kl-workload-chip { font-weight: 800; color: #294777; }
+html:not(#_) .linebuilder-root.kl .kl-unit-issue { grid-column: 2 / -1; display: flex; gap: 8px; align-items: center; color: #7e2b18; font-size: 12px; }
+html:not(#_) .linebuilder-root.kl .kl-min input[type="range"] { min-width: 0; min-height: 24px; }
+html:not(#_) .linebuilder-root.kl.lb-ahl .kl-rail:not(.kl-rail--goalies) { grid-template-columns: 62px minmax(0, 1fr) auto 22px; }
+html:not(#_) .linebuilder-root.kl .sbd-inline-details { margin-bottom: 12px; }
+html:not(#_) .linebuilder-root.kl .sbd-inline-details > summary { cursor: pointer; padding: 8px 12px; font-weight: 800; color: var(--ccx-ink); background: var(--ccx-paper); border-radius: 8px; }
+.syh-categories { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.syh-categories button { display: grid; gap: 3px; padding: 6px 8px; text-align: left; background: var(--ccx-paper, #fff); color: var(--ccx-ink, #15234a); border: 1px solid currentColor; border-radius: 6px; }
+.syh-categories button[aria-pressed="true"] { background: #c7eaff; outline: 2px solid currentColor; }
+.syh-categories small { font-size: 11px; }
+html:not(#_):not(#__) .linebuilder-root .fm-unit.st-rink { background: #edf8ff !important; border-radius: 42px 42px 12px 12px !important; overflow: hidden; }
+html:not(#_):not(#__) .linebuilder-root .fm-unit.st-rink .fm-card { z-index: 3; }
+.st-rink-markings { position: absolute; inset: 0; pointer-events: none; }
+.st-rink-markings i { position: absolute; display: block; }
+.st-rink-goal-line, .st-rink-blue-line { width: 100%; left: 0; border-top: 3px solid #bd4a5d; top: 13%; }
+.st-rink-markings .st-rink-blue-line { border-color: #356aba; top: 93%; }
+.st-rink-crease { top: 13%; left: 44%; width: 12%; height: 13%; border: 2px solid #bd4a5d; border-radius: 0 0 100% 100%; background: #a2daef; }
+.st-rink-net { bottom: 87%; left: 46%; width: 8%; height: 8%; border: 2px solid #bd4a5d; border-radius: 40% 40% 0 0; background: #fff; }
+.st-rink-circle { top: 38%; width: 15%; aspect-ratio: 1; border: 2px solid #bd4a5d; border-radius: 50%; }
+.st-rink-circle::after { content: ""; position: absolute; inset: calc(50% - 3px); border-radius: 50%; background: #bd4a5d; }
+.st-rink-circle--left { left: 18%; }
+.st-rink-circle--right { right: 18%; }
+@media (max-width: 1150px) {
+  html:not(#_) .linebuilder-root.kl .kl-rail,
+  html:not(#_) .linebuilder-root.kl.lb-ahl .kl-rail:not(.kl-rail--goalies) { grid-template-columns: 56px minmax(0, 1fr) 22px; }
+  html:not(#_) .linebuilder-root.kl .kl-rail > .kl-ctrl { grid-column: 2 / 3; flex-wrap: wrap; }
+  html:not(#_) .linebuilder-root.kl .kl-rail > .kl-menu-btn { grid-column: 3; grid-row: 1; }
+  html:not(#_) .linebuilder-root.kl.kl-st .lb-workspace { grid-template-columns: minmax(0, 1fr) !important; }
+  html:not(#_) .linebuilder-root.kl.kl-st .lb-modebar { display: flex !important; }
+  html:not(#_) .linebuilder-root.kl.kl-st .lb-inspector-region:not(.open) { display: none !important; }
+}
+@media (max-width: 700px) {
+  html:not(#_) .linebuilder-root.kl .kl-rail { gap: 6px; padding: 6px; }
+  html:not(#_) .linebuilder-root.kl .kl-card { grid-template-columns: minmax(0, 1fr) auto; gap: 3px; padding: 7px 4px; }
+  html:not(#_) .linebuilder-root.kl .kl-card > .kl-face { display: none; }
+  html:not(#_) .linebuilder-root.kl .kl-card-name { font-size: 12px !important; }
+  html:not(#_) .linebuilder-root.kl .kl-ovr { font-size: 12px !important; padding: 1px 3px !important; }
+  html:not(#_) .linebuilder-root.kl .kl-link { flex-basis: 5px; }
+  html:not(#_) .linebuilder-root.kl .kl-link i { width: 5px; }
+  html:not(#_):not(#__) .linebuilder-root .fm-unit.st-rink .fm-card { grid-template-columns: minmax(0, 1fr) !important; grid-template-areas: "slot" "name" "meta" !important; padding: 5px !important; }
+  html:not(#_):not(#__) .linebuilder-root .fm-unit.st-rink .fm-card-face { display: none !important; }
+}
 html:not(#_) .sbd-hero__tile small { font: 400 9px/1.1 var(--ccx-pixel); text-transform: uppercase !important; color: var(--ccx-sky); }
 html:not(#_) .sbd-hero__tile b { font: 400 18px/1.05 var(--ccx-display); color: var(--ccx-yellow); }
 html:not(#_) .sbd-hero__tile.is-good b { color: var(--ccx-lime); }
