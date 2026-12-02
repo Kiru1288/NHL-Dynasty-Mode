@@ -23,6 +23,7 @@ SEASON_END = (4, 19)
 TARGET_GP = 72
 F_TOI = [18.5, 15.5, 12.5, 8.5]  # minutes per forward by line
 D_TOI = [23.0, 19.5, 15.5]
+AHL_SLOT_BUCKETS = {"forwards": "F", "defense": "D", "goalies": "G"}
 LEDGER_VERSION = 1
 AHL_STRENGTH_SLOPE = 30.0  # OVR points of roster edge per e-fold of scoring rate
 
@@ -291,11 +292,10 @@ def _clean_lines(team: Any, lines: Any, *, healthy_only: bool = False) -> Dict[s
             got = (src.get(unit["id"]) or {}).get("slots") or {}
             for slot in unit["slots"]:
                 pid = str(got.get(slot) or "")
-                if pid in roster and pid not in used:
+                if pid in roster and pid not in used and position_bucket(roster[pid]) == AHL_SLOT_BUCKETS[group]:
                     unit["slots"][slot] = pid
                     used.add(pid)
-    want = {"forwards": "F", "defense": "D", "goalies": "G"}
-    for group, bucket in want.items():
+    for group, bucket in AHL_SLOT_BUCKETS.items():
         extras = sorted(
             (p for k, p in roster.items() if k not in used and position_bucket(p) == bucket and not _injured(p)),
             key=development_priority,
@@ -327,7 +327,7 @@ def save_user_ahl_lines(session: Any, lines: Dict[str, Any]) -> Dict[str, Any]:
     team = session.team_by_id.get(str(session.user_team_id))
     if team is None:
         raise ValueError("No user team")
-    roster = {player_key(p) for p in _ahl_players(team)}
+    roster = {player_key(p): p for p in _ahl_players(team)}
     seen = set()
     for group in ("forwards", "defense", "goalies"):
         for unit in (lines or {}).get(group) or []:
@@ -339,6 +339,8 @@ def save_user_ahl_lines(session: Any, lines: Dict[str, Any]) -> Dict[str, Any]:
                     raise ValueError("A player in these lines is not on your AHL roster.")
                 if pid in seen:
                     raise ValueError("A player appears in two AHL slots.")
+                if position_bucket(roster[pid]) != AHL_SLOT_BUCKETS[group]:
+                    raise ValueError(f"A player cannot be assigned to AHL slot {slot}.")
                 seen.add(pid)
     session.ahl_lines[str(session.user_team_id)] = _clean_lines(team, lines)
     return build_ahl_lines_payload(session)
@@ -596,6 +598,43 @@ def _install_lines(session: Any, st: Dict[str, Any], iso: str, touched: set) -> 
                 continue
 
 
+def _day_matchups(teams: List[Any], gp_of: Dict[str, int], season: int, day: _dt.date) -> List[Tuple[Any, Any]]:
+    rng = _rng("ahlday", season, day.isoformat())
+    start = _dt.date(season, *SEASON_START)
+    end = _dt.date(season + 1, *SEASON_END)
+    pace = TARGET_GP * ((day - start).days + 1) / _season_days(season)
+    eligible = [team for team in sorted(teams, key=_tid) if gp_of[_tid(team)] < TARGET_GP]
+    owed = sum(TARGET_GP - gp_of[_tid(team)] for team in eligible)
+    count = round(owed / max(1, (end - day).days + 1) + rng.gauss(0.0, 0.8))
+    count = len(eligible) if day == end else max(0, min(len(eligible), count))
+    ranked = sorted(eligible, key=lambda team: (gp_of[_tid(team)] - pace) + rng.random() * 1.5)
+    playing = ranked[:count - count % 2]
+    rng.shuffle(playing)
+    return list(zip(playing[::2], playing[1::2]))
+
+
+def _next_ahl_game(session: Any, st: Dict[str, Any], team: Any) -> Optional[Dict[str, Any]]:
+    season = st["season"]
+    day = _dt.date(season, *SEASON_START)
+    if st.get("last_iso"):
+        day = max(day, _dt.date.fromisoformat(st["last_iso"]) + _dt.timedelta(days=1))
+    end = _dt.date(season + 1, *SEASON_END)
+    teams = [candidate for candidate in _teams(session) if _ahl_players(candidate)]
+    gp_of = {_tid(candidate): int((st["teams"].get(_tid(candidate)) or {}).get("gp") or 0) for candidate in teams}
+    team_id = _tid(team)
+    if team_id not in gp_of or gp_of[team_id] >= TARGET_GP or len(teams) < 2:
+        return None
+    while day <= end:
+        for home, away in _day_matchups(teams, gp_of, season, day):
+            if team_id in (_tid(home), _tid(away)):
+                at_home = team_id == _tid(home)
+                return {"date": day.isoformat(), "home": at_home, "opp_name": _affiliate_name(away if at_home else home)}
+            gp_of[_tid(home)] += 1
+            gp_of[_tid(away)] += 1
+        day += _dt.timedelta(days=1)
+    return None
+
+
 def sync_ahl_to_date(session: Any, iso: Optional[str] = None, max_days: int = 400) -> int:
     """Play every AHL game day from the last synced date through ``iso``. Returns games played."""
     st = ensure_ahl_state(session)
@@ -624,30 +663,13 @@ def sync_ahl_to_date(session: Any, iso: Optional[str] = None, max_days: int = 40
     teams = [t for t in _teams(session) if _ahl_players(t)]
     if len(teams) < 2:
         return 0
-    p_play = TARGET_GP / float(_season_days(sy))
     games = 0
     touched: set = set()
     days = 0
     while cur <= end and days < max_days:
         d_iso = cur.isoformat()
-        rng = _rng("ahlday", sy, d_iso)
-        # Clubs behind their pace play first; nobody passes the season length.
-        days_total = float(_season_days(sy))
-        pace = TARGET_GP * ((cur - season_start).days + 1) / days_total
         gp_of = {_tid(t): int((st["teams"].get(_tid(t)) or {}).get("gp") or 0) for t in teams}
-        open_t = [t for t in sorted(teams, key=_tid) if gp_of[_tid(t)] < TARGET_GP]
-        owed = sum(TARGET_GP - gp_of[_tid(t)] for t in open_t)
-        days_left = max(1, (season_end - cur).days + 1)
-        k = int(round(owed / days_left + rng.gauss(0.0, 0.8)))
-        k = max(0, min(len(open_t), k))
-        if cur == season_end:
-            k = len(open_t)
-        k -= k % 2
-        ranked = sorted(open_t, key=lambda t: (gp_of[_tid(t)] - pace) + rng.random() * 1.5)
-        playing = ranked[:k]
-        rng.shuffle(playing)
-        for i in range(0, len(playing) - 1, 2):
-            home, away = playing[i], playing[i + 1]
+        for home, away in _day_matchups(teams, gp_of, sy, cur):
             _play_game(session, st, home, away, d_iso)
             for t in (home, away):
                 for p in _ahl_players(t):
@@ -754,7 +776,7 @@ def build_ahl_lines_payload(session: Any) -> Dict[str, Any]:
         except Exception:
             _swallowed_log.debug("suppressed exception", exc_info=True)
     roster.sort(key=lambda x: x["ovr"], reverse=True)
-    return {"ok": True, "team_name": _affiliate_name(team), "lines": lines, "roster": roster,
+    return {"ok": True, "team_name": _affiliate_name(team), "lines": lines, "roster": roster, "next_game": _next_ahl_game(session, st, team),
             "custom": bool(session.ahl_lines.get(str(session.user_team_id))), "toi_by_line": {"forwards": F_TOI, "defense": D_TOI}}
 
 

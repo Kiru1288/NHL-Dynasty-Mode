@@ -1,11 +1,11 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { getFranchiseSystems, getSystemOption, getSystemsLineFit, setFranchiseSystem } from "../../../services/franchiseService";
 import { useGameUI } from "../../../game/GameUIContext";
 import { SCREENS } from "../../../game/constants";
 
 /**
- * Strategy board → Systems hub. A spinning wheel of 12 categories (forecheck, neutral
- * zone, D-zone, breakout, entries, O-zone, D activation, shots, physical, tempo, PP, PK),
+ * Strategy board → Systems hub. Categories include forecheck, neutral
+ * zone, D-zone, breakout, entries, O-zone, D activation, shots, physical, tempo, PP, PK.
  * an option carousel per category with its real stat impact for this roster, your fits
  * (with the skills behind them and what each player has learned), the league's best fits,
  * and what the system has actually done to your numbers since you switched.
@@ -48,7 +48,6 @@ export default function SystemsPanel({ lineState, playerMap }) {
   const { setScreen, setPendingTradeSeed } = useGameUI();
   const [data, setData] = useState(null);
   const [catIdx, setCatIdx] = useState(0);
-  const [turns, setTurns] = useState(0); // unwrapped wheel position, so it spins the short way
   const [optIdx, setOptIdx] = useState(0);
   const [detail, setDetail] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -57,8 +56,6 @@ export default function SystemsPanel({ lineState, playerMap }) {
   const [unitKey, setUnitKey] = useState("");
   const [fit, setFit] = useState(null);
   const [fitBusy, setFitBusy] = useState(false);
-  const wheelRef = useRef(null);
-  const wheelLock = useRef(0);
 
   useEffect(() => {
     let live = true;
@@ -69,7 +66,6 @@ export default function SystemsPanel({ lineState, playerMap }) {
   }, []);
 
   const cats = data?.categories || [];
-  const n = cats.length || 12;
   const c = cats[catIdx] || null;
   const opts = c?.options || [];
   const focus = opts[optIdx] || null;
@@ -92,39 +88,6 @@ export default function SystemsPanel({ lineState, playerMap }) {
       .catch(() => live && setDetail({ ok: false }));
     return () => { live = false; };
   }, [c?.key, focus?.key, data]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  const spinTo = useCallback((i) => {
-    const target = ((i % n) + n) % n;
-    setTurns((t) => {
-      const cur = ((t % n) + n) % n;
-      let d = target - cur;
-      if (d > n / 2) d -= n;
-      if (d < -n / 2) d += n;
-      return t + d;
-    });
-    setCatIdx(target);
-  }, [n]);
-
-  const spin = useCallback((step) => spinTo(catIdx + step), [catIdx, spinTo]);
-
-  useEffect(() => {
-    const el = wheelRef.current;
-    if (!el) return undefined;
-    const onWheel = (e) => {
-      e.preventDefault();
-      const now = Date.now();
-      if (now - wheelLock.current < 180) return;
-      wheelLock.current = now;
-      spin(e.deltaY > 0 ? 1 : -1);
-    };
-    el.addEventListener("wheel", onWheel, { passive: false });
-    return () => el.removeEventListener("wheel", onWheel);
-  }, [spin]);
-
-  const onKey = (e) => {
-    if (e.key === "ArrowRight" || e.key === "ArrowDown") { e.preventDefault(); spin(1); }
-    if (e.key === "ArrowLeft" || e.key === "ArrowUp") { e.preventDefault(); spin(-1); }
-  };
 
   const units = useMemo(() => {
     const out = [];
@@ -177,8 +140,6 @@ export default function SystemsPanel({ lineState, playerMap }) {
   if (error && !data) return <div className="sys-root"><p className="sys-empty">{error}</p></div>;
   if (!data) return <div className="sys-root"><p className="sys-empty">Drawing up the systems…</p></div>;
 
-  const step = 360 / n;
-  const selected = opts.find((o) => o.key === c?.selected);
   const unit = units.find((u) => u.key === unitKey);
   const sw = data.impact?.since_switch?.[c?.key];
   const season = data.impact?.season;
@@ -188,40 +149,16 @@ export default function SystemsPanel({ lineState, playerMap }) {
   return (
     <div className="sys-root">
       <div className="syh-top">
-        {/* ------------------------------------------------ the wheel */}
-        <section className="sys-card syh-wheelcard">
-          <h4>Systems hub</h4>
-          <div className="syh-wheel" ref={wheelRef} tabIndex={0} onKeyDown={onKey} aria-label="Spin to choose a category">
-            <span className="syh-pointer" aria-hidden="true">▼</span>
-            <div className="syh-ring" style={{ transform: `rotate(${-turns * step}deg)` }}>
-              {cats.map((x, i) => {
-                const o = x.options.find((y) => y.key === x.selected);
-                return (
-                  <button
-                    key={x.key}
-                    type="button"
-                    className={`syh-tok ${tone(o?.match)}${i === catIdx ? " is-on" : ""}`}
-                    style={{ transform: `rotate(${i * step}deg) translateY(-118px) rotate(${-i * step + turns * step}deg)` }}
-                    onClick={() => spinTo(i)}
-                    title={`${x.label}: ${o?.label || ""}`}
-                  >
-                    <span>{x.icon}</span>
-                  </button>
-                );
-              })}
-            </div>
-            <div className="syh-hub">
-              <span className="syh-hub__icon">{c?.icon}</span>
-              <small>{c?.label}</small>
-              <b>{selected?.label}</b>
-              <i className={`sys-fit ${tone(selected?.match)}`}>{selected?.match ?? "—"}</i>
-            </div>
-          </div>
-          <div className="syh-spin">
-            <button type="button" onClick={() => spin(-1)} aria-label="Previous category">◀</button>
-            <span>{catIdx + 1} / {n}</span>
-            <button type="button" onClick={() => spin(1)} aria-label="Next category">▶</button>
-          </div>
+        <section className="sys-card">
+          <h4>Team systems</h4>
+          <nav className="syh-categories" aria-label="System categories">
+            {cats.map((category, i) => (
+              <button key={category.key} type="button" aria-pressed={i === catIdx} onClick={() => setCatIdx(i)}>
+                <strong>{category.label}</strong>
+                <small>{category.options.find((option) => option.key === category.selected)?.label || "Default"}</small>
+              </button>
+            ))}
+          </nav>
         </section>
 
         {/* ------------------------------------------------ option carousel */}
