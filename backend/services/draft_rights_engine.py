@@ -247,6 +247,13 @@ def apply_draft_rights(
     setattr(player, "draft_round", int(pick_meta.get("round") or 1))
     setattr(player, "draft_pick_number", int(pick_meta.get("pick_in_round") or 1))
     setattr(player, "draft_overall_pick", overall)
+    try:
+        # Draft day: the potential on his card is set for good. Only the hidden ceiling moves now.
+        from app.sim_engine.progression.development import stamp_card_potential
+
+        stamp_card_potential(player, force=True)
+    except Exception:
+        pass
     pick_id = str(pick_meta.get("pick_id") or "").strip()
     if pick_id:
         setattr(player, "draft_pick_id", pick_id)

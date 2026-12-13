@@ -209,10 +209,11 @@ def test_live_analytics_can_justify_a_weaker_record():
     print(
         f"\nLive lucky 70-win (xG 2.05) vs unlucky 30-win (xG 3.35): series={series_rate:.1%}"
     )
-    assert series_rate <= 0.84, (
-        f"analytics did not give the 30-win team a real path: 70-win series {series_rate:.1%}"
+    # Shot share can nudge a close series. It does not hand a 30-win club
+    # the series against a 70-win club.
+    assert series_rate >= 0.85, (
+        f"xG overturned a 40-win gap: 70-win series only {series_rate:.1%}"
     )
-    assert series_rate >= 0.45
 
 
 def test_typical_one_vs_eight_still_allows_upsets():
@@ -225,7 +226,22 @@ def test_typical_one_vs_eight_still_allows_upsets():
 
     series_rate = live_series_high_win_rate(factory)
     print(f"\nLive typical 1 vs 8 (54 vs 41 wins): series={series_rate:.1%}")
-    assert 0.70 <= series_rate <= 0.88, f"1v8 series rate off NHL range: {series_rate:.1%}"
+    # Same roster, the points gap is the whole edge. The scored game adds
+    # nightly variance on top of this, so an 8-seed still has a path.
+    assert 0.78 <= series_rate <= 0.98, f"1v8 series rate off NHL range: {series_rate:.1%}"
+
+
+def test_four_vs_five_stays_a_series():
+    hi, hi_rec = _club("HI", "Home", 46, 28, 8, 240, 230)
+    lo, lo_rec = _club("LO", "Away", 44, 30, 8, 235, 232)
+    table = _standings([(hi, hi_rec), (lo, lo_rec)])
+
+    def factory(i):
+        return _live_session({"HI": 0.54, "LO": 0.53}, standings=table, session_id=f"4v5-{i}")
+
+    series_rate = live_series_high_win_rate(factory, n=300)
+    print(f"\nLive 4 vs 5: series={series_rate:.1%}")
+    assert 0.48 <= series_rate <= 0.78, f"4v5 should stay close, got {series_rate:.1%}"
 
 
 def test_atomic_series_uses_regular_season_results():
@@ -262,8 +278,8 @@ def test_atomic_analytics_override_when_xg_disagrees_with_record():
         f"\nAtomic lucky 70 vs unlucky 30 with flipped xG: "
         f"HI={smap['HI']:.3f} LO={smap['LO']:.3f} series={series_rate:.1%}"
     )
-    assert series_rate < 0.88
-    assert series_rate > 0.40
+    assert series_rate >= 0.85
+    assert smap["HI"] > smap["LO"]
 
 
 def test_playoff_strength_report(capsys):

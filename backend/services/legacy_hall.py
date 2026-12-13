@@ -440,6 +440,13 @@ def _stage_regular(session: Any, lg: Dict[str, Any], row: Dict[str, Any], sy: in
         standings[tid]["league_rank"] = rank
     row["standings"] = standings
     row["coverage"]["standings"] = bool(standings)
+    # Who ran which on-ice system this season (for the Systems hub's league history).
+    try:
+        from services.systems_service import snapshot_league_systems
+
+        row["systems"] = snapshot_league_systems(session)
+    except Exception:
+        log.debug("legacy systems snapshot failed", exc_info=True)
     n_lines = _archive_player_lines(session, lg, sy, scope="regular")
     row["coverage"]["player_lines"] = n_lines > 0
     _archive_h2h(session, lg, [], None, sy, which="games")
@@ -1072,6 +1079,8 @@ def _event_headline(session: Any, lg: Dict[str, Any], ev: Dict[str, Any]) -> str
         return f"{p.get('name')} sets a franchise mark: {p.get('value')} points"
     if t == "retirement":
         return f"{p.get('name')} retires"
+    if t == "death":
+        return f"In memoriam: {p.get('name')}" + (f", {p.get('age')}" if p.get("age") else "")
     if t == "hall_of_fame":
         return f"{p.get('name')} inducted into the Hall of Fame"
     if t == "rebrand":
@@ -1160,6 +1169,10 @@ def _career_totals(lines: List[Dict[str, Any]], imported: Optional[List[Dict[str
 def player_dossier(session: Any, pid: str, scope: str = "all") -> Dict[str, Any]:
     lg = ensure_legacy(session)
     _import_career_lines(session, lg)
+    try:
+        _backfill_deaths(session, lg)
+    except Exception:
+        pass
     pr = lg["players"].get(str(pid))
     live = _player_index(session).get(str(pid))
     if pr is None and live is None:
@@ -1209,6 +1222,7 @@ def player_dossier(session: Any, pid: str, scope: str = "all") -> Dict[str, Any]
         "found": True, "player_id": str(pid), "name": pr.get("name") or (_pname(live) if live else pid),
         "position": pr.get("position") or (_ppos(live) if live else None), "active": live is not None and not pr.get("retired_season"),
         "retired_season": pr.get("retired_season"), "retirement": pr.get("retirement"),
+        "deceased": pr.get("deceased"),
         "draft": pr.get("draft"), "teams": [{"team_id": t, "name": team_names.get(t, t), **v} for t, v in by_team.items() if t],
         "seasons": shown, "imported_seasons": imported,
         "career_in_save": career, "includes_pre_save_career": bool(imported) and scope in ("all", "combined"),
@@ -1759,6 +1773,7 @@ def clean_arena(arena: Dict[str, Any], colors: Dict[str, str], errs: List[str]) 
         "roof": arena.get("roof") if arena.get("roof") in ARENA_ROOFS else "dome",
         "lights": arena.get("lights") if arena.get("lights") in ARENA_LIGHTS else "show",
         "jumbotron": bool(arena.get("jumbotron", True)),
+        "customized": bool(arena.get("customized")),
     }
     for k in ("seat_color", "seat_accent", "banner_color", "ice_tint", "center_line"):
         v = str(arena.get(k) or base[k])
@@ -1809,6 +1824,352 @@ def score_design(ident: Dict[str, Any], slots: List[str]) -> Dict[str, Any]:
     return {"score": round(pts), "grade": grade, "verdict": verdict, "notes": notes[:3]}
 
 
+def club_look_effects(ident: Dict[str, Any], rating: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """What this season's design does on the ice and at the gate.
+
+    A 60 is a wash. An A (about 90) is roughly +0.15 goals a home game and a
+    few percent on merch and tickets. A D costs both.
+    """
+    scored = rating or score_design(ident or {}, ["home", "away"])
+    score = int(scored.get("score") or 60)
+    edge = (score - 60) / 200.0
+    arena = (ident or {}).get("arena") or {}
+    try:
+        cap = int(arena.get("capacity") or 18500)
+    except (TypeError, ValueError):
+        cap = 18500
+    if cap >= 20000:
+        edge += 0.04
+    elif cap <= 15000:
+        edge -= 0.03
+    if arena.get("roof") == "open":
+        edge += 0.02
+    if arena.get("lights") == "show":
+        edge += 0.01
+    edge = max(-0.16, min(0.22, edge))
+    gate = 1.0 + (score - 60) / 500.0
+    if (ident or {}).get("use_custom_crest"):
+        gate += 0.012
+    gate = max(0.94, min(1.08, gate))
+    return {
+        "score": score,
+        "grade": scored.get("grade") or "C",
+        "verdict": scored.get("verdict") or "",
+        "notes": list(scored.get("notes") or [])[:3],
+        "home_edge": round(edge, 3),
+        "gate_mult": round(gate, 3),
+        "arena_name": str(arena.get("name") or "") if arena.get("customized") else "",
+        "primary": str(((ident or {}).get("colors") or {}).get("primary") or ""),
+    }
+
+
+def stamp_club_look(session: Any, tid: str, ident: Dict[str, Any], rating: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Write the applied design onto the franchise and the live team."""
+    look = club_look_effects(ident, rating)
+    lg = getattr(session, "legacy", None)
+    fr = (lg.get("franchises") or {}).get(str(tid)) if isinstance(lg, dict) else None
+    if isinstance(fr, dict):
+        fr["club_look"] = look
+    team = (getattr(session, "team_by_id", None) or {}).get(str(tid))
+    if team is not None:
+        try:
+            setattr(team, "_club_look", look)
+        except Exception:
+            log.debug("club look stamp skipped", exc_info=True)
+    return look
+
+
+ORIGINAL_SIX = frozenset({"BOS", "CHI", "DET", "MTL", "MON", "NYR", "TOR"})
+
+_CPU_PALETTES = (
+    ("#0C2340", "#C8102E", "#A2AAAD", "#FFFFFF"),
+    ("#111111", "#F2C14E", "#E03A3E", "#FFFFFF"),
+    ("#00205B", "#C5B783", "#6F263D", "#FFFFFF"),
+    ("#041E42", "#FFB81C", "#B9975B", "#FFFFFF"),
+    ("#1B4D3E", "#C4CED4", "#CF0A2C", "#FFFFFF"),
+    ("#4B2E83", "#B7A57A", "#E8E6E3", "#FFFFFF"),
+    ("#6F263D", "#236192", "#A2AAAD", "#FFFFFF"),
+    ("#010101", "#862633", "#C8102E", "#FFFFFF"),
+)
+
+
+def _clone(value: Any) -> Any:
+    import json
+    return json.loads(json.dumps(value))
+
+
+def _layer(kind: str, **kw: Any) -> Dict[str, Any]:
+    row = {
+        "id": kw.pop("id"), "kind": kind, "visible": True,
+        "x": 0, "y": 0, "scale": 1.0, "rotation": 0,
+        "fill": "#FFFFFF", "stroke": "none", "stroke_width": 0,
+    }
+    row.update(kw)
+    return row
+
+
+def _cpu_crest(initials: str, colors: Dict[str, str], rng: Any) -> Dict[str, Any]:
+    shape = rng.choice(CREST_SHAPES)
+    symbol = rng.choice([s for s in CREST_SYMBOLS if s != "none"])
+    return {
+        "shape": shape,
+        "layers": [
+            _layer("shape", id="base", shape=shape, fill=colors["primary"], stroke=colors["secondary"], stroke_width=6),
+            _layer("symbol", id="mark", symbol=symbol, fill=colors["accent"], stroke="none", stroke_width=0, scale=0.42, y=8),
+            _layer("text", id="word", text=str(initials or "FC")[:3], fill=colors["neutral"], stroke=colors["secondary"],
+                   stroke_width=2, font=rng.choice(NUMBER_FONTS), y=-28, scale=0.7),
+        ],
+    }
+
+
+def _paint_uniform(kind: str, colors: Dict[str, str], rng: Any) -> Dict[str, Any]:
+    uni = default_uniform(kind, colors)
+    uni["stripe"] = rng.choice(JERSEY_STRIPES)
+    uni["collar"] = rng.choice(COLLARS)
+    uni["number_font"] = rng.choice(NUMBER_FONTS)
+    uni["nameplate"] = rng.choice(NAMEPLATES)
+    uni["waist_stripe"] = bool(rng.random() < 0.7)
+    uni["laces"] = uni["collar"] in ("lace", "laced-v")
+    return uni
+
+
+def build_cpu_identity(ident: Dict[str, Any], rng: Any, kind: str, team: Any = None) -> Dict[str, Any]:
+    """A CPU redesign. ``full`` is a rebrand: new colours, crest, sweaters and barn."""
+    nxt = _clone(ident)
+    colors = dict(nxt.get("colors") or {})
+    if kind == "full":
+        colors = dict(zip(("primary", "secondary", "accent", "neutral"), rng.choice(_CPU_PALETTES)))
+        nxt["colors"] = colors
+        if team is not None:
+            city = str(getattr(team, "city", "") or nxt.get("city") or "")
+            abbr = _abbr(team)
+            if _ABBR.match(abbr):
+                nxt["abbreviation"] = abbr
+            if city:
+                nxt["city"] = city
+                nick = str(nxt.get("nickname") or "").strip() or abbr
+                nxt["name"] = f"{city} {nick}".strip()[:32]
+    else:
+        nxt["colors"] = colors
+    initials = "".join(w[0] for w in str(nxt.get("nickname") or nxt.get("abbreviation") or "FC").split()[:2]).upper() or "FC"
+    if kind in ("full", "logo", "kit"):
+        nxt["crest"] = _cpu_crest(initials, colors, rng)
+        nxt["use_custom_crest"] = True
+    if kind in ("full", "jersey", "kit"):
+        unis = dict(nxt.get("uniforms") or {})
+        unis["home"] = _paint_uniform("home", colors, rng)
+        unis["away"] = _paint_uniform("away", colors, rng)
+        nxt["uniforms"] = unis
+    if kind in ("full", "arena"):
+        city = str(nxt.get("city") or "Home")
+        barn = rng.choice(("Arena", "Centre", "Garden", "Coliseum", "Place"))
+        arena = dict(nxt.get("arena") or {})
+        arena.update({
+            "name": f"{city} {barn}"[:40],
+            "customized": True,
+            "shape": rng.choice(ARENA_SHAPES),
+            "roof": rng.choice(ARENA_ROOFS),
+            "lights": rng.choice(ARENA_LIGHTS),
+            "capacity": int(rng.choice((15500, 17000, 18000, 18600, 19500, 21000))),
+            "seat_color": colors.get("primary", "#1E3A8A"),
+            "seat_accent": colors.get("secondary", "#FFFFFF"),
+        })
+        nxt["arena"] = arena
+    return nxt
+
+
+def _wear_full_rebrand(team: Any, ident: Dict[str, Any]) -> None:
+    """A full rebrand is the name the league sees, not only a saved crest."""
+    name = str(ident.get("name") or "")
+    city = str(ident.get("city") or "")
+    abbr = str(ident.get("abbreviation") or "")
+    for attr, val in (
+        ("name", name), ("team_name", name), ("full_name", name),
+        ("city", city), ("abbr", abbr), ("abbreviation", abbr),
+    ):
+        if not val:
+            continue
+        try:
+            setattr(team, attr, val)
+        except Exception:
+            log.debug("cpu rebrand name skipped", exc_info=True)
+
+
+def _unveil_cpu(session: Any, team: Any, kind: str, reason: str) -> Optional[Dict[str, Any]]:
+    tid = _tid(team)
+    ident = current_identity(session, tid)
+    rng = getattr(getattr(session, "sim", None), "rng", None)
+    if not ident or rng is None:
+        return None
+    proposed = build_cpu_identity(ident, rng, kind, team if kind == "full" else None)
+    try:
+        out = rebrand(session, tid, proposed, reason=reason, source="cpu")
+    except Exception:
+        log.debug("cpu design rebrand skipped", exc_info=True)
+        return None
+    if not out.get("ok") or out.get("unchanged"):
+        return None
+    lg = ensure_legacy(session)
+    fr = lg["franchises"].get(tid) or {}
+    fr["last_cpu_design_season"] = int(getattr(session, "season_calendar_year", 0) or 0)
+    clean = out.get("identity") or {}
+    if kind == "full":
+        _wear_full_rebrand(team, clean)
+    body = str(((clean.get("uniforms") or {}).get("home") or {}).get("body") or "")
+    if body and kind in ("full", "jersey", "kit"):
+        try:
+            team.primary_color = body
+        except Exception:
+            log.debug("cpu jersey colour skipped", exc_info=True)
+    return {
+        "team_id": tid,
+        "name": clean.get("name"),
+        "abbreviation": clean.get("abbreviation"),
+        "kind": kind,
+        "reason": reason,
+    }
+
+
+def apply_cpu_relocation_rebrand(session: Any, team: Any) -> Optional[Dict[str, Any]]:
+    """A club that changes cities wears a new crest, sweater and barn that season."""
+    tid = _tid(team)
+    if not tid or tid == str(getattr(session, "user_team_id", "") or ""):
+        return None
+    if _abbr(team) in ORIGINAL_SIX:
+        return None
+    lg = ensure_legacy(session)
+    fr = lg["franchises"].get(tid) or {}
+    sy = int(getattr(session, "season_calendar_year", 0) or 0)
+    if int(fr.get("last_cpu_design_season") or 0) == sy and sy:
+        return None
+    return _unveil_cpu(session, team, "full", "Relocation rebrand")
+
+
+def run_cpu_design_season(session: Any) -> List[Dict[str, Any]]:
+    """Once an offseason, a few CPU clubs redraw. The Original Six never do.
+
+    A club that relocated this season always gets a full rebrand. Everyone else
+    waits at least three years, then only sometimes changes a sweater, a logo,
+    the barn, or the whole look.
+    """
+    lg = ensure_legacy(session)
+    rng = getattr(getattr(session, "sim", None), "rng", None)
+    if rng is None:
+        return []
+    sy = int(getattr(session, "season_calendar_year", 0) or 0)
+    uid = str(getattr(session, "user_team_id", "") or "")
+    moved_ids = set()
+    try:
+        from services.league_governance import ensure_governance
+        gov = ensure_governance(session)
+        for row in gov.get("relocations") or []:
+            if int(row.get("season") or 0) == sy:
+                moved_ids.add(str(row.get("team_id") or ""))
+    except Exception:
+        log.debug("cpu design relocation check skipped", exc_info=True)
+    unveiled: List[Dict[str, Any]] = []
+    for team in _teams(session):
+        tid = _tid(team)
+        if not tid or tid == uid:
+            continue
+        if _abbr(team) in ORIGINAL_SIX:
+            continue
+        fr = lg["franchises"].get(tid) or {}
+        ident = current_identity(session, tid)
+        if not ident:
+            continue
+        last = int(fr.get("last_cpu_design_season") or 0)
+        if last and last == sy:
+            continue
+        gap = (sy - last) if last else 99
+        relocated = tid in moved_ids
+        if relocated:
+            kind = "full"
+        elif gap < 3:
+            continue
+        else:
+            chance = 0.45 if gap >= 6 else 0.08
+            if rng.random() > chance:
+                continue
+            kind = "full" if rng.random() < 0.2 else rng.choice(("jersey", "logo", "arena", "kit"))
+        reason = "Relocation rebrand" if relocated else f"CPU {kind} unveil"
+        row = _unveil_cpu(session, team, kind, reason)
+        if row:
+            unveiled.append(row)
+    if unveiled:
+        names = ", ".join(str(row.get("name") or row.get("abbreviation") or "") for row in unveiled[:6])
+        try:
+            from services.franchise_sim import _record_storyline
+            _record_storyline(session, {
+                "type": "legacy", "category": "legacy", "season_year": sy,
+                "headline": f"Design desk: {len(unveiled)} clubs unveil new looks",
+                "summary": names,
+                "evidence": ["legacy:cpu-design"],
+                "effects": {},
+            })
+        except Exception:
+            log.debug("cpu design storyline skipped", exc_info=True)
+    return unveiled
+
+
+def lean_league_identities(session: Any) -> List[Dict[str, Any]]:
+    """Crests, sweaters and barns CPU clubs are actually wearing."""
+    lg = ensure_legacy(session)
+    uid = str(getattr(session, "user_team_id", "") or "")
+    rows: List[Dict[str, Any]] = []
+    for team in _teams(session):
+        tid = _tid(team)
+        if not tid or tid == uid or _abbr(team) in ORIGINAL_SIX:
+            continue
+        fr = lg["franchises"].get(tid) or {}
+        ident = current_identity(session, tid)
+        if not ident:
+            continue
+        ver = int(fr.get("current_version") or 1)
+        arena = ident.get("arena") or {}
+        custom_logo = bool(ident.get("use_custom_crest"))
+        custom_arena = bool(arena.get("customized"))
+        if ver <= 1 and not custom_logo and not custom_arena:
+            continue
+        home = (ident.get("uniforms") or {}).get("home") or {}
+        rows.append({
+            "team_id": tid,
+            "abbreviation": ident.get("abbreviation"),
+            "name": ident.get("name"),
+            "use_custom_crest": custom_logo,
+            "crest": ident.get("crest") if custom_logo else None,
+            "arena_name": arena.get("name") if custom_arena else "",
+            "home_jersey": {
+                "body": home.get("body"),
+                "sleeve": home.get("sleeve"),
+                "shoulder": home.get("shoulder"),
+                "number_color": home.get("number_color"),
+            } if ver > 1 else None,
+        })
+    return rows
+
+
+def hydrate_club_look(session: Any) -> None:
+    """Copy every saved design onto its team before games are played."""
+    lg = getattr(session, "legacy", None)
+    if not isinstance(lg, dict):
+        return
+    by_id = getattr(session, "team_by_id", None) or {}
+    for tid, fr in (lg.get("franchises") or {}).items():
+        if not isinstance(fr, dict):
+            continue
+        look = fr.get("club_look")
+        if not isinstance(look, dict):
+            continue
+        team = by_id.get(str(tid))
+        if team is None:
+            continue
+        try:
+            setattr(team, "_club_look", look)
+        except Exception:
+            log.debug("club look hydrate skipped", exc_info=True)
+
+
 def unveil(session: Any, tid: str, proposed: Dict[str, Any], slots: List[str], occasion: str = "") -> Dict[str, Any]:
     out = rebrand(session, tid, proposed, reason=(occasion or "Jersey unveil"))
     if not out.get("ok"):
@@ -1817,13 +2178,18 @@ def unveil(session: Any, tid: str, proposed: Dict[str, Any], slots: List[str], o
     rating = score_design(clean, [s for s in slots if s] or ["home", "away"])
     out["rating"] = rating
     try:
+        look = stamp_club_look(session, tid, clean, rating)
+        out["club_look"] = look
         team = (getattr(session, "team_by_id", None) or {}).get(str(tid))
         delta = (rating["score"] - 60) / 6.0
         cur = float(getattr(team, "_fan_confidence", 0.5) or 0.5)
         team._fan_confidence = max(0.0, min(100.0, cur + delta)) if cur > 1.5 else max(0.0, min(1.0, cur + delta / 100.0))
         from services.outdoor_games import _wire
+        edge = look["home_edge"]
+        gate = (look["gate_mult"] - 1.0) * 100.0
         _wire(session, f"{clean.get('name', 'Club')} unveil {occasion or 'new jerseys'}: {rating['verdict']}",
-              f"Fan grade {rating['grade']} ({rating['score']}/100). " + "; ".join(rating["notes"]), str(tid))
+              f"Fan grade {rating['grade']} ({rating['score']}/100). Home ice {edge:+.2f} goals a game, gate {gate:+.1f}%. "
+              + "; ".join(rating["notes"]), str(tid))
     except Exception:
         log.debug("unveil reaction skipped", exc_info=True)
     return out
@@ -1841,7 +2207,7 @@ def _contrast(a: str, b: str) -> float:
     return (hi + 0.05) / (lo + 0.05)
 
 
-def rebrand(session: Any, tid: str, proposed: Dict[str, Any], *, reason: str = "", request_id: Optional[str] = None) -> Dict[str, Any]:
+def rebrand(session: Any, tid: str, proposed: Dict[str, Any], *, reason: str = "", request_id: Optional[str] = None, source: str = "user") -> Dict[str, Any]:
     """Atomic: validate everything first, then append one identity version. Nothing on the
     team object, roster, standings or history changes. A retried request_id is a no-op."""
     lg = ensure_legacy(session)
@@ -1861,7 +2227,7 @@ def rebrand(session: Any, tid: str, proposed: Dict[str, Any], *, reason: str = "
     ver = max(int(v.get("version") or 0) for v in fr["identity_versions"]) + 1
     sy = int(getattr(session, "season_calendar_year", 0) or 0)
     fr["identity_versions"].append({"version": ver, "effective_season": sy, "identity": clean, "changed": changed,
-                                    "reason": str(reason or "Rebrand")[:160], "source": "user", "at": _now_iso(),
+                                    "reason": str(reason or "Rebrand")[:160], "source": source if source in ("user", "cpu") else "user", "at": _now_iso(),
                                     "request_id": request_id})
     fr["current_version"] = ver
     eid, _ = _record_event(lg, "rebrand", sy, (tid, ver), team_ids=[tid],
@@ -1876,6 +2242,10 @@ def rebrand(session: Any, tid: str, proposed: Dict[str, Any], *, reason: str = "
                                         "evidence": ["legacy:rebrand"], "effects": {}})
     except Exception:
         log.debug("rebrand storyline skipped", exc_info=True)
+    try:
+        stamp_club_look(session, tid, clean)
+    except Exception:
+        log.debug("rebrand club look skipped", exc_info=True)
     return {"ok": True, "identity": clean, "version": ver, "changed": changed}
 
 
@@ -1958,6 +2328,103 @@ def philosophy_report(session: Any, tid: str) -> Dict[str, Any]:
 
 
 # --------------------------------------------------------------------------- HOF & retired numbers
+def record_death(session: Any, player: Any, team: Any, obit: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Keep a player who died in the Legacy Hall. He is purged from every roster the same
+    day, and the Hall only ever read living rosters and retirement rows, so his whole career
+    (pre-save NHL line, this save's seasons, the games he played this year) vanished."""
+    lg = ensure_legacy(session)
+    pid = _pid(player)
+    if not pid:
+        return {}
+    obit = dict(obit or {})
+    sy = int(getattr(session, "season_calendar_year", 0) or 0)
+    tid = _tid(team) if team is not None else ""
+    pr = lg["players"].setdefault(pid, _blank_player(pid))
+    pr["name"] = pr.get("name") or obit.get("name") or _pname(player)
+    pr["position"] = pr.get("position") or _ppos(player)
+    if tid and tid not in pr.setdefault("teams", []):
+        pr["teams"].append(tid)
+    # Pre-save NHL career, the same way the Hall imports it for living players.
+    try:
+        cs = getattr(player, "career_stats", None)
+        rows = [r for r in (cs.get("seasons") if isinstance(cs, dict) else []) or [] if isinstance(r, dict) and r.get("source") != "sim"]
+        have = {(str(r.get("season")), str(r.get("team") or ""), str(r.get("league") or "")) for r in (pr.get("imported_seasons") or [])}
+        for r in rows[-30:]:
+            key = (str(r.get("season")), str(r.get("team") or r.get("team_abbrev") or ""), str(r.get("league") or ""))
+            if key in have:
+                continue
+            have.add(key)
+            pr.setdefault("imported_seasons", []).append({
+                "season": str(r.get("season")), "team": r.get("team") or r.get("team_abbrev"), "league": r.get("league"),
+                "gp": r.get("gp"), "g": r.get("g"), "a": r.get("a"), "pts": r.get("pts"), "plus_minus": r.get("plus_minus"),
+                "pim": r.get("pim"), "w": r.get("wins") or r.get("w"), "so": r.get("shutouts") or r.get("so"),
+                "sv_pct": r.get("sv_pct"), "source": "import"})
+    except Exception:
+        pass
+    # His final (partial) season in this save.
+    r = (getattr(session, "player_season_stats", None) or {}).get(pid)
+    if isinstance(r, dict) and _i(r.get("gp")) > 0:
+        line = _stat_line(r, sy, str(r.get("team_id") or tid), "regular")
+        line["final_season"] = True
+        pr["seasons"] = [x for x in pr.get("seasons") or [] if not (x.get("season") == sy and x.get("source") == "simulated"
+                                                                     and (x.get("scope") or "regular") == "regular")]
+        pr["seasons"].append(line)
+    age = obit.get("age") or getattr(getattr(player, "identity", None), "age", None) or getattr(player, "age", None)
+    team_name = obit.get("team_name") or (getattr(team, "name", "") if team is not None else "")
+    pr["deceased"] = {
+        "season": sy, "died_on": obit.get("died_on") or "", "cause": obit.get("cause") or getattr(player, "death_cause", "") or "",
+        "age": _i(age) if age else None, "team_id": tid, "team_name": team_name, "overall": obit.get("ovr"),
+    }
+    pr["retired_season"] = pr.get("retired_season") or sy
+    pr["retirement"] = pr.get("retirement") or {"type": "deceased", "final_team": team_name, "age": _i(age) if age else None,
+                                               "overall": obit.get("ovr")}
+    memo = lg.setdefault("in_memoriam", [])
+    if not any(str(m.get("player_id")) == pid for m in memo):
+        memo.append({"player_id": pid, "name": pr["name"], "position": pr.get("position"), **pr["deceased"]})
+    _record_event(lg, "death", sy, (pid,), player_ids=[pid], team_ids=[tid] if tid else [],
+                  payload={"name": pr["name"], "age": pr["deceased"]["age"], "team": team_name})
+    _evaluate_hof(lg, pid, sy)
+    return pr
+
+
+def _backfill_deaths(session: Any, lg: Dict[str, Any]) -> None:
+    """Deaths recorded before the Hall kept them (old saves): rebuild from the obituary."""
+    recs = list(((getattr(session, "mourning", None) or {}).get("records")) or [])
+    have = {str(m.get("player_id")) for m in lg.get("in_memoriam") or []}
+    for rec in recs:
+        if not isinstance(rec, dict) or str(rec.get("player_id") or "") in have:
+            continue
+        ob = dict(rec.get("obituary") or {})
+        pid = str(rec.get("player_id") or "")
+        if not pid:
+            continue
+        sy = _i(rec.get("season")) or int(getattr(session, "season_calendar_year", 0) or 0)
+        pr = lg["players"].setdefault(pid, _blank_player(pid))
+        pr["name"] = pr.get("name") or ob.get("name") or rec.get("name")
+        pr["position"] = pr.get("position") or ob.get("position")
+        tid = str(rec.get("team_id") or ob.get("team_id") or "")
+        if tid and tid not in pr.setdefault("teams", []):
+            pr["teams"].append(tid)
+        r = (getattr(session, "player_season_stats", None) or {}).get(pid)
+        if isinstance(r, dict) and _i(r.get("gp")) > 0 and not any(x.get("season") == sy for x in pr.get("seasons") or []):
+            line = _stat_line(r, sy, str(r.get("team_id") or tid), "regular")
+            line["final_season"] = True
+            pr.setdefault("seasons", []).append(line)
+        car = ob.get("career") or {}
+        if not pr.get("imported_seasons") and (car.get("gp") or 0):
+            pr["imported_seasons"] = [{"season": "Career before this save", "team": ob.get("team_name"), "league": "NHL",
+                                       "gp": car.get("gp"), "g": car.get("g"), "a": car.get("a"), "pts": car.get("pts"),
+                                       "source": "obituary"}]
+        pr["deceased"] = {"season": sy, "died_on": ob.get("died_on") or "", "cause": ob.get("cause") or "",
+                          "age": ob.get("age"), "team_id": tid, "team_name": ob.get("team_name") or "", "overall": ob.get("ovr")}
+        pr["retired_season"] = pr.get("retired_season") or sy
+        pr["retirement"] = pr.get("retirement") or {"type": "deceased", "final_team": ob.get("team_name"), "age": ob.get("age"), "overall": ob.get("ovr")}
+        lg.setdefault("in_memoriam", []).append({"player_id": pid, "name": pr["name"], "position": pr.get("position"), **pr["deceased"]})
+        _record_event(lg, "death", sy, (pid,), player_ids=[pid], team_ids=[tid] if tid else [],
+                      payload={"name": pr["name"], "age": ob.get("age"), "team": ob.get("team_name")})
+        have.add(pid)
+
+
 def _evaluate_hof(lg: Dict[str, Any], pid: str, sy: int) -> None:
     pr = lg["players"].get(pid) or {}
     if pid in lg["hof"]:
@@ -2017,6 +2484,10 @@ def season_view(session: Any, season: int) -> Dict[str, Any]:
 
 def league_overview(session: Any) -> Dict[str, Any]:
     lg = ensure_legacy(session)
+    try:
+        _backfill_deaths(session, lg)
+    except Exception:
+        pass
     seasons = sorted((s for s in lg["seasons"].values() if s.get("complete") or (s.get("stages") or {}).get("cup") or s.get("champion_id")), key=lambda s: s["season"])
     champs: Dict[str, List[int]] = {}
     for s in seasons:
@@ -2036,6 +2507,7 @@ def league_overview(session: Any) -> Dict[str, Any]:
                      "finalist_id": s.get("finalist_id"), "source": s.get("source")} for s in seasons],
         "titles_by_team": sorted([{"team_id": t, "name": _team_name_at(session, lg, t), "titles": y} for t, y in champs.items()], key=lambda r: -len(r["titles"])),
         "dynasties": dynasties, "hall_of_fame": sorted(lg["hof"].values(), key=lambda h: h.get("inducted_season") or 0),
+        "in_memoriam": sorted(lg.get("in_memoriam") or [], key=lambda m: -(m.get("season") or 0)),
         "coverage": lg["coverage"], "coverage_note": _coverage_note(lg),
     }
 
@@ -2128,9 +2600,44 @@ def lean_identity_block(session: Any) -> Optional[Dict[str, Any]]:
     fr = (lg.get("franchises") or {}).get(uid)
     if not fr:
         return None
+    hydrate_club_look(session)
     ident = current_identity(session, uid)
-    return {"team_id": uid, "version": fr.get("current_version"), "name": ident.get("name"), "abbreviation": ident.get("abbreviation"),
-            "colors": ident.get("colors"), "rebranded": int(fr.get("current_version") or 1) > 1}
+    home = (ident.get("uniforms") or {}).get("home") or {}
+    look = fr.get("club_look") if isinstance(fr.get("club_look"), dict) else {}
+    arena = ident.get("arena") or {}
+    return {
+        "team_id": uid,
+        "version": fr.get("current_version"),
+        "name": ident.get("name"),
+        "city": ident.get("city"),
+        "nickname": ident.get("nickname"),
+        "abbreviation": ident.get("abbreviation"),
+        "colors": ident.get("colors"),
+        "use_custom_crest": bool(ident.get("use_custom_crest")),
+        "crest": ident.get("crest") if ident.get("use_custom_crest") else None,
+        "arena": {
+            "name": arena.get("name"),
+            "customized": bool(arena.get("customized")),
+            "shape": arena.get("shape"),
+            "capacity": arena.get("capacity"),
+        },
+        "home_jersey": {
+            "body": home.get("body"),
+            "sleeve": home.get("sleeve"),
+            "shoulder": home.get("shoulder"),
+            "number_color": home.get("number_color"),
+        },
+        "rebranded": int(fr.get("current_version") or 1) > 1,
+        "club_look": {
+            "grade": look.get("grade"),
+            "score": look.get("score"),
+            "verdict": look.get("verdict"),
+            "home_edge": look.get("home_edge"),
+            "gate_mult": look.get("gate_mult"),
+            "arena_name": look.get("arena_name"),
+            "notes": look.get("notes") or [],
+        } if look else None,
+    }
 
 
 def identity_payload(session: Any, tid: str) -> Dict[str, Any]:
@@ -2149,6 +2656,7 @@ def identity_payload(session: Any, tid: str) -> Dict[str, Any]:
                                          "current_playoff_drought", "best_season", "most_games", "top_homegrown", "longest_serving_active",
                                          "longest_captain", "recent_events", "coverage_note")},
         "eras": franchise_eras(session, tid)["eras"][-4:], "retired_numbers": lg["retired_numbers"].get(tid, {}),
+        "club_look": (fr.get("club_look") if isinstance(fr.get("club_look"), dict) else None),
         "presets": list((lg["presets"].get(tid) or {}).values()),
         "options": {"crest_shapes": CREST_SHAPES, "crest_symbols": CREST_SYMBOLS, "stripes": JERSEY_STRIPES,
                     "number_fonts": NUMBER_FONTS, "nameplates": NAMEPLATES, "collars": COLLARS,

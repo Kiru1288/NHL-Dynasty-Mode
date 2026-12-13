@@ -1,5 +1,6 @@
-import React, { useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import PlayerHeadshot from "../../PlayerHeadshot";
+import { getSocialFeed, reactToSocialPost } from "../../../services/franchiseService";
 
 const arr = (v) => (Array.isArray(v) ? v : []);
 const s = (v) => (v == null ? "" : String(v));
@@ -242,8 +243,184 @@ export function SocialPostCard({ post, index = 0, onOpen, onAuthor }) {
           </>
         ) : null}
       </div>
+      {post.reactions && post.id && !post.fallback ? <ReactionRow post={post} /> : null}
       <Replies replies={post.threadReplies} />
     </article>
+  );
+}
+
+const REACTIONS = [
+  ["fire", "🔥", "Fire"],
+  ["clap", "👏", "Respect"],
+  ["laugh", "😂", "Funny"],
+  ["angry", "😡", "Angry"],
+];
+
+/** Tap a reaction; tap it again to take it back. Saved on the post, so the Social tab
+ *  and every event media bar show the same thing. */
+export function ReactionRow({ post }) {
+  const [counts, setCounts] = useState(post.reactions || {});
+  const [mine, setMine] = useState(post.myReaction || "");
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    setCounts(post.reactions || {});
+    setMine(post.myReaction || "");
+  }, [post.id, post.reactions, post.myReaction]);
+  const tap = async (e, key) => {
+    e.stopPropagation();
+    if (busy) return;
+    const prevCounts = counts;
+    const prevMine = mine;
+    // Optimistic: the tap shows at once and rolls back if the server says no.
+    const next = { ...counts };
+    if (mine) next[mine] = Math.max(0, Number(next[mine] || 0) - 1);
+    if (mine !== key) next[key] = Number(next[key] || 0) + 1;
+    setCounts(next);
+    setMine(mine === key ? "" : key);
+    setBusy(true);
+    try {
+      const res = await reactToSocialPost(null, post.id, key);
+      if (res?.reactions) setCounts(res.reactions);
+      setMine(res?.my_reaction || "");
+      post.reactions = res?.reactions || next;
+      post.myReaction = res?.my_reaction || "";
+    } catch {
+      setCounts(prevCounts);
+      setMine(prevMine);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="psx-react" onClick={(e) => e.stopPropagation()} role="group" aria-label="Reactions">
+      {REACTIONS.map(([key, emo, label]) => (
+        <button
+          key={key}
+          type="button"
+          className={`psx-react__btn${mine === key ? " is-mine" : ""}`}
+          title={mine === key ? `Remove your ${label.toLowerCase()} reaction` : label}
+          onClick={(e) => tap(e, key)}
+          disabled={busy}
+        >
+          <span aria-hidden="true">{emo}</span>
+          <b>{formatFollowers(counts[key] || 0)}</b>
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** Feed rows from /social-feed into the card's shape. */
+export function mapFeedPost(p) {
+  return {
+    id: s(p.id),
+    kind: s(p.kind),
+    authorType: s(p.author_type),
+    authorPlayerId: s(p.author_player_id),
+    authorAvatar: p.author_avatar || null,
+    personaLabel: s(p.persona_label),
+    followers: Number(p.followers) || 0,
+    threadReplies: arr(p.thread_replies),
+    quote: p.quote || null,
+    evidenceCard: p.evidence_card || null,
+    badge: s(p.badge || p.author_type),
+    color: p.author_color || null,
+    time: s(p.time),
+    attach: p.attach || null,
+    handle: s(p.handle || "@anon"),
+    name: s(p.author_name || p.name || "Hockey Fan"),
+    verified: Boolean(p.verified),
+    age: s(p.calendar_iso).slice(5),
+    text: s(p.text),
+    likes: p.likes,
+    reposts: p.reposts,
+    replies: p.replies,
+    reactions: p.reactions || null,
+    myReaction: s(p.my_reaction),
+    event: s(p.event),
+    angle: s(p.angle),
+    teamIds: arr(p.team_ids).map((t) => s(t)),
+  };
+}
+
+const EVENT_BAR_LABEL = {
+  draft: "Draft media",
+  fa: "Free agency media",
+  deadline: "Deadline media",
+  wjc: "World Juniors media",
+};
+const EVENT_BAR_FILTERS = [
+  ["all", "All"],
+  ["news", "Headlines"],
+  ["insiders", "Insiders"],
+  ["fans", "Fans"],
+  ["mine", "My team"],
+];
+
+/** Live media bar for a big event (draft, free agency, deadline, World Juniors).
+ *  Same posts as the Social tab (tab=draft/fa/deadline/wjc), with reactions.
+ *  ``rev`` changes when the event moves on (a pick made, a day passed) to refetch. */
+export function EventMediaBar({ event = "draft", rev = 0, userTeamId = "", title, defaultOpen = true, maxPosts = 30, className = "" }) {
+  const [open, setOpen] = useState(defaultOpen);
+  const [rows, setRows] = useState([]);
+  const [filter, setFilter] = useState("all");
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const [fresh, setFresh] = useState(0);
+  const seen = useRef(new Set());
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      const feed = await getSocialFeed(null, { tab: event });
+      const mapped = arr(feed?.puckr).map(mapFeedPost);
+      const newOnes = mapped.filter((p) => !seen.current.has(p.id));
+      mapped.forEach((p) => seen.current.add(p.id));
+      setFresh(seen.current.size > mapped.length ? newOnes.length : 0);
+      setRows(mapped);
+      setError("");
+    } catch {
+      setError("Couldn't load the feed.");
+    } finally {
+      setLoading(false);
+    }
+  }, [event]);
+  useEffect(() => {
+    if (open) load();
+  }, [open, load, rev]);
+  const shown = useMemo(() => {
+    const uid = s(userTeamId);
+    return rows.filter((p) => {
+      if (filter === "news") return ["media", "official"].includes(p.authorType);
+      if (filter === "insiders") return ["insider", "beat", "stats"].includes(p.authorType);
+      if (filter === "fans") return ["fan", "burner", "meme"].includes(p.authorType);
+      if (filter === "mine") return uid && p.teamIds.includes(uid);
+      return true;
+    }).slice(0, maxPosts);
+  }, [rows, filter, userTeamId, maxPosts]);
+  return (
+    <section className={`evmb${open ? " is-open" : ""} ${className}`}>
+      <button type="button" className="evmb__head" onClick={() => setOpen((v) => !v)}>
+        <span className="evmb__live">LIVE</span>
+        <strong>{title || EVENT_BAR_LABEL[event] || "Media"}</strong>
+        {fresh > 0 && !open ? <em>{fresh} new</em> : null}
+        <i>{open ? "Hide" : "Show"}</i>
+      </button>
+      {open ? (
+        <div className="evmb__body">
+          <div className="evmb__filters">
+            {EVENT_BAR_FILTERS.map(([id, label]) => (
+              <button key={id} type="button" className={filter === id ? "is-on" : ""} onClick={() => setFilter(id)}>{label}</button>
+            ))}
+            <button type="button" className="evmb__refresh" onClick={load} disabled={loading}>{loading ? "…" : "↻"}</button>
+          </div>
+          {error ? <p className="evmb__note">{error}</p> : null}
+          {!error && !shown.length ? <p className="evmb__note">{loading ? "Loading the feed…" : "Nothing posted yet. Reactions show up here as it happens."}</p> : null}
+          <div className="evmb__list">
+            {shown.map((post, i) => <SocialPostCard key={post.id} post={post} index={i} />)}
+          </div>
+        </div>
+      ) : null}
+    </section>
   );
 }
 

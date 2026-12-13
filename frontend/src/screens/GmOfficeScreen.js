@@ -1224,7 +1224,7 @@ export default function GmOfficeScreen() {
         </div>
         <nav className="gmo-tabs">
           {TABS.map((t) => (
-            <button type="button" key={t.key} className={tab === t.key ? "is-on" : ""} onClick={() => { setTab(t.key); setPlayerId(""); }}>
+            <button type="button" key={t.key} data-tab={t.key} className={tab === t.key ? "is-on" : ""} onClick={() => { setTab(t.key); setPlayerId(""); }}>
               <i>{t.icon}</i>{t.label}
             </button>
           ))}

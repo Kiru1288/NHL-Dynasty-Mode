@@ -32,6 +32,7 @@ DEPTH_GROWTH_CUT = 0.88  # development.py: fourth/depth/scratch role at 24+ -> m
 
 ROLE_IDS = (
     "rolepact_bottom_six",
+    "rolepact_fourth_line",
     "rolepact_third_pair",
     "rolepact_shutdown",
     "rolepact_pp_specialist",
@@ -40,6 +41,7 @@ ROLE_IDS = (
 
 TITLES = {
     "rolepact_bottom_six": "Accept a bottom-6 role for now",
+    "rolepact_fourth_line": "Embrace a fourth-line energy role",
     "rolepact_third_pair": "Accept a third-pair role for now",
     "rolepact_shutdown": "Embrace the shutdown role",
     "rolepact_pp_specialist": "Become our power-play specialist",
@@ -48,6 +50,7 @@ TITLES = {
 
 SHORT = {
     "rolepact_bottom_six": "Bottom-6 for now",
+    "rolepact_fourth_line": "Fourth-line energy role",
     "rolepact_third_pair": "Third pair for now",
     "rolepact_shutdown": "Shutdown role",
     "rolepact_pp_specialist": "PP specialist",
@@ -56,16 +59,18 @@ SHORT = {
 
 EFFECT_TEXT = {
     "rolepact_bottom_six": "No sulking over depth minutes; his development keeps moving in a sheltered role.",
+    "rolepact_fourth_line": "Plays the fourth line like it's the first: more hits, effort and defensive bite, no role complaints even though he's good enough for more.",
     "rolepact_third_pair": "Content on the third pair; growth reps still count.",
     "rolepact_shutdown": "Takes pride in killing plays: no role complaints, and his development keeps moving.",
     "rolepact_pp_specialist": "Lives for the power play: happy with lighter even-strength minutes.",
     "rolepact_backup_goalie": "Supports the starter, stays sharp in practice, no workload grumbling.",
 }
 
-DEPTH_ROLES = ("rolepact_bottom_six", "rolepact_third_pair", "rolepact_backup_goalie")
+DEPTH_ROLES = ("rolepact_bottom_six", "rolepact_fourth_line", "rolepact_third_pair", "rolepact_backup_goalie")
 
 _PLAYER_LINES = {
     "rolepact_bottom_six": ("So I'm a bottom-six guy now.", "You want me to be okay with third and fourth line minutes.", "Bottom six. For now, you said?"),
+    "rolepact_fourth_line": ("The fourth line? Me?", "You want me on the energy line.", "So I'm a fourth-liner now."),
     "rolepact_third_pair": ("Third pair. That's where you see me?", "So I'm on the third pair for now.", "You want me fine with third-pair minutes."),
     "rolepact_shutdown": ("A shutdown guy, huh.", "So my job is stopping the other team's best.", "You want me as the matchup guy."),
     "rolepact_pp_specialist": ("Power-play guy. That's the pitch?", "So the PP is my thing now.", "You want me living on the power play."),
@@ -334,6 +339,8 @@ def role_available(ctx: Dict[str, Any], rid: str) -> bool:
         return False
     if rid == "rolepact_bottom_six":
         return not _is_d(ctx) and (rank in (3, 4) or scratched or sat <= 60)
+    if rid == "rolepact_fourth_line":
+        return not _is_d(ctx)  # any forward, however good: the GM decides the line
     if rid == "rolepact_third_pair":
         return _is_d(ctx) and (rank >= 3 or scratched or sat <= 60)
     if rid == "rolepact_shutdown":
@@ -383,6 +390,7 @@ def role_reaction_tail(mc: Dict[str, Any], itype: str, reaction: str, seed: str)
     warm = reaction in ("opens_up", "receptive")
     pools = {
         "rolepact_bottom_six": (("I'll make those minutes count.", "Okay. I'll be the guy you can trust on the third line."), ("For now. I'm holding you to that.",)),
+        "rolepact_fourth_line": (("Then that line's going to be a problem for everybody.", "Energy line. I'll set the tone every shift."), ("Fourth line. I'll play it. I won't love it.",)),
         "rolepact_third_pair": (("I'll keep it simple and earn my way up.", "Third pair, okay. I'll be steady."), ("I'll play it. Doesn't mean I like it.",)),
         "rolepact_shutdown": (("Give me their top line. I'll handle it.", "Shutdown guy. I can own that."), ("So no points for me this year. Great.",)),
         "rolepact_pp_specialist": (("Get me the puck on the half-wall.", "The power play's mine then."), ("PP minutes don't make up for the rest.",)),
@@ -397,6 +405,23 @@ def role_reaction_tail(mc: Dict[str, Any], itype: str, reaction: str, seed: str)
 # ---------------------------------------------------------------------------
 # Acceptance
 # ---------------------------------------------------------------------------
+
+def _forward_rank(ctx: Dict[str, Any]) -> Optional[int]:
+    """1 = best forward on his team by overall."""
+    try:
+        session = ctx.get("session")
+        player = ctx.get("player")
+        tid = str((ctx.get("entity") or {}).get("team_id") or "")
+        team = (getattr(session, "team_by_id", None) or {}).get(tid)
+        from app.sim_engine.franchise.storyline_engine import _player_ovr99  # noqa: WPS433
+
+        mine = _player_ovr99(player)
+        fw = [p for p in list(getattr(team, "roster", None) or [])
+              if str(getattr(getattr(p, "identity", None), "position", getattr(p, "position", "")) or "").split(".")[-1].upper() in ("C", "LW", "RW", "F", "W")]
+        return 1 + sum(1 for p in fw if p is not player and _player_ovr99(p) > mine)
+    except Exception:
+        return None
+
 
 def acceptance(ctx: Dict[str, Any], rid: str, style: str, scene: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     p = dict(ctx.get("personality") or {})
@@ -426,10 +451,27 @@ def acceptance(ctx: Dict[str, Any], rid: str, style: str, scene: Optional[Dict[s
         score += 5 - max(0.0, ego - 62) * 0.35 + max(0.0, pro - 60) * 0.15
     elif style == "value":
         score += 3 + max(0.0, team_first - 55) * 0.2 + (4 if age >= 30 else 0)
+    if rid == "rolepact_fourth_line":
+        # He's on the fourth line by choice, not by talent: the better he is, the harder the sell,
+        # but team-first players, veterans and an honest/value pitch get there.
+        frank = _forward_rank(ctx)
+        if frank is not None and frank <= 9:
+            score -= (10 - frank) * 1.8
+        score += max(0.0, team_first - 60) * 0.25 + (6 if age >= 31 else 0)
+        score += {"value": 4, "honest": 2}.get(style, 0)
+        score += (sat - 55.0) * -0.2  # the generic ice-time term already counted his unhappiness
     reaction = str((scene or {}).get("reaction") or "")
     score += {"opens_up": 10, "receptive": 4, "guarded": -3, "bristles": -10, "boils_over": -22}.get(reaction, 0)
     score += _rng(ctx.get("player_id"), rid, _day(ctx.get("session")), "racc").uniform(-6, 6)
     verdict = "accepted" if score >= 52 else "grudging" if score >= 38 else "refused"
+    # The verdict has to agree with how he left the room: "left believing you" can't
+    # come back as "won't accept the role", and an angry exit can't be a full yes.
+    if reaction == "opens_up" and verdict != "accepted":
+        verdict = "accepted" if score >= 44 else "grudging"
+    elif reaction == "receptive" and verdict == "refused":
+        verdict = "grudging"
+    elif reaction in ("bristles", "boils_over") and verdict == "accepted":
+        verdict = "grudging"
     return {"verdict": verdict, "score": round(score, 1), "role_satisfaction": round(sat, 1)}
 
 
@@ -459,7 +501,7 @@ def apply_from_meeting(session: Any, ctx: Dict[str, Any], outcome: Dict[str, Any
     state = entity.get("state") if isinstance(entity, dict) else None
     if res["verdict"] != "refused":
         mult = _growth_mult(rid, res["verdict"], age)
-        floor = 68.0 if res["verdict"] == "accepted" else 58.0
+        floor = (74.0 if rid == "rolepact_fourth_line" else 68.0) if res["verdict"] == "accepted" else 58.0
         until = day + ROLE_PACT_DAYS
         try:
             player._role_accepted_until_day = until

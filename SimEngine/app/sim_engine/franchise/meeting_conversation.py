@@ -379,6 +379,10 @@ def _gm_open_line(mc: Dict[str, Any], title: str, tension: float, seed: str, *, 
         body_pool = ("I want to talk about a change in how you play.", "I've got an adjustment I want you to make to your game.")
     if not body_pool and itype.startswith("rolepact_"):
         body_pool = ("I want to talk about your role, and what I need from you in it.", "Let's get on the same page about the job I'm asking you to do.")
+    if not body_pool and itype.startswith("program_"):
+        from app.sim_engine.franchise.player_directives import program_gm_opener  # noqa: WPS433
+
+        body_pool = tuple(program_gm_opener(itype))
     if not body_pool:
         body_pool = _GM_TOPIC_OPENERS.get(topic) or _GM_TOPIC_OPENERS["room"]
     return f"{greet} {_pick(body_pool, seed, 'gmb', itype)}"
@@ -827,6 +831,18 @@ def scale_outcome(node: Any, pos_mult: float, neg_mult: float, key: str = "") ->
     return round(float(node) * (pos_mult if good else neg_mult), 2)
 
 
+def outcome_net(node: Any, key: str = "") -> float:
+    """Good minus bad across an outcome (same sign rules as scale_outcome)."""
+    if isinstance(node, dict):
+        return sum(outcome_net(v, str(k)) for k, v in node.items() if k != "promise" and k not in _SKIP_SCALE)
+    if isinstance(node, list):
+        return sum(outcome_net(x, key) for x in node)
+    if isinstance(node, bool) or not isinstance(node, (int, float)):
+        return 0.0
+    good = (node < 0) if key in _LOWER_IS_BETTER else (node > 0)
+    return abs(float(node)) if good else -abs(float(node))
+
+
 def _add(outcome: Dict[str, Any], bucket: str, field: str, delta: float, sub: str = "actor") -> None:
     if bucket == "profile_changes":
         pc = outcome.setdefault("profile_changes", {})
@@ -1195,8 +1211,37 @@ def finalize(session: Any, ctx: Dict[str, Any], meeting: Dict[str, Any], choice:
             idx += 1
         elif td >= 15 and idx > 0:
             idx -= 1
-        reaction = REACTION_ORDER[idx]
+        new_reaction = REACTION_ORDER[idx]
+        # The numbers follow how he took it. The read shifted on the last answer, so the
+        # effects shift with it; and a meeting he left happy can't land net negative (or
+        # an angry one net positive). That was the "what changed" card contradicting him.
+        if new_reaction != reaction:
+            p0, n0, _t0 = REACTION_EFFECT.get(reaction, (1.0, 1.0, 0))
+            p1, n1, _t1 = REACTION_EFFECT.get(new_reaction, (1.0, 1.0, 0))
+            outcome = scale_outcome(outcome, p1 / max(0.1, p0), n1 / max(0.1, n0))
+        reaction = new_reaction
+        net = outcome_net(outcome)
+        if reaction in ("opens_up", "receptive") and net < 0:
+            outcome = scale_outcome(outcome, 1.0, 0.45)
+            if outcome_net(outcome) < 0:
+                _add(outcome, "profile_changes", "state.gm_trust", 1.0 if reaction == "receptive" else 2.0)
+        elif reaction in ("bristles", "boils_over") and net > 0:
+            outcome = scale_outcome(outcome, 0.35, 1.0)
+            if outcome_net(outcome) > 0:
+                _add(outcome, "profile_changes", "state.morale", -1.0 if reaction == "bristles" else -2.0)
+        # Trust is the one number the verdict literally names ("left believing you" /
+        # "left frustrated"), so it never moves against it.
+        actor = (outcome.get("profile_changes") or {}).get("actor")
+        if isinstance(actor, dict):
+            for key in ("state.gm_trust",):
+                v = actor.get(key)
+                if isinstance(v, (int, float)) and not isinstance(v, bool):
+                    if reaction in ("opens_up", "receptive") and v < 0:
+                        actor[key] = 0.0
+                    elif reaction in ("bristles", "boils_over") and v > 0:
+                        actor[key] = 0.0
     final["outcome"] = outcome
+    final["scene_reaction"] = reaction
     name = mc["name"]
     if walked:
         closing_line = _pick(_WALKOUT_LINES, seed, "w")

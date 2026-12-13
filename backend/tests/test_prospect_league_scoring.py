@@ -364,3 +364,12 @@ def test_projection_and_live_target_share_the_same_draw():
     projected = p._prospect_expected_ppg
     advance_prospect_stats_to_date(p, "CHL_OHL", "2025-12-15", rng=random.Random(1), season_year=2025)
     assert p._prospect_expected_ppg == projected
+
+
+def test_weekly_stock_is_soft_saturated_not_clipped():
+    """Hot weeks used to clip to exactly ±8 (±6 on the board), so most movers read ±6."""
+    import math
+
+    vals = [int(round(6.4 * math.tanh(b / 9.0))) for b in (3, 6, 9, 12, 15)]
+    assert vals == sorted(vals) and len(set(vals)) >= 4
+    assert max(abs(int(round(6.4 * math.tanh(b / 9.0)))) for b in range(-40, 41)) <= 6

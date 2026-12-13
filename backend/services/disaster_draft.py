@@ -139,7 +139,9 @@ def maybe_disaster(session: Any) -> None:
     if getattr(session, "disaster_draft", None):
         return
     cur = int(getattr(session, "calendar_cursor", 0) or 0)
-    if _rng("disaster", getattr(session, "session_id", ""), cur).random() >= DAILY_CHANCE * _knob("disaster_rate"):
+    # Knob 1 is the historical rate. The square makes the top of the slider a cursed league.
+    _disaster_m = max(0.0, float(_knob("disaster_rate")))
+    if _rng("disaster", getattr(session, "session_id", ""), cur).random() >= DAILY_CHANCE * (_disaster_m ** 2):
         return
     trigger_disaster(session)
 

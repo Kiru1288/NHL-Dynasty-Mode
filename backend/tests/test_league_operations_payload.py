@@ -11,6 +11,7 @@ from services.league_operations import (
     build_league_operations_payload,
     calculate_escrow_progress,
     calculate_team_revenue,
+    get_cached_league_operations_payload,
     slim_league_operations_for_state,
 )
 
@@ -74,6 +75,7 @@ def test_payload_stamps_95_5_cap_when_league_stuck_at_88():
     assert len(ops["cap_forecast"]) >= 3
     assert ops["cap_forecast"][0]["cap"] == pytest.approx(95.5, abs=0.05)
     assert ops["cba"]["display_only"] is True
+    assert ops["cba"]["expiry_date"] == "2026-09-15"
     assert "teams" in ops and len(ops["teams"]) == 3
     assert all("id" in t and "abbreviation" in t for t in ops["teams"])
     assert all("relocation_risk" in t for t in ops["teams"])
@@ -95,10 +97,12 @@ def test_preseason_team_rows_have_full_schema():
         "market_pressure",
     ):
         assert key in row, key
-    # Second call should reuse persisted prior (stable YoY).
+    # Summer ticket books and older save histories are not annual comparisons.
+    session.market_revenue_history["5"] = {"2024": 42.0}
     row2 = calculate_team_revenue(session, session.team_by_id["5"], "5", is_user=True)
-    assert row2["revenue_yoy_delta"] == row["revenue_yoy_delta"]
-    assert "5" in session.market_revenue_history
+    assert row2["revenue_yoy_delta"] is None
+    assert row2["revenue_yoy_direction"] is None
+    assert row2["revenue_prior_m"] is None
 
 
 def test_escrow_ledger_persists_on_session():
@@ -121,11 +125,108 @@ def test_slim_payload_keeps_user_only_teams():
 
 def test_cap_forecast_series_sources():
     session = _fake_session(salary_cap_m=95.5)
-    cap = {"salary_cap": 95.5, "projected_salary_cap": 102.0, "cap_change_type": "Big Jump"}
+    cap = {"salary_cap": 95.5, "projected_salary_cap": 105.25, "cap_projection_source": "board_adjusted"}
     series = build_cap_forecast_series(session, cap)
     assert series[0]["source"] == "current"
-    assert series[1]["source"] == "projected_next"
-    assert series[2]["source"] == "extrapolated"
+    assert series[1]["source"] == "board_adjusted"
+    assert series[1]["cap"] == 105.25
+    assert series[1]["label"] == "2026–27"
+    assert series[2]["source"] == "announced"
+    assert series[3]["source"] == "league_estimate"
+    assert all("low" not in point and "high" not in point for point in series)
+
+
+def test_annual_totals_and_loss_flags_use_the_same_post_sharing_rows(monkeypatch):
+    from services import league_operations as ops_service
+
+    session = _fake_session()
+    profits = {"1": 55.0, "5": -0.5, "9": 0.0}
+    original = ops_service.calculate_team_revenue
+
+    def book(session, team, team_id, **kwargs):
+        row = original(session, team, team_id, **kwargs)
+        return {**row, "profit": profits[team_id], "revenue": 200 + int(team_id)}
+
+    monkeypatch.setattr(ops_service, "calculate_team_revenue", book)
+    ops = build_league_operations_payload(session)
+    assert [t["id"] for t in ops["teams"]] == ["9", "5", "1"]
+    assert [t["id"] for t in ops["teams"] if t["losing_money"]] == ["5"]
+    assert ops["teams_count"] == 3
+    assert ops["losing_teams_count"] == 1
+    assert ops["league_revenue"] == 615
+    assert ops["league_average_revenue"] == 205
+    assert ops["league_profit"] == 54.5
+
+
+def test_annual_history_uses_only_recorded_team_ids_and_represents_flat_as_zero():
+    session = _fake_session()
+    before = build_league_operations_payload(session)
+    team = before["user_team"]
+    assert team["revenue_yoy_delta"] is None
+    session.league_governance["annual_revenue_history"] = {
+        "2024": {"5": team["revenue"], "9": 1.0}
+    }
+    after = build_league_operations_payload(session)
+    rows = {row["id"]: row for row in after["teams"]}
+    assert rows["5"]["revenue_yoy_delta"] == 0
+    assert rows["5"]["revenue_yoy_direction"] == "flat"
+    assert rows["9"]["revenue_yoy_direction"] == "up"
+    assert rows["1"]["revenue_prior_m"] is None
+
+
+def test_financial_snapshot_refreshes_on_calendar_change():
+    session = _fake_session()
+    first = get_cached_league_operations_payload(session)
+    assert get_cached_league_operations_payload(session) is first
+    session.calendar_cursor += 1
+    assert get_cached_league_operations_payload(session) is not first
+
+
+def test_board_and_league_operations_share_post_transfer_risk():
+    from services.league_governance import _team_rows
+    from services.league_operations import _relocation_label, calculate_relocation_risk
+
+    session = _fake_session()
+    session.sim.league.governance_modifiers = {"revenue_share": 8.0}
+    league_rows = {row["id"]: row for row in build_league_operations_payload(session)["teams"]}
+    board_rows = _team_rows(session)
+    for tid, row in league_rows.items():
+        assert row["revenue"] == board_rows[tid]["revenue"]
+        assert row["profit"] == board_rows[tid]["profit"]
+        assert row["relocation_risk"] == board_rows[tid]["relocation_risk"]
+        if "revenue_sharing_m" in row:
+            expected_risk = calculate_relocation_risk(
+                session.team_by_id[tid], row["revenue"], row["profit"], row["fan_sentiment"],
+                row["win_pct"], row["market_tier_key"],
+            )
+            assert row["relocation_risk"] == pytest.approx(expected_risk, abs=0.001)
+            assert row["relocation_risk_label"] == _relocation_label(expected_risk)
+    assert league_rows["1"]["revenue_sharing_m"] < 0
+    assert league_rows["5"]["revenue_sharing_m"] > 0
+
+
+def test_bargaining_scores_are_bounded_and_use_the_current_term():
+    from services.league_operations import _build_cba_block
+
+    session = _fake_session()
+    session.season_calendar_year = 2029
+    cba = _build_cba_block(session, 0.95)
+    assert cba["start_year"] == 2026
+    assert cba["expiry_date"] == "2030-09-15"
+    for issue in cba["potential_changes"]:
+        assert 10 <= issue["owner_support"] <= 95
+        assert 10 <= issue["player_support"] <= 95
+    assert any(issue["owner_support"] + issue["player_support"] == 115 for issue in cba["potential_changes"])
+
+
+def test_board_points_breakdown_matches_applied_rules():
+    from services.league_governance import _on_ice_summary
+
+    session = _fake_session()
+    session.sim.league.governance_modifiers = {"pts_reg_win": 3, "ties_allowed": 1}
+    assert _on_ice_summary(session)["points_breakdown"] == {
+        "regulation_win": 3, "extra_time_win": 2, "extra_time_loss": 1, "regulation_loss": 0, "tie": 1,
+    }
 
 
 def test_board_effect_notes_follow_the_tone():

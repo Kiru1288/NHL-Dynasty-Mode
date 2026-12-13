@@ -57,7 +57,9 @@ def test_modifier_is_a_badge_not_the_overall():
 
 
 def test_elite_decline_is_smaller_than_depth():
+    # From 31 an ordinary year can wear a little; a strong year still holds him.
     quiet = _skater(32, 84)
+    quiet._dev_season_points_surplus = 14
     assert _career_aging_decline_try_v3(quiet, random.Random(1), None) is None
     elite_losses = []
     depth_losses = []

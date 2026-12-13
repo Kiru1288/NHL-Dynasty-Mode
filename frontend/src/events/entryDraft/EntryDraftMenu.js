@@ -18,6 +18,7 @@ import {
 import { getTeamAbbreviation, getTeamLogoSrc } from "../../utils/teamLogos";
 import { flagApiUrl, resolveCountryCode } from "../../utils/countryFlags";
 import { buildDraftFanTweets, buildDraftPickReactionTweet } from "../awardsNight/awardHelpers";
+import { EventMediaBar } from "../../components/franchise/social/PlayerSocial";
 import { resolveWjcDossierBlock } from "../../screens/prospectDossierHelpers";
 import { buildProspectDossierModel } from "../../components/dossier/prospectDossierModel";
 import { ProjectionRange, RankChange, StockTrajectory } from "../../components/franchise/commandVisuals";
@@ -2008,7 +2009,8 @@ function CommandBar({
           <b>DRAFT</b>
         </div>
         <div className={`${PREFIX}-titles`}>
-          <h1>{draftYearLabel(draft) || "NHL Entry Draft"}</h1>
+          {/* The "ENTRY DRAFT" plate is decorative (aria-hidden), so the heading names the event itself. */}
+          <h1 aria-label={`${draftYearLabel(draft) ? `${draftYearLabel(draft)} ` : ""}Entry Draft`}>{draftYearLabel(draft) || "NHL Entry Draft"}</h1>
           <p>{[seasonLabel(franchiseState), draft?.location].filter(Boolean).join(" · ")}</p>
         </div>
       </div>
@@ -2266,7 +2268,7 @@ function LeftPane({ completed, selectedPick, onSelectPick, userTeamId, tweets, f
           Log
         </button>
         <button type="button" className={pane === "buzz" ? "is-active" : ""} onClick={() => setPane("buzz")}>
-          Buzz
+          Media
         </button>
       </div>
 
@@ -2370,16 +2372,9 @@ function LeftPane({ completed, selectedPick, onSelectPick, userTeamId, tweets, f
         </>
       ) : (
         <div className={`${PREFIX}-scroll ${PREFIX}-feed`}>
-          {feedEnabled && safeArray(tweets).length ? (
-            <FloorBuzzFeed
-              tweets={tweets}
-              completed={rows}
-              userTeamId={userTeamId}
-              onSelectPick={onSelectPick}
-            />
-          ) : (
-            <p className={`${PREFIX}-empty`}>The floor goes quiet until the first name is called.</p>
-          )}
+          {/* Media bar: the same draft posts as the Social tab's Draft pill, with reactions.
+              Each pick (rows.length) refetches it. */}
+          <EventMediaBar event="draft" rev={rows.length} userTeamId={userTeamId} title="Draft floor media" className="evmb--pane" />
         </div>
       )}
     </aside>
@@ -2643,7 +2638,7 @@ function BoardPane({
                       onDraftProspect(p);
                     }}
                   >
-                    <Icon name="check" size={11} />
+                    <span className="edraft-board-draft-btn__label">Draft</span>
                   </button>
                 ) : null}
               </div>
@@ -4260,7 +4255,7 @@ function DrxRink({ posBreakdown, needItems }) {
       <div className="drx-rink-cap">
         <span className="drx-kicker">Class DNA</span>
         {needItems.map((n, i) => (
-          <em key={n.category || i} className={n.filled ? "is-filled" : "is-open"}>
+          <em key={n.category || i} className={n.filled ? "is-filled" : "is-open"} title={n.detail || undefined}>
             {needLabel(n)} · {n.filled ? "filled" : "open"}
           </em>
         ))}

@@ -190,8 +190,8 @@ export async function generateNextSeason() {
 }
 
 /** Board of Governors: meeting, rulebook, franchise values, relocation/expansion. */
-export async function getGovernance() {
-  const { data } = await api.get("/api/franchise/governance");
+export async function getGovernance({ signal } = {}) {
+  const { data } = await api.get("/api/franchise/governance", { signal });
   return data;
 }
 
@@ -309,8 +309,8 @@ export async function saveAhlLines(body) {
   return data;
 }
 
-export async function getLeagueOperations() {
-  const { data } = await api.get("/api/franchise/league-operations");
+export async function getLeagueOperations({ signal } = {}) {
+  const { data } = await api.get("/api/franchise/league-operations", { signal });
   return data;
 }
 
@@ -684,8 +684,9 @@ export async function pickDisasterDraft(body) {
   return data;
 }
 
-export async function getCapPlotOptions(playerId) {
-  const { data } = await api.get(`/api/franchise/cap-plot/${encodeURIComponent(playerId)}`);
+export async function getCapPlotOptions(playerId, mode = "") {
+  const q = mode ? `?mode=${encodeURIComponent(mode)}` : "";
+  const { data } = await api.get(`/api/franchise/cap-plot/${encodeURIComponent(playerId)}${q}`);
   return data;
 }
 
@@ -711,6 +712,12 @@ export async function auditBooks() {
 
 export async function getInternationalHub(season) {
   const { data } = await api.get("/api/franchise/international", season ? { params: { season } } : undefined);
+  return data;
+}
+
+/** Stats Central · Summer tourneys: IIHF Worlds + U15-U18 results for a season. */
+export async function getSummerTourneys(season) {
+  const { data } = await api.get("/api/franchise/stats-central/summer-tourneys", season ? { params: { season } } : undefined);
   return data;
 }
 
@@ -798,6 +805,85 @@ export async function advanceContractNegotiationDay(days = 1) {
 /** Chemistry for an unsaved lineup, scored by the backend model. Nothing is saved. */
 export async function previewFranchiseChemistry(lines, unitType = "even_strength") {
   const { data } = await api.post("/api/franchise/chemistry/preview", { unit_type: unitType, lines });
+  return data;
+}
+
+/** Deadline Day war room. */
+/** CBA talks: state, your stance per issue, final offer / cave. */
+export async function getCba() {
+  const { data } = await api.get("/api/franchise/cba");
+  return data;
+}
+export async function setCbaStance(issue, stance) {
+  const { data } = await api.post("/api/franchise/cba/stance", { issue, stance });
+  return data;
+}
+export async function cbaAction(action) {
+  const { data } = await api.post("/api/franchise/cba/action", { action });
+  return data;
+}
+
+/** Season Timeline hub: today, milestones, playoff race, and everything waiting on you. */
+export async function getSeasonHub() {
+  const { data } = await api.get("/api/franchise/season-hub");
+  return data;
+}
+
+export async function getDeadlineDay() {
+  const { data } = await api.get("/api/franchise/deadline-day");
+  return data;
+}
+
+export async function startDeadlineDay() {
+  const { data } = await api.post("/api/franchise/deadline-day/start", {});
+  return data;
+}
+
+export async function tickDeadlineDay(ticks = 1) {
+  const { data } = await api.post("/api/franchise/deadline-day/tick", { ticks });
+  return data;
+}
+
+export async function skipDeadlineDay() {
+  const { data } = await api.post("/api/franchise/deadline-day/skip", {});
+  return data;
+}
+
+export async function deadlineDayAction(action, { callId, playerId, teamId } = {}) {
+  const { data } = await api.post("/api/franchise/deadline-day/action", {
+    action,
+    call_id: callId || null,
+    player_id: playerId || null,
+    team_id: teamId || null,
+  });
+  return data;
+}
+
+/** Deadline Day trade desk: both rosters with value, OVR, age, contract and season line. */
+export async function getDeadlineDesk(teamId = "") {
+  const { data } = await api.get("/api/franchise/deadline-day/desk", { params: { team_id: teamId || "" } });
+  return data;
+}
+
+/** Price (execute=false) or send (execute=true) a deal you built on Deadline Day. */
+export async function proposeDeadlineDeal(partnerId, give, get, execute = false) {
+  const { data } = await api.post("/api/franchise/deadline-day/propose", {
+    partner_id: partnerId,
+    give: give.map((a) => ({ type: a.type, id: a.id })),
+    get: get.map((a) => ({ type: a.type, id: a.id })),
+    execute,
+  });
+  return data;
+}
+
+/** Trade Hub: GM-to-GM talk before you propose (feel out, sell a player, showcase, ...). */
+export async function getTradeTalk(teamId) {
+  const { data } = await api.get(`/api/franchise/trade-talk/${encodeURIComponent(teamId)}`);
+  return data;
+}
+
+export async function tradeTalk(teamId, tactic, playerId = "") {
+  const { data } = await api.post("/api/franchise/trade-talk", { team_id: teamId, tactic, player_id: playerId || null });
   return data;
 }
 
@@ -949,11 +1035,52 @@ export async function requestNtcWaive(payload) {
   return data;
 }
 
+let tradeAssetsCache = null; // { key, data }
+let tradeAssetsInflight = null;
+let tradeAssetsInflightKey = null;
+
+/** Last trade desk fetched for ``key`` (calendar day), or the newest one when key is null. */
+export function peekTradeAssets(key = null) {
+  if (!tradeAssetsCache?.data) return null;
+  if (key == null || tradeAssetsCache.key === key) return tradeAssetsCache.data;
+  return null;
+}
+
+/** Fetch (once per calendar day) so Trade Hub opens on a ready desk. */
+export function prefetchTradeAssets(key = null) {
+  if (key != null && tradeAssetsCache?.key === key && tradeAssetsCache?.data) {
+    return Promise.resolve(tradeAssetsCache.data);
+  }
+  if (tradeAssetsInflight && tradeAssetsInflightKey === key) return tradeAssetsInflight;
+  tradeAssetsInflightKey = key;
+  tradeAssetsInflight = api
+    .get("/api/franchise/trade/assets", { params: { v: 3 } })
+    .then(({ data }) => {
+      if (data) tradeAssetsCache = { key, data };
+      return data;
+    })
+    .finally(() => {
+      if (tradeAssetsInflightKey === key) {
+        tradeAssetsInflight = null;
+        tradeAssetsInflightKey = null;
+      }
+    });
+  return tradeAssetsInflight;
+}
+
+export function clearTradeAssetsCache() {
+  tradeAssetsCache = null;
+}
+
 export async function getTradeAssets(options = {}) {
-  const force = options?.force !== false;
+  // Default is the cached payload. Forcing a rebuild prices every roster and
+  // is what made the desk sit on the loading card for several seconds.
+  const force = options?.force === true;
+  if (!force && options?.key !== undefined) return prefetchTradeAssets(options.key);
   const { data } = await api.get("/api/franchise/trade/assets", {
-    params: { force: force ? 1 : 0, v: 3 },
+    params: force ? { force: 1, v: 3 } : { v: 3 },
   });
+  if (data) tradeAssetsCache = { key: options?.key ?? tradeAssetsCache?.key ?? null, data };
   return data;
 }
 
@@ -1054,6 +1181,13 @@ export async function submitCombineMeeting(body) {
 export async function getSocialFeed(sessionId, params = {}) {
   const sid = sessionId || getFranchiseSessionId();
   const { data } = await api.get(`/api/franchise/${encodeURIComponent(sid)}/social-feed`, { params });
+  return data;
+}
+
+/** Your reaction on a Puckr post (fire | clap | laugh | angry); same one again takes it back. */
+export async function reactToSocialPost(sessionId, postId, reaction) {
+  const sid = sessionId || getFranchiseSessionId();
+  const { data } = await api.post(`/api/franchise/${encodeURIComponent(sid)}/social-feed/react`, { post_id: postId, reaction });
   return data;
 }
 

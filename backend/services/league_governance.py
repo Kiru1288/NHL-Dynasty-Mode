@@ -2,8 +2,9 @@
 League governance — the annual Board of Governors meeting and everything it moves.
 
 Each offseason (after Retirements, before the Cap Report) the Board meets. Five
-proposals are drawn from the 200-rule catalog (league_rule_catalog), plus live
-relocation / expansion bids when the league's condition produces them. The user's
+proposals are drawn from the rule catalog (league_rule_catalog), plus live
+relocation / expansion bids when the league's condition produces them. About one
+meeting in five also puts up one of the 25 groundbreaking motions. The user's
 club casts one of 32 (or more) votes; the 31 CPU governors vote from their own
 situation — market size, profit, contender or rebuilder, cap room, the rule's
 lean — with a stable per-save personality. Passed rules go into the rulebook and
@@ -23,6 +24,7 @@ onto ``league.governance_modifiers`` so code that only holds the league can read
 
 from __future__ import annotations
 
+import logging as _logging_swallow
 import math
 import random
 import zlib
@@ -36,7 +38,12 @@ from services.league_rule_catalog import (
     RULE_BY_ID,
     RULES,
 )
-import logging as _logging_swallow
+from services.league_rule_groundbreaking import GROUNDBREAKING
+
+for _gb_rule in GROUNDBREAKING:
+    if _gb_rule["id"] in RULE_BY_ID and not RULE_BY_ID[_gb_rule["id"]].get("groundbreaking"):
+        raise AssertionError(f"groundbreaking id collides with the catalog: {_gb_rule['id']}")
+    RULE_BY_ID[_gb_rule["id"]] = _gb_rule
 _swallowed_log = _logging_swallow.getLogger(__name__)
 
 PROPOSALS_PER_MEETING = 5
@@ -56,39 +63,42 @@ REPEAL_STATUS_QUO = -0.03
 #: Chance a meeting includes a repeal vote once the rulebook has this many rules.
 REPEAL_MIN_RULES = 5
 REPEAL_CHANCE = 0.45
+#: About one meeting in five replaces a routine motion with one of the 25
+#: groundbreaking rules. Each of those 25 is offered once, then waits.
+GROUNDBREAKING_CHANCE = 0.20
 
 #: Hard bounds on the combined effect of every rule in force (so 30 seasons of
 #: votes can't stack into absurd numbers).
 EFFECT_LIMITS: Dict[str, Tuple[float, float]] = {
-    "rev_all": (-12.0, 15.0),
-    "rev_small": (-9.0, 12.0),
-    "rev_large": (-9.0, 9.0),
-    "revenue_share": (-4.0, 6.0),
-    "opex": (-4.5, 6.0),
-    "star_rev": (-20.0, 40.0),
-    "fan": (-25.0, 25.0),
-    "playoff_rev": (-40.0, 50.0),
-    "value_growth": (-2.0, 2.0),
-    "cap_growth": (-1.5, 1.5),
-    "floor_ratio": (-0.06, 0.05),
-    "max_salary_pct": (-0.05, 0.05),
-    "bonus_pct": (-0.15, 0.15),
-    "bonus_floor_m": (-40.0, 40.0),
-    "min_salary_m": (-0.1, 0.3),
-    "fa_bonus_demand": (-25.0, 25.0),
-    "retention_slots": (-2.0, 2.0),
-    "retention_max_pct": (-20.0, 20.0),
-    "trade_volume": (-50.0, 70.0),
-    "trade_demand_rate": (-50.0, 50.0),
-    "scouting_budget": (-35.0, 45.0),
-    "injury_rate": (-35.0, 25.0),
-    "relocation_ease": (-0.15, 0.15),
-    "expansion_pressure": (-40.0, 50.0),
+    "rev_all": (-50.0, 100.0),
+    "rev_small": (-40.0, 80.0),
+    "rev_large": (-40.0, 80.0),
+    "revenue_share": (-20.0, 30.0),
+    "opex": (-25.0, 40.0),
+    "star_rev": (-80.0, 200.0),
+    "fan": (-80.0, 80.0),
+    "playoff_rev": (-90.0, 250.0),
+    "value_growth": (-8.0, 12.0),
+    "cap_growth": (-6.0, 12.0),
+    "floor_ratio": (-0.25, 0.25),
+    "max_salary_pct": (-0.15, 0.25),
+    "bonus_pct": (-0.40, 0.60),
+    "bonus_floor_m": (-80.0, 80.0),
+    "min_salary_m": (-0.5, 2.0),
+    "fa_bonus_demand": (-80.0, 200.0),
+    "retention_slots": (-2.0, 6.0),
+    "retention_max_pct": (-45.0, 45.0),
+    "trade_volume": (-90.0, 300.0),
+    "trade_demand_rate": (-90.0, 300.0),
+    "scouting_budget": (-80.0, 150.0),
+    "injury_rate": (-90.0, 250.0),
+    "relocation_ease": (-0.50, 0.60),
+    "expansion_pressure": (-90.0, 250.0),
     # On-ice rules (read by app.sim_engine.league.game_rules).
-    "scoring_pace": (-18.0, 25.0),
-    "penalty_rate": (-35.0, 45.0),
-    "pp_efficiency": (-25.0, 35.0),
-    "home_ice": (-60.0, 80.0),
+    "scoring_pace": (-80.0, 250.0),
+    "penalty_rate": (-90.0, 200.0),
+    "pp_efficiency": (-80.0, 200.0),
+    "home_ice": (-100.0, 300.0),
 }
 
 #: Catalog values were tuned so small that most rules changed nothing a player could
@@ -157,6 +167,7 @@ EFFECT_SPECS: Dict[str, Tuple[str, str, str]] = {
     "pts_reg_win": ("Regulation win", "points", "standings points"),
     "pts_ot_win": ("OT / shootout win", "points", "standings points"),
     "pts_otl": ("OT / shootout loss", "points", "standings points"),
+    "pts_tie": ("Tie", "points", "standings points"),
 }
 
 #: Defaults the absolute keys fall back to when no rule sets them.
@@ -166,6 +177,7 @@ ABSOLUTE_DEFAULTS: Dict[str, Any] = {
     "pts_reg_win": 2,
     "pts_ot_win": 2,
     "pts_otl": 1,
+    "pts_tie": 1,
 }
 
 CANADA_ABBRS = frozenset({"TOR", "MTL", "OTT", "VAN", "CGY", "EDM", "WPG", "QUE", "HAM", "SAS", "HFX"})
@@ -349,15 +361,15 @@ def gov_mod(holder: Any, key: str, default: float = 0.0) -> float:
 
 
 def injury_rate_multiplier(session: Any) -> float:
-    return _clamp(1.0 + gov_mod(session, "injury_rate") / 100.0, 0.5, 1.6)
+    return _clamp(1.0 + gov_mod(session, "injury_rate") / 100.0, 0.05, 3.5)
 
 
 def trade_volume_multiplier(league: Any) -> float:
-    return _clamp(1.0 + gov_mod(league, "trade_volume") / 100.0, 0.4, 1.8)
+    return _clamp(1.0 + gov_mod(league, "trade_volume") / 100.0, 0.05, 4.0)
 
 
 def trade_demand_multiplier(holder: Any) -> float:
-    return _clamp(1.0 + gov_mod(holder, "trade_demand_rate") / 100.0, 0.3, 2.0)
+    return _clamp(1.0 + gov_mod(holder, "trade_demand_rate") / 100.0, 0.05, 4.0)
 
 
 # ---------------------------------------------------------------------------
@@ -380,31 +392,7 @@ def _team_rows(session: Any) -> Dict[str, Dict[str, Any]]:
             out[str(tid)] = {"market_tier_key": "medium", "profit": 0.0, "revenue": 180.0}
     if out:
         _apply_revenue_sharing(session, list(out.values()))
-        _refresh_relocation_risk(session, out)
     return out
-
-
-def _refresh_relocation_risk(session: Any, rows: Dict[str, Dict[str, Any]]) -> None:
-    """Relocation risk from the post-sharing profit (it was scored before sharing, so a
-    club in the black after sharing could still look like a relocation case)."""
-    try:
-        from services.league_operations import calculate_relocation_risk
-    except Exception:
-        return
-    ease = gov_mod(session, "relocation_ease")
-    teams = getattr(session, "team_by_id", None) or {}
-    for tid, row in rows.items():
-        if "revenue_sharing_m" not in row:
-            continue
-        try:
-            risk = calculate_relocation_risk(
-                teams.get(tid), _sf(row.get("revenue")), _sf(row.get("profit")),
-                _sf(row.get("fan_sentiment"), 55.0), _sf(row.get("win_pct"), 0.5),
-                str(row.get("market_tier_key") or "medium"),
-            )
-            row["relocation_risk"] = round(_clamp(risk + ease, 0.05, 0.95), 3)
-        except Exception:
-            _swallowed_log.debug("suppressed exception", exc_info=True)
 
 
 def _standing_ranks(session: Any) -> Dict[str, float]:
@@ -692,7 +680,33 @@ def _draw_rules(session: Any, k: int) -> List[Dict[str, Any]]:
         per_cat[r["cat"]] = per_cat.get(r["cat"], 0) + 1
         if len(picked) >= k:
             break
-    return picked
+    return _inject_groundbreaking(session, picked)
+
+
+def _inject_groundbreaking(session: Any, picked: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """A small chance one routine motion is a rule that rewrites the league."""
+    if not picked:
+        return picked
+    sy = _season(session)
+    if _unit(_salt(session), "groundbreaking", sy) > GROUNDBREAKING_CHANCE:
+        return picked
+    gov = ensure_governance(session)
+    active = set((gov.get("rulebook") or {}).keys()) | set(gov.get("spent_rules") or [])
+    proposed = gov.get("proposed_log") or {}
+    have = {r["id"] for r in picked}
+    pool = [r for r in GROUNDBREAKING if r["id"] not in active and r["id"] not in proposed and r["id"] not in have]
+    if not pool:
+        pool = [
+            r for r in GROUNDBREAKING
+            if r["id"] not in active and r["id"] not in have
+            and sy - int(proposed.get(r["id"]) or 0) >= 8
+        ]
+    if not pool:
+        return picked
+    choice = pool[int(_unit(_salt(session), "groundbreaking-pick", sy) * len(pool)) % len(pool)]
+    out = list(picked)
+    out[-1] = choice
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -1175,7 +1189,7 @@ def _repeal_effect_rows(effects: Dict[str, Any]) -> List[Dict[str, Any]]:
 
 def _new_rule_proposal(session: Any, rule: Dict[str, Any], idx: int, n_teams: int) -> Dict[str, Any]:
     th = _threshold_for(rule["cat"])
-    return {
+    row = {
         "id": f"{_season(session)}-{idx}-{rule['id']}",
         "kind": "rule",
         "rule_id": rule["id"],
@@ -1191,7 +1205,11 @@ def _new_rule_proposal(session: Any, rule: Dict[str, Any], idx: int, n_teams: in
         "status": "pending",
         "user_vote": None,
         "lobbied": None,
+        "groundbreaking": bool(rule.get("groundbreaking")),
     }
+    if rule.get("groundbreaking"):
+        row["category_label"] = f"Groundbreaking · {CATEGORIES[rule['cat']]['label']}"
+    return row
 
 
 def open_board_meeting(session: Any) -> Dict[str, Any]:
@@ -1204,6 +1222,10 @@ def open_board_meeting(session: Any) -> Dict[str, Any]:
         return build_governance_payload(session)
 
     rows = _team_rows(session)
+    # Store comparable, post-sharing annual books once per completed season.
+    gov.setdefault("annual_revenue_history", {}).setdefault(key, {
+        tid: row["revenue"] for tid, row in rows.items() if "id" in row and row.get("revenue") is not None
+    })
     ensure_franchise_values(session, rows)
     # Star spikes first: franchise values read them (they used to be computed after,
     # so the "Star spike" value driver never fired).
@@ -1514,13 +1536,17 @@ def _apply_passed(session: Any, prop: Dict[str, Any]) -> None:
                     row["effects"] = {kk: vv for kk, vv in row["effects"].items() if kk != k}
                     if not row["effects"]:
                         gov["rulebook"].pop(rid, None)
+        label = CATEGORIES[rule["cat"]]["label"]
+        if rule.get("groundbreaking"):
+            label = f"Groundbreaking · {label}"
         gov["rulebook"][rule["id"]] = {
             "season": sy,
             "title": rule["title"],
             "category": rule["cat"],
-            "category_label": CATEGORIES[rule["cat"]]["label"],
+            "category_label": label,
             "summary": rule["summary"],
             "effects": effects,
+            "groundbreaking": bool(rule.get("groundbreaking")),
         }
         if effects.get("cap_adjust_m"):
             gov["pending_cap_adjust_m"] = round(_sf(gov.get("pending_cap_adjust_m")) + float(effects["cap_adjust_m"]), 3)
@@ -1922,6 +1948,12 @@ def relocate_team(session: Any, team_id: str, market: Dict[str, Any]) -> Dict[st
         team_id=str(team_id),
         kind="relocation",
     )
+    try:
+        from services.legacy_hall import apply_cpu_relocation_rebrand
+
+        apply_cpu_relocation_rebrand(session, team)
+    except Exception:
+        _swallowed_log.debug("relocation rebrand skipped", exc_info=True)
     return rec
 
 
@@ -3319,6 +3351,13 @@ def _on_ice_summary(session: Any) -> Dict[str, Any]:
         r = rules_for(_league(session))
         return {
             "points": points_label(r),
+            "points_breakdown": {
+                "regulation_win": r["pts_reg_win"],
+                "extra_time_win": r["pts_ot_win"],
+                "extra_time_loss": r["pts_otl"],
+                "regulation_loss": 0,
+                "tie": r["pts_tie"] if r["ties_allowed"] else None,
+            },
             "ot_minutes": int(r["ot_minutes"]),
             "shootout": not r["ties_allowed"],
             "scoring_pct": round((r["scoring_mult"] - 1.0) * 100.0, 1),
@@ -3467,3 +3506,442 @@ def _lobby_line(session: Any, b: Mapping[str, Any], want_yes: bool, pid: str) ->
     why = reason.get("yes" if p >= 0.5 else "no") if isinstance(reason, dict) else reason
     line = pool[pick]
     return f"{line} ({why})" if why else line
+
+
+# ===========================================================================
+# Scoring eras — the league drifts through high- and low-scoring periods.
+# The era lives in the rulebook (id "ERA"), so its effects reach the engine through the
+# same modifiers every passed rule uses (scoring_pace / penalty_rate / pp_efficiency).
+# Transitions are gradual: each new season moves 40% of the way to the era's target.
+# ===========================================================================
+ERAS: List[Dict[str, Any]] = [
+    {"key": "dead_puck", "name": "Dead Puck Era", "w": 1.0, "blurb": "Clutch-and-grab defence, trap systems and giant goalie gear choke scoring. One-goal games everywhere.",
+     "target": {"scoring_pace": (-26, -14), "penalty_rate": (-25, -10), "pp_efficiency": (-15, -5)}},
+    {"key": "goalie_renaissance", "name": "Goalie Renaissance", "w": 1.0, "blurb": "A wave of elite young goaltenders. Shooters need volume; save percentages climb.",
+     "target": {"scoring_pace": (-16, -8), "pp_efficiency": (-8, 0)}},
+    {"key": "balanced", "name": "Balanced Era", "w": 1.4, "blurb": "No style dominates. Scoring sits near its historical norm.",
+     "target": {"scoring_pace": (-4, 4), "penalty_rate": (-5, 5), "pp_efficiency": (-4, 4)}},
+    {"key": "speed_skill", "name": "Speed and Skill Era", "w": 1.2, "blurb": "An obstruction crackdown opens the ice. Skaters with speed and hands take over.",
+     "target": {"scoring_pace": (8, 16), "penalty_rate": (10, 25), "pp_efficiency": (5, 15)}},
+    {"key": "run_and_gun", "name": "Run-and-Gun Era", "w": 0.8, "blurb": "Offence everywhere: 6-5 finals, 60-goal scorers, goalies under siege.",
+     "target": {"scoring_pace": (16, 30), "pp_efficiency": (8, 20), "penalty_rate": (0, 10)}},
+    {"key": "power_play", "name": "Power-Play Era", "w": 0.8, "blurb": "Officials call everything. Special teams decide games.",
+     "target": {"scoring_pace": (4, 10), "penalty_rate": (25, 45), "pp_efficiency": (10, 20)}},
+]
+ERA_BY_KEY = {e["key"]: e for e in ERAS}
+_ERA_KEYS = ("scoring_pace", "penalty_rate", "pp_efficiency")
+
+
+def _era_rng(session: Any, sy: int) -> random.Random:
+    return random.Random(f"era|{getattr(session, 'session_id', '')}|{sy}")
+
+
+def era_state(session: Any) -> Dict[str, Any]:
+    gov = ensure_governance(session)
+    era = gov.get("era")
+    if not isinstance(era, dict):
+        era = {"key": "balanced", "seasons_left": 3, "started": _season(session), "target": {k: 0.0 for k in _ERA_KEYS},
+               "current": {k: 0.0 for k in _ERA_KEYS}, "history": [], "advanced_for": []}
+        gov["era"] = era
+    era.setdefault("history", [])
+    era.setdefault("advanced_for", [])
+    return era
+
+
+def _write_era_rule(session: Any, era: Dict[str, Any]) -> None:
+    gov = ensure_governance(session)
+    spec = ERA_BY_KEY.get(era["key"]) or ERA_BY_KEY["balanced"]
+    effects = {k: round(float(v), 2) for k, v in (era.get("current") or {}).items() if abs(float(v)) >= 0.5}
+    if effects:
+        gov["rulebook"]["ERA"] = {"season": int(era.get("started") or _season(session)), "title": f"Scoring era: {spec['name']}",
+                                  "category": "game", "category_label": CATEGORIES.get("game", {}).get("label", "Game & Schedule"),
+                                  "summary": spec["blurb"], "effects": effects, "era": True}
+    else:
+        gov["rulebook"].pop("ERA", None)
+    sync_governance_to_league(session)
+
+
+def advance_scoring_era(session: Any, sy: Optional[int] = None) -> Dict[str, Any]:
+    """Once per season (rollover): continue the era or begin a new one, then drift toward it."""
+    sy = int(sy or _season(session))
+    era = era_state(session)
+    if sy in era["advanced_for"]:
+        return era
+    era["advanced_for"] = (era["advanced_for"] + [sy])[-40:]
+    rng = _era_rng(session, sy)
+    started_new = False
+    era["seasons_left"] = int(era.get("seasons_left") or 0) - 1
+    if era["seasons_left"] <= 0:
+        choices = [e for e in ERAS if e["key"] != era.get("key")]
+        nxt = rng.choices(choices, weights=[e["w"] for e in choices])[0]
+        era["key"] = nxt["key"]
+        era["started"] = sy
+        era["seasons_left"] = rng.randint(4, 9)
+        era["target"] = {k: round(rng.uniform(*nxt["target"].get(k, (-3, 3))), 1) for k in _ERA_KEYS}
+        started_new = True
+    cur = era.get("current") or {k: 0.0 for k in _ERA_KEYS}
+    for k in _ERA_KEYS:
+        tgt = float((era.get("target") or {}).get(k, 0.0))
+        cur[k] = round(float(cur.get(k, 0.0)) + (tgt - float(cur.get(k, 0.0))) * 0.4 + rng.uniform(-2.0, 2.0), 1)
+    era["current"] = cur
+    spec = ERA_BY_KEY[era["key"]]
+    era["history"] = (era["history"] + [{"season": sy, "key": era["key"], "name": spec["name"], "scoring_pace": cur["scoring_pace"],
+                                         "pp_efficiency": cur["pp_efficiency"], "penalty_rate": cur["penalty_rate"], "new": started_new}])[-60:]
+    _write_era_rule(session, era)
+    if started_new:
+        _gov_popup(session, f"era:{sy}:{era['key']}", {
+            "source_label": "League", "theme": "info", "headline": f"The {spec['name']} begins",
+            "body": f"{spec['blurb']} League scoring is heading {'up' if era['target']['scoring_pace'] > 0 else 'down'} "
+                    f"(about {era['target']['scoring_pace']:+.0f}% at its peak). Rosters built for the new game will win it.",
+        })
+    return era
+
+
+def era_payload(session: Any) -> Dict[str, Any]:
+    era = era_state(session)
+    spec = ERA_BY_KEY.get(era["key"]) or ERA_BY_KEY["balanced"]
+    lg = getattr(session, "legacy", None)
+    seasons = (lg or {}).get("seasons") if isinstance(lg, dict) else {}
+    actual = {}
+    for y, row in (seasons or {}).items():
+        st = (row or {}).get("standings") or {}
+        gp = sum(float(r.get("gp") or 0) for r in st.values())
+        gf = sum(float(r.get("gf") or 0) for r in st.values())
+        if gp > 0:
+            actual[str(y)] = round(gf / gp, 2)
+    recs = (getattr(getattr(session, "standings", None), "records", None) or {})
+    gp = sum(float(getattr(r, "gp", 0) or 0) for r in recs.values())
+    gf = sum(float(getattr(r, "gf", 0) or 0) for r in recs.values())
+    hist = []
+    for h in era.get("history") or []:
+        hist.append({**h, "goals_per_game": actual.get(str(h["season"]))})
+    return {"key": era["key"], "name": spec["name"], "blurb": spec["blurb"], "started": era.get("started"),
+            "seasons_left": era.get("seasons_left"), "current": era.get("current"), "target": era.get("target"),
+            "goals_per_team_game_now": round(gf / gp, 2) if gp >= 40 else None, "history": hist[-20:]}
+
+
+def _gov_popup(session: Any, key: str, payload: Dict[str, Any]) -> None:
+    try:
+        from services.franchise_sim import _append_showcase_popup
+
+        _append_showcase_popup(session, key, {"kind": "breaking_news", "gm_alert": True, **payload,
+                                              "summary": payload.get("body", "")})
+    except Exception:
+        _swallowed_log.debug("gov popup failed", exc_info=True)
+
+
+# ===========================================================================
+# CBA negotiations — real talks, real terms, possible lockouts.
+# Talks open on Jan 1 of the agreement's final season. The owners and the NHLPA trade
+# positions weekly on five issues; you vote with the owners' bloc on each. Hard lines get
+# better terms but anger the union. No deal by the new season = lockout: games are cancelled
+# from the front of the schedule, revenue and fans take the hit, players lose morale.
+# The ratified terms become rulebook entry "CBA" (max salary, term limits, league minimum,
+# payroll floor, cap growth), which the contract and cap systems already read.
+# ===========================================================================
+CBA_ISSUES: List[Dict[str, Any]] = [
+    {"key": "hrr_share", "label": "Players' share of revenue", "unit": "%", "owner": 48.0, "union": 52.0, "now": 50.0,
+     "why": "Sets how fast the salary cap grows. Every point is about 1.2 points of cap growth a year."},
+    {"key": "max_contract", "label": "Max contract (% of cap)", "unit": "%", "owner": 15.0, "union": 25.0, "now": 20.0,
+     "why": "The ceiling on a single player's cap hit."},
+    {"key": "max_term", "label": "Max contract length (UFA)", "unit": "yrs", "owner": 6.0, "union": 8.0, "now": 7.0,
+     "why": "Re-signing your own players gets one more year."},
+    {"key": "league_min", "label": "League minimum salary", "unit": "$K", "owner": 0.0, "union": 250.0, "now": 0.0,
+     "why": "Raise over today's minimum. Costs depth spots on every roster."},
+    {"key": "floor", "label": "Payroll floor", "unit": "pts", "owner": -5.0, "union": 5.0, "now": 0.0,
+     "why": "Points of cap the floor moves. A higher floor forces cheap clubs to spend."},
+]
+CBA_ISSUE_BY_KEY = {i["key"]: i for i in CBA_ISSUES}
+STANCES = {"owners": 1.0, "middle": 0.5, "players": 0.0}
+
+
+def _cba_term(sy: int) -> Tuple[int, int]:
+    try:
+        from services.league_operations import _cba_term as lo_term
+
+        return lo_term(sy)
+    except Exception:
+        return 2026, 2030
+
+
+def cba_state(session: Any) -> Dict[str, Any]:
+    gov = ensure_governance(session)
+    cba = gov.get("cba")
+    if not isinstance(cba, dict):
+        s, e = _cba_term(_season(session))
+        cba = {"term": [s, e], "status": "active", "terms": {i["key"]: i["now"] for i in CBA_ISSUES}, "talks": None,
+               "lockout": None, "history": []}
+        gov["cba"] = cba
+    cba.setdefault("history", [])
+    return cba
+
+
+def _cba_cursor(session: Any) -> int:
+    return int(getattr(session, "calendar_cursor", 0) or 0)
+
+
+def _cba_month(session: Any) -> int:
+    try:
+        from services.franchise_sim import _today_iso
+
+        return int(str(_today_iso(session))[5:7])
+    except Exception:
+        return 0
+
+
+def _open_talks(session: Any, cba: Dict[str, Any]) -> None:
+    rng = random.Random(f"cba|{getattr(session, 'session_id', '')}|{cba['term'][1]}")
+    issues = {}
+    for i in CBA_ISSUES:
+        issues[i["key"]] = {"owner": i["owner"], "union": i["union"], "stance": "middle"}
+    cba["talks"] = {
+        "opened": _season(session), "round": 0, "progress": 0.0,
+        "union_mood": round(rng.uniform(40, 60), 1),     # 0 calm .. 100 ready to strike
+        "owner_resolve": round(rng.uniform(45, 65), 1),  # how hard the owners' bloc holds
+        "issues": issues, "log": [], "last_round_idx": _cba_cursor(session),
+        "headline": "Talks open",
+    }
+    cba["status"] = "talks"
+    _gov_popup(session, f"cba_open:{cba['term'][1]}", {
+        "source_label": "Labour", "theme": "warning", "headline": "CBA talks open",
+        "body": f"The agreement expires Sept 15 {cba['term'][1]}. Owners and the NHLPA are at the table. "
+                "Set your stance on each issue in the Season Timeline. Hard lines win better terms but risk a lockout.",
+        "actions": [{"id": "season_hub", "label": "Open CBA talks", "primary": True}],
+    })
+
+
+def _round(session: Any, cba: Dict[str, Any], lockout: bool = False) -> None:
+    talks = cba["talks"]
+    talks["round"] = int(talks.get("round") or 0) + 1
+    rng = random.Random(f"cbar|{getattr(session, 'session_id', '')}|{cba['term'][1]}|{talks['round']}")
+    hard = 0.0
+    gaps = []
+    for key, it in talks["issues"].items():
+        spec = CBA_ISSUE_BY_KEY[key]
+        width = abs(spec["union"] - spec["owner"]) or 1.0
+        lean = STANCES.get(it.get("stance") or "middle", 0.5)
+        hard += lean
+        # Each side gives ground: the union gives more when it's calm, owners more when soft.
+        # Your stance sets how much ground the owners' bloc gives: a hard line means the union
+        # does most of the moving (owner-friendly terms) but slowly, and it gets angrier.
+        u_give = 0.12 * (1.0 - max(0.0, talks["union_mood"] - 50) / 120.0) * (1.25 if lockout else 1.0)
+        o_give = (0.02 + 0.20 * (1.0 - lean) + (55 - talks["owner_resolve"]) / 600.0) * (1.25 if lockout else 1.0)
+        u_give, o_give = max(0.03, u_give), max(0.01, o_give)
+        dirn = 1 if spec["union"] > spec["owner"] else -1
+        gap = (it["union"] - it["owner"]) * dirn
+        it["union"] = round(it["union"] - dirn * gap * u_give, 2)
+        it["owner"] = round(it["owner"] + dirn * gap * o_give, 2)
+        gaps.append(max(0.0, (it["union"] - it["owner"]) * dirn) / width)
+    hard /= max(1, len(talks["issues"]))
+    talks["union_mood"] = round(max(0.0, min(100.0, talks["union_mood"] + (hard - 0.5) * 9 + rng.uniform(-2.5, 2.5) - (3 if lockout else 0))), 1)
+    avg_gap = sum(gaps) / max(1, len(gaps))
+    talks["progress"] = round(max(0.0, min(100.0, 100.0 * (1.0 - avg_gap) - max(0.0, talks["union_mood"] - 70) * 0.6)), 1)
+    mood = talks["union_mood"]
+    line = (f"Round {talks['round']}: the gap is {avg_gap * 100:.0f}% of where it started. "
+            + ("The union is furious." if mood >= 75 else "Tension is rising." if mood >= 60 else "The tone is constructive." if mood <= 40 else "Slow going."))
+    talks["log"] = (talks["log"] + [{"round": talks["round"], "text": line, "progress": talks["progress"], "union_mood": mood}])[-30:]
+    talks["headline"] = line
+    if talks["progress"] >= 92 or avg_gap <= 0.08:
+        _ratify(session, cba, how="agreement")
+
+
+def _ratify(session: Any, cba: Dict[str, Any], how: str) -> None:
+    talks = cba.get("talks") or {}
+    terms = {}
+    for key, it in (talks.get("issues") or {}).items():
+        terms[key] = round((float(it["owner"]) + float(it["union"])) / 2.0, 2)
+    old_end = int(cba["term"][1])
+    new_term = (old_end, old_end + random.Random(f"cbat|{old_end}").choice([4, 5, 6]))
+    lock = cba.get("lockout") or {}
+    cba["history"] = (cba["history"] + [{"term": list(cba["term"]), "terms": dict(cba.get("terms") or {}), "ended": _season(session),
+                                         "next_terms": terms, "how": how, "lockout_days": int(lock.get("days") or 0),
+                                         "games_cancelled": int(lock.get("games_cancelled") or 0)}])[-12:]
+    cba["terms"] = terms
+    cba["term"] = list(new_term)
+    cba["status"] = "active"
+    was_lockout = bool(lock)
+    cba["talks"] = None
+    cba["lockout"] = None
+    _write_cba_rule(session, cba)
+    summary = (f"Players get {terms['hrr_share']:.1f}% of revenue, max contracts at {terms['max_contract']:.1f}% of the cap, "
+               f"{int(round(terms['max_term']))}-year max term, minimum up ${terms['league_min']:.0f}K. Runs through Sept 15 {new_term[1]}.")
+    _gov_popup(session, f"cba_done:{old_end}", {
+        "source_label": "Labour", "theme": "positive", "headline": "Lockout over: new CBA ratified" if was_lockout else "New CBA ratified",
+        "body": summary,
+    })
+
+
+def _write_cba_rule(session: Any, cba: Dict[str, Any]) -> None:
+    gov = ensure_governance(session)
+    t = cba.get("terms") or {}
+    hrr, mx, term, mn, fl = (float(t.get(k, CBA_ISSUE_BY_KEY[k]["now"])) for k in ("hrr_share", "max_contract", "max_term", "league_min", "floor"))
+    effects = {
+        "cap_growth": round((hrr - 50.0) * 1.2, 2),
+        "max_salary_pct": round((mx - 20.0) / 100.0, 4),
+        "max_term_ufa": int(round(term)), "max_term_own": int(round(term)) + 1,
+        "min_salary_m": round(mn / 1000.0, 3),
+        "floor_ratio": round(fl / 100.0, 4),
+    }
+    for k in ("max_term_ufa", "max_term_own"):
+        for rid, row in list(gov["rulebook"].items()):
+            if rid != "CBA" and k in (row.get("effects") or {}):
+                row["effects"] = {kk: vv for kk, vv in row["effects"].items() if kk != k}
+    gov["rulebook"]["CBA"] = {"season": _season(session), "title": f"Collective Bargaining Agreement {cba['term'][0]}-{cba['term'][1]}",
+                              "category": "contracts", "category_label": CATEGORIES.get("contracts", {}).get("label", "Contracts"),
+                              "summary": "Terms negotiated with the NHLPA.", "effects": effects, "cba": True}
+    sync_governance_to_league(session)
+
+
+def _start_lockout(session: Any, cba: Dict[str, Any]) -> None:
+    cba["status"] = "lockout"
+    cba["lockout"] = {"started": _season(session), "days": 0, "games_cancelled": 0, "by_team": {}}
+    talks = cba.get("talks") or {}
+    talks["union_mood"] = min(100.0, float(talks.get("union_mood") or 60) + 8)
+    _gov_popup(session, f"cba_lockout:{cba['term'][1]}", {
+        "source_label": "Labour", "theme": "warning", "headline": "LOCKOUT",
+        "body": "No deal by the deadline. The owners have locked out the players. Every game day without a deal is cancelled. "
+                "Revenue, fans and player morale suffer the longer it lasts.",
+        "interrupt_sim": True, "actions": [{"id": "season_hub", "label": "Open CBA talks", "primary": True}],
+    })
+
+
+def lockout_cancels_day(session: Any, idx: int, slots: List[Any]) -> bool:
+    """Called before a calendar day is simulated. True = this day's games are cancelled."""
+    try:
+        cba = cba_state(session)
+    except Exception:
+        return False
+    if cba.get("status") != "lockout" or not slots:
+        return False
+    lock = cba["lockout"]
+    by_team = lock.setdefault("by_team", {})
+    for sl in slots:
+        for side in ("home_id", "away_id"):
+            tid = str((sl.get(side) if isinstance(sl, dict) else getattr(sl, side, "")) or "")
+            if tid:
+                by_team[tid] = int(by_team.get(tid, 0)) + 1
+    lock["games_cancelled"] = int(lock.get("games_cancelled") or 0) + len(slots)
+    try:
+        st = getattr(session, "standings", None)
+        if st is not None and by_team:
+            avg = sum(by_team.values()) / max(1, len(by_team))
+            st.season_games = max(40, 82 - int(round(avg)))
+    except Exception:
+        pass
+    return True
+
+
+def _lockout_day_costs(session: Any, cba: Dict[str, Any]) -> None:
+    lock = cba["lockout"]
+    lock["days"] = int(lock.get("days") or 0) + 1
+    if lock["days"] % 7:
+        return
+    try:
+        from services.drama_events import _market_rev, _psych
+
+        league = _league(session)
+        for tm in list(getattr(league, "teams", None) or []):
+            _market_rev(session, tm, -2.5, "Lockout: lost gate and TV", tag="Lockout")
+            _psych(session, str(getattr(tm, "team_id", "") or ""), "", {"fan_confidence": -2, "team_morale": -1})
+    except Exception:
+        _swallowed_log.debug("lockout costs failed", exc_info=True)
+    # A season can't be lost forever: past ~45% cancelled both sides cave.
+    if int(lock.get("games_cancelled") or 0) >= 16 * 37:
+        _ratify(session, cba, how="forced")
+
+
+def tick_cba(session: Any) -> None:
+    """Daily. Opens talks in the agreement's final season, runs weekly rounds (daily in a lockout)."""
+    cba = cba_state(session)
+    sy = _season(session)
+    end = int(cba["term"][1])
+    phase = str(getattr(session, "phase", "") or "")
+    if cba["status"] == "active" and sy >= end - 1 and _cba_month(session) in (1, 2, 3, 4, 5, 6) and phase in ("regular", "playoffs", "post_cup"):
+        _open_talks(session, cba)
+        return
+    if cba["status"] == "active" and sy >= end:
+        _open_talks(session, cba)   # missed the window (old save): talks under the gun
+        _start_lockout(session, cba)
+        return
+    if cba["status"] in ("talks", "lockout") and cba.get("talks"):
+        talks = cba["talks"]
+        now = _cba_cursor(session)
+        step = 1 if cba["status"] == "lockout" else 7
+        if now - int(talks.get("last_round_idx") or 0) >= step:
+            talks["last_round_idx"] = now
+            _round(session, cba, lockout=cba["status"] == "lockout")
+        if cba.get("status") == "lockout":
+            _lockout_day_costs(session, cba)
+
+
+def cba_at_rollover(session: Any, new_sy: int) -> None:
+    """New season: an expired agreement with no deal becomes a lockout."""
+    cba = cba_state(session)
+    if cba["status"] == "talks" and new_sy >= int(cba["term"][1]):
+        _start_lockout(session, cba)
+    elif cba["status"] == "active" and new_sy >= int(cba["term"][1]):
+        _open_talks(session, cba)
+        _start_lockout(session, cba)
+    try:
+        st = getattr(session, "standings", None)
+        if st is not None and cba["status"] != "lockout":
+            st.season_games = 82
+    except Exception:
+        pass
+
+
+def cba_set_stance(session: Any, issue: str, stance: str) -> Dict[str, Any]:
+    cba = cba_state(session)
+    if not cba.get("talks"):
+        raise ValueError("No CBA talks right now.")
+    if issue not in CBA_ISSUE_BY_KEY or stance not in STANCES:
+        raise ValueError("Unknown issue or stance.")
+    cba["talks"]["issues"][issue]["stance"] = stance
+    return cba_payload(session)
+
+
+def cba_action(session: Any, action: str) -> Dict[str, Any]:
+    """'final_offer' — owners table their last offer; 'accept_union' — take the union's position now."""
+    cba = cba_state(session)
+    talks = cba.get("talks")
+    if not talks:
+        raise ValueError("No CBA talks right now.")
+    if action == "accept_union":
+        for it in talks["issues"].values():
+            it["owner"] = it["union"]
+        talks["union_mood"] = max(0.0, talks["union_mood"] - 20)
+        _ratify(session, cba, how="owners_caved")
+    elif action == "final_offer":
+        rng = random.Random(f"cbaf|{getattr(session, 'session_id', '')}|{talks['round']}")
+        p_accept = max(0.05, min(0.9, (talks["progress"] / 100.0) * 0.8 + (60 - talks["union_mood"]) / 120.0))
+        talks["final_offer_used"] = True
+        if rng.random() < p_accept:
+            for it in talks["issues"].values():
+                it["union"] = round((it["union"] + it["owner"]) / 2.0 * 0.5 + it["owner"] * 0.5, 2)
+            _ratify(session, cba, how="final_offer")
+        else:
+            talks["union_mood"] = min(100.0, talks["union_mood"] + 15)
+            talks["log"] = (talks["log"] + [{"round": talks["round"], "text": "The union rejected the owners' final offer and walked out.",
+                                             "progress": talks["progress"], "union_mood": talks["union_mood"]}])[-30:]
+            talks["headline"] = "Final offer rejected"
+    else:
+        raise ValueError("Unknown action.")
+    return cba_payload(session)
+
+
+def cba_payload(session: Any) -> Dict[str, Any]:
+    cba = cba_state(session)
+    talks = cba.get("talks")
+    issues = []
+    for spec in CBA_ISSUES:
+        it = (talks or {}).get("issues", {}).get(spec["key"]) if talks else None
+        issues.append({"key": spec["key"], "label": spec["label"], "unit": spec["unit"], "why": spec["why"],
+                       "current": (cba.get("terms") or {}).get(spec["key"], spec["now"]),
+                       "owner_open": spec["owner"], "union_open": spec["union"],
+                       "owner": it["owner"] if it else None, "union": it["union"] if it else None,
+                       "stance": it.get("stance") if it else None})
+    lock = cba.get("lockout")
+    return {"status": cba["status"], "term": cba["term"], "terms": cba.get("terms"), "issues": issues,
+            "talks": None if not talks else {k: talks.get(k) for k in ("round", "progress", "union_mood", "owner_resolve", "headline", "log", "final_offer_used")},
+            "lockout": None if not lock else {"days": lock.get("days"), "games_cancelled": lock.get("games_cancelled")},
+            "history": cba.get("history")[-6:]}

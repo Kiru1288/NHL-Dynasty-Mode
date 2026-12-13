@@ -48,13 +48,13 @@ def max_retention_pct(league: Any = None) -> float:
     """CBA max salary retention (50%), shifted by Board of Governors rules."""
     mods = _get(league, "governance_modifiers", None) if league is not None else None
     delta = _safe_float((mods or {}).get("retention_max_pct", 0.0), 0.0) if isinstance(mods, dict) else 0.0
-    return max(20.0, min(75.0, 50.0 + delta))
+    return max(5.0, min(95.0, 50.0 + delta))
 
 
 def max_retained_slots(league: Any = None) -> int:
     mods = _get(league, "governance_modifiers", None) if league is not None else None
     delta = int(round(_safe_float((mods or {}).get("retention_slots", 0.0), 0.0))) if isinstance(mods, dict) else 0
-    return max(1, min(6, 3 + delta))
+    return max(0, min(12, 3 + delta))
 
 
 def _league_cap_schedule(league: Any) -> Dict[int, float]:

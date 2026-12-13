@@ -353,6 +353,9 @@ def _weighted(ratings: Mapping[str, Any], rows: Iterable[Row]) -> Optional[float
     return (tv / tw) if tw > 0 else None
 
 
+_BREAKDOWN_MEMO: Dict[Any, Dict[str, Any]] = {}
+
+
 def compute_chapter_breakdown(
     ratings: Mapping[str, Any],
     position: Any,
@@ -360,7 +363,38 @@ def compute_chapter_breakdown(
     overall: Optional[float] = None,
     potential: Optional[float] = None,
 ) -> Dict[str, Any]:
-    """Chapters + the exact sub-ratings each one averages, for API and UI."""
+    """Chapters + the exact sub-ratings each one averages, for API and UI.
+
+    Pure function of its inputs, so identical ratings are answered from a memo (the draft
+    board alone asked twice per prospect, for ~2,400 prospects, on every rebuild)."""
+    # Small memo (the same player is usually asked 2-3 times back to back); kept tiny
+    # because each breakdown carries every sub-rating row.
+    try:
+        key = (tuple(ratings.items()), _pos_str(position))
+        hit = _BREAKDOWN_MEMO.get(key)
+    except Exception:
+        key, hit = None, None
+    if hit is None:
+        hit = _compute_chapter_breakdown(ratings, position)
+        if key is not None:
+            if len(_BREAKDOWN_MEMO) >= 256:
+                _BREAKDOWN_MEMO.clear()
+            _BREAKDOWN_MEMO[key] = hit
+    chapters = dict(hit["chapters"])
+    if overall is not None and overall > 0:
+        chapters["overall"] = int(round(overall))
+    if potential is not None and potential > 0:
+        chapters["potential"] = int(round(potential))
+    return {**hit, "chapters": chapters}
+
+
+def _compute_chapter_breakdown(
+    ratings: Mapping[str, Any],
+    position: Any,
+    *,
+    overall: Optional[float] = None,
+    potential: Optional[float] = None,
+) -> Dict[str, Any]:
     pos = _pos_str(position)
     goalie = is_goalie_pos(pos)
     spec = GOALIE_CHAPTERS if goalie else SKATER_CHAPTERS
@@ -433,13 +467,11 @@ def player_potential_display(player: Any) -> Optional[float]:
 
 def compute_player_chapters(player: Any) -> Dict[str, Any]:
     ratings = getattr(player, "ratings", None) or {}
-    out = compute_chapter_breakdown(
-        ratings,
-        player_position(player),
-        overall=player_overall_display(player),
-        potential=player_potential_display(player),
-    )
-    return out
+    pos = player_position(player)
+    ovr = player_overall_display(player)
+    pot = player_potential_display(player)
+    # compute_chapter_breakdown memoizes identical inputs.
+    return compute_chapter_breakdown(ratings, pos, overall=ovr, potential=pot)
 
 
 # ---------------------------------------------------------------------------

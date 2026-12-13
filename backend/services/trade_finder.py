@@ -40,9 +40,13 @@ def _eff(assets) -> float:
 MAX_POOL = 22  # per side, by value — keeps combo enumeration cheap
 MAX_COMBO_SIZE = 4
 MAX_EVALS = 60  # full evaluator runs per request
-SELL_MARGIN = 0.94  # return <= 94% of what the partner receives (they need a win)
-SELL_VALUE_FLOOR = 0.88  # and >= 88% — lighter is a lowball no real GM would phone in
-BUY_PREMIUM = 1.04  # offer >= 104% of the target's price
+# The evaluator accepts balanced deals (it even refuses ones lopsided in your favour), so the
+# finder aims at fair value instead of building a CPU win into every offer. Measured on the
+# test save: the same number of offers were accepted at 104% as at 94%.
+SELL_MARGIN = 1.03  # return up to ~103% of what the partner receives
+SELL_VALUE_FLOOR = 0.93  # and at least 93% — lighter is a lowball no real GM would phone in
+BUY_PREMIUM = 0.98  # start asking at fair price; only escalate if nobody bites
+BUY_ESCALATION = (BUY_PREMIUM, 1.03, 1.09, 1.16)
 NHL_ROSTER_MAX = 23
 
 
@@ -526,6 +530,92 @@ def _pool(
     return out[:MAX_POOL]
 
 
+# ---- package shape rules: real GMs send 1–2 real pieces, not a pile of throw-ins
+def _package_ok(combo, ref_value: float, *, lowball: bool = False) -> bool:
+    """Reject filler-stuffed packages.
+
+    A piece worth under ~10% (2-piece) / 16% (3+) of the deal is a throw-in nobody
+    phones about; 3-piece returns need a real asset, 4-piece only for big ones; and
+    never more than one late-round (R4+) pick in a package.
+    """
+    n = len(combo)
+    if n <= 1:
+        return True
+    late = sum(1 for a in combo if a.get("type") == "pick" and int(a.get("round") or 9) >= 4)
+    if late >= 2:
+        return False
+    if lowball:
+        return True
+    vals = [float(a.get("value") or 0.0) for a in combo]
+    if min(vals) < max(1.5, (0.10 if n == 2 else 0.16) * ref_value):
+        return False
+    if n >= 3 and ref_value < 15:
+        return False
+    if n >= 4 and ref_value < 60:
+        return False
+    return True
+
+
+SIZE_PENALTY = {1: 0.0, 2: 0.035, 3: 0.10, 4: 0.19}
+
+
+def _need_groups(team: Any, league: Any, ctx: Dict[str, Any]) -> set:
+    """Position groups (C/W/D/G) where this club's top end is below league average."""
+    try:
+        from app.sim_engine.trades.trade_value import _pos_group
+
+        slots = {"C": 3, "W": 6, "D": 4, "G": 1}
+
+        def top_avg(t: Any, grp: str) -> float:
+            vals = []
+            for p in list(getattr(t, "roster", None) or []):
+                lab = _player_label_lite(p)
+                if _pos_group(lab[0]) == grp:
+                    vals.append(lab[1])
+            vals = sorted(vals, reverse=True)[: slots[grp]]
+            return sum(vals) / len(vals) if vals else 0.0
+
+        teams = list((ctx.get("team_by_id") or {}).values())
+        out = set()
+        for grp in slots:
+            avg = sum(top_avg(t, grp) for t in teams) / max(1, len(teams))
+            if top_avg(team, grp) < avg - 1.0:
+                out.add(grp)
+        return out
+    except Exception:
+        return set()
+
+
+def _player_label_lite(p: Any) -> Tuple[str, float]:
+    ident = getattr(p, "identity", None)
+    pos = getattr(ident, "position", None) if ident else getattr(p, "position", "")
+    pos = str(getattr(pos, "value", pos) or "")
+    try:
+        from app.sim_engine.economy.player_value import player_ovr_display
+
+        return pos, float(player_ovr_display(p))
+    except Exception:
+        return pos, float(getattr(p, "overall", 0) or 0)
+
+
+NEED_LABELS = {"C": "centre", "W": "winger", "D": "defence", "G": "goalie"}
+
+
+def _fills_need(combo, need_groups: set) -> Optional[str]:
+    if not need_groups:
+        return None
+    try:
+        from app.sim_engine.trades.trade_value import _pos_group
+    except Exception:
+        return None
+    for a in combo:
+        if a.get("type") == "player" and a.get("level") == "NHL":
+            g = _pos_group(str(a.get("pos") or ""))
+            if g in need_groups:
+                return NEED_LABELS.get(g, g)
+    return None
+
+
 def _combos(pool: List[Dict[str, Any]], max_size: int):
     cap = min(max_size, MAX_COMBO_SIZE)
     for size in range(1, cap + 1):
@@ -805,7 +895,7 @@ def _archetype(combo) -> str:
     share = top["value"] / total
     if len(nhl) >= 2 and share < 0.7:
         return "star_for_star"
-    if share >= 0.55:
+    if share >= 0.55 and top["value"] >= max(a["value"] for a in combo) - 1e-9:
         age = top.get("age") or 27
         if age <= 24:
             return "young_roster"
@@ -884,6 +974,7 @@ def _sell_candidates(
     rng: Any = None,
     margin: float = SELL_MARGIN,
     floor_ratio: float = SELL_VALUE_FLOOR,
+    need_groups: Optional[set] = None,
 ) -> List[List[Dict[str, Any]]]:
     """Return packages of different archetypes (hockey trade, youth, futures, swap...).
 
@@ -892,11 +983,16 @@ def _sell_candidates(
     don't always surface the same deal. A lowball search passes a lower floor on purpose.
     """
     budget = offered_value * margin
-    floor = offered_value * floor_ratio
+    lowball = floor_ratio < SELL_VALUE_FLOOR - 1e-9
     ranked: List[Tuple[float, List[Dict[str, Any]]]] = []
     for combo in _combos(pool, MAX_COMBO_SIZE):
         total = _eff(combo)
-        if total > budget or total < floor or not fits(combo):
+        # One clean piece may come in a touch under the band: a one-for-one at 82%
+        # reads as a hockey trade, the same value in four bits reads as junk.
+        floor = offered_value * (floor_ratio - (0.03 if len(combo) == 1 else 0.015 if len(combo) == 2 else 0.0))
+        if total > budget or total < floor:
+            continue
+        if not _package_ok(combo, offered_value, lowball=lowball) or not fits(combo):
             continue
         # No "four depth pieces for a star": a good asset brings back a real piece.
         # A lowball (floor well under the normal band) is allowed to come back light.
@@ -907,8 +1003,10 @@ def _sell_candidates(
         ):
             continue
         key = total / max(1.0, budget) + (rng.uniform(0.0, 0.06) if rng is not None else 0.0)
-        # Long piles of small pieces read as filler — mild penalty per extra asset.
-        key -= 0.015 * max(0, len(combo) - 2)
+        # Fewer, better pieces beat piles.
+        key -= SIZE_PENALTY.get(len(combo), 0.3)
+        if _fills_need(combo, need_groups or set()):
+            key += 0.06
         ranked.append((key, list(combo)))
     ranked.sort(key=lambda t: t[0], reverse=True)
     order = order or list(DIRECTION_ORDERS["middle"])
@@ -923,16 +1021,18 @@ def _buy_candidates(
     ranked: List[Tuple[float, List[Dict[str, Any]]]] = []
     for combo in _combos(pool, MAX_COMBO_SIZE):
         total = _eff(combo)
-        if total < need or total > need * 1.45 or not fits(combo):
+        if total < need or total > need * 1.45:
+            continue
+        if not _package_ok(combo, price) or not fits(combo):
             continue
         key = -(total / max(1.0, need)) + (rng.uniform(0.0, 0.05) if rng is not None else 0.0)
-        key -= 0.015 * max(0, len(combo) - 2)
+        key -= SIZE_PENALTY.get(len(combo), 0.3)
         ranked.append((key, list(combo)))
-    if not ranked:  # only an overpay clears it
+    if not ranked:  # only an overpay clears it — still no junk piles
         for combo in _combos(pool, MAX_COMBO_SIZE):
             total = _eff(combo)
-            if total >= need and fits(combo):
-                ranked.append((-(total / max(1.0, need)), list(combo)))
+            if total >= need and _package_ok(combo, price, lowball=len(combo) <= 2) and fits(combo):
+                ranked.append((-(total / max(1.0, need)) - SIZE_PENALTY.get(len(combo), 0.3), list(combo)))
     ranked.sort(key=lambda t: t[0], reverse=True)
     order = ["hockey", "youth", "futures", "prospects", "young_roster", "star_for_star", "single", "blockbuster", "veteran", "picks"]
     if rng is not None:
@@ -1590,6 +1690,7 @@ def find_trade_offers(
         user_room = _nhl_room(user_team, league)
         user_flex = _flex(user_team)
         base_order = ["hockey", "youth", "star_for_star", "single", "blockbuster", "futures", "picks"]
+        user_needs = _need_groups(user_team, league, ctx)
         p_index = 0
         can_retain = (
             anchor_player is not None
@@ -1647,11 +1748,11 @@ def find_trade_offers(
             margin = min(1.15, margin)
             # Normal shops stay inside the 94% piece cap. Only a club that wants
             # him can put a bigger player on the table. A lowball call offers
-            # about half, and the return can sit well under that.
+            # 50-66 cents on the dollar (the floor was 18%: calls at a fifth of his value).
             floor_ratio = SELL_VALUE_FLOOR
             if lowball and not eager:
-                margin = 0.50
-                floor_ratio = 0.18
+                margin = 0.66
+                floor_ratio = 0.50
             piece_cap = margin if (eager or lowball) else SELL_MARGIN
             pool = _pool(partner, tid, user_team, league, ctx, exclude=exclude, max_value=offered * piece_cap)
 
@@ -1670,7 +1771,7 @@ def find_trade_offers(
             p_index += 1
             cands = _sell_candidates(
                 offered, pool, fits, anchor_type=asset_type, order=order, rng=rng,
-                margin=margin, floor_ratio=floor_ratio,
+                margin=margin, floor_ratio=floor_ratio, need_groups=user_needs,
             )
             if not cands:
                 continue
@@ -1709,6 +1810,9 @@ def find_trade_offers(
                 row = _offer_row(partner, tid, give, cand, result)
                 row["send_downs"] = _send_down_names(user_team, user_room, give, cand)
                 row["archetype"] = ARCHETYPE_LABELS.get(_archetype(cand), "Package")
+                need_hit = _fills_need(cand, user_needs)
+                if need_hit:
+                    row["fills_need"] = need_hit
                 fleece = (
                     lowball
                     and not result.get("_illegal")
@@ -1802,8 +1906,12 @@ def find_trade_offers(
         # Escalate the offer until the GM bites: fair price first, then real overpays.
         buy_cap = max(3, min(int(limit), 7))
         arch_seen: Dict[str, int] = {}
-        for premium in ((1.55, 1.80, 2.10) if lowball else (BUY_PREMIUM, 1.10, 1.20, 1.32)):
+        for premium in ((1.50, 1.70, 1.90) if lowball else BUY_ESCALATION):
             if price <= 0 or len(offers) >= buy_cap or evals >= MAX_EVALS:
+                break
+            # Escalate only while nobody has bitten: once a fair price lands, the finder
+            # doesn't also list the same target at +10/+20/+30%.
+            if not lowball and len(offers) >= 2:
                 break
             cands = _buy_candidates(price, pool, fits, rng=rng, premium=premium)
             if not cands:
@@ -1824,6 +1932,8 @@ def find_trade_offers(
                 row = _offer_row(partner, partner_tid, cand, get, result)
                 row["send_downs"] = _send_down_names(user_team, user_room, cand, get)
                 row["archetype"] = ARCHETYPE_LABELS.get(_archetype(cand), "Package")
+                if not lowball and float(row.get("user_gives_value") or 0) > max(float(row.get("user_gets_value") or 0) * 1.25, float(row.get("user_gets_value") or 0) + 3.0):
+                    continue  # a silly overpay for a cheap piece is never worth listing
                 if pct:
                     row["archetype"] += f" · {pct}% retained"
                 fleece = (

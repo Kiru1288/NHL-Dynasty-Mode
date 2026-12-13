@@ -361,10 +361,50 @@ def evaluate_roster_compliance(
     }
 
 
-def fill_team_roster_minimum(team: Any, rng: Any) -> int:
-    """Add low-overall league-minimum bodies until the roster meets the minimum.
+def _promote_from_affiliate(team: Any, bucket: Optional[str]) -> bool:
+    """Call up the best AHL player on an NHL contract (optionally at a position bucket F/D/G)."""
+    try:
+        from services.contract_economy import uses_nhl_contract_slot
+    except Exception:
+        return False
+    ahl = list(getattr(team, "ahl_roster", None) or [])
+    pool = [
+        p for p in ahl
+        if not is_retired(p)
+        and uses_nhl_contract_slot(p)
+        and (bucket is None or position_bucket(p) == bucket)
+        and str(getattr(p, "injury_status", "") or "").upper() in ("", "HEALTHY")
+    ]
+    if not pool:
+        return False
 
-    Those deals do not count against the cap. Stops at the 23-man maximum.
+    def _ovr(p: Any) -> float:
+        try:
+            v = p.ovr() if callable(getattr(p, "ovr", None)) else float(getattr(p, "ovr", 0) or 0)
+            return float(v) * (99.0 if float(v) <= 1.5 else 1.0)
+        except Exception:
+            return 0.0
+
+    pick = max(pool, key=_ovr)
+    team.ahl_roster = [p for p in ahl if p is not pick]
+    roster = list(getattr(team, "roster", None) or [])
+    roster.append(pick)
+    team.roster = roster
+    for attr, val in (("in_minors", False), ("is_buried", False), ("roster_location", "nhl")):
+        try:
+            setattr(pick, attr, val)
+        except Exception:
+            pass
+    return True
+
+
+def fill_team_roster_minimum(team: Any, rng: Any, *, is_user: bool = False) -> int:
+    """Bring the NHL roster up to the minimum.
+
+    First from the club's own AHL players on NHL contracts (best at the needed position).
+    The user's club never gets generated players: ECHL-level fillers on the NHL roster
+    wrecked roster counts and lineups; a shortfall is left to the GM (roster warnings).
+    CPU clubs get a replacement-level body only when the affiliate has nobody.
     """
     if team is None or rng is None:
         return 0
@@ -383,6 +423,12 @@ def fill_team_roster_minimum(team: Any, rng: Any) -> int:
         short = int(cap["nhl_count"]) < ACTIVE_ROSTER_MIN
         if not (need_g or need_d or need_f or short):
             break
+        bucket = "G" if need_g else ("D" if need_d else ("F" if need_f else None))
+        if _promote_from_affiliate(team, bucket) or (bucket is None and _promote_from_affiliate(team, None)):
+            added += 1
+            continue
+        if is_user:
+            break
         if need_g:
             pos = Position.G
         elif need_d:
@@ -394,13 +440,13 @@ def fill_team_roster_minimum(team: Any, rng: Any) -> int:
         player = _spawn_player(
             rng,
             pos=pos,
-            ovr_lo=0.54,
-            ovr_hi=0.66,
+            ovr_lo=0.66,
+            ovr_hi=0.74,
             age_lo=24,
-            age_hi=34,
+            age_hi=33,
             used_names=used,
             league_players=[],
-            pool_context="echl",
+            pool_context="ahl",
         )
         aav = 0.85
         player.contract = {
@@ -524,9 +570,11 @@ def fill_league_roster_minimums(league: Any, rng: Any) -> int:
     if league is None or rng is None:
         return 0
     total = 0
+    user_tid = str(getattr(league, "_franchise_user_team_id", "") or getattr(league, "user_team_id", "") or "")
     for team in list(getattr(league, "teams", None) or []):
+        tid = str(getattr(team, "team_id", getattr(team, "id", "")) or "")
         try:
-            total += fill_team_roster_minimum(team, rng)
+            total += fill_team_roster_minimum(team, rng, is_user=bool(user_tid) and tid == user_tid)
         except Exception:
             continue
     return total

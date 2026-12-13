@@ -418,6 +418,7 @@ export default function FranchiseIdentity() {
           initialSlot={focus?.slot}
           initialMode={focus?.mode}
           outdoorGames={outdoorGames}
+          clubLook={data.club_look}
           onUnveil={unveil}
           saving={saving}
           dirtyCount={changed.length}
@@ -436,6 +437,13 @@ export default function FranchiseIdentity() {
               </>
             ) : <h2 className="dd-title">Saved</h2>}
             <p className="lh-muted">Identity v{unveiled.version} is live{unveiled.changed?.length ? `: ${unveiled.changed.join(", ")} changed` : ""}.</p>
+            {unveiled.club_look ? (
+              <p>
+                This season: {Number(unveiled.club_look.home_edge) >= 0 ? "+" : ""}{Number(unveiled.club_look.home_edge).toFixed(2)} goals a home game,
+                {" "}{((Number(unveiled.club_look.gate_mult) - 1) * 100).toFixed(1)}% on tickets and merch.
+                {unveiled.club_look.arena_name ? ` Home games at ${unveiled.club_look.arena_name}.` : ""}
+              </p>
+            ) : null}
             <div className="lh-draft-actions"><button type="button" className="dd-btn" onClick={() => setUnveiled(null)}>Back to the studio</button></div>
           </div>
         </div>

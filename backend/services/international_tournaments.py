@@ -670,6 +670,141 @@ def ensure_tournament(session: Any, meta: Dict[str, Any]) -> Dict[str, Any]:
     return b
 
 
+def apply_player_confidence(
+    player: Any,
+    delta_01: float,
+    *,
+    kind: str,
+    year: int,
+    summary: str,
+    line: str = "",
+    team: str = "",
+    result: str = "",
+) -> float:
+    """Move confidence on the player and keep the tournament on his file.
+
+    ``delta_01`` is on the 0–1 psychology scale. The change stays on
+    ``confidence_level``; it is not a one-day morale pop.
+    """
+    if player is None:
+        return 0.0
+    psych = getattr(player, "psych", None)
+    applied = 0.0
+    if psych is not None:
+        raw = getattr(psych, "confidence_level", None)
+        if raw is None:
+            raw = getattr(psych, "confidence", 0.5)
+        try:
+            before = float(raw if raw is not None else 0.5)
+        except (TypeError, ValueError):
+            before = 0.5
+        if before > 1.5:
+            before = before / 100.0
+        after = max(0.08, min(0.97, before + float(delta_01)))
+        applied = after - before
+        for attr in ("confidence_level", "confidence"):
+            if hasattr(psych, attr):
+                try:
+                    setattr(psych, attr, after)
+                except Exception:
+                    _log.debug("confidence write failed", exc_info=True)
+        try:
+            psych.clamp_all()
+        except Exception:
+            pass
+    resume = [r for r in list(getattr(player, "international_resume", None) or []) if isinstance(r, dict)]
+    resume = [r for r in resume if not (str(r.get("kind") or "") == str(kind) and int(r.get("year") or 0) == int(year))]
+    resume.append({
+        "kind": str(kind),
+        "year": int(year),
+        "team": str(team or ""),
+        "result": str(result or ""),
+        "summary": str(summary or ""),
+        "line": str(line or ""),
+        "confidence_delta": round(applied * 100.0, 1),
+    })
+    try:
+        setattr(player, "international_resume", resume[-8:])
+    except Exception:
+        _log.debug("international resume failed", exc_info=True)
+    return applied
+
+
+def _tournament_line(stats: Dict[str, Any], is_goalie: bool) -> str:
+    gp = int(stats.get("gp") or 0)
+    if is_goalie:
+        sv = stats.get("sv_pct")
+        sv_txt = f", {float(sv):.3f}" if sv else ""
+        return f"{gp} GP, {int(stats.get('w') or 0)} W{sv_txt}"
+    return f"{gp} GP, {int(stats.get('g') or 0)}-{int(stats.get('a') or 0)}-{int(stats.get('pts') or 0)}"
+
+
+def _senior_confidence_delta(kind: str, place: int, stats: Dict[str, Any], is_goalie: bool, mvp: bool) -> float:
+    """Lasting confidence from a senior international tournament, on the 0–1 scale."""
+    if kind == "olympics":
+        medal = {0: 0.16, 1: 0.10, 2: 0.07}.get(place, -0.04)
+    elif kind == "four_nations":
+        medal = {0: 0.12, 1: 0.06}.get(place, -0.03)
+    else:
+        medal = {0: 0.12, 1: 0.07, 2: 0.04}.get(place, 0.0)
+    extra = 0.0
+    gp = int(stats.get("gp") or 0)
+    if is_goalie:
+        try:
+            sv = float(stats.get("sv_pct") or 0.0)
+        except (TypeError, ValueError):
+            sv = 0.0
+        if sv >= 0.930:
+            extra = 0.06
+        elif sv >= 0.910:
+            extra = 0.03
+        elif 0.0 < sv < 0.880:
+            extra = -0.05
+    elif gp > 0:
+        ppg = int(stats.get("pts") or 0) / gp
+        if ppg >= 1.2:
+            extra = 0.07
+        elif ppg >= 0.6:
+            extra = 0.03
+        elif gp >= 4 and ppg < 0.15:
+            extra = -0.04
+    if mvp:
+        extra += 0.06
+    return max(-0.14, min(0.24, medal + extra))
+
+
+def _apply_senior_tournament_confidence(
+    session: Any,
+    row: Dict[str, Any],
+    stats: Dict[str, Any],
+    *,
+    kind: str,
+    year: int,
+    place: int,
+    name: str,
+) -> None:
+    if row.get("npc"):
+        return
+    player, _tm = _find_player_obj(session, str(row.get("id") or ""))
+    if player is None:
+        return
+    is_goalie = str(row.get("pos") or "").upper() == "G"
+    mvp = False
+    # MVP is chosen after the placement loop; production already carries the weight.
+    delta = _senior_confidence_delta(kind, place, stats, is_goalie, mvp)
+    places = {0: "Gold", 1: "Silver", 2: "Bronze"}
+    result = places.get(place, f"{place + 1}th")
+    label = {"olympics": "Olympics", "four_nations": "4 Nations", "worlds": "Worlds"}.get(kind, name)
+    summary = f"{result} at the {year} {label}. Confidence {'up' if delta >= 0 else 'down'}."
+    apply_player_confidence(
+        player, delta,
+        kind=kind, year=year,
+        team=str(row.get("code") or stats.get("code") or ""),
+        result=result, summary=summary,
+        line=_tournament_line(stats, is_goalie),
+    )
+
+
 def _bump_morale(session: Any, pid: str, delta: float) -> None:
     ents = getattr(session, "universe_players", None) or {}
     ent = ents.get(str(pid))
@@ -841,12 +976,23 @@ def complete_tournament(session: Any, b: Dict[str, Any]) -> None:
                     _add_award(session, r["id"], f"{'Olympic' if kind == 'olympics' else 'World Championship'} {medals[idx]}", year)
             elif big and code in ("CAN", "USA", "SWE", "FIN"):
                 _bump_morale(session, r["id"], -2.0)
+            st = (b.get("stats") or {}).get(r["id"]) or {}
+            _apply_senior_tournament_confidence(session, r, st, kind=kind, year=year, place=idx, name=name)
             if r.get("is_user"):
                 place = medals.get(idx, f"{idx + 1}th")
                 user_lines.append(f"{r['name']} ({code}, {place.lower() if idx in medals else place})")
     mvp = _mvp(b)
     if mvp and not mvp.get("npc"):
         _bump_morale(session, mvp["id"], 4.0)
+        mvp_player, _tm = _find_player_obj(session, mvp["id"])
+        if mvp_player is not None:
+            apply_player_confidence(
+                mvp_player, 0.06,
+                kind=f"{kind}_mvp", year=year,
+                team=str(mvp.get("code") or ""),
+                result="MVP",
+                summary=f"Named MVP of the {year} {name}.",
+            )
         _add_award(session, mvp["id"], f"{'Olympic' if kind == 'olympics' else '4 Nations' if kind == 'four_nations' else 'World Championship'} MVP", year)
     b["mvp"] = mvp
     if pl:
@@ -1328,4 +1474,120 @@ def tournament_payload(session: Any, tid: str) -> Dict[str, Any]:
         "youth": is_youth(b["kind"]),
         "draft_year": b.get("draft_year"),
         "risers": b.get("risers") if complete else None,
+    }
+
+
+
+# ---------------------------------------------------------------------------
+# Stats Central · Summer tourneys
+# ---------------------------------------------------------------------------
+SUMMER_KINDS = ("worlds",) + tuple(YOUTH_KINDS)
+
+
+def _summer_seasons(session: Any) -> List[int]:
+    st = _state(session)
+    years = set()
+    for tid, b in (st.get("tournaments") or {}).items():
+        if not isinstance(b, dict) or b.get("kind") not in SUMMER_KINDS:
+            continue
+        try:
+            years.add(int(b.get("year") or 0) - 1)
+        except (TypeError, ValueError):
+            continue
+    years.discard(-1)
+    return sorted(years, reverse=True)
+
+
+def _goalie_leaders(p: Dict[str, Any], limit: int = 5) -> List[Dict[str, Any]]:
+    rows = []
+    for t in p.get("teams") or []:
+        for r in t.get("roster") or []:
+            if str(r.get("pos") or "").upper() != "G" or not r.get("gp"):
+                continue
+            rows.append({"name": r.get("name"), "club": r.get("club"), "nation": t.get("code"), "flag": t.get("flag"),
+                         "gp": r.get("gp"), "w": r.get("w"), "sv_pct": r.get("sv_pct"), "is_user": bool(r.get("is_user"))})
+    rows.sort(key=lambda r: (-(r.get("sv_pct") or 0), -(r.get("w") or 0)))
+    return rows[:limit]
+
+
+def summer_tourneys_payload(session: Any, season: Optional[int] = None) -> Dict[str, Any]:
+    """Every summer event of a season (IIHF Worlds in May, U15-U18 in July), result-first.
+
+    Built from ``tournament_payload`` so numbers match the International hub.
+    """
+    catch_up(session)
+    cur = int(getattr(session, "season_calendar_year", 0) or 0)
+    seasons = _summer_seasons(session)
+    if season:
+        sy = int(season)
+    else:
+        # Latest season with a finished summer event, else the current one.
+        st = _state(session)
+        done = [y for y in seasons if any(
+            (st["tournaments"].get(m["id"]) or {}).get("completed")
+            for m in tournaments_for_season(y) if m["kind"] in SUMMER_KINDS
+        )]
+        sy = done[0] if done else (seasons[0] if seasons else cur)
+    st = _state(session)
+    events: List[Dict[str, Any]] = []
+    for meta in tournaments_for_season(sy):
+        if meta["kind"] not in SUMMER_KINDS:
+            continue
+        b = st["tournaments"].get(meta["id"]) or {}
+        base = {
+            "id": meta["id"], "kind": meta["kind"], "name": meta["name"], "label": KIND_LABEL[meta["kind"]],
+            "youth": is_youth(meta["kind"]), "start": meta["start"], "end": meta["end"],
+            "host_nation": _nation(meta.get("host", "")), "host_label": meta.get("host_label"),
+            "draft_year": meta.get("draft_year"),
+        }
+        if not b.get("games"):
+            events.append({**base, "status": "upcoming"})
+            continue
+        try:
+            p = tournament_payload(session, meta["id"])
+        except Exception:
+            events.append({**base, "status": "unavailable"})
+            continue
+        games = p.get("games") or []
+        final = next((g for g in games if g.get("stage") == "final"), None)
+        bronze = next((g for g in games if g.get("stage") == "bronze"), None)
+        user_rows = []
+        stat_by_id = {r.get("id"): r for t in p.get("teams") or [] for r in t.get("roster") or []}
+        for r in p.get("user_players") or []:
+            line = stat_by_id.get(r.get("id")) or {}
+            user_rows.append({"name": r.get("name"), "nation": r.get("nation"), "pos": r.get("pos"),
+                              "gp": line.get("gp", 0), "g": line.get("g", 0), "a": line.get("a", 0),
+                              "pts": line.get("pts", 0), "w": line.get("w"), "sv_pct": line.get("sv_pct")})
+        placements = p.get("placements") or []
+        events.append({
+            **base,
+            "status": p.get("status") or "live",
+            "placements": placements,
+            "podium": placements[:3],
+            "final": final,
+            "bronze_game": bronze,
+            "mvp": p.get("mvp"),
+            "leaders": (p.get("leaders") or [])[:10],
+            "goalies": _goalie_leaders(p),
+            "standings": p.get("standings") or {},
+            "user_players": user_rows,
+            "risers": p.get("risers") or [],
+            "games_played": len(games),
+            "tension": p.get("tension"),
+        })
+    # All-time medal count across finished senior Worlds in this save.
+    medals: Dict[str, Dict[str, int]] = {}
+    for tid, b in (st.get("tournaments") or {}).items():
+        if not isinstance(b, dict) or b.get("kind") != "worlds" or not b.get("completed"):
+            continue
+        for i, code in enumerate((b.get("placements") or [])[:3]):
+            row = medals.setdefault(code, {"gold": 0, "silver": 0, "bronze": 0})
+            row[("gold", "silver", "bronze")[i]] += 1
+    medal_table = sorted(
+        ({**_nation(c), **m, "total": sum(m.values())} for c, m in medals.items()),
+        key=lambda r: (-r["gold"], -r["silver"], -r["bronze"]),
+    )
+    return {
+        "ok": True, "season": sy, "season_label": f"{sy}-{str(sy + 1)[-2:]}", "current_season": cur,
+        "seasons": sorted(set(seasons) | {sy}, reverse=True), "events": events, "worlds_medal_table": medal_table,
     }

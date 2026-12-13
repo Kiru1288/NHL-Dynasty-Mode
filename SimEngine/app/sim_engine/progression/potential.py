@@ -179,6 +179,18 @@ def apply_potential_drift(
         ledger["potential_drift_reason"] = "no_change"
         return {"applied": True, "delta": 0.0, "reason": "no_change", "before": before, "after": before}
 
+    try:
+        from app.sim_engine.progression.development import add_ceiling_shift, stamp_card_potential
+
+        if stamp_card_potential(player) is not None:
+            # The card is frozen: a breakout or a bust moves the hidden ceiling instead.
+            moved = add_ceiling_shift(player, float(delta) * 99.0, reason=reason)
+            ledger["potential_drift_applied"] = True
+            ledger["potential_drift_reason"] = f"hidden_{reason}"
+            return {"applied": True, "delta": 0.0, "hidden_delta": round(moved, 2), "reason": reason, "before": before, "after": before}
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
+
     if delta < 0:
         expected = clamp01(expected + delta)
         if reason.startswith("bust") or abs(delta) >= 0.02:
@@ -250,12 +262,19 @@ def update_player_potential(player: Any, rng: Any) -> None:
 
 def read_player_potential99(player: Any) -> float:
     """Best available development ceiling on the 0–99 display scale."""
+    # Same answer get_player_chapters gives for "potential", without building all ~10
+    # chapters and their breakdowns (this was ~18% of a sim day: 50k calls per 5 days).
     try:
-        from app.sim_engine.entities.chapter_attributes import get_player_chapters
+        from app.sim_engine.entities.ratings_model import player_potential_display
 
-        pot = (get_player_chapters(player) or {}).get("potential")
+        pot = player_potential_display(player)
         if pot is not None and float(pot) > 0:
-            return float(pot)
+            return float(int(round(float(pot))))
+        profile = getattr(player, "attribute_profile", None)
+        if isinstance(profile, dict):
+            dp = (profile.get("chapters") or {}).get("potential")
+            if dp not in (None, 0, ""):
+                return float(int(dp))
     except Exception:
         _swallowed_log.debug("suppressed exception", exc_info=True)
     from app.sim_engine.entities.player import display_rating
@@ -264,10 +283,24 @@ def read_player_potential99(player: Any) -> float:
 
 
 def write_player_potential99(player: Any, pot99: float) -> float:
-    """Write a ceiling to every place the game reads potential from (kept in sync)."""
+    """Write a ceiling to every place the game reads potential from (kept in sync).
+
+    A drafted player's card is frozen: the write keeps the card value everywhere and
+    a share of the attempted change moves his hidden ceiling instead.
+    """
     from app.sim_engine.entities.player import clamp01, display_rating
 
     pot99 = float(max(1.0, min(99.0, pot99)))
+    if not getattr(player, "_card_write_bypass", False):
+        try:
+            from app.sim_engine.progression.development import card_write_signal, stamp_card_potential
+
+            card = stamp_card_potential(player)
+            if card is not None:
+                card_write_signal(player, pot99, float(card))
+                pot99 = float(card)
+        except Exception:
+            _swallowed_log.debug("suppressed exception", exc_info=True)
     pot01 = clamp01(pot99 / 99.0)
     try:
         ap = getattr(player, "attribute_profile", None)

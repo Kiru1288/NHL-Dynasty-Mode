@@ -84,6 +84,7 @@ const CATEGORY_META = {
   personal_life: { glyph: "♡", label: "Off ice", accent: "#d4a0c8" },
   business: { glyph: "$", label: "Business", accent: "#52df94" },
   management: { glyph: "▣", label: "Front Office", accent: "#e9a83c" },
+  gossip: { glyph: "✦", label: "Gossip", accent: "#ff7ac8" },
   storyline: { glyph: "◉", label: "League", accent: "#8096a8" },
   goofy: { glyph: "🎪", label: "Rink Oddity", accent: "#ffcf4a" },
   scandal: { glyph: "§", label: "Scandal", accent: "#ff606d" },
@@ -108,7 +109,8 @@ const CATEGORY_META = {
 
 // Category chips. Rink Oddities live in their own strip, so the wire stays serious.
 const FILTERS = [
-  { id: "all", label: "All" },
+  { id: "gossip", label: "✦ Gossip & drama" },
+  { id: "all", label: "All stories" },
   { id: "team", label: "Your Team" },
   { id: "league", label: "League" },
   { id: "major", label: "Major" },
@@ -118,7 +120,37 @@ const FILTERS = [
   { id: "injuries", label: "Injuries" },
   { id: "life", label: "Off ice" },
   { id: "goofy", label: "🎪 Goofy/Fun" },
+  { id: "wire", label: "Game wire" },
 ];
+
+// Box-score and transaction beats. They stay available under "Game wire" (and their own
+// filters) but no longer bury the actual stories in the feed.
+const RECAP_CAUSES = new Set([
+  "FIRST_GOAL", "HAT_TRICK", "SHUTOUT", "OT_WINNER", "ROLLING_HOT", "ROLLING_COLD", "GOALIE_HEATER",
+  "GOALIE_BAD_FORM", "WINNING_STREAK", "LOSING_STREAK", "FRANCHISE_GAME_RECORD", "AHL_CALLUP", "AHL_SENDDOWN",
+  "PLAYER_INJURED", "GOAL_MET", "SUPERSTAR_CARRY", "ROOKIE_BREAKOUT", "BACKUP_TAKING_NET", "ON_ICE_ALTERCATION", "CAPTAINCY_PULSE",
+]);
+const RECAP_TYPES = new Set(["injury", "waiver", "fan_mood", "decision_result", "trade", "league", "transaction"]);
+
+function isRecapStory(story) {
+  if (!story || story.requiresAction) return false;
+  if (isTradeDeskStory(story)) return false; // the trade desk has its own filters
+  const cause = str(story.causeType || story.raw?.cause_type).toUpperCase();
+  if (RECAP_CAUSES.has(cause)) return true;
+  const type = str(story.raw?.type || story.type).toLowerCase();
+  if (!cause && RECAP_TYPES.has(type)) return true;
+  return story.categoryKey === "injury";
+}
+
+function isGossipStory(story) {
+  if (!story || isRecapStory(story)) return false;
+  if (story.categoryKey === "gossip") return true;
+  if (["locker_room", "personal_life", "legal_trouble", "team_crisis", "rivalry", "business"].includes(story.categoryKey)) return true;
+  const kt = str(story.raw?.knowledge_type).toLowerCase();
+  if (kt === "claim" || kt === "speculation") return true;
+  const cause = str(story.causeType || story.raw?.cause_type).toUpperCase();
+  return /CONFLICT|FIGHT|DEMAND|CONFRONT|DISPUTE|HOT_SEAT|JOB_SECURITY|SOCIAL|SUSPENSION|ARREST|PROMISE_BROKEN|LIFE_EVENT|CONTRACT_YEAR/.test(cause);
+}
 
 // One emoji per oddity so the strip reads at a glance.
 const GOOFY_EMOJI = {
@@ -561,6 +593,7 @@ function resolveCategoryKey(story) {
   const cause = String(story?.causeType || story?.raw?.cause_type || "").toUpperCase();
   const causeTokens = categoryTokens(cause);
   if (story?.raw && isGoofyStory(story)) return "goofy";
+  if (cat === "gossip" || cause === "GOSSIP") return "gossip";
   if (hasCategoryToken(cat, ["legal", "conduct"]) || cat === "legal_trouble") return "legal_trouble";
   if (hasCategoryToken(cat, ["injury", "injured"]) || categoryTokens(cat).some((t) => t.startsWith("injur"))) return "injury";
   if (hasCategoryToken(cat, ["draft", "prospect"])) return "draft";
@@ -664,8 +697,21 @@ function effectPillClass(val) {
   if (n < 0) return "neg";
   return "neutral";
 }
+const EFFECT_LABEL_MAP = {
+  gm_trust: "Trust in you",
+  coach_trust: "Trust in coach",
+  personal_stress: "Stress",
+  media_stress: "Media stress",
+  role_satisfaction: "Role satisfaction",
+  ambition: "Drive",
+  negotiation_goodwill: "Contract goodwill",
+  "negotiation goodwill": "Contract goodwill",
+};
+
 function formatEffectLabel(key) {
-  return str(key).replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+  const k = str(key).replace(/^(state|relationship|profile)\./i, "");
+  if (EFFECT_LABEL_MAP[k.toLowerCase()]) return EFFECT_LABEL_MAP[k.toLowerCase()];
+  return k.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
 }
 
 function formatMeetingStat(value) {
@@ -732,7 +778,10 @@ function parseMeetingReceipts(receipts) {
   const push = (group, label, before, after, delta) => {
     if (before == null && after == null && delta == null) return;
     const d = Number(delta);
-    const tone = Number.isFinite(d) ? (d > 0 ? "pos" : d < 0 ? "neg" : "neutral") : "neutral";
+    // "pos"/"neg" mean better/worse for you, not the sign: stress going up is bad.
+    const lowerBetter = /stress|grievance|tension|friction|heat|pressure/i.test(str(label));
+    const good = lowerBetter ? d < 0 : d > 0;
+    const tone = Number.isFinite(d) && d !== 0 ? (good ? "pos" : "neg") : "neutral";
     cards.push({
       group,
       label,
@@ -916,6 +965,16 @@ function MeetingResultOverlay({ outcome, onDismiss }) {
           </div>
         </div>
         <blockquote className="md-result__quote">“{str(impact.quote)}”</blockquote>
+        {impact.reaction_label || asObject(impact.explain).why ? (
+          <div className={`md-result__read is-${tone}`}>
+            {impact.reaction_label ? <b>{str(impact.reaction_label)}</b> : null}
+            {asObject(impact.explain).why ? <span>{str(asObject(impact.explain).why)}</span> : null}
+          </div>
+        ) : null}
+        <h5 className="md-result__sub">What changed</h5>
+        {asObject(impact.explain).headline ? (
+          <p className="md-result__headline">{str(asObject(impact.explain).headline)}</p>
+        ) : null}
         {asArray(impact.impacts).length ? (
           <ul className="md-result__impacts">
             {asArray(impact.impacts).map((row, i) => {
@@ -923,6 +982,7 @@ function MeetingResultOverlay({ outcome, onDismiss }) {
               return (
                 <li key={i} className={row.good ? "is-good" : "is-bad"}>
                   <span>{str(row.label)}</span>
+                  <i className="md-result__verdict-tag">{row.good ? "Better" : "Worse"}</i>
                   <strong>
                     {d > 0 ? "▲ +" : "▼ "}
                     {Math.abs(d) < 1 ? d.toFixed(2).replace("-", "") : Math.abs(d).toFixed(1)}
@@ -937,7 +997,7 @@ function MeetingResultOverlay({ outcome, onDismiss }) {
               );
             })}
           </ul>
-        ) : (
+        ) : asObject(impact.explain).headline ? null : (
           <p className="sl-muted">No measurable change — he heard you, but nothing moved.</p>
         )}
         {asArray(impact.notes).map((n, i) => (
@@ -969,8 +1029,8 @@ function MeetingOutcomePanel({ outcome, onDismiss, kicker = "Meeting resolved" }
   const rel = outcome.relationship || outcome.history?.relationship_snapshot;
   const cards = parseMeetingReceipts(outcome.receipts);
   const hasEffects = cards.length > 0;
-  const negCount = cards.filter((c) => c.tone === "negative").length;
-  const posCount = cards.filter((c) => c.tone === "positive").length;
+  const negCount = cards.filter((c) => c.tone === "neg").length;
+  const posCount = cards.filter((c) => c.tone === "pos").length;
   const outcomeTone = negCount > posCount ? "negative" : posCount > 0 ? "positive" : "neutral";
   return (
     <div className={`sl-meeting-outcome sl-meeting-outcome--cinematic sl-meeting-outcome--${outcomeTone}`}>
@@ -1306,8 +1366,6 @@ function normalizeStory(raw, idx, state) {
     overallDelta: raw?.overall_delta,
     severity: str(raw?.severity || "minor"),
     eventTier: str(raw?.event_tier || "minor"),
-    effectSummary: str(raw?.effect_summary || ""),
-    impactReason: str(raw?.impact_reason || ""),
     impactLines: asArray(raw?.impact_lines),
     followUp: str(raw?.follow_up || ""),
     arcStatus: str(raw?.arc_status || raw?.status || "active"),
@@ -1401,11 +1459,13 @@ function buildChoicesMap(state) {
 }
 
 function matchesFilter(story, filter) {
-  if (filter === "all") return true;
-  if (filter === "major") return story.priorityRank >= 3;
+  if (filter === "gossip") return isGossipStory(story) || Boolean(story.requiresAction) || isTradeDeskStory(story);
+  if (filter === "wire") return isRecapStory(story);
+  if (filter === "all") return !isRecapStory(story);
+  if (filter === "major") return story.priorityRank >= 3 && !isRecapStory(story);
   if (filter === "breaking") return isBreakingStory(story);
   if (filter === "rumors") return isRumourStory(story);
-  if (filter === "team") return story.isUserTeam;
+  if (filter === "team") return story.isUserTeam && !isRecapStory(story);
   if (filter === "league") return story.categoryKey === "league" || hasCategoryToken(story.category || story.type, ["league"]);
   if (filter === "player") return Boolean(story.playerName);
   if (filter === "life") return story.categoryKey === "personal_life" || hasCategoryToken(story.category, ["life", "personal"]);
@@ -1598,6 +1658,9 @@ function buildSocialPosts(stories, narrativeUniverse, { currentIso = null, maxAg
       cat: str(p.cat || ""),
       teamIds: asArray(p.team_ids).map((t) => str(t)),
       kindRaw: str(p.kind || ""),
+      reactions: p.reactions || null,
+      myReaction: str(p.my_reaction || ""),
+      event: str(p.event || ""),
     }));
   }
   // Fallback when the live feed is empty: wire copies of storylines, posted by a news
@@ -2762,6 +2825,46 @@ function LeadStory({ story, socialCount, onOpen, choiceOptions, onResolve, busyC
 // of the room.
 // ---------------------------------------------------------------------------
 
+/**
+ * Scroll only the nearest scrollable pane, never the page or app shell. scrollIntoView
+ * scrolls every ancestor, including overflow:hidden ones, which shifted the whole game
+ * screen (it looked zoomed in) with no way to scroll back.
+ */
+function scrollWithinPane(el, block = "start") {
+  if (!el || typeof window === "undefined") return;
+  let pane = el.parentElement;
+  while (pane && pane !== document.body) {
+    const oy = window.getComputedStyle(pane).overflowY;
+    if ((oy === "auto" || oy === "scroll") && pane.scrollHeight > pane.clientHeight + 2) break;
+    pane = pane.parentElement;
+  }
+  if (pane && pane !== document.body) {
+    const top = el.getBoundingClientRect().top - pane.getBoundingClientRect().top + pane.scrollTop;
+    const target = block === "end" ? top + el.offsetHeight - pane.clientHeight : top - 8;
+    try {
+      pane.scrollTo({ top: Math.max(0, target), behavior: prefersReducedMotion() ? "auto" : "smooth" });
+    } catch (e) {
+      pane.scrollTop = Math.max(0, target);
+    }
+  }
+  resetShellScroll(el);
+}
+
+/** Undo any offset an earlier scrollIntoView left on non-scrolling ancestors. */
+function resetShellScroll(el) {
+  let node = el?.parentElement;
+  while (node) {
+    const oy = window.getComputedStyle(node).overflowY;
+    if (oy !== "auto" && oy !== "scroll" && (node.scrollTop || node.scrollLeft)) {
+      node.scrollTop = 0;
+      node.scrollLeft = 0;
+    }
+    node = node.parentElement;
+  }
+  const root = document.scrollingElement;
+  if (root && (root.scrollTop || root.scrollLeft)) root.scrollTo(0, 0);
+}
+
 const prefersReducedMotion = () =>
   typeof window !== "undefined" &&
   typeof window.matchMedia === "function" &&
@@ -2887,13 +2990,7 @@ function MeetingRoom({ meeting, closing, busy, portrait, onChoose, onLeave, onSh
   const logRef = useRef(null);
   useEffect(() => {
     const el = logRef.current;
-    if (el && typeof el.scrollIntoView === "function") {
-      try {
-        el.scrollIntoView({ block: "end", behavior: prefersReducedMotion() ? "auto" : "smooth" });
-      } catch (e) {
-        el.scrollIntoView(false);
-      }
-    }
+    if (el) scrollWithinPane(el, "end");
   }, [reveal.shown, reveal.typing]);
   const [verdictShown, setVerdictShown] = useState(false);
   useEffect(() => {
@@ -3102,7 +3199,7 @@ function PlayerMeetingsPanel({
         setActiveMeeting(res?.meeting || null);
         setView("meeting");
       } catch (err) {
-        setNotice(err?.message || "Could not start meeting.");
+        setNotice(err?.response?.data?.detail || err?.message || "Could not start meeting.");
         // His situation changed since the menu loaded — pull a fresh list of talks.
         detailCacheRef.current.delete(playerId);
         loadPlayerDetail(playerId, { background: true });
@@ -3149,7 +3246,7 @@ function PlayerMeetingsPanel({
         setView("home");
         onRefresh?.();
       } catch (err) {
-        setNotice(err?.message || "Could not resolve meeting.");
+        setNotice(err?.response?.data?.detail || err?.message || "Could not resolve meeting.");
       }
     },
     [onResolvePlayerRequest, onRefresh, markPlayerAddressed]
@@ -3326,6 +3423,7 @@ function PlayerMeetingsPanel({
               <h2>{str(selected.player_name)}</h2>
               <p className="sl-pm-identity__line">
                 {str(selected.position)} · {selected.age} · OVR {selected.overall}
+                {playerDetail?.programs?.archetype ? ` · ${str(playerDetail.programs.archetype)}` : ""}
                 {selected.readiness_delta
                   ? ` (${selected.readiness_delta > 0 ? "+" : ""}${selected.readiness_delta})`
                   : ""}
@@ -3334,6 +3432,8 @@ function PlayerMeetingsPanel({
           </div>
         </header>
 
+        <div className="pmf-grid">
+        <aside className="pmf-side">
         <MeetingRelationshipPanel relationship={rel} />
         {playerDetail?.emotion ? (
           <section className={`sl-feel sl-feel--${str(playerDetail.emotion.tone)}`} aria-label="How he feels">
@@ -3353,6 +3453,50 @@ function PlayerMeetingsPanel({
             ) : null}
           </section>
         ) : null}
+        {playerDetail?.ovr_explanation?.factors?.length ? (
+          <div className="sl-ovr pmf-ovr">
+            <h4>{str(playerDetail.ovr_explanation.headline)}</h4>
+            <ul>
+              {playerDetail.ovr_explanation.factors.map((f, i) => (
+                <li key={i}>{str(f.text)}</li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
+        </aside>
+        <div className="pmf-main">
+        {openRequests.map((req) => (
+          <article key={str(req.id)} className="sl-request sl-request--cinematic">
+            <span className="sl-request__flag">He asked for this meeting</span>
+            <MeetingCausePanel
+              reasons={[{ code: "kind", label: meetingKindLabel(req.kind) }]}
+              title="Trigger"
+            />
+            <h3>{str(req.title || "Player requested a meeting")}</h3>
+            <p>{str(req.summary)}</p>
+            {asArray(req.dialogue).slice(0, 1).map((d, i) => (
+              <blockquote key={i}>{str(d.text)}</blockquote>
+            ))}
+            {req.conversation ? (
+              <button type="button" className="sl-verdict__btn" disabled={busy} onClick={() => openRequestRoom(req)}>
+                Bring him in
+              </button>
+            ) : (
+              <div className="sl-choices sl-choices--cinematic">
+                {asArray(req.choices).map((c) => (
+                  <ResponseChoiceButton
+                    key={str(c.id)}
+                    choice={c}
+                    className="sl-choice sl-choice--cinematic"
+                    disabled={busy}
+                    onClick={() => handleResolveRequest(str(req.id), str(c.id))}
+                  />
+                ))}
+              </div>
+            )}
+          </article>
+        ))}
+
         {asArray(selected.issues).length || asArray(selected.openings).length ? (
           <section className="md-desk md-player-issues">
             {asArray(selected.issues).length ? (
@@ -3389,40 +3533,8 @@ function PlayerMeetingsPanel({
         ) : attentionReasons.length ? (
           <MeetingCausePanel reasons={attentionReasons} title="Why he needs attention" />
         ) : (
-          <p className="sl-muted">No grievances on file — he's content.</p>
+          <div className="pmf-content"><strong>No grievances on file</strong><span>He's content. Pick any topic below if you want to talk anyway.</span></div>
         )}
-
-        {openRequests.map((req) => (
-          <article key={str(req.id)} className="sl-request sl-request--cinematic">
-            <span className="sl-request__flag">He asked for this meeting</span>
-            <MeetingCausePanel
-              reasons={[{ code: "kind", label: meetingKindLabel(req.kind) }]}
-              title="Trigger"
-            />
-            <h3>{str(req.title || "Player requested a meeting")}</h3>
-            <p>{str(req.summary)}</p>
-            {asArray(req.dialogue).slice(0, 1).map((d, i) => (
-              <blockquote key={i}>{str(d.text)}</blockquote>
-            ))}
-            {req.conversation ? (
-              <button type="button" className="sl-verdict__btn" disabled={busy} onClick={() => openRequestRoom(req)}>
-                Bring him in
-              </button>
-            ) : (
-              <div className="sl-choices sl-choices--cinematic">
-                {asArray(req.choices).map((c) => (
-                  <ResponseChoiceButton
-                    key={str(c.id)}
-                    choice={c}
-                    className="sl-choice sl-choice--cinematic"
-                    disabled={busy}
-                    onClick={() => handleResolveRequest(str(req.id), str(c.id))}
-                  />
-                ))}
-              </div>
-            )}
-          </article>
-        ))}
 
         <nav className="sl-subtabs">
           {["talk", "life", "promises", "history"].map((tab) => (
@@ -3432,13 +3544,35 @@ function PlayerMeetingsPanel({
               className={playerTab === tab ? "is-active" : ""}
               onClick={() => setPlayerTab(tab)}
             >
-              {tab === "talk" ? "Talk" : tab === "life" ? "Life" : tab === "promises" ? "Promises" : "History"}
+              {tab === "talk" ? `Talk${avail.length ? ` · ${avail.length}` : ""}` : tab === "life" ? "Life" : tab === "promises" ? "Promises" : "History"}
             </button>
           ))}
         </nav>
 
         {playerTab === "life" ? (
           <div className="sl-stack sl-life">
+            {asArray(playerDetail?.programs?.issues).length ? (
+              <div className="pgm-issues">
+                <h4>Known off-ice issues</h4>
+                {asArray(playerDetail.programs.issues).map((it) => (
+                  <div key={str(it.kind)} className={`pgm-issue ${Number(it.severity) >= 12 ? "is-active" : "is-ok"}`}>
+                    <strong>{str(it.label)}</strong>
+                    <span>{Number(it.severity) >= 12 ? `Severity ${it.severity}` : "Under control"} · {it.incidents || 0} incident{Number(it.incidents) === 1 ? "" : "s"}</span>
+                  </div>
+                ))}
+                <small>Offer help from the Talk tab: rehab, AA, anger management or counselling.</small>
+              </div>
+            ) : null}
+            {playerDetail?.programs?.life_report?.lines?.length ? (
+              <div className="pgm-life">
+                <h4>Last life check-in</h4>
+                <ul>
+                  {asArray(playerDetail.programs.life_report.lines).map((ln, i) => <li key={i}>{str(ln)}</li>)}
+                </ul>
+              </div>
+            ) : (
+              <p className="sl-muted">No life check-in yet. Use "Check in on his life away from the rink" in the Talk tab.</p>
+            )}
             {asArray(playerDetail?.closest_teammates).length ? (
               <div className="sl-life__bonds">
                 <h4>In the room</h4>
@@ -3469,6 +3603,22 @@ function PlayerMeetingsPanel({
 
         {playerTab === "promises" ? (
           <div className="sl-stack">
+            {asArray(playerDetail?.programs?.programs).map((pg) => (
+              <div key={`prog-${str(pg.slot)}`} className={`pgm-card is-${str(pg.slot)}`}>
+                <div className="pgm-card__top">
+                  <span className="pgm-card__kind">{{ archetype: "Archetype conversion", skill: "Skill camp", character: "Character program" }[str(pg.slot)] || "Program"}</span>
+                  <strong>{str(pg.label)}</strong>
+                  <em>{str(pg.accepted) === "partial" ? "Half effort" : "All in"}</em>
+                </div>
+                {pg.progress != null ? (
+                  <div className="pgm-card__bar" aria-hidden="true"><i style={{ width: `${Math.round(Number(pg.progress) * 100)}%` }} /></div>
+                ) : null}
+                <small>
+                  {pg.games_needed ? `${pg.games || 0} / ${pg.games_needed} games` : pg.end_day ? "Away from the team in treatment" : ""}
+                  {pg.target ? ` · ${String(pg.from || "").replace(/_/g, " ").toLowerCase() || "current"} → ${String(pg.target).replace(/_/g, " ").toLowerCase()}` : ""}
+                </small>
+              </div>
+            ))}
             {asArray(playerDetail?.directives).filter((d) => str(d.kind) === "goal").map((d) => (
               <div key={`goal-${str(d.slot)}`} className={`bbg-goal is-${str(d.status)}`}>
                 <div className="bbg-goal-top">
@@ -3488,7 +3638,25 @@ function PlayerMeetingsPanel({
                 <strong>Directive: {str(d.label)}</strong>
                 <span>
                   {str(d.accepted) === "partial" ? "Trying it (half effect)" : "Bought in"} · {Math.round((Number(d.strength) || 0) * 100)}% · {str(d.effect)}
+                  {d.days_left != null && Number(d.days_left) >= 0 ? ` · ${d.days_left} days left` : ""}
                 </span>
+                {d.results ? (
+                  <div className="dir-track">
+                    <p className="dir-track__note">{str(d.results.note)}</p>
+                    {asArray(d.results.lines).map((l) => (
+                      <div key={str(l.stat)} className={`dir-track__row is-${str(l.verdict).replace(" ", "-")}`}>
+                        <span>{str(l.label)} <em>({l.want === "up" ? "should rise" : "should drop"})</em></span>
+                        <b>{l.before != null ? Number(l.before).toFixed(2) : "–"}</b>
+                        <i aria-hidden>→</i>
+                        <b>{l.since != null ? Number(l.since).toFixed(2) : "–"}</b>
+                        <small>{{ working: "Working", "not yet": "Not yet", opposite: "Going the wrong way", waiting: "Too early" }[str(l.verdict)] || str(l.verdict)}</small>
+                      </div>
+                    ))}
+                    <small className="dir-track__foot">
+                      {d.results.games_before || 0} GP before the talk · {d.results.games_since || 0} GP since
+                    </small>
+                  </div>
+                ) : null}
               </div>
             ))}
             {asArray(playerDetail?.promises || promises.active)
@@ -3557,16 +3725,6 @@ function PlayerMeetingsPanel({
         ) : (
           <div className="sl-topics">
             <MeetingOutcomePanel outcome={lastOutcome} onDismiss={() => setLastOutcome(null)} />
-            {playerDetail?.ovr_explanation?.factors?.length ? (
-              <div className="sl-ovr">
-                <h4>{str(playerDetail.ovr_explanation.headline)}</h4>
-                <ul>
-                  {playerDetail.ovr_explanation.factors.map((f, i) => (
-                    <li key={i}>{str(f.text)}</li>
-                  ))}
-                </ul>
-              </div>
-            ) : null}
             {avail.length ? (
               <div className="sl-topic-board">
                 {Object.entries(
@@ -3615,6 +3773,8 @@ function PlayerMeetingsPanel({
             )}
           </div>
         )}
+        </div>
+        </div>
         {notice ? <p className="sl-notice">{notice}</p> : null}
       </div>
     );
@@ -4155,7 +4315,7 @@ export default function StorylinesScreen() {
   }, [franchiseState?.calendar_cursor, feedTab, authorFilter]);
   const [meetingBusy, setMeetingBusy] = useState(false);
   // Open on your own club — "All" is mostly league-wide wire noise.
-  const [filter, setFilter] = useState("team");
+  const [filter, setFilter] = useState("gossip");
   // Newest first, grouped by week; open decisions still sit on "On your desk".
   const [sortId, setSortId] = useState("latest");
   const [search, setSearch] = useState("");
@@ -4255,7 +4415,7 @@ export default function StorylinesScreen() {
     setActiveTab("details");
     if (typeof window !== "undefined") {
       window.requestAnimationFrame(() => {
-        caseRef.current?.scrollIntoView?.({ block: "start", behavior: "smooth" });
+        scrollWithinPane(caseRef.current, "start");
       });
     }
   }, []);
@@ -4634,7 +4794,7 @@ export default function StorylinesScreen() {
       setMeetingBusy(true);
       try {
         const res = await resolvePlayerMeeting(interactionId, choiceId);
-        if (!mergeMeetingState(res)) await refreshFranchise?.();
+        if (!(await mergeMeetingState(res))) await refreshFranchise?.();
         if (pendingMeetingPlayerId) setPendingMeetingPlayerId?.(null);
         return res;
       } finally {
@@ -4649,7 +4809,7 @@ export default function StorylinesScreen() {
       setMeetingBusy(true);
       try {
         const res = await startPlayerMeeting(playerId, interactionType);
-        if (!mergeMeetingState(res)) await refreshFranchise?.();
+        if (!(await mergeMeetingState(res))) await refreshFranchise?.();
         return res;
       } finally {
         setMeetingBusy(false);
@@ -4663,7 +4823,7 @@ export default function StorylinesScreen() {
       setMeetingBusy(true);
       try {
         const res = await advancePlayerMeeting(meetingId, choiceId);
-        if (!mergeMeetingState(res)) await refreshFranchise?.();
+        if (!(await mergeMeetingState(res))) await refreshFranchise?.();
         return res;
       } finally {
         setMeetingBusy(false);
@@ -5010,6 +5170,10 @@ export default function StorylinesScreen() {
                     ["games", "Games"],
                     ["trades", "Trades"],
                     ["rumors", "Rumors"],
+                    ["draft", "Draft"],
+                    ["fa", "Free agency"],
+                    ["deadline", "Deadline"],
+                    ["wjc", "World Juniors"],
                   ].map(([id, label]) => (
                     <button key={id} type="button" className={feedTab === id ? "is-active" : ""} onClick={() => { setAuthorFilter(""); setFeedTab(id); }}>
                       {label}

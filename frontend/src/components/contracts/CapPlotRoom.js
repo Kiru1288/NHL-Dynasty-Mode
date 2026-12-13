@@ -123,7 +123,94 @@ function PlotOutcome({ result, data, onClose }) {
   );
 }
 
-export default function CapPlotRoom({ playerId, onClose, onDone }) {
+/** Frame-job outcome: same front page, but the story is his arrest (or your exposure). */
+function FrameOutcome({ result, data, onClose }) {
+  const stuck = result.outcome === "stuck";
+  const name = result.player_name || data?.player_name || "He";
+  const odds = result.odds || {};
+  const recap = Array.isArray(result.plan_recap) ? result.plan_recap : [];
+  const fallout = Array.isArray(result.fallout) ? result.fallout : [];
+  const years = Number(result.years_left || data?.years_left || 0);
+  const charge = String(result.charge_label || "a crime");
+  const chargeLc = charge.charAt(0).toLowerCase() + charge.slice(1);
+  const headline = stuck ? `${name} charged with ${chargeLc}` : `GM exposed for framing ${name}`;
+  const deck = stuck
+    ? `${result.team_name ? `The ${result.team_name}` : "The club"} voided his contract within the hour. "We hold our players to a higher standard," the GM said.`
+    : "Investigators say the evidence was planted. The league calls it the worst front-office scandal in its history.";
+  return (
+    <div className={`plot-out ${stuck ? "is-done" : "is-failed"}`}>
+      <section className="plot-out__front">
+        <div className="plot-out__masthead">
+          <span>The Daily Faceoff</span>
+          <em>Late edition · Breaking</em>
+        </div>
+        <h2 className="plot-out__headline">{headline}</h2>
+        <p className="plot-out__deck">{deck}</p>
+        <div className={`plot-out__stamp ${stuck ? "is-done" : "is-failed"}`}>{stuck ? "It stuck." : "Busted."}</div>
+      </section>
+
+      <section className="plot-out__tiles">
+        {stuck ? (
+          <>
+            <div className="plot-out__tile is-good"><span>Cap freed</span><b>{money(result.cap_freed_m)}</b><small>per season</small></div>
+            <div className="plot-out__tile is-good"><span>Voided</span><b>{money(result.cap_freed_total_m)}</b><small>{years > 0 ? `over ${years} ${years === 1 ? "season" : "seasons"}` : "total"}</small></div>
+          </>
+        ) : (
+          <>
+            <div className="plot-out__tile is-bad"><span>Still on your cap</span><b>{money(result.cap_hit_m)}</b><small>per season</small></div>
+            <div className="plot-out__tile is-bad"><span>GM reputation</span><b>Ruined</b><small>forever</small></div>
+          </>
+        )}
+        <div className="plot-out__tile"><span>Odds it stuck</span><b>{odds.success_pct ?? "—"}%</b><small>what you planned for</small></div>
+        <div className="plot-out__tile is-bad">
+          <span>{stuck ? "Could unravel" : "Traced to you"}</span>
+          <b>{stuck ? `${result.exposure_pct ?? odds.caught_pct ?? "—"}%` : "100%"}</b>
+          <small>{stuck ? "over the next weeks" : "everyone knows"}</small>
+        </div>
+      </section>
+
+      <section className="plot-out__card plot-out__case">
+        <header><span className="plot-lab">{stuck ? "The charge" : "The scandal"}</span><h3>{stuck ? charge : "Disgraced"}</h3></header>
+        <p className="plot-out__verdict">
+          {stuck ? (
+            <>His contract is void under the morals clause. If the truth comes out, there's a <b>{result.exposure_pct ?? odds.caught_pct}%</b> chance this lands on you: your reputation is ruined for good and his whole contract comes back as dead cap.</>
+          ) : (
+            <>Your GM reputation is ruined for good. Agents won't call back, free agents won't sign, and every GM charges you a premium in trades. The save goes on. Your name doesn't recover.</>
+          )}
+        </p>
+      </section>
+
+      <section className="plot-out__card plot-out__plan">
+        <header><span className="plot-lab">How you did it</span><h3>The setup</h3></header>
+        <ol>
+          {recap.map((r, i) => (
+            <li key={r.stage || i}>
+              <em>{i + 1}</em>
+              <div><span>{r.stage}</span><strong>{r.choice}</strong>{r.blurb ? <small>{r.blurb}</small> : null}</div>
+            </li>
+          ))}
+          {!recap.length ? <li><div><strong>Details redacted.</strong></div></li> : null}
+        </ol>
+      </section>
+
+      <section className="plot-out__card plot-out__fallout">
+        <header><span className="plot-lab">What happens now</span><h3>Fallout</h3></header>
+        <ul>
+          {fallout.map((f, i) => <li key={i}>{f}</li>)}
+        </ul>
+        <button type="button" className="plot-go" onClick={onClose}>Close the folder</button>
+      </section>
+    </div>
+  );
+}
+
+const LEGACY_COMBOS = [
+  { when: { accomplice: "fixer", tracks: "burner" }, suspicion: -0.04 },
+  { when: { accomplice: "equipment", tracks: "none" }, suspicion: 0.1 },
+  { when: { cover: "rumours", alibi: "home" }, suspicion: 0.08 },
+];
+
+export default function CapPlotRoom({ playerId, mode = "", onClose, onDone }) {
   const [data, setData] = React.useState(null);
   const [plan, setPlan] = React.useState({});
   const [armed, setArmed] = React.useState(false);
@@ -133,13 +220,13 @@ export default function CapPlotRoom({ playerId, onClose, onDone }) {
 
   React.useEffect(() => {
     let off = false;
-    getCapPlotOptions(playerId)
+    getCapPlotOptions(playerId, mode)
       .then((d) => !off && setData(d))
       .catch((e) => !off && setError(String(e?.message || "The burner phone isn't answering.")));
     return () => {
       off = true;
     };
-  }, [playerId]);
+  }, [playerId, mode]);
 
   React.useEffect(() => {
     const onKey = (e) => e.key === "Escape" && !busy && onClose?.();
@@ -158,10 +245,14 @@ export default function CapPlotRoom({ playerId, onClose, onDone }) {
       suspicion += o.suspicion;
     }
   });
-  if (plan.accomplice === "fixer" && plan.tracks === "burner") suspicion -= 0.04;
-  if (plan.accomplice === "equipment" && plan.tracks === "none") suspicion += 0.1;
-  if (plan.cover === "rumours" && plan.alibi === "home") suspicion += 0.08;
-  success = Math.max(0.15, Math.min(0.92, success));
+  const frame = mode === "frame" || data?.mode === "frame";
+  (Array.isArray(data?.combos) ? data.combos : LEGACY_COMBOS).forEach((c) => {
+    if (Object.entries(c.when || {}).every(([k, v]) => plan[k] === v)) {
+      success += Number(c.success || 0);
+      suspicion += Number(c.suspicion || 0);
+    }
+  });
+  success = frame ? Math.max(0.12, Math.min(0.88, success)) : Math.max(0.15, Math.min(0.92, success));
   suspicion = Math.max(Number(data?.min_suspicion || 0.14), Math.min(0.95, suspicion));
 
   const go = async () => {
@@ -172,7 +263,7 @@ export default function CapPlotRoom({ playerId, onClose, onDone }) {
     setBusy(true);
     setError("");
     try {
-      const res = await executeCapPlot({ player_id: playerId, plan, confirm: true });
+      const res = await executeCapPlot({ player_id: playerId, plan, confirm: true, mode: frame ? "frame" : "" });
       if (res?.ok) {
         setResult(res);
         onDone?.(res);
@@ -187,11 +278,11 @@ export default function CapPlotRoom({ playerId, onClose, onDone }) {
   };
 
   const body = (
-    <div className="plot" role="dialog" aria-modal="true" aria-label="The plan">
+    <div className={`plot${frame ? " plot--frame" : ""}`} role="dialog" aria-modal="true" aria-label={frame ? "The setup" : "The plan"}>
       <header className="plot-bar">
         <div>
-          <span>Off the books · strictly confidential</span>
-          <strong>{data?.player_name ? `The ${data.player_name} problem` : "The plan"}</strong>
+          <span>{frame ? "Anonymous tip line · do not trace" : "Off the books · strictly confidential"}</span>
+          <strong>{data?.player_name ? (frame ? `Framing ${data.player_name}` : `The ${data.player_name} problem`) : frame ? "The setup" : "The plan"}</strong>
         </div>
         <button type="button" className="plot-close" disabled={busy} onClick={onClose}>
           {result ? "Leave" : "Forget I said anything"} ✕
@@ -203,18 +294,20 @@ export default function CapPlotRoom({ playerId, onClose, onDone }) {
       ) : data.ok === false ? (
         <p className="plot-note">{data.reason || "Not possible right now."}</p>
       ) : result ? (
-        <PlotOutcome result={result} data={data} onClose={onClose} />
+        result.mode === "frame" ? <FrameOutcome result={result} data={data} onClose={onClose} /> : <PlotOutcome result={result} data={data} onClose={onClose} />
       ) : (
         <div className="plot-board">
           <section className="plot-file">
-            <span className="plot-lab">The target</span>
+            <span className="plot-lab">{frame ? "The mark" : "The target"}</span>
             <h2>{data.player_name}</h2>
             <p>
               ${Number(data.cap_hit_m).toFixed(2)}M a year · {data.years_left} more {data.years_left === 1 ? "year" : "years"}
             </p>
             <p className="plot-note">
-              Motive on paper: {Math.round(Number(data.motive) * 100)}%. The more he's overpaid, the more obvious you look.
+              Motive on paper: {Math.round(Number(data.motive) * 100)}%.{" "}
+              {frame ? "The more he's overpaid, the harder the league asks who benefits." : "The more he's overpaid, the more obvious you look."}
             </p>
+            {frame && data.disgraced ? <p className="plot-blocked">Your name is already mud. There's nothing left to ruin.</p> : null}
             {data.blocked ? <p className="plot-blocked">{data.blocked}</p> : null}
             {data.investigation ? (
               <p className="plot-blocked">
@@ -223,19 +316,23 @@ export default function CapPlotRoom({ playerId, onClose, onDone }) {
             ) : null}
             <div className="plot-meters">
               <div>
-                <span>Chance it works</span>
+                <span>{frame ? "Chance it sticks" : "Chance it works"}</span>
                 <i><b className="is-go" style={{ width: `${Math.round(success * 100)}%` }} /></i>
                 <strong>{Math.round(success * 100)}%</strong>
               </div>
               <div>
-                <span>Chance you get caught</span>
+                <span>{frame ? "Chance it's traced to you" : "Chance you get caught"}</span>
                 <i><b className="is-risk" style={{ width: `${Math.round(suspicion * 100)}%` }} /></i>
                 <strong>{Math.round(suspicion * 100)}%</strong>
               </div>
             </div>
-            <p className="plot-warn">If you're caught, the GM is arrested and this save is over. You'll have to start a new franchise.</p>
+            <p className="plot-warn">
+              {frame
+                ? "If it falls apart, or the truth comes out later, your GM reputation is ruined forever. The save goes on with your name in the mud."
+                : "If you're caught, the GM is arrested and this save is over. You'll have to start a new franchise."}
+            </p>
             <button type="button" className={`plot-go${armed ? " is-armed" : ""}`} disabled={!complete || busy || Boolean(data.blocked)} onClick={go}>
-              {busy ? "…" : armed ? "Last chance. Go through with it." : complete ? "Go through with it" : "Finish the plan first"}
+              {busy ? "…" : armed ? (frame ? "Last chance. Make the call." : "Last chance. Go through with it.") : complete ? (frame ? "Make the call" : "Go through with it") : "Finish the plan first"}
             </button>
             {armed ? (
               <button type="button" className="plot-abort" onClick={() => setArmed(false)}>

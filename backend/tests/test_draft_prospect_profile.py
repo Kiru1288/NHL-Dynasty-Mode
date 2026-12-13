@@ -234,3 +234,49 @@ def test_stall_scenario_moves_share_toward_current_ability():
     assert sum(s["pct"] for s in with_current["segments"]) == 100
     risky = _outcome_distribution_block({**row, "character_concerns": True}, {"rating": 84}, 80, 84, 60, 64)
     assert risky["stall_share"] > with_current["stall_share"]
+
+
+# --- Draft Room audit (Dec 2026): sample-size NHLe and the board disclosure policy ---
+
+def test_nhle_small_sample_is_regressed_not_annualised():
+    """A 1.8 PPG start over 5 J20 games used to annualise to an NHLe of 98."""
+    from services.draft_prospect_profile import prospect_nhle
+
+    hot, _ = prospect_nhle({"league_code": "EU_J_SHL"}, 9, 5)
+    assert hot is not None and hot < 50
+    # A full season barely moves: 90 points in 60 OHL games stays close to the raw pace.
+    full, factor = prospect_nhle({"league_code": "OHL", "league_scoring_profile": "OHL"}, 90, 60)
+    raw = 90 / 60 * 82 * factor
+    assert abs(full - raw) / raw < 0.12
+    # Under 5 GP there is no NHLe at all.
+    assert prospect_nhle({"league_code": "OHL"}, 6, 4)[0] is None
+
+
+def test_board_entry_redaction_hides_unearned_numbers():
+    from services.franchise_scouting import redact_board_entry
+
+    def row(pct):
+        return {
+            "scouted_percentage": pct, "potential": 94, "dev_potential": 94, "overall": 77,
+            "offence": 77, "defence": 82, "mental": 85, "work_ethic": 32, "leadership": 79,
+            "floor_score": 85, "ceiling_score": 94, "potential_range": {"low": 85, "high": 99},
+            "chapter_profile": {"chapters": {"offence": {"low": 68, "high": 84}}, "breakdown": [{"chapter": "offence", "value": 77}]},
+        }
+
+    cold = redact_board_entry(row(0))
+    for k in ("potential", "dev_potential", "overall", "offence", "defence", "mental", "work_ethic", "leadership"):
+        assert k not in cold, k
+    assert cold["floor_score"] is None
+    assert cold["ceiling_score"] == 99.0  # the fogged band's top, never the true 94
+    assert "breakdown" not in cold["chapter_profile"] and "chapters" not in cold["chapter_profile"]
+
+    mid = redact_board_entry(row(75))
+    assert mid["work_ethic"] == 32 and "overall" not in mid
+    assert "chapters" in mid["chapter_profile"] and "breakdown" not in mid["chapter_profile"]
+
+    full = redact_board_entry(row(95))
+    assert full["overall"] == 77 and "breakdown" in full["chapter_profile"]
+    assert "potential" not in full  # the true potential score never ships
+
+    star = redact_board_entry({**row(0), "is_transcendent": True})
+    assert star["potential"] == 94  # "everyone knows" a transcendent talent

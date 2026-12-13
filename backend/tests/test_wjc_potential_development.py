@@ -336,13 +336,19 @@ def test_a_great_year_cancels_the_age_drop():
     ]
     assert any(loss is not None for loss in ordinary_losses)
 
+    # From 31 an ordinary year wears a little (natural turnover); a great year still cancels it.
     younger = _make_player("C", seed=142)
     younger.identity.age = 31
     younger.games_played = 70
-    younger._dev_season_points = 12
-    younger._dev_season_points_surplus = -15
+    younger._dev_season_points = 70
+    younger._dev_season_points_surplus = 18
     for seed in range(12):
         assert _career_aging_decline_try_v3(younger, random.Random(seed), None) is None
+    younger._dev_season_points = 12
+    younger._dev_season_points_surplus = -15
+    worn = [_career_aging_decline_try_v3(younger, random.Random(seed), None) for seed in range(40)]
+    assert any(loss is not None for loss in worn)
+    assert all(loss is None or loss <= 2.0 for loss in worn)
 
 
 def test_a_new_season_resets_the_swing():
@@ -470,8 +476,8 @@ def test_an_ahl_breakout_earns_far_more_than_a_quiet_ahl_year():
     loud._prospect_season_stats = {"gp": 50, "points": 62, "goals": 28, "assists": 34}
     quiet_gain = float(season_growth_context(quiet, bucket="ahl")["gain"])
     loud_gain = float(season_growth_context(loud, bucket="ahl")["gain"])
-    assert 3.0 <= loud_gain <= 6.0, loud_gain
-    assert loud_gain > quiet_gain + 2.0, (loud_gain, quiet_gain)
+    assert 5.0 <= loud_gain <= 15.0, loud_gain
+    assert loud_gain > quiet_gain + 3.0, (loud_gain, quiet_gain)
 
 
 def test_a_rights_held_junior_grows_from_his_potential_and_his_stats():
@@ -484,7 +490,7 @@ def test_a_rights_held_junior_grows_from_his_potential_and_his_stats():
     star._prospect_season_stats = {"gp": 48, "points": 78, "goals": 36, "assists": 42}
     boom = season_growth_context(star, bucket="prospect")
     assert boom["level"] == "rights"
-    assert 3.2 <= float(boom["gain"]) <= 6.0, boom
+    assert 10.0 <= float(boom["gain"]) <= 15.0, boom
 
     steady = _make_player("C", seed=181)
     steady.identity.age = 19
@@ -492,7 +498,7 @@ def test_a_rights_held_junior_grows_from_his_potential_and_his_stats():
     steady.potential = 88 / 99.0
     steady._prospect_season_stats = {"gp": 48, "points": 32, "goals": 12, "assists": 20}
     plain = float(season_growth_context(steady, bucket="prospect")["gain"])
-    assert plain < 2.0, plain
+    assert 0.0 <= plain <= 2.0, plain
     assert plain < float(boom["gain"])
 
     blank = _make_player("C", seed=182)

@@ -277,7 +277,7 @@ def find_player_on_echl_roster(team: Any, player_id: str) -> Tuple[Optional[Any]
 
 
 def find_player_in_organization(team: Any, player_id: str) -> Tuple[Optional[Any], str, int]:
-    """Return (player, location, index) where location is nhl|ahl|echl|prospect|''."""
+    """Return (player, location, index) where location is nhl|ahl|echl|prospect|rfa_rights|''."""
     p, i = find_player_on_team_roster(team, player_id)
     if p is not None:
         return p, "nhl", i
@@ -292,11 +292,59 @@ def find_player_in_organization(team: Any, player_id: str) -> Tuple[Optional[Any
     for i, p in enumerate(pool):
         if _safe_str(getattr(p, "id", "")) == pid:
             return p, "prospect", i
+    rights = list(getattr(team, "rfa_rights", None) or [])
+    for i, entry in enumerate(rights):
+        if not isinstance(entry, dict):
+            continue
+        if _safe_str(entry.get("player_id")) != pid:
+            continue
+        player = entry.get("player_ref")
+        if player is None:
+            # A rights row that lost its live link (older saves, a reload mid-window):
+            # re-link it from the league so the rights can still be traded.
+            player = _resolve_player_globally(pid)
+            if player is None:
+                continue
+            try:
+                entry["player_ref"] = player
+            except Exception:
+                pass
+        return player, "rfa_rights", i
+    # Last pass: players keyed by ``player_id`` instead of ``id`` (QO / signing paths).
+    for loc, attr in (("nhl", "roster"), ("ahl", "ahl_roster"), ("echl", "echl_roster"), ("prospect", "prospect_pool")):
+        for i, p in enumerate(list(getattr(team, attr, None) or [])):
+            if _safe_str(getattr(p, "player_id", "")) == pid:
+                return p, loc, i
     return None, "", -1
 
 
+#: League the trade engine is working with (set by ``build_league_trade_context``) so a
+#: rights row without its live player link can be re-linked.
+_LEAGUE_FOR_LOOKUP: Any = None
+
+
+def register_lookup_league(league: Any) -> None:
+    global _LEAGUE_FOR_LOOKUP
+    _LEAGUE_FOR_LOOKUP = league
+
+
+def _resolve_player_globally(pid: str) -> Optional[Any]:
+    league = _LEAGUE_FOR_LOOKUP
+    if league is None or not pid:
+        return None
+    pools: List[Any] = [getattr(league, "free_agents", None), getattr(league, "overseas_free_agents", None)]
+    for tm in list(getattr(league, "teams", None) or []):
+        for attr in ("roster", "ahl_roster", "echl_roster", "prospect_pool"):
+            pools.append(getattr(tm, attr, None))
+    for pool in pools:
+        for p in list(pool or []):
+            if _safe_str(getattr(p, "id", "")) == pid or _safe_str(getattr(p, "player_id", "")) == pid:
+                return p
+    return None
+
+
 def player_trade_roster_location(team: Any, player_id: str) -> str:
-    """Return nhl|ahl|echl|prospect|''."""
+    """Return nhl|ahl|echl|prospect|rfa_rights|''."""
     _p, loc, _i = find_player_in_organization(team, player_id)
     return loc
 

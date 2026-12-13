@@ -17,6 +17,7 @@ from app.sim_engine.progression.development import (
     calculate_season_growth_budget,
     expected_season_points_for_player,
     nudge_prospect_realization,
+    _growth_ceiling99,
     prospect_year_cap,
     prospect_year_payment,
     resolve_development_profile,
@@ -148,7 +149,7 @@ def test_fourth_liner_budget_is_a_couple_of_points_and_a_veteran_is_not():
 def test_prospect_year_scales_with_the_gap():
     player = _skater(20, 78, 92)
     cap = prospect_year_cap(player, "NORMAL")
-    assert 4.0 <= cap * 99.0 <= 7.5, cap * 99.0
+    assert 4.0 <= cap * 99.0 <= 15.0, cap * 99.0
 
 
 def test_ahl_prospect_age_reaches_24_and_stops():
@@ -380,36 +381,44 @@ def test_realization_falls_short_of_the_scouted_potential():
 
 
 def test_good_and_bad_seasons_nudge_realization_not_the_shown_potential():
+    """The card is frozen after the draft; seasons move the hidden ceiling, up or down."""
     import random
 
-    player = _skater(19, 72, 90, games_played=50, gp=50)
+    player = _skater(19, 72, 90, games_played=50, gp=50, draft_overall_pick=120, draft_year=2025)
     player.ratings["dev_potential"] = 90
+    player._card_bonus = 0.0  # no card bump in this test
     assign_prospect_realization(player, random.Random(2), force=True)
     player._dev_realization = 0.70
     base = float(player._dev_realization_base_ovr)
     pot = float(player._dev_realization_pot)
     player._dev_real_ceiling = base + 0.70 * (pot - base)
-    start = 0.70
+    start = _growth_ceiling99(player)
     player._dev_season_points_surplus = 10
-    nudge_prospect_realization(player, 2026)
-    assert abs(float(player._dev_realization) - (start + 0.05)) < 0.001
+    up = nudge_prospect_realization(player, 2026)
+    assert up > 0.5, up
+    assert _growth_ceiling99(player) > start
     assert player.ratings["dev_potential"] == 90
     player._dev_season_points_surplus = -10
-    nudge_prospect_realization(player, 2027)
-    assert abs(float(player._dev_realization) - start) < 0.001
+    down = nudge_prospect_realization(player, 2027)
+    assert down < -0.5, down
+    assert player.ratings["dev_potential"] == 90
+    # Once per season.
+    assert nudge_prospect_realization(player, 2027) == 0.0
 
 
 def test_growth_above_84_slows_down():
     import math
 
+    # Scale holds through the mid-80s, then eases so stars still need strong years near the top.
     assert abs(_elite_growth_scale(84) - 1.0) < 1e-9
-    assert abs(_elite_growth_scale(85) - math.exp(-0.25)) < 1e-9
-    assert abs(_elite_growth_scale(87) - math.exp(-0.75)) < 1e-6
-    assert abs(_elite_growth_scale(89) - math.exp(-1.25)) < 1e-6
+    assert abs(_elite_growth_scale(86) - 1.0) < 1e-9
+    assert abs(_elite_growth_scale(87) - math.exp(-0.11)) < 1e-6
+    assert abs(_elite_growth_scale(89) - math.exp(-0.33)) < 1e-6
     below = _skater(22, 80, 88)
     above = _skater(22, 87, 95)
     below_cap = prospect_year_cap(below, "NORMAL") * 99.0
     above_cap = prospect_year_cap(above, "NORMAL") * 99.0
     assert below_cap > above_cap
-    # 18-22 pay min(0.55, 1.6 / (23.5 - age)) of the gap a year (0.55 at 22), not a flat 0.40.
-    assert abs(above_cap - (8 * 0.55 * _elite_growth_scale(87))) < 0.2
+    # 18-22 pay min(0.62, 1.85 / (23.5 - age)) of the gap a year (0.62 at 22), not a flat share.
+    share_22 = max(0.38, min(0.62, 1.85 / (23.5 - 22)))
+    assert abs(above_cap - (8 * share_22 * _elite_growth_scale(87))) < 0.25

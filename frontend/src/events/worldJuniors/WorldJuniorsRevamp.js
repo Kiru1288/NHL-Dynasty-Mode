@@ -2,6 +2,7 @@ import React, { useCallback, useMemo, useState } from "react";
 import { buildWjcDraftStockRows, buildWjcStatLeaders, isWjcNpc } from "./wjcBroadcastBuilder";
 import { ProspectDetailModal } from "./WorldJuniorsBroadcastPanels";
 import WjcTournamentDesk, { WjcGameSheet } from "./WjcTournamentDesk";
+import { EventMediaBar } from "../../components/franchise/social/PlayerSocial";
 import { wjcFlagUrl } from "../../utils/countryFlags";
 import { asArray, resolveWorldJuniorsPayload } from "./wjcPayload";
 
@@ -145,6 +146,10 @@ export default function WorldJuniorsRevamp({ franchiseState, eventData, onClose,
           );
         })}
       </nav>
+
+      {/* Puckr on the tournament: results, upsets, your prospects (Social tab's World Juniors pill). */}
+      <EventMediaBar event="wjc" rev={`${payload.wjc_day ?? ""}:${franchiseState?.calendar_cursor ?? ""}`}
+        userTeamId={String(franchiseState?.user_team_id ?? "")} defaultOpen={false} title="World Juniors media" className="evmb--wjc" />
 
       {view === "desk" ? (
         <div className="wjv-deskwrap">

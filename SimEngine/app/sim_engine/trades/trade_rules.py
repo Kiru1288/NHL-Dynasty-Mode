@@ -659,6 +659,9 @@ def validate_trade_rules(
                 clause_impact.setdefault(asset.source_team_id, []).append(
                     f"{player_display_name(player)}: conduct-restricted market"
                 )
+            # Owned RFA rights are tradeable the same way unsigned draft rights are.
+            if loc == "rfa_rights":
+                continue
             if (
                 loc in ("ahl", "echl", "prospect")
                 and not player_holds_nhl_spc(player)

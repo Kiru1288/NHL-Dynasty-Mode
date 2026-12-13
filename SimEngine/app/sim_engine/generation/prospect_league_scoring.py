@@ -1372,7 +1372,7 @@ def _compute_weekly_goalie_stock_fields(
     production = _clamp(0.55 * sv_gap + 0.45 * gaa_gap, -1.0, 1.0)
     analytics = _clamp(sv_gap * 0.4, -0.6, 0.6)
     base = production * 5.5 + analytics * 2.5
-    signed = int(round(_clamp(base, -8, 8)))
+    signed = int(round(6.4 * math.tanh(base / 9.0)))
     if week_gp <= 2:
         signed = int(_clamp(signed, -2, 2))
     label, trend = _weekly_stock_label(signed)
@@ -1474,7 +1474,9 @@ def _compute_weekly_stock_fields(
         base = production * 3.8 + analytics * 2.8
 
     vol_mult = 1.0 + _volatility_factor(prospect) * 0.30
-    signed = int(round(_clamp(base * vol_mult * league_mult, -8, 8)))
+    # Soft saturation, not a hard clip: a hard ±8 clip (then ±6 on the board) put most
+    # hot or cold weeks on exactly ±6. tanh keeps big weeks big but still distinct.
+    signed = int(round(6.4 * math.tanh((base * vol_mult * league_mult) / 9.0)))
 
     # Character concerns: small downside bias on soft/negative weeks only.
     if bool(getattr(prospect, "character_concerns", False)) and signed <= 1:
@@ -2462,7 +2464,20 @@ def calculate_prospect_ppg_scale(
             ceiling = min(ceiling, avg_hi * 0.55)
         else:
             ceiling = min(ceiling, star_lo * 0.78)
-    return _clamp(base, floor, ceiling)
+    paced = _clamp(base, floor, ceiling)
+    try:
+        from app.sim_engine.progression.transcendent_gravity import is_transcendent
+
+        if is_transcendent(prospect):
+            # The 2.45 junior ceiling is a generational year. This player is the
+            # one the record book did not leave room for.
+            if defense:
+                paced = min(2.05, max(paced, srng.uniform(1.45, 1.85)))
+            else:
+                paced = min(3.65, max(paced, srng.uniform(2.95, 3.45)))
+    except Exception:
+        pass
+    return paced
 
 
 def _draw_goal_share(style: str, rng: random.Random) -> float:
@@ -2706,6 +2721,27 @@ def ensure_prospect_season_stats(
     season_year: Optional[int] = None,
 ) -> Dict[str, Any]:
     """Return current actual season stats (calendar-simulated), never full-season totals."""
+    if not force:
+        # Left junior (called up, sent to the AHL, signed): his junior line is final. Reading
+        # it used to re-advance a closed stint, which opened a fresh empty one and wiped the
+        # stored line, so ledger / draft-board rows read 0 GP from then on.
+        try:
+            _st = _stint(prospect)
+            _held = getattr(prospect, "_prospect_season_stats", None)
+            _pro_owned = (
+                getattr(prospect, "_ahl_ledger_owned", None) is not None
+                or getattr(prospect, "_echl_ledger_owned", None) is not None
+            )
+            if (
+                isinstance(_held, dict)
+                and not _still_at_junior(prospect)
+                and ((isinstance(_st, dict) and not _st.get("open", True)) or _pro_owned)
+            ):
+                # (AHL/ECHL-owned: that league's sync writes his line; the junior read
+                # re-advancing it made the total flip between the two every day.)
+                return dict(_held)
+        except Exception:
+            _swallowed_log.debug("suppressed exception", exc_info=True)
     if force or not isinstance(getattr(prospect, "_prospect_projected_stats", None), dict):
         initialize_prospect_season(
             prospect,

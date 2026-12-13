@@ -1847,7 +1847,14 @@ def hart_ballot_score(row: Mapping[str, Any], team_context_by_tid: Optional[Mapp
     if row.get("_rel_cf") is None:
         rel_cf = _as_share(row.get("rel_cf_pct")) or 0.0
     war = _safe_float(row.get("war"), 0.0) * 6.0
-    return production + carry + success + avail + two_way + usage + rel_cf * 40.0 + war
+    base = production + carry + success + avail + two_way + usage + rel_cf * 40.0 + war
+    try:
+        from app.sim_engine.progression.transcendent_gravity import award_bonus
+
+        base += award_bonus(row, kind="hart")
+    except Exception:
+        pass
+    return base
 
 
 def norris_ballot_score(row: Mapping[str, Any], team_context_by_tid: Optional[Mapping[str, Mapping[str, Any]]] = None) -> float:
@@ -1859,7 +1866,14 @@ def norris_ballot_score(row: Mapping[str, Any], team_context_by_tid: Optional[Ma
         rel_on = row.get("_rel_cf") if row.get("_rel_cf") is not None else (_as_share(row.get("rel_cf_pct")) or 0.0)
     xga = row.get("_xga60")
     xga_term = (2.55 - float(xga)) * 8.0 if xga is not None else 0.0
-    return _hart_core(row, team_context_by_tid) + float(rel_on) * 170.0 + xga_term
+    base = _hart_core(row, team_context_by_tid) + float(rel_on) * 170.0 + xga_term
+    try:
+        from app.sim_engine.progression.transcendent_gravity import award_bonus
+
+        base += award_bonus(row, kind="norris")
+    except Exception:
+        pass
+    return base
 
 
 def selke_ballot_score(row: Mapping[str, Any]) -> float:
@@ -1963,7 +1977,7 @@ def ted_lindsay_score(row: Mapping[str, Any], team_context_by_tid: Optional[Mapp
     gf = row.get("_gf_pct")
     if gf is None:
         gf = _as_share(row.get("gf_pct") if row.get("gf_pct") is not None else row.get("on_ice_gf_pct"))
-    return (
+    base = (
         ppg * 60.0
         + float(_goals(row)) * 0.45
         + math.sqrt(max(0.0, float(_pts(row)))) * 4.0
@@ -1971,6 +1985,13 @@ def ted_lindsay_score(row: Mapping[str, Any], team_context_by_tid: Optional[Mapp
         + ((float(gf) if gf is not None else 0.5) - 0.5) * 60.0
         + min(1.0, gp / 70.0) * 6.0
     )
+    try:
+        from app.sim_engine.progression.transcendent_gravity import award_bonus
+
+        base += award_bonus(row, kind="lindsay")
+    except Exception:
+        pass
+    return base
 
 
 def calder_position_score(row: Mapping[str, Any], team_context_by_tid: Optional[Mapping[str, Mapping[str, Any]]] = None) -> float:
@@ -2012,6 +2033,12 @@ def conn_smythe_score(row: Mapping[str, Any], *, champion_id: Optional[str] = No
         base *= 1.0
     else:
         base *= 0.6
+    try:
+        from app.sim_engine.progression.transcendent_gravity import award_bonus
+
+        base += award_bonus(row, kind="smythe")
+    except Exception:
+        pass
     return base
 
 

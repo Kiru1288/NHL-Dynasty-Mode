@@ -1293,6 +1293,40 @@ def _gen_games(F: _Pass, games: List[Dict[str, Any]], lines: Dict[str, Dict[str,
                          "{rec} and the GM is still 'evaluating'. evaluate THIS",
                          "every loss to the {opp} takes a year off my life. {score}",
                          "started the game with hope, ended it with a {score} L and a headache"])
+                # Context angles from the box score; the generic lines are the fallback.
+                my_gk = next((gk for gk in goalies if gk["team_id"] == tid), None)
+                margin = ws - ls
+                gangles = []
+                if so:
+                    gangles.append("game_shootout")
+                elif ot:
+                    gangles.append("game_overtime")
+                if margin >= 4:
+                    gangles.append("game_blowout")
+                if (won and my_gk and my_gk.get("ga", 9) == 0) or (not won and ls == 0):
+                    gangles.append("game_shutout")
+                if (won and opp_shots - my_shots >= 10) or (not won and my_shots - opp_shots >= 10):
+                    gangles.append("game_goalie_steal")
+                if margin == 1 and not (ot or so):
+                    gangles.append("game_one_goal")
+                if top and top.get("pts", 0) >= 3:
+                    gangles.append("game_star_night")
+                odds_now = _sf(F.rec(tid).get("odds"), 0.5)
+                if 0.25 <= odds_now <= 0.75 and _si(F.rec(tid).get("gp")) >= 50:
+                    gangles.append("game_playoff_race")
+                elif odds_now < 0.12 and _si(F.rec(tid).get("gp")) >= 30:
+                    gangles.append("game_lottery_team")
+                gctx = {**fctx, "line": _game_line_text(top) if top else None, "gk": _last(my_gk["name"]) if my_gk else None,
+                        "saves": my_gk.get("saves") if my_gk and my_gk.get("saves") else None, "shots_for": my_shots or None,
+                        "shots_against": opp_shots or None, "gf": (ws if won else ls) or None}
+                gtext = _evt_text(F, rng, gangles, "fan_up" if happy else "fan_down", gctx) if gangles and not (happy and bias < -0.2) else None
+                if gtext:
+                    gp_ = _add_post(F, fan, gtext, kind="fan_react", cat="game", when=F.stamp(F.iso, 22 * 60 + 30, 23 * 60 + 59, rng),
+                                    team_ids=[tid], mag=0.6 + 0.4 * tm.get("is_user", False), sentiment=0.6 if happy else -0.6,
+                                    controversy=0.2 if not happy else 0.05)
+                    if gp_:
+                        gp_["angle"] = gangles[0]
+                    continue
                 tmpl = tmpl + _fan_flavor_templates(F, tid, happy)
                 if happy and bias < -0.2:
                     tmpl = ["won {score} but the process is still bad and you all know it", "fine. {score}. wake me up when it matters",
@@ -1386,11 +1420,16 @@ def _gen_streaks(F: _Pass, lines: Dict[str, Dict[str, Any]]) -> None:
             _add_post(F, _stats_account(rng), f"{d['name']} has a point in {sum(1 for _ in f[-6:])}+ straight ({sum(f[-6:])} points). Season: {_season_line(info)}.",
                       kind="hot_streak", cat="player", when=F.stamp(F.iso, 9 * 60, 13 * 60, rng), team_ids=[d["team_id"]], player_id=pid, player_name=d["name"],
                       attach=_statline_attach(F, info, _season_line(info), label="Season"), mag=1.1, star=F.star(info))
+            if d["team_id"] == F.utid or info["ovr"] >= 85:
+                _post_evt(F, _fan_account(F, d["team_id"], "homer", rng), ["streak_hot"], "fan_up",
+                          {"last": info["last"], "streak": 6, "pts": sum(f[-6:])}, event="streak", cat="player", kind="streak_react", rng=rng,
+                          lo=10 * 60, hi=15 * 60, team_ids=[d["team_id"]], player_id=pid, player_name=d["name"], mag=0.6, sentiment=0.6)
             posted += 1
         elif len(f) >= 8 and sum(f[-8:]) == 0 and info["ovr"] >= 80 and not _flag(F.st, f"cold:{pid}:{info['gp'] // 8}"):
             _set_flag(F.st, f"cold:{pid}:{info['gp'] // 8}")
             tm = F.team(d["team_id"])
-            _add_post(F, _fan_account(F, d["team_id"], "doomer", rng), f"{info['last']} pointless in 8 straight. at {_money(info['cap'])} a year?? {tm.get('fan')} deserve better" if info["cap"] else f"{info['last']} pointless in 8 straight. someone wake him up",
+            _cold = _evt_text(F, rng, ["streak_cold"], "fan_down", {"last": info["last"], "streak": 8, "cap": _money(info["cap"]) if info["cap"] else None})
+            _add_post(F, _fan_account(F, d["team_id"], "doomer", rng), _cold or (f"{info['last']} pointless in 8 straight. at {_money(info['cap'])} a year?? {tm.get('fan')} deserve better" if info["cap"] else f"{info['last']} pointless in 8 straight. someone wake him up"),
                       kind="slump", cat="player", when=F.stamp(F.iso, 10 * 60, 15 * 60, rng), team_ids=[d["team_id"]], player_id=pid, player_name=d["name"],
                       mag=1.0, star=F.star(info), sentiment=-0.7, controversy=0.5)
             posted += 1
@@ -1418,6 +1457,15 @@ def _gen_injuries(F: _Pass) -> None:
         _add_post(F, acct, f"{F.team(tid).get('abbr')} injury update: {info['name']} is {out} (est. {games} {'game' if str(games) == '1' else 'games'}). {_season_line(info) if info['gp'] else ''}".strip(),
                   kind="injury", cat="injury", when=F.stamp(F.iso, 10 * 60, 18 * 60, rng), team_ids=[tid], player_id=pid, player_name=info["name"],
                   mag=1.0 + major, star=F.star(info), sentiment=-0.5, knowledge="confirmed")
+        if games >= 10 and (major or info["ovr"] >= 82):
+            ictx = {**_team_ctx(F, tid), "name": info["name"], "last": info["last"], "games": games, "out": out, "posword": _posword(info.get("pos"))}
+            iang = ["injury_goalie"] if F.is_goalie(info) and info["ovr"] >= 78 else (["injury_star"] if info["ovr"] >= 82 else ["injury_depth"])
+            ib = dict(event="injury", cat="injury", rng=rng, team_ids=[tid], player_id=pid, player_name=info["name"], star=F.star(info))
+            _post_evt(F, _fan_account(F, tid, "doomer", rng), iang, "fan_down", ictx, kind="injury_react", lo=11 * 60, hi=22 * 60, mag=0.6, sentiment=-0.6, **ib)
+            if iang[0] != "injury_depth" and rng.random() < 0.5:
+                others = [t for t in F.teams if t != tid]
+                if others:
+                    _post_evt(F, _fan_account(F, _pick(rng, others), None, rng), iang, "rival", ictx, kind="injury_react", lo=11 * 60, hi=22 * 60, mag=0.4, **ib)
         if major and info["ovr"] >= 78:
             tm = F.team(tid)
             _add_thread(F, sub=tm.get("sub") or "r/hockey", title=f"[{acct['name']}] {info['name']} expected to miss ~{games} games", body=f"Huge blow for the {tm.get('nick')}. {_season_line(info)}.",
@@ -1467,6 +1515,25 @@ def _gen_roster_moves(F: _Pass) -> None:
         posted += 1
 
 
+def _market_rate(F: _Pass, ovr: float) -> float:
+    """Median cap hit of NHL players within 2 OVR of ``ovr`` (this league, this season)."""
+    book = getattr(F, "_market_book", None)
+    if book is None:
+        book = []
+        for t in (getattr(F.session, "team_by_id", None) or {}).values():
+            for p in list(getattr(t, "roster", None) or []):
+                c = getattr(p, "contract", None)
+                cap = _sf(c.get("cap_hit_m") or c.get("aav_m")) if isinstance(c, dict) else _sf(getattr(p, "cap_hit_m", 0))
+                o = _sf(getattr(p, "overall", 0)) or _sf(getattr(p, "_ovr_memo", 0)) * 99.0
+                if cap > 0.9 and o > 0:
+                    book.append((o, cap))
+        F._market_book = book
+    near = sorted(c for o, c in book if abs(o - ovr) <= 2.0)
+    if len(near) >= 5:
+        return near[len(near) // 2]
+    return max(0.9, (ovr - 72.0) * 0.5)
+
+
 def _gen_fa_signings(F: _Pass) -> None:
     """Free-agent signings (CPU and user) on the feed: insider, fans, the player."""
     rows, seen = _seen(F.st, "fa_sign")
@@ -1500,11 +1567,61 @@ def _gen_fa_signings(F: _Pass) -> None:
             f"Done deal: {name} to the {tm.get('nick')}. {yrs}x{_money(aav)}.",
             f"Source: {name} has agreed with {tm.get('abbr')}. Term {yrs}, AAV {_money(aav)}.",
         ])
-        _add_post(F, _insider(_pick(rng, ["ellison", "vargas", "reid"])), text, kind="fa_signing", cat="signing", when=when,
+        _sp = _add_post(F, _insider(_pick(rng, ["ellison", "vargas", "reid"])), text, kind="fa_signing", cat="signing", when=when,
                   team_ids=[tid], player_id=pid, player_name=name, mag=0.9 + 0.5 * user + max(0.0, ovr - 80) * 0.08,
                   star=star, knowledge="confirmed")
+        if _sp:
+            _sp["event"] = "fa"
         posted += 1
-        if ovr >= 80 or user:
+        # Context lines: is it a bargain, an overpay, a vet on term, a goalie...?
+        age = _si(info.get("age"))
+        expect = _market_rate(F, ovr)
+        angles = []
+        if ovr >= 87 or aav >= 9.0:
+            angles.append("fa_star")
+        if aav >= 3.0 and aav >= expect * 1.4:
+            angles.append("fa_overpay")
+        elif ovr >= 76 and aav <= expect * 0.6:
+            angles.append("fa_bargain")
+        if age >= 32 and yrs >= 4:
+            angles.append("fa_vet_term")
+        if yrs == 1 and ovr >= 76 and age <= 31:
+            angles.append("fa_prove_it")
+        if F.is_goalie(info):
+            angles.append("fa_goalie")
+        odds = _sf(F.rec(tid).get("odds"), 0.5)
+        if odds >= 0.62 and ovr >= 78:
+            angles.append("fa_contender_add")
+        elif odds <= 0.3 and age >= 30:
+            angles.append("fa_rebuild_vet")
+        if ovr < 76 or aav < 2.0:
+            angles.append("fa_depth")
+        fctx = {**_team_ctx(F, tid), "name": name, "last": info["last"] or _last(name), "last_upper": (info["last"] or _last(name)).upper(),
+                "posword": _posword(info.get("pos")), "age": age or None, "years": yrs, "term": _plural(yrs, "year"),
+                "aav": _money(aav), "total": _money(aav * yrs), "ovr": int(ovr) or None, "end_age": (age + yrs) if age else None}
+        if angles and (ovr >= 78 or user or rng.random() < 0.4):
+            evb = dict(event="fa", cat="signing", rng=rng, team_ids=[tid], player_id=pid, player_name=name, star=star)
+            _post_evt(F, _media_account(rng), angles, "headline", fctx, kind="fa_headline", lo=9 * 60, hi=22 * 60, mag=0.8 + 0.4 * (ovr >= 85), knowledge="confirmed", **evb)
+            if ovr >= 82 or user or "fa_overpay" in angles or "fa_bargain" in angles:
+                _post_evt(F, _insider(_pick(rng, ["ellison", "vargas", "reid"])), angles, "insider", fctx, kind="fa_analysis", lo=10 * 60, hi=22 * 60, mag=0.9, **evb)
+            sour = angles[0] in ("fa_overpay", "fa_vet_term") or (angles[0] == "fa_depth" and rng.random() < 0.4)
+            voice = "fan_down" if sour and rng.random() < 0.75 else "fan_up"
+            _post_evt(F, _fan_account(F, tid, "doomer" if voice == "fan_down" else "homer", rng), angles, voice, fctx, kind="fa_reaction",
+                      lo=10 * 60, hi=23 * 60, mag=0.5 + 0.2 * user, sentiment=-0.5 if voice == "fan_down" else 0.5, **evb)
+            if angles[0] in ("fa_star", "fa_overpay", "fa_bargain") and (ovr >= 84 or angles[0] == "fa_star") and rng.random() < 0.6:
+                others = [t for t in F.teams if t != tid]
+                if others:
+                    rt = _pick(rng, others)
+                    _post_evt(F, _fan_account(F, rt, None, rng), angles, "rival", fctx, kind="fa_reaction", lo=10 * 60, hi=23 * 60, mag=0.4,
+                              **{**evb, "team_ids": [tid, rt]})
+            if user:
+                fctx["ordinal_signing"] = _ordinal(max(1, sum(1 for x in F.posts if x.get("kind") == "fa_signing" and F.utid in (x.get("team_ids") or []))))
+                _post_evt(F, _beat_writer(F, tid), ["fa_user_signing"] + angles, "beat", fctx, kind="fa_beat", lo=11 * 60, hi=23 * 60, mag=0.8, **evb)
+            if angles[0] in ("fa_star", "fa_overpay") and (ovr >= 85 or user):
+                _evt_thread(F, rng, angles[0], fctx, event="fa", cat="signing", sub=F.team(tid).get("sub") if user else "r/hockey",
+                            body=f"{name} signs with {fctx['abbr']}: {yrs}x{_money(aav)}.", team_ids=[tid],
+                            comments=[_comment(_reddit_user(rng, F.team(tid)), _pick(rng, ["Love it.", "Too much money.", "Fair deal for a player like that.", "Term scares me."]), rng.randint(30, 400))])
+        if (ovr >= 80 or user) and not angles:
             fan = _fan_account(F, tid, "homer", rng)
             pool = [
                 f"{info['last'] or name} in {tm.get('fan')} colours. love it",
@@ -1569,10 +1686,93 @@ def _gen_trades(F: _Pass) -> None:
         if best and best["cap"]:
             _add_post(F, _insider("reid"), f"Cap side of the {F.team(teams[0]).get('abbr')}/{F.team(teams[1]).get('abbr')} deal: {best['name']} carries {_money(best['cap'])}" + (f" for {_plural(best['yrs'], 'more year')}." if best.get("yrs") is not None else "."),
                       kind="trade_cap", cat="trade", when=F.stamp(F.iso, 12 * 60, 21 * 60, rng), team_ids=teams, player_id=best["id"], player_name=best["name"], mag=0.9, star=star)
+        # Context: rental, blockbuster, haul, hockey trade, cap move, pick swap.
+        dl_days = _days_to_deadline(F)
+        in_deadline = dl_days is not None and 0 <= dl_days <= 7
+        tctx: Dict[str, Any] = {}
+        tangles: List[str] = []
+        buyer = seller = ""
+        if len(teams) == 2:
+            if best:
+                buyer = next((str(m.get("acquiring_team_id")) for m in moved if str(m.get("asset_id")) == best["id"]), teams[0])
+            else:
+                buyer = teams[0]
+            seller = teams[1] if buyer == teams[0] else teams[0]
+            got_bits = [str(m.get("player_name")) for m in moved if str(m.get("acquiring_team_id")) == seller and m.get("player_name")]
+            seller_picks = [m for m in picks if str(m.get("acquiring_team_id") or m.get("to_team_id")) == seller]
+            got_bits += [str(m.get("display_name") or f"a {m.get('year')} {_ordinal(_si(m.get('round')))}-round pick") for m in seller_picks]
+            firsts = sum(1 for m in seller_picks if _si(m.get("round")) == 1)
+            retained = [r for r in (tr.get("retained_salary") or []) if isinstance(r, dict)]
+            tctx = {**_team_ctx(F, buyer, "buyer_"), "buyer": F.team(buyer).get("abbr"), "seller": F.team(seller).get("abbr"),
+                    "seller_nick": F.team(seller).get("nick"), "got": ", ".join(got_bits[:3]) or None, "picks_n": len(seller_picks) or None,
+                    "days_left": dl_days if in_deadline else None}
+            if best:
+                tctx.update({"name": best["name"], "last": best["last"], "last_upper": str(best["last"] or "").upper(), "posword": _posword(best.get("pos")),
+                             "age": best.get("age") or None, "cap": _money(best["cap"]) if best.get("cap") else None,
+                             "yrs": _plural(best["yrs"], "year") if best.get("yrs") else None, "line": _season_line(best) if best.get("gp") else None})
+            if retained:
+                pct = _si(retained[0].get("retained_pct") or retained[0].get("pct"))
+                tctx["retain"] = f"{pct}%" if pct else None
+            if not moved:
+                tangles.append("trade_picks")
+            elif best and best["ovr"] >= 88:
+                tangles.append("trade_blockbuster")
+            elif best and best.get("yrs") is not None and best["yrs"] <= 1 and _sf(F.rec(buyer).get("odds"), 0.5) >= 0.45:
+                tangles.append("trade_rental")
+            elif firsts or len(seller_picks) >= 2:
+                tangles.append("trade_haul")
+            elif got_bits and any(str(m.get("acquiring_team_id")) == seller for m in moved):
+                tangles.append("trade_hockey")
+            elif best and best.get("cap", 0) >= 3.5:
+                tangles.append("trade_cap")
+            else:
+                tangles.append("trade_depth")
+            if tctx.get("retain"):
+                tangles.append("trade_retained")
+        if tangles:
+            evn = "deadline" if in_deadline else "trade"
+            tb = dict(event=evn, cat="trade", rng=rng, team_ids=teams, player_id=best["id"] if best else "", player_name=best["name"] if best else "", star=star)
+            _post_evt(F, _media_account(rng), tangles, "headline", tctx, kind="trade_headline", lo=11 * 60, hi=21 * 60, mag=mag * 0.8, knowledge="confirmed", **tb)
+            _post_evt(F, _insider(_pick(rng, ["ellison", "vargas"])), tangles, "insider", tctx, kind="trade_analysis", lo=11 * 60, hi=21 * 60, mag=mag * 0.7, **tb)
+            if "trade_retained" in tangles:
+                _post_evt(F, _insider("reid"), ["trade_retained"], "insider", tctx, kind="trade_cap", lo=12 * 60, hi=21 * 60, mag=0.8, **tb)
+            if in_deadline:
+                contender_buy = tangles[0] in ("trade_rental", "trade_haul", "trade_blockbuster") and _sf(F.rec(buyer).get("odds"), 0.5) >= 0.5
+                dl_ang = ["deadline_trade"] if contender_buy else ["deadline_trade_minor"]
+                _post_evt(F, _insider("vargas"), dl_ang, "insider", tctx, kind="deadline_trade", lo=12 * 60, hi=22 * 60, mag=1.0, **tb)
+                if rng.random() < 0.4:
+                    _post_evt(F, _meme_account(rng), dl_ang, "meme", tctx, kind="deadline_meme", lo=12 * 60, hi=22 * 60, mag=0.7, **tb)
+            if best and best.get("gp") and rng.random() < 0.5:
+                _post_evt(F, _stats_account(rng), tangles, "stats", tctx, kind="trade_stats", lo=12 * 60, hi=22 * 60, mag=0.6, **tb)
+            if buyer == F.utid:
+                _post_evt(F, _beat_writer(F, buyer), ["trade_user_buy"], "beat", tctx, kind="trade_beat", lo=13 * 60, hi=23 * 60, mag=0.9, **{**tb, "team_ids": [buyer]})
+            elif seller == F.utid:
+                _post_evt(F, _beat_writer(F, seller), ["trade_user_sell"], "beat", tctx, kind="trade_beat", lo=13 * 60, hi=23 * 60, mag=0.9, **{**tb, "team_ids": [seller]})
+            if tangles[0] in ("trade_blockbuster", "trade_haul", "trade_rental") and (mag >= 2.0 or rng.random() < 0.5):
+                others = [t for t in F.teams if t not in teams]
+                if others:
+                    rt = _pick(rng, others)
+                    _post_evt(F, _fan_account(F, rt, None, rng), tangles, "rival", tctx, kind="trade_react", lo=12 * 60, hi=23 * 60, mag=0.5,
+                              **{**tb, "team_ids": teams + [rt]})
+        for p in F.posts:
+            if p.get("source_trade_id") == key and in_deadline:
+                p["event"] = "deadline"
         loser = str(tr.get("lopsided_loser_team_id") or "")
         for tid in teams:
             tm = F.team(tid)
             angry = tid == loser
+            if tangles and tid in (buyer, seller):
+                if tid == buyer:
+                    tvoice = "fan_down" if angry or (tangles[0] == "trade_haul" and rng.random() < 0.35) else "fan_up"
+                else:
+                    tvoice = "seller_down" if angry or (tangles[0] == "trade_blockbuster" and rng.random() < 0.6) else "seller_up"
+                tp = _post_evt(F, _fan_account(F, tid, "doomer" if tvoice.endswith("down") else "homer", rng), tangles, tvoice, tctx,
+                               event="deadline" if in_deadline else "trade", cat="trade", kind="trade_react", rng=rng, lo=12 * 60, hi=23 * 60,
+                               team_ids=[tid], mag=0.7 + 0.6 * tm.get("is_user", False), sentiment=-0.6 if tvoice.endswith("down") else 0.5,
+                               controversy=0.4 if tvoice.endswith("down") else 0.1)
+                if tp:
+                    tp["source_trade_id"] = key
+                    continue
             fan = _fan_account(F, tid, "doomer" if angry else "homer", rng)
             rel = "fractured" in reason.lower() or "demand" in reason.lower() or "wish" in reason.lower()
             new_guy = best["last"] if best else "the new guy"
@@ -1833,8 +2033,8 @@ def _games_on_day(session: Any, day_idx: int) -> List[Dict[str, Any]]:
     return out
 
 
-_DAY_GENERATORS = ("games", "daily", "streaks", "injuries", "trades", "moves", "signings", "stories", "demands", "rumors", "standings", "gov", "carry", "players")
-_EVENT_GENERATORS = ("injuries", "trades", "moves", "signings", "stories", "demands", "gov", "carry")
+_DAY_GENERATORS = ("games", "daily", "streaks", "injuries", "trades", "moves", "signings", "stories", "demands", "rumors", "standings", "gov", "carry", "players", "deadline", "wjc", "draft")
+_EVENT_GENERATORS = ("injuries", "trades", "moves", "signings", "stories", "demands", "gov", "carry", "deadline", "wjc", "draft")
 
 
 def run_social_feed_day(session: Any, day_idx: int, *, lines: Optional[Dict[str, Dict[str, Any]]] = None, events_only: bool = False) -> int:
@@ -1856,6 +2056,7 @@ def run_social_feed_day(session: Any, day_idx: int, *, lines: Optional[Dict[str,
         "signings": (_gen_fa_signings, (F,)), "stories": (_gen_storylines, (F,)),
         "demands": (_gen_demands, (F,)), "rumors": (_gen_burner_rumors, (F,)), "standings": (_gen_standings, (F,)),
         "gov": (_gen_governance, (F,)), "carry": (_gen_carryover, (F,)), "players": (_gen_player_voices, (F, games, lines)),
+        "draft": (_gen_draft, (F,)), "deadline": (_gen_deadline, (F,)), "wjc": (_gen_wjc, (F,)),
     }
     for key in (_EVENT_GENERATORS if events_only else _DAY_GENERATORS):
         fn, args = gens[key]
@@ -1987,7 +2188,13 @@ def _match_tab(item: Dict[str, Any], tab: str, utid: str) -> bool:
     if tab == "trades":
         return item.get("cat") == "trade"
     if tab == "fa":
-        return item.get("cat") == "signing" or item.get("kind") in ("fa_signing", "fa_reaction", "fa_player")
+        return item.get("event") == "fa" or item.get("cat") == "signing" or item.get("kind") in ("fa_signing", "fa_reaction", "fa_player")
+    if tab == "draft":
+        return item.get("event") == "draft" or item.get("cat") == "draft"
+    if tab == "deadline":
+        return item.get("event") == "deadline"
+    if tab == "wjc":
+        return item.get("event") == "wjc" or item.get("cat") == "wjc"
     if tab == "players":
         return item.get("cat") == "players" or item.get("author_type") == "player"
     return True
@@ -2014,9 +2221,16 @@ def build_social_feed_response(session: Any, *, tab: str = "all", sub: str = "al
     tlo, thi = tpage * page_size, (tpage + 1) * page_size
     subs = sorted({str(t.get("subreddit") or "") for t in all_threads if t.get("subreddit")})
     pub = lambda rows: [{k: v for k, v in r.items() if not str(k).startswith("_")} for r in rows]  # noqa: E731
+
+    def pub_posts(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        out = pub(rows)
+        for r in out:
+            if not r.get("reactions"):
+                r["reactions"] = seed_reactions(r)
+        return out
     user_sub = (_team_info(session).get(utid) or {}).get("sub") or ""
     return {
-        "puckr": pub(posts[lo:hi]),
+        "puckr": pub_posts(posts[lo:hi]),
         "icehole": pub(threads[tlo:thi]),
         "has_more_posts": len(posts) > hi,
         "has_more_threads": len(threads) > thi,
@@ -2057,3 +2271,609 @@ def publish_external_post(
         session.social_posts = list(getattr(session, "social_posts", None) or []) + F.posts
         _prune(session, iso)  # bug S10
     return post
+
+
+# ---------------------------------------------------------------------------
+# Event media: draft, free agency, trades / deadline, World Juniors
+# ---------------------------------------------------------------------------
+# Lines come from social_templates.EVENT_TWEETS[angle][voice]. The angle is picked
+# from what actually happened (rank vs pick, contract vs tier, box score), and a
+# template is used only when every {slot} it names is known for this event.
+
+MEDIA_OUTLETS = [
+    {"id": "media_puckdaily", "name": "Puck Daily", "handle": "@PuckDaily", "outlet": "Puck Daily"},
+    {"id": "media_rinkside", "name": "Rinkside Report", "handle": "@RinksideReport", "outlet": "Rinkside"},
+    {"id": "media_icetimes", "name": "The Ice Times", "handle": "@TheIceTimes", "outlet": "The Ice Times"},
+    {"id": "media_nhlnow", "name": "Hockey Now Desk", "handle": "@HockeyNowDesk", "outlet": "Hockey Now"},
+]
+_EURO_LEAGUES = {"SHL", "LIIGA", "KHL", "NL", "DEL", "CZECHIA", "EXTRALIGA", "ALLSVENSKAN", "MESTIS", "VHL", "MHL", "J20", "U20", "SWISS", "SM-LIIGA", "SLOVAKIA", "NLA", "ICEHL"}
+_CHL_LEAGUES = {"OHL", "WHL", "QMJHL", "LHJMQ", "CHL"}
+_COLLEGE_LEAGUES = {"NCAA", "USHL", "BCHL", "AJHL", "NTDP", "USNTDP", "HIGH-MN", "USHS"}
+_POSWORD = {"C": "centre", "LW": "winger", "RW": "winger", "W": "winger", "D": "defenceman", "LD": "defenceman", "RD": "defenceman", "G": "goalie", "F": "forward"}
+
+
+def _evt_pool(angle: str, voice: str) -> List[str]:
+    try:
+        from app.sim_engine.franchise.social_templates import EVENT_TWEETS  # noqa: WPS433
+    except Exception:
+        return []
+    return list((EVENT_TWEETS.get(angle) or {}).get(voice) or [])
+
+
+def _evt_thread_titles(angle: str) -> List[str]:
+    try:
+        from app.sim_engine.franchise.social_templates import EVENT_THREADS  # noqa: WPS433
+    except Exception:
+        return []
+    return list(EVENT_THREADS.get(angle) or [])
+
+
+def _evt_text(F: "_Pass", rng: random.Random, angles: Iterable[str], voice: str, ctx: Dict[str, Any]) -> Optional[str]:
+    """A line from the first angle (priority order) with a fillable template not used
+    recently; if every angle's lines were just used, the first fillable one anyway."""
+    recent = set(_recent_fps(F.st)[-160:])
+    fallback: Optional[List[str]] = None
+    for angle in angles:
+        filled = [t for t in (_fill(tp, ctx) for tp in _evt_pool(angle, voice)) if t and len(t) <= 280]
+        if not filled:
+            continue
+        fresh = [t for t in filled if _fingerprint(t) not in recent]
+        if fresh:
+            choice = rng.choice(fresh)
+            _remember_fp(F.st, choice)
+            return choice
+        if fallback is None:
+            fallback = filled
+    if fallback:
+        choice = rng.choice(fallback)
+        _remember_fp(F.st, choice)
+        return choice
+    return None
+
+
+def _media_account(rng: random.Random) -> Dict[str, Any]:
+    row = _pick(rng, MEDIA_OUTLETS)
+    return {**row, "type": "media", "badge": "media", "verified": True}
+
+
+def _post_evt(
+    F: "_Pass", acct: Dict[str, Any], angles: Iterable[str], voice: str, ctx: Dict[str, Any], *,
+    event: str, cat: str, kind: str, rng: random.Random, lo: int, hi: int, team_ids: Iterable[Any] = (),
+    player_id: str = "", player_name: str = "", mag: float = 1.0, star: float = 1.0, sentiment: float = 0.0,
+    controversy: float = 0.0, knowledge: str = "report", attach: Optional[Dict[str, Any]] = None,
+) -> Optional[Dict[str, Any]]:
+    angles = list(angles)
+    text = _evt_text(F, rng, angles, voice, ctx)
+    if not text:
+        return None
+    post = _add_post(F, acct, text, kind=kind, cat=cat, when=F.stamp(F.iso, lo, hi, rng), team_ids=team_ids,
+                     player_id=player_id, player_name=player_name, mag=mag, star=star, sentiment=sentiment,
+                     controversy=controversy, knowledge=knowledge, attach=attach)
+    if post:
+        post["event"] = event
+        post["angle"] = angles[0] if angles else ""
+    return post
+
+
+def _evt_thread(F: "_Pass", rng: random.Random, angle: str, ctx: Dict[str, Any], *, event: str, cat: str, sub: str,
+                body: str, team_ids: Iterable[Any], comments: List[Optional[Dict[str, Any]]], mag: float = 1.2,
+                lo: int = 12 * 60, hi: int = 23 * 60) -> None:
+    title = _compose_fresh(F.st, rng, _evt_thread_titles(angle), ctx, limit=180)
+    if not title:
+        return
+    before = len(F.threads)
+    _add_thread(F, sub=sub, title=title, body=body, kind=event, cat=cat, flair=event.replace("_", " ").title(),
+                when=F.stamp(F.iso, lo, hi, rng), team_ids=list(team_ids), comments=comments, mag=mag, knowledge="report")
+    for t in F.threads[before:]:
+        t["event"] = event
+
+
+def _team_ctx(F: "_Pass", tid: str, prefix: str = "") -> Dict[str, Any]:
+    tm = F.team(tid)
+    nick = str(tm.get("nick") or "")
+    return {
+        f"{prefix}team": tm.get("full") or tm.get("name") or nick, f"{prefix}abbr": tm.get("abbr"), f"{prefix}nick": nick,
+        f"{prefix}fan": tm.get("fan") or nick, f"{prefix}city": tm.get("city"), f"{prefix}nick_upper": nick.upper() or None,
+    }
+
+
+def _posword(pos: str) -> str:
+    return _POSWORD.get(str(pos or "").upper(), "forward")
+
+
+def _ord(n: int) -> str:
+    return _ordinal(int(n)) if n else ""
+
+
+# -- Draft ---------------------------------------------------------------------
+
+def _draft_angles(r: Dict[str, Any], pick: int, rank: int, rng_mix: Optional[random.Random] = None) -> List[str]:
+    league = str(r.get("league") or "").upper()
+    pos = str(r.get("position") or "").upper()
+    risk = str(r.get("risk_score") or "").lower() == "high" or bool(r.get("character_risk")) or (r.get("character") is not None and _si(r.get("character"), 60) < 45)
+    gap = rank - pick
+    out: List[str] = []
+    if pick == 1:
+        return ["draft_first_overall"]
+    if risk and rank <= 40:
+        out.append("draft_risk")
+    if pick > 32 and rank <= 32:
+        out.append("draft_late_steal")
+    elif gap <= -max(6, int(pick * 0.35)):
+        out.append("draft_steal")
+    elif gap >= max(10, int(pick * 0.6)):
+        out.append("draft_reach")
+    if pick <= 5 and not out:
+        out.append("draft_top5")
+    if pos.startswith("G"):
+        out.append("draft_goalie")
+    elif pos in ("D", "LD", "RD"):
+        out.append("draft_defence")
+    if rng_mix is not None and rng_mix.random() < 0.5:
+        out.append("draft_value")  # a league tag isn't the story every time
+    if league in _EURO_LEAGUES or (str(r.get("nationality") or "") not in ("", "Canada", "USA", "United States") and league not in _CHL_LEAGUES and league not in _COLLEGE_LEAGUES):
+        out.append("draft_euro")
+    elif league in _CHL_LEAGUES:
+        out.append("draft_chl")
+    elif league in _COLLEGE_LEAGUES:
+        out.append("draft_college")
+    if r.get("is_traded"):
+        out.append("draft_traded_pick")
+    out.append("draft_value")
+    return out
+
+
+def _gen_draft(F: "_Pass") -> None:
+    ds = getattr(F.session, "draft_state", None) or {}
+    if not ds.get("draft_started"):
+        return
+    results = [r for r in list(ds.get("draft_results") or []) if isinstance(r, dict)]
+    if not results:
+        return
+    dy = _si(ds.get("draft_year"))
+    _rows, seen = _seen(F.st, "draft")
+    user_picks = 0
+    for r in results[-64:]:
+        key = f"{dy}:{r.get('pick_id') or r.get('overall_pick')}"
+        if key in seen:
+            continue
+        _mark_seen(F.st, "draft", key)
+        seen.add(key)
+        tid = str(r.get("team_id") or "")
+        if tid not in F.teams:
+            continue
+        pick = _si(r.get("overall_pick"))
+        rank = _si(r.get("final_rank") or (r.get("board_snapshot") or {}).get("public_rank"), pick)
+        rnd = _si(r.get("round"), (pick - 1) // 32 + 1)
+        user = tid == F.utid
+        angles = _draft_angles(r, pick, rank, F.rand("draft_mix", key))
+        notable = pick <= 32 or user or "draft_late_steal" in angles or "draft_risk" in angles
+        if not notable:
+            continue
+        name = str(r.get("prospect_name") or "")
+        if not name:
+            continue
+        need = (r.get("board_snapshot") or {}).get("team_need") or {}
+        need_txt = str(need.get("category") or "").lower()
+        posg = str(r.get("position") or "").upper()
+        need_ok = (("defen" in need_txt and posg in ("D", "LD", "RD")) or ("goal" in need_txt and posg.startswith("G"))
+                   or (any(w in need_txt for w in ("forward", "centre", "center", "wing", "scor")) and posg in ("C", "LW", "RW", "F", "W")))
+        stock_txt = str(r.get("stock_reason") or "")
+        stock_ok = any(w in stock_txt for w in ("GP", "PPG", " P ", "P in", "G in", "SV%"))
+        via_tid = str(r.get("original_owner_team_id") or "")
+        ctx = {
+            **_team_ctx(F, tid), "name": name, "last": _last(name), "last_upper": _last(name).upper(),
+            "pos": str(r.get("position") or ""), "posword": _posword(r.get("position")), "pick": pick, "pickord": f"{_ord(pick)} overall",
+            "round": rnd, "round_ord": f"{_ord(rnd)} round", "rank": rank, "gap": abs(rank - pick) or None,
+            "rank_cap": max(5, int(math.ceil(rank / 5.0)) * 5), "league": str(r.get("league") or "") or None,
+            "nation": str(r.get("nationality") or "") or None, "grade": str(r.get("potential_grade") or "") or None,
+            "need": need_txt if need_ok else None, "stock_reason": stock_txt if stock_ok else None,
+            "draft_year": dy or None, "via": F.team(via_tid).get("abbr") if r.get("is_traded") and via_tid in F.teams else None,
+            "ordinal_pick": _ord(user_picks + 1) if user else None,
+        }
+        rng = F.rand("draft", key)
+        star = _clamp(2.6 - pick / 20.0, 0.7, 2.6)
+        lo, hi = 19 * 60 + min(pick, 120), 23 * 60 + 30
+        common = dict(event="draft", cat="draft", rng=rng, team_ids=[tid], player_id=str(r.get("prospect_id") or ""), player_name=name, star=star)
+        # 1. The pick itself: league wire for round one, an outlet otherwise.
+        _add_post(F, _official() if pick <= 32 else _media_account(rng), f"Pick {pick}: {ctx['abbr']} select {name} ({ctx['pos']}, {ctx['league'] or 'Prospect'})." + (f" (from {ctx['via']})" if ctx.get("via") else ""),
+                  kind="draft_pick", cat="draft", when=F.stamp(F.iso, lo, hi, rng), team_ids=[tid], player_id=common["player_id"], player_name=name,
+                  mag=1.0 + 0.6 * (pick <= 10) + 0.5 * user, star=star, knowledge="confirmed")
+        if F.posts:
+            F.posts[-1]["event"] = "draft"
+        # 2. Media headline / analyst on the main angle.
+        _post_evt(F, _media_account(rng), angles, "headline", ctx, kind="draft_headline", lo=lo, hi=hi, mag=0.9 + 0.4 * (pick <= 10), knowledge="confirmed", **common)
+        if pick <= 32 or user or rng.random() < 0.5:
+            _post_evt(F, _insider(_pick(rng, ["petrov", "ellison"])), angles, "insider", ctx, kind="draft_analysis", lo=lo, hi=hi, mag=1.0 + 0.5 * (pick <= 10), **common)
+        # 3. Fans of the club: happy for steals / value, unhappy for reaches and risks.
+        main = angles[0]
+        sour = main in ("draft_reach", "draft_risk")
+        voice = "fan_down" if sour and rng.random() < 0.7 else "fan_up"
+        if pick <= 32 or user:
+            _post_evt(F, _fan_account(F, tid, "doomer" if voice == "fan_down" else "homer", rng), angles, voice, ctx,
+                      kind="draft_react", lo=lo + 5, hi=hi + 25, mag=0.6 + 0.5 * user, sentiment=-0.5 if voice == "fan_down" else 0.6, **common)
+        if main in ("draft_steal", "draft_reach", "draft_first_overall", "draft_late_steal") and rng.random() < 0.7:
+            others = [t for t in F.teams if t != tid]
+            if others:
+                rival_tid = _pick(rng, others)
+                _post_evt(F, _fan_account(F, rival_tid, None, rng), angles, "rival", ctx, kind="draft_rival", lo=lo + 5, hi=hi + 25, mag=0.5,
+                          controversy=0.3, **{**common, "team_ids": [tid, rival_tid]})
+        if main in ("draft_steal", "draft_reach", "draft_late_steal") or (pick <= 10 and rng.random() < 0.5):
+            _post_evt(F, _stats_account(rng), angles, "stats", ctx, kind="draft_stats", lo=lo, hi=hi, mag=0.6, **common)
+        if rng.random() < 0.18:
+            _post_evt(F, _meme_account(rng), angles, "meme", ctx, kind="draft_meme", lo=lo, hi=hi, mag=0.8, **common)
+        if user:
+            user_picks += 1
+            _post_evt(F, _beat_writer(F, tid), ["draft_user_pick"] + angles, "beat", ctx, kind="draft_beat", lo=lo + 10, hi=hi + 25, mag=0.9, **common)
+        elif pick <= 10 and rng.random() < 0.6:
+            _post_evt(F, _beat_writer(F, tid), angles, "beat", ctx, kind="draft_beat", lo=lo + 10, hi=hi + 25, mag=0.7, **common)
+        if main in ("draft_first_overall", "draft_steal", "draft_reach", "draft_risk") and (pick <= 32 or user):
+            tm = F.team(tid)
+            _evt_thread(F, rng, main, ctx, event="draft", cat="draft", sub=tm.get("sub") if user else "r/hockey",
+                        body=f"{name} ({ctx['pos']}, {ctx['league'] or ''}) went {pick} overall. Public rank: {rank}.", team_ids=[tid],
+                        comments=[_comment(_reddit_user(rng, tm), _pick(rng, ["Love it. Good pick.", "Not sure about this one.", "Scouts know more than us. Trust it.", "We'll know in four years."]), rng.randint(20, 300)),
+                                  _comment(_reddit_user(rng), _pick(rng, ["Ranked {r}, taken {p}. Interesting.".format(r=rank, p=pick), "Every draft has a pick like this.", "Watched him in the {l}. Legit.".format(l=ctx['league'] or 'juniors')]), rng.randint(10, 200))])
+    # Draft-floor trades.
+    _rows, seen_tr = _seen(F.st, "draft_trade")
+    for row in list(ds.get("draft_trade_log") or [])[-20:]:
+        tkey = str(row.get("trade_id") or "")
+        if not tkey or tkey in seen_tr:
+            continue
+        _mark_seen(F.st, "draft_trade", tkey)
+        seen_tr.add(tkey)
+        to_pick = _si(row.get("overall_pick"))
+        from_pick = _si(row.get("partner_overall_pick"))
+        dropper, climber = str(row.get("from_team_id") or ""), str(row.get("to_team_id") or "")
+        if not from_pick or climber not in F.teams or dropper not in F.teams:
+            continue
+        paid_bits = [f"#{from_pick}"]
+        for sid in list(row.get("sweetener_pick_ids") or []):
+            parts = str(sid).split("-")
+            if len(parts) >= 2 and parts[1].startswith("round"):
+                paid_bits.append(f"a {parts[0]} {_ord(_si(parts[1][5:]))}")
+        ctx = {"climber": F.team(climber).get("abbr"), "dropper": F.team(dropper).get("abbr"), "from_pick": from_pick, "to_pick": to_pick,
+               "moved": abs(from_pick - to_pick) or None, "paid": ", ".join(paid_bits), "round_ord": f"{_ord((from_pick - 1) // 32 + 1)} round"}
+        rng = F.rand("draft_trade", tkey)
+        base = dict(event="draft", cat="draft", rng=rng, team_ids=[climber, dropper], lo=19 * 60, hi=23 * 60 + 40)
+        _post_evt(F, _media_account(rng), ["draft_trade_up"], "headline", ctx, kind="draft_trade", mag=1.2, knowledge="confirmed", **base)
+        _post_evt(F, _insider("ellison"), ["draft_trade_up"], "insider", ctx, kind="draft_trade", mag=1.1, **base)
+        _post_evt(F, _fan_account(F, climber, "homer", rng), ["draft_trade_up"], "fan_up", ctx, kind="draft_trade_react", mag=0.6, sentiment=0.5, **{**base, "team_ids": [climber]})
+        if rng.random() < 0.5:
+            _post_evt(F, _fan_account(F, dropper, "doomer", rng), ["draft_trade_up"], "fan_down", ctx, kind="draft_trade_react", mag=0.5, sentiment=-0.3, **{**base, "team_ids": [dropper]})
+    # Round 1 recap, once.
+    r1 = [r for r in results if _si(r.get("overall_pick")) <= 32]
+    if len(r1) >= 32 and not _flag(F.st, f"draft_r1:{dy}"):
+        _set_flag(F.st, f"draft_r1:{dy}")
+        def gap(r: Dict[str, Any]) -> int:
+            return _si(r.get("final_rank"), _si(r.get("overall_pick"))) - _si(r.get("overall_pick"))
+        steal = min(r1, key=gap)
+        reach = max(r1, key=gap)
+        ctx = {
+            "steal_name": steal.get("prospect_name"), "steal_abbr": F.team(str(steal.get("team_id"))).get("abbr"),
+            "reach_name": reach.get("prospect_name"), "reach_abbr": F.team(str(reach.get("team_id"))).get("abbr"),
+            "trades_n": sum(1 for t in (ds.get("draft_trade_log") or []) if _si(t.get("overall_pick")) <= 32),
+            "d_n": sum(1 for r in r1 if str(r.get("position") or "").upper() in ("D", "LD", "RD")),
+            "g_n": sum(1 for r in r1 if str(r.get("position") or "").upper().startswith("G")),
+            "euro_n": sum(1 for r in r1 if str(r.get("league") or "").upper() in _EURO_LEAGUES),
+            "chl_n": sum(1 for r in r1 if str(r.get("league") or "").upper() in _CHL_LEAGUES),
+        }
+        rng = F.rand("draft_r1", dy)
+        base = dict(event="draft", cat="draft", rng=rng, lo=23 * 60 + 30, hi=23 * 60 + 58)
+        _post_evt(F, _media_account(rng), ["draft_round1_recap"], "headline", ctx, kind="draft_recap", mag=1.4, knowledge="confirmed", **base)
+        _post_evt(F, _insider("petrov"), ["draft_round1_recap"], "insider", ctx, kind="draft_recap", mag=1.2, **base)
+        _post_evt(F, _stats_account(rng), ["draft_round1_recap"], "stats", ctx, kind="draft_recap", mag=0.8, **base)
+        _post_evt(F, _meme_account(rng), ["draft_round1_recap"], "meme", ctx, kind="draft_recap", mag=0.9, **base)
+        _evt_thread(F, rng, "draft_round1_recap", ctx, event="draft", cat="draft", sub="r/hockey", body="Thoughts on night one?", team_ids=[],
+                    comments=[_comment(_reddit_user(rng), f"{ctx['steal_abbr']} won the night with {ctx['steal_name']}.", rng.randint(80, 600), sent=0.4),
+                              _comment(_reddit_user(rng), f"{ctx['reach_name']} at that spot was wild.", rng.randint(40, 400))], mag=1.5)
+
+
+# -- Trade deadline countdown ---------------------------------------------------
+
+def _days_to_deadline(F: "_Pass") -> Optional[int]:
+    if str(getattr(F.session, "phase", "") or "").lower() not in ("regular", "regular_season", "in_season"):
+        return None
+    try:
+        from app.sim_engine.trades.trade_deadline import days_to_deadline
+
+        league = getattr(getattr(F.session, "sim", None), "league", None)
+        max_d = max(40, _si(getattr(F.session, "nhl_regular_season_last_index", 0)))
+        return int(days_to_deadline(league, int(F.day_idx), max_d))
+    except Exception:
+        return None
+
+
+def _deadline_week_trades(F: "_Pass", since_day: int) -> List[Dict[str, Any]]:
+    league = getattr(getattr(F.session, "sim", None), "league", None)
+    out = []
+    for tr in list(getattr(league, "trade_history", None) or [])[-80:]:
+        if isinstance(tr, dict) and _si(tr.get("season_year"), F.season) == F.season and _si(tr.get("calendar_day"), -1) >= since_day:
+            out.append(tr)
+    return out
+
+
+def _deadline_ctx(F: "_Pass", days: int) -> Dict[str, Any]:
+    trades = _deadline_week_trades(F, F.day_idx - (7 - max(0, days)) - 1)
+    counts: Dict[str, int] = {}
+    best = None
+    players_n = picks_n = 0
+    for tr in trades:
+        for t in tr.get("participating_teams") or []:
+            counts[str(t)] = counts.get(str(t), 0) + 1
+        players_n += len(tr.get("moved_players") or [])
+        picks_n += len(tr.get("moved_picks") or [])
+        for m in tr.get("moved_players") or []:
+            info = F.pinfo(str(m.get("asset_id") or ""), str(m.get("player_name") or ""))
+            if best is None or info["ovr"] > best["ovr"]:
+                best = info
+    busiest = max(counts.items(), key=lambda kv: kv[1])[0] if counts else ""
+    rows = sorted(F.stand.items(), key=lambda kv: _sf(kv[1].get("odds"), 0.5))
+    sellers = [tid for tid, r in rows if _sf(r.get("odds"), 0.5) < 0.15]
+    buyers = [tid for tid, r in reversed(rows) if _sf(r.get("odds"), 0.5) > 0.75]
+    hot = None
+    for tid in sellers[:6]:
+        for p in sorted([F.pinfo(str(getattr(x, "id", ""))) for x in (F.session.team_by_id.get(tid).roster if F.session.team_by_id.get(tid) is not None else [])],
+                        key=lambda i: -i["ovr"])[:3]:
+            if p["yrs"] is not None and p["yrs"] <= 1 and (hot is None or p["ovr"] > hot[0]["ovr"]):
+                hot = (p, tid)
+    return {
+        "days_left": max(0, days), "trades_n": len(trades) or None, "players_n": players_n or None, "picks_n": picks_n or None,
+        "busiest": F.team(busiest).get("abbr") if busiest else None, "top_moved": best["name"] if best else None,
+        "sellers_n": len(sellers) or None, "top_seller": F.team(sellers[0]).get("abbr") if sellers else None,
+        "top_buyer": F.team(buyers[0]).get("abbr") if buyers else None,
+        "hot_name": hot[0]["name"] if hot else None, "hot_team": F.team(hot[1]).get("abbr") if hot else None,
+        "need_word": None,
+    }
+
+
+def _gen_deadline(F: "_Pass") -> None:
+    days = _days_to_deadline(F)
+    if days is None:
+        return
+    stage = {7: "deadline_countdown_week", 1: "deadline_countdown_eve", 0: "deadline_day_open", -1: "deadline_day_close"}.get(days)
+    if not stage or _flag(F.st, f"dl:{F.season}:{stage}"):
+        return
+    _set_flag(F.st, f"dl:{F.season}:{stage}")
+    ctx = _deadline_ctx(F, days)
+    if stage == "deadline_day_close" and not ctx["trades_n"]:
+        stage = "deadline_day_close_quiet"
+    rng = F.rand("deadline", stage)
+    base = dict(event="deadline", cat="trade", rng=rng, lo=8 * 60, hi=21 * 60)
+    _post_evt(F, _media_account(rng), [stage], "headline", ctx, kind="deadline_news", mag=1.5, knowledge="confirmed", **base)
+    _post_evt(F, _insider(_pick(rng, ["ellison", "vargas"])), [stage], "insider", ctx, kind="deadline_news", mag=1.4, **base)
+    _post_evt(F, _meme_account(rng), [stage], "meme", ctx, kind="deadline_meme", mag=0.9, **base)
+    if stage == "deadline_day_close":
+        _post_evt(F, _stats_account(rng), [stage], "stats", ctx, kind="deadline_news", mag=0.8, **base)
+    if F.utid in F.teams:
+        odds = _sf(F.rec(F.utid).get("odds"), 0.5)
+        user_traded = any(F.utid in [str(t) for t in tr.get("participating_teams") or []] for tr in _deadline_week_trades(F, F.day_idx - 8))
+        voice = "fan_up" if (odds >= 0.5 and (stage != "deadline_day_close" or user_traded)) else "fan_down"
+        _post_evt(F, _fan_account(F, F.utid, "homer" if voice == "fan_up" else "doomer", rng), [stage], voice, ctx,
+                  kind="deadline_react", mag=0.7, sentiment=0.4 if voice == "fan_up" else -0.4, **{**base, "team_ids": [F.utid]})
+    _evt_thread(F, rng, stage, ctx, event="deadline", cat="trade", sub="r/hockey", body="Deadline talk.", team_ids=[],
+                comments=[_comment(_reddit_user(rng), _pick(rng, ["Sellers are asking way too much this year.", "Somebody big is moving. I can feel it.", "My team will do nothing. Again."]), rng.randint(40, 400))], mag=1.3)
+
+
+# -- World Juniors -----------------------------------------------------------------
+
+def _wjc_day(F: "_Pass") -> int:
+    try:
+        y, m, d = (int(x) for x in str(F.iso)[:10].split("-"))
+        cur = date(y, m, d)
+    except (TypeError, ValueError):
+        return 0
+    start = date(cur.year if cur.month == 12 else cur.year - 1, 12, 26)
+    delta = (cur - start).days + 1
+    return delta if 1 <= delta <= 11 else 0
+
+
+def _wjc_label(code: str, bundle: Dict[str, Any], g: Optional[Dict[str, Any]] = None) -> str:
+    if g:
+        if str(g.get("home")) == code and g.get("home_label"):
+            return str(g["home_label"])
+        if str(g.get("away")) == code and g.get("away_label"):
+            return str(g["away_label"])
+    for row in list(bundle.get("countries") or []) + list(bundle.get("all_countries") or []):
+        if isinstance(row, dict) and str(row.get("code")) == str(code):
+            return str(row.get("label") or code)
+    return str(code)
+
+
+def _wjc_line(p: Dict[str, Any]) -> str:
+    return f"{_si(p.get('g'))}G {_si(p.get('a'))}A"
+
+
+def _gen_wjc(F: "_Pass") -> None:
+    day = _wjc_day(F)
+    if not day:
+        return
+    bundle = getattr(F.session, "wjc_tournament_bundle", None) or {}
+    if not isinstance(bundle, dict) or not bundle.get("rr_games"):
+        return
+    sy = _si(bundle.get("season_sy"), F.season)
+    games = list(bundle.get("rr_games") or [])
+    po = bundle.get("playoffs") or {}
+    for rnd in ("relegation", "quarterfinals", "semifinals", "bronze", "gold"):
+        val = po.get(rnd)
+        if isinstance(val, list):
+            games += val
+        elif isinstance(val, dict):
+            games.append(val)
+    host = bundle.get("host") or {}
+    venue = (games[0].get("venue") if games else "") or host.get("city") or "the host city"
+    if day >= 1 and not _flag(F.st, f"wjc_open:{sy}"):
+        _set_flag(F.st, f"wjc_open:{sy}")
+        ranking = [str(r.get("code") if isinstance(r, dict) else r) for r in (getattr(F.session, "wjc_world_ranking", None) or []) if r]
+        watch = [str(p.get("name")) for p in list(bundle.get("tournament_prospects") or [])[:3] if isinstance(p, dict) and p.get("name")]
+        ctx = {"venue": venue, "teams_n": len(bundle.get("countries") or []) or None,
+               "fav1": _wjc_label(ranking[0], bundle) if ranking else None, "fav2": _wjc_label(ranking[1], bundle) if len(ranking) > 1 else None,
+               "watch": ", ".join(watch) or None}
+        rng = F.rand("wjc_open", sy)
+        base = dict(event="wjc", cat="wjc", rng=rng, lo=10 * 60, hi=13 * 60)
+        _post_evt(F, _media_account(rng), ["wjc_opening"], "headline", ctx, kind="wjc_news", mag=1.2, knowledge="confirmed", **base)
+        _post_evt(F, _insider("petrov"), ["wjc_opening"], "insider", ctx, kind="wjc_news", mag=1.1, **base)
+        _post_evt(F, _meme_account(rng), ["wjc_opening"], "meme", ctx, kind="wjc_meme", mag=0.8, **base)
+        _evt_thread(F, rng, "wjc_opening", ctx, event="wjc", cat="wjc", sub="r/hockey", body="Holiday hockey is back.", team_ids=[],
+                    comments=[_comment(_reddit_user(rng), "Best two weeks of the hockey calendar.", rng.randint(100, 900), sent=0.6)])
+    rights = {}
+    for tid, t in (getattr(F.session, "team_by_id", None) or {}).items():
+        for attr in ("prospect_pool", "ahl_roster", "roster"):
+            for p in list(getattr(t, attr, None) or []):
+                rights[str(getattr(p, "id", ""))] = str(tid)
+    _rows, seen = _seen(F.st, "wjc")
+    posted = 0
+    for g in games:
+        if not isinstance(g, dict) or g.get("home_goals") is None or _si(g.get("game_day"), 99) > day:
+            continue
+        gkey = f"{sy}:{g.get('round')}:{g.get('game_day')}:{g.get('home')}:{g.get('away')}"
+        if gkey in seen:
+            continue
+        _mark_seen(F.st, "wjc", gkey)
+        seen.add(gkey)
+        if _si(g.get("game_day")) < day - 1 or posted >= 8:
+            continue  # catch-up after a long sim: only the latest results get posts
+        hg, ag = _si(g.get("home_goals")), _si(g.get("away_goals"))
+        wcode, lcode = (g.get("home"), g.get("away")) if hg > ag else (g.get("away"), g.get("home"))
+        wg, lg = max(hg, ag), min(hg, ag)
+        win_home = hg > ag
+        ws = _si(g.get("home_shots" if win_home else "away_shots"))
+        ls = _si(g.get("away_shots" if win_home else "home_shots"))
+        box = g.get("box_score") or {}
+        wbox = list(box.get("home" if win_home else "away") or [])
+        allbox = list(box.get("home") or []) + list(box.get("away") or [])
+        star = max(allbox, key=lambda p: (_si(p.get("pts")), _si(p.get("g"))), default=None)
+        sd = _sf(g.get("strength_diff"))
+        favourite_lost = (sd > 0.06 and not win_home) or (sd < -0.06 and win_home)
+        round_name = str(g.get("round") or "game")
+        ctx = {
+            "winner": _wjc_label(str(wcode), bundle, g), "loser": _wjc_label(str(lcode), bundle, g), "wg": wg, "lg": lg,
+            "score": f"{wg}-{lg}", "round_name": round_name.lower() if round_name != "Preliminary Round" else "preliminary round",
+            "venue": venue, "winner_shots": ws or None, "loser_shots": ls or None,
+        }
+        if star and _si(star.get("pts")) >= 3:
+            ctx.update({"star": star.get("name"), "star_last": _last(str(star.get("name") or "")), "star_line": _wjc_line(star),
+                        "star_country": _wjc_label(str(star.get("wjc_country") or ""), bundle, g)})
+            rid = rights.get(str(star.get("player_id") or ""))
+            if rid:
+                ctx["star_rights"] = F.team(rid).get("abbr")
+        angles: List[str] = []
+        playoff = bool(g.get("is_playoff"))
+        final_game = playoff and any(round_name.lower().startswith(w) for w in ("gold", "bronze", "final", "medal"))
+        if playoff and round_name.lower() in ("quarterfinal", "semifinal"):
+            angles.append("wjc_elimination")
+        if favourite_lost and wg - lg <= 2:
+            angles.append("wjc_upset")
+        if g.get("overtime") or g.get("shootout") or str(g.get("decided") or "") in ("OT", "SO"):
+            angles.append("wjc_overtime")
+        if wg - lg >= 5:
+            angles.append("wjc_blowout")
+        if lg == 0:
+            angles.append("wjc_shutout")
+        if final_game:
+            angles = ["wjc_medal_game"]
+        elif not playoff:
+            angles.append("wjc_result")
+        elif not angles:
+            angles.append("wjc_elimination")
+        rng = F.rand("wjc", gkey)
+        lo, hi = 13 * 60 + 30 * (_si(g.get("game_day")) % 3), 23 * 60 + 30
+        base = dict(event="wjc", cat="wjc", rng=rng, lo=lo, hi=hi)
+        big = playoff or "wjc_upset" in angles or "wjc_blowout" in angles
+        _post_evt(F, _media_account(rng), angles, "headline", ctx, kind="wjc_result", mag=0.9 + 0.5 * big, knowledge="confirmed", **base)
+        if final_game:
+            # The medal games get their own wire posts (gold/medal day); a generic
+            # "need a better effort" line after a final would read wrong.
+            posted += 1
+            continue
+        if big or rng.random() < 0.5:
+            _post_evt(F, _insider(_pick(rng, ["petrov", "ellison"])), angles, "insider", ctx, kind="wjc_analysis", mag=0.9 + 0.3 * big, **base)
+        _post_evt(F, {"id": f"wjcfan_{wcode}", "name": f"{ctx['winner']} Hockey Fan", "handle": f"@{_slug(ctx['winner'])}Hockey", "type": "fan", "badge": "fan", "verified": False},
+                  angles, "fan_up", ctx, kind="wjc_react", mag=0.5, sentiment=0.6, **base)
+        if rng.random() < 0.5:
+            _post_evt(F, _burner_account(rng), angles, "rival", ctx, kind="wjc_react", mag=0.5, controversy=0.2, **base)
+        if "wjc_blowout" in angles and rng.random() < 0.6:
+            _post_evt(F, _meme_account(rng), angles, "meme", ctx, kind="wjc_meme", mag=0.7, **base)
+        if ctx.get("star"):
+            s_angles = (["wjc_star_rights"] if ctx.get("star_rights") else []) + ["wjc_star"]
+            rid = rights.get(str(star.get("player_id") or "")) if star else ""
+            _post_evt(F, _insider("petrov"), s_angles, "insider", ctx, kind="wjc_star", mag=0.9, player_id=str(star.get("player_id") or ""), player_name=str(star.get("name") or ""),
+                      team_ids=[rid] if rid else [], **base)
+        if "wjc_upset" in angles:
+            _evt_thread(F, rng, "wjc_upset", ctx, event="wjc", cat="wjc", sub="r/hockey", body=f"Final: {ctx['winner']} {ctx['score']} {ctx['loser']}.", team_ids=[],
+                        comments=[_comment(_reddit_user(rng), "Tournament hockey, baby.", rng.randint(50, 500), sent=0.5)])
+        # The user's prospects in this game.
+        for p in allbox:
+            if not p.get("is_user_prospect") or _si(p.get("pts")) < 1:
+                continue
+            uctx = {**ctx, "up_name": p.get("name"), "up_last": _last(str(p.get("name") or "")), "up_line": _wjc_line(p),
+                    "up_country": _wjc_label(str(p.get("wjc_country") or ""), bundle, g), "user_nick": F.team(F.utid).get("nick")}
+            _post_evt(F, _beat_writer(F, F.utid), ["wjc_user_prospect"], "beat", uctx, kind="wjc_prospect", mag=0.8, player_id=str(p.get("player_id") or ""),
+                      player_name=str(p.get("name") or ""), team_ids=[F.utid], **base)
+            if _si(p.get("pts")) >= 2:
+                _post_evt(F, _fan_account(F, F.utid, "homer", rng), ["wjc_user_prospect"], "fan_up", uctx, kind="wjc_prospect", mag=0.6, sentiment=0.7,
+                          team_ids=[F.utid], **base)
+        posted += 1
+    medals = bundle.get("medals") or {}
+    if day >= 11 and medals.get("gold") and not _flag(F.st, f"wjc_gold:{sy}"):
+        _set_flag(F.st, f"wjc_gold:{sy}")
+        aw = (bundle.get("awards") or {}).get("mvp") or {}
+        ml = bundle.get("medal_labels") or {}
+        ctx = {"gold": ml.get("gold") or _wjc_label(str(medals.get("gold")), bundle), "silver": ml.get("silver") or _wjc_label(str(medals.get("silver")), bundle),
+               "bronze": ml.get("bronze") or _wjc_label(str(medals.get("bronze")), bundle), "mvp": aw.get("name"), "mvp_last": _last(str(aw.get("name") or "")) or None,
+               "mvp_line": aw.get("line"), "mvp_country": aw.get("country_label")}
+        rng = F.rand("wjc_gold", sy)
+        base = dict(event="wjc", cat="wjc", rng=rng, lo=20 * 60, hi=23 * 60 + 50)
+        _post_evt(F, _media_account(rng), ["wjc_gold"], "headline", ctx, kind="wjc_gold", mag=2.0, knowledge="confirmed", **base)
+        _post_evt(F, _insider("petrov"), ["wjc_gold"], "insider", ctx, kind="wjc_gold", mag=1.6, **base)
+        _post_evt(F, {"id": f"wjcfan_{medals.get('gold')}", "name": f"{ctx['gold']} Hockey Fan", "handle": f"@{_slug(ctx['gold'])}Hockey", "type": "fan", "badge": "fan", "verified": False},
+                  ["wjc_gold"], "fan_up", ctx, kind="wjc_gold", mag=1.0, sentiment=0.9, **base)
+        _post_evt(F, _burner_account(rng), ["wjc_gold"], "rival", ctx, kind="wjc_gold", mag=0.7, **base)
+        _post_evt(F, _stats_account(rng), ["wjc_gold"], "stats", ctx, kind="wjc_gold", mag=0.8, **base)
+        _post_evt(F, _meme_account(rng), ["wjc_gold"], "meme", ctx, kind="wjc_gold", mag=0.8, **base)
+        _evt_thread(F, rng, "wjc_gold", ctx, event="wjc", cat="wjc", sub="r/hockey", body=f"{ctx['gold']} gold, {ctx['silver']} silver, {ctx['bronze']} bronze.", team_ids=[],
+                    comments=[_comment(_reddit_user(rng), f"{ctx['gold']} were the best team all tournament.", rng.randint(100, 900), sent=0.6),
+                              _comment(_reddit_user(rng), f"{ctx['mvp'] or 'The MVP'} is going to be a star.", rng.randint(60, 500), sent=0.5)], mag=2.0)
+
+
+# -- Reactions -------------------------------------------------------------------------
+
+REACTIONS = ("fire", "clap", "laugh", "angry")
+
+
+def seed_reactions(p: Dict[str, Any]) -> Dict[str, int]:
+    """What the crowd already did with a post, scaled from its likes and mood (stable per post)."""
+    rng = random.Random(_h("react", p.get("id")))
+    likes = max(1, _si(p.get("likes")))
+    sent = _sf(p.get("sentiment"))
+    heat = _sf(p.get("heat"), 20.0) / 100.0
+    return {
+        "fire": int(likes * (0.10 + 0.15 * max(0.0, sent)) * rng.uniform(0.6, 1.3)),
+        "clap": int(likes * 0.08 * rng.uniform(0.5, 1.4)),
+        "laugh": int(likes * (0.04 + 0.08 * heat) * rng.uniform(0.4, 1.5)),
+        "angry": int(likes * (0.03 + 0.15 * max(0.0, -sent)) * rng.uniform(0.5, 1.4)),
+    }
+
+
+def react_to_post(session: Any, post_id: str, reaction: str) -> Dict[str, Any]:
+    """The GM's own reaction on a post. Tapping the same one again takes it back.
+    Stored on the post, so every screen that shows the post (Social tab, event bars)
+    shows the same counts."""
+    reaction = str(reaction or "").lower()
+    if reaction not in REACTIONS:
+        raise ValueError("Unknown reaction")
+    with _LOCK:
+        for p in reversed(list(getattr(session, "social_posts", None) or [])):
+            if not isinstance(p, dict) or str(p.get("id")) != str(post_id):
+                continue
+            counts = dict(p.get("reactions") or {}) or seed_reactions(p)
+            mine = str(p.get("my_reaction") or "")
+            if mine and mine in counts:
+                counts[mine] = max(0, int(counts[mine]) - 1)
+            if mine == reaction:
+                p["my_reaction"] = ""
+            else:
+                counts[reaction] = int(counts.get(reaction) or 0) + 1
+                p["my_reaction"] = reaction
+            p["reactions"] = counts
+            return {"ok": True, "post_id": p.get("id"), "reactions": counts, "my_reaction": p.get("my_reaction") or ""}
+    raise ValueError("Post not found")

@@ -239,6 +239,16 @@ class FranchiseSession:
         for key in list(state.keys()):
             if key.endswith("_lock") or key.endswith("_Lock"):
                 state.pop(key, None)
+        # Per-day runtime memos: rebuilt on demand, never worth saving.
+        for key in (
+            "_waiver_ahead_memo",
+            "_tf_pool_memo",
+            "_cached_roster_browser_json",
+            "_cached_trade_assets_json",
+            "_screen_warm_running",
+            "_screen_warm_again",
+        ):
+            state.pop(key, None)
         return state
 
     def __setstate__(self, state: Dict[str, Any]) -> None:

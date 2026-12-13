@@ -293,7 +293,7 @@ assert all(r["cat"] in CATEGORIES for r in RULES), "rule with unknown category"
 ABSOLUTE_EFFECTS = frozenset({
     "max_term_own", "max_term_ufa",
     # On-ice format rules (app.sim_engine.league.game_rules)
-    "ot_minutes", "ties_allowed", "pts_reg_win", "pts_ot_win", "pts_otl",
+    "ot_minutes", "ties_allowed", "pts_reg_win", "pts_ot_win", "pts_otl", "pts_tie",
 })
 
 #: Candidate cities for relocation / expansion: (city, abbr, conference, division hint, value_b, tier)

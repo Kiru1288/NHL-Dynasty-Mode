@@ -119,7 +119,10 @@ function AlertsPanel({ flash }) {
       </div>
       <p className="fcmd-note">
         Pop-up stops a sim and asks for a look. Ticker scrolls along the bottom and never stops a sim. Off hides it.
-        Things you must answer (trade demands, retirement talks, permissions) always pop up.
+        With everything Off, meeting requests and storyline decisions go to the ticker and wait on their own desks
+        (Storylines). Trade offers to you still pop up and stop a sim the day they arrive (they expire in a few days),
+        as does anything the game can't continue without.
+        These settings belong to this franchise; a new one starts with alerts on.
       </p>
       <span className="fcmd-kicker">By kind</span>
       <div className="fcmd-alert-list">

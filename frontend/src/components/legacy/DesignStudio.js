@@ -706,7 +706,7 @@ function Stage3D({ children, camera }) {
 // ------------------------------------------------------------------ studio
 export default function DesignStudio({
   ident, options, canEdit, edit, onUndo, onRedo, canUndo, canRedo, logo, preview, setPreview,
-  initialSlot, initialMode, outdoorGames, onUnveil, saving, dirtyCount,
+  initialSlot, initialMode, outdoorGames, onUnveil, saving, dirtyCount, clubLook,
 }) {
   const [mode, setMode] = useState(initialMode || "jersey");
   const [dim, setDim] = useState("2d");
@@ -732,7 +732,7 @@ export default function DesignStudio({
   const arena = arenaOf(ident);
   const palette = [ident.colors.primary, ident.colors.secondary, ident.colors.accent, ident.colors.neutral, ...EXTRA_SWATCHES];
   const setU = (k, v) => edit((d) => { d.uniforms[slot] = { ...(d.uniforms[slot] || seedUniform(slot, d)), [k]: v }; });
-  const setA = (k, v) => edit((d) => { d.arena = { ...arenaOf(d), [k]: v }; });
+  const setA = (k, v) => edit((d) => { d.arena = { ...arenaOf(d), [k]: v, customized: true }; });
   const bannerKey = JSON.stringify([u, crest, preview]);
   const bannerImg = useSvgImage(bannerSvg, bannerKey);
   const myGame = (outdoorGames?.events || []).find((e) => e.user_involved);
@@ -799,13 +799,38 @@ export default function DesignStudio({
           <button type="button" className="ds-tool ds-tool--icon" onClick={onRedo} disabled={!canRedo} title="Redo">↷</button>
           <button type="button" className="ds-tool" onClick={exportPng}><Px k="mail" />PNG</button>
           <button type="button" className="ds-unveil" disabled={!canEdit || saving || !dirtyCount} onClick={() => onUnveil?.({ slots: unveilSlots, occasion })}>
-            <Px k="trophy" />{saving ? "Unveiling…" : `Unveil${dirtyCount ? ` (${dirtyCount})` : ""}`}
+            <Px k="trophy" />{saving ? "Applying…" : `Apply to the franchise${dirtyCount ? ` (${dirtyCount})` : ""}`}
           </button>
         </div>
       </header>
 
+      <p className="ds-live">
+        {dirtyCount
+          ? `${dirtyCount} change${dirtyCount === 1 ? "" : "s"} are still a draft. Apply writes them into this season.`
+          : clubLook?.grade
+            ? `Live look ${clubLook.grade}: ${Number(clubLook.home_edge) >= 0 ? "+" : ""}${Number(clubLook.home_edge).toFixed(2)} goals a home game, ${((Number(clubLook.gate_mult) - 1) * 100).toFixed(1)}% on the gate.`
+            : "Apply a look and it changes home ice, attendance and merch for the rest of the season."}
+        {" "}A louder barn and a cleaner sweater raise the home edge. A muddy one costs you. The crest replaces the stock logo on the hub.
+      </p>
       <div className="ds-body">
         <aside className="ds-side">
+          <div className="ds-panel">
+            <h4><Px k="crown" />Club</h4>
+            <label className="ds-row"><span>Name</span><input maxLength={40} value={ident.name || ""} onChange={(e) => edit((d) => { d.name = e.target.value; })} /></label>
+            <label className="ds-row"><span>City</span><input maxLength={28} value={ident.city || ""} onChange={(e) => edit((d) => { d.city = e.target.value; })} /></label>
+            <label className="ds-row"><span>Nickname</span><input maxLength={24} value={ident.nickname || ""} onChange={(e) => edit((d) => { d.nickname = e.target.value; })} /></label>
+            <label className="ds-row"><span>Abbr</span><input maxLength={4} value={ident.abbreviation || ""} onChange={(e) => edit((d) => { d.abbreviation = e.target.value.toUpperCase().replace(/[^A-Z]/g, "").slice(0, 4); })} /></label>
+            {[["primary", "Primary"], ["secondary", "Secondary"], ["accent", "Accent"], ["neutral", "Neutral"]].map(([k, label]) => (
+              <label key={k} className="ds-row ds-row--color"><span>{label}</span>
+                <input type="color" value={ident.colors?.[k] || "#000000"} onChange={(e) => edit((d) => { d.colors = { ...d.colors, [k]: e.target.value.toUpperCase() }; })} />
+              </label>
+            ))}
+            <button type="button" className="ds-tool" disabled={!canEdit} onClick={() => edit((d) => {
+              const c = d.colors || {};
+              const home = { ...(d.uniforms?.home || {}), body: c.primary, sleeve: c.primary, shoulder: c.secondary, stripe_color: c.accent, number_color: c.neutral, name_color: c.neutral };
+              d.uniforms = { ...d.uniforms, home };
+            })}>Paint the home jersey from these colours</button>
+          </div>
           {(mode === "jersey" || mode === "showcase") && (
             <div className="ds-panel">
               <h4><Px k="stick" />Jersey set</h4>
@@ -877,8 +902,8 @@ export default function DesignStudio({
           {mode === "logo" && (
             <div className="ds-panel">
               <h4><Px k="crown" />Logo</h4>
-              <label className="ds-check"><input type="checkbox" checked={!!ident.use_custom_crest} onChange={(e) => edit((d) => { d.use_custom_crest = e.target.checked; })} /><span>Use the custom logo on jerseys and ice</span></label>
-              <p className="ds-hint">Build the mark from layers in 2D: shapes, symbols, stripes and initials. Flip to 3D to see it as a spinning badge.</p>
+              <label className="ds-check"><input type="checkbox" checked={!!ident.use_custom_crest} onChange={(e) => edit((d) => { d.use_custom_crest = e.target.checked; })} /><span>Use this logo everywhere, including the hub</span></label>
+              <p className="ds-hint">Turn that on, then Apply. Until you do, the game keeps the stock NHL crest. Layers: shape, symbol, stripe, initials. 3D spins the badge.</p>
               <div className="ds-logo-mini">
                 {SLOTS.filter((k) => ident.uniforms?.[k]).map((k) => (
                   <div key={k} className="ds-logo-mini__j" title={SLOT_META[k].label}><JerseyFlat u={ident.uniforms[k]} side="front" crest={crest} logo={logo} preview={preview} uid={`mini-${k}`} /></div>

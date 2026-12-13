@@ -46,6 +46,10 @@ import logging as _logging_swallow
 _swallowed_log = _logging_swallow.getLogger(__name__)
 
 MIN_PLAN_SCORE = 0.32
+#: In-season small depth adds (outside deadline week): bottom-slot need a club must have,
+#: and how often the market looks for them on a given market pass.
+IN_SEASON_DEPTH_NEED = 0.10
+IN_SEASON_DEPTH_LOOK_CHANCE = 0.45
 MIN_NEED_FILL = 0.18  # a deal must meaningfully fill the buyer's hole (was 0.12 — sideways churn)
 MAX_PLANS_PER_BUYER = 4
 #: Deals sellers time for the deadline.
@@ -102,7 +106,38 @@ def gm_taste(league: Any, team_id: str, player: Any) -> float:
     salt = save_entropy_salt(league)
     key = f"{salt}|{team_id}|{player_pid(player)}".encode("utf-8")
     u = (zlib.crc32(key) & 0xFFFFFFFF) / 0xFFFFFFFF
-    return (u * 2.0 - 1.0) * GM_TASTE_SPREAD
+    return (u * 2.0 - 1.0) * GM_TASTE_SPREAD + _toughness_taste(league, team_id, player)
+
+
+#: A club whose lineup is soft (team physical index below this) goes looking for sandpaper.
+SOFT_TEAM_PHYS = -0.12
+TOUGHNESS_TASTE = 0.22
+
+
+def _toughness_taste(league: Any, team_id: str, player: Any) -> float:
+    """Plan-score bonus for a physical player when the buying club is soft (old-school GMs most)."""
+    try:
+        from app.sim_engine.trades.trade_value import (
+            player_physical_index,
+            team_analytics_savvy,
+            team_physical_index,
+        )
+
+        idx = player_physical_index(player)
+        if idx <= 0.15:
+            return 0.0
+        teams = getattr(league, "teams", None) or []
+        team = next((t for t in teams if team_id_of(t) == str(team_id)), None)
+        if team is None:
+            return 0.0
+        tphys = team_physical_index(team)
+        if tphys >= SOFT_TEAM_PHYS:
+            return 0.0
+        softness = min(1.0, (SOFT_TEAM_PHYS - tphys) / 0.35)
+        old_school = 1.0 - 0.6 * team_analytics_savvy(team)
+        return TOUGHNESS_TASTE * softness * min(1.0, idx) * old_school
+    except Exception:
+        return 0.0
 
 
 #: Lopsided deals: one front office reads the market worse than the other. Base odds per
@@ -340,6 +375,8 @@ def _reason_text(plan: DealPlan, tools: MatcherTools, buyer_a: TeamAssessment, s
     if m == "cap_dump":
         return f"{s} bought cap room by attaching a pick to {name}; {b} had space to absorb him."
     if m == "depth_add":
+        if getattr(plan, "in_season_depth", False):
+            return f"{b} picked up {name} from {s} for depth at {slot}."
         return f"{b} added {name} as {slot} insurance for the stretch run."
     if m == "all_in_push":
         return f"{b} went all-in for a run, prying {name} loose from {s} to upgrade their {slot}{over}."
@@ -636,11 +673,29 @@ def _depth_market_plans(
     rng: Any,
     used_players: set,
     taste: Callable[[str, Any], float] = lambda _t, _p: 0.0,
+    in_season: bool = False,
 ) -> List[DealPlan]:
-    """Deadline-week insurance: contenders/bubble clubs add depth from other clubs' spare depth."""
+    """Depth adds: clubs pick up a spare depth body from another club's surplus.
+
+    Deadline week: contenders/bubble clubs buy insurance (up to 3 looks each).
+    Rest of the season (``in_season``): any non-tank club with a real bottom-of-lineup
+    hole takes one look — the small "AHL vet for a 7th" deals that fill a real transaction wire.
+    """
     buyers = [
         t for t in team_by_tid
-        if t in assessments and (assessments[t].is_buyer or assessments[t].status == STATUS_BUBBLE)
+        if t in assessments
+        and (
+            (assessments[t].is_buyer or assessments[t].status == STATUS_BUBBLE)
+            if not in_season
+            else (
+                assessments[t].status != STATUS_TANK
+                and max(
+                    assessments[t].needs.get("F_BOTTOM6", 0.0),
+                    assessments[t].needs.get("D_BOTTOM", 0.0),
+                    assessments[t].needs.get("G_START", 0.0),
+                ) >= IN_SEASON_DEPTH_NEED
+            )
+        )
     ]
     supply: List[Tuple[str, Any]] = []
     for tid, tm in team_by_tid.items():
@@ -674,7 +729,7 @@ def _depth_market_plans(
             fit = min(1.0, (gain + 2.0) / 6.0) * (0.5 + ba.needs.get(slot, 0.0))
             ranked.append((fit + taste(bid, p), sid, p, slot))
         ranked.sort(key=lambda r: -r[0])
-        for fit, sid, p, slot in ranked[:3]:
+        for fit, sid, p, slot in ranked[: (1 if in_season else 3)]:
             plans.append(
                 DealPlan(
                     motive="depth_add",
@@ -686,6 +741,7 @@ def _depth_market_plans(
                     need_fill=round(fit, 3),
                 )
             )
+            plans[-1].in_season_depth = bool(in_season)
     return plans
 
 
@@ -914,9 +970,13 @@ def generate_plans(
 
     # 3) Hockey trades between clubs with mismatched depth (all season).
     plans.extend(_hockey_swap_plans(team_by_tid, assessments, rng=rng, used_players=excluded, taste=taste))
-    # 4) Deadline-week depth/insurance adds.
+    # 4) Depth adds: deadline-week insurance, plus small in-season depth pickups.
     if 0 <= days_left <= 7:
         plans.extend(_depth_market_plans(team_by_tid, assessments, rng=rng, used_players=excluded, taste=taste))
+    elif not ctx.get("cpu_offseason_market") and rng.random() < IN_SEASON_DEPTH_LOOK_CHANCE:
+        plans.extend(
+            _depth_market_plans(team_by_tid, assessments, rng=rng, used_players=excluded, taste=taste, in_season=True)
+        )
     # 5) Stars. Year 2 has no holes left, so this is what keeps real players moving.
     plans.extend(_star_market_plans(team_by_tid, assessments, rng=rng, used_players=excluded))
     # 6) Upgrades / all-in pushes / summer re-tools: no roster hole required.
@@ -1073,11 +1133,14 @@ def build_package_for_plan(
     elif plan.motive == "depth_add":
         # A pick buys useful cheap depth. A replacement body, or anyone whose
         # contract has already eaten his value, is not acquired for a pick.
-        if value < 8.0:
+        if value < 1.0:
             plan.fail_reason = "depth_not_worth_a_pick"
             return False
+        # A depth body worth less than a mid-round pick goes for the buyer's cheapest late
+        # pick ("future considerations" on the wire), not a real asset.
         row, _ = tools.pick_for_value(
-            league, plan.buyer, ctx=ctx, target=value, protect_first=True, no_first=True, acquirer=plan.seller,
+            league, plan.buyer, ctx=ctx, target=(value if value >= 8.0 else 0.5),
+            protect_first=True, no_first=True, acquirer=plan.seller,
         )
         if row is None:
             plan.fail_reason = "no_depth_pick"
@@ -1243,7 +1306,9 @@ def _ahl_group(player: Any) -> str:
     return "D" if g in ("LD", "RD") else ("G" if g == "G" else "F")
 
 
-def plan_ahl_depth_swap(teams: List[Any], *, rng: Any, used_players: set) -> Optional[Tuple[Any, Any, Any, Any]]:
+def plan_ahl_depth_swap(
+    teams: List[Any], *, rng: Any, used_players: set, allow_scenery: bool = False
+) -> Optional[Tuple[Any, Any, Any, Any]]:
     """(team_a, player_from_a, team_b, player_from_b): each club fixes an AHL shortage with the other's spare."""
     counts: Dict[str, Dict[str, List[Any]]] = {}
     for tm in teams:
@@ -1275,4 +1340,45 @@ def plan_ahl_depth_swap(teams: List[Any], *, rng: Any, used_players: set) -> Opt
                 pb = sorted(cb[need], key=player_ovr)[0]
                 if abs(player_ovr(pa) - player_ovr(pb)) <= 6.0:
                     return a, pa, b, pb
+    if not allow_scenery:
+        return None
+    # No shortage to fix: a "change of scenery" swap — two AHL veterans at the same
+    # position on NHL contracts, close in OVR and age, neither club thin there.
+    try:
+        from app.sim_engine.trades.trade_asset import player_holds_nhl_spc as _spc
+    except Exception:
+        def _spc(_p: Any) -> bool:
+            return True
+
+    def _swappable(p: Any) -> bool:
+        return player_age(p) >= 22 and _spc(p)
+
+    looks = 0
+    for a in order:
+        ca = counts.get(team_id_of(a)) or {}
+        g = ("F", "F", "D", "G")[int(rng.random() * 4) % 4]
+        if len(ca.get(g, [])) < AHL_MIN[g]:
+            continue
+        pool_a = [p for p in ca.get(g, []) if _swappable(p)]
+        if not pool_a:
+            continue
+        pa = pool_a[int(rng.random() * len(pool_a)) % len(pool_a)]
+        best = None
+        for b in order:
+            if b is a:
+                continue
+            cb = counts.get(team_id_of(b)) or {}
+            if len(cb.get(g, [])) < AHL_MIN[g]:
+                continue
+            for p in cb.get(g, []):
+                if not _swappable(p):
+                    continue
+                d = abs(player_ovr(p) - player_ovr(pa)) + 0.5 * abs(player_age(p) - player_age(pa))
+                if d <= 3.0 and (best is None or d < best[0]):
+                    best = (d, b, p)
+        if best is not None:
+            return a, pa, best[1], best[2]
+        looks += 1
+        if looks >= 4:
+            break
     return None

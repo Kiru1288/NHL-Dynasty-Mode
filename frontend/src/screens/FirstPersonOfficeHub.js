@@ -976,6 +976,18 @@ import React, {
     return null;
   }
 
+  /** One paint when the office is shown again, even if the demand loop is idle. */
+  function WakeOnShow({ active }) {
+    const invalidate = useThree((s) => s.invalidate);
+    useEffect(() => {
+      if (!active) return undefined;
+      invalidate();
+      const raf = requestAnimationFrame(() => invalidate());
+      return () => cancelAnimationFrame(raf);
+    }, [active, invalidate]);
+    return null;
+  }
+
 
   /**
    * Compiles every material's shaders off the main thread (KHR_parallel_shader_compile)
@@ -1275,6 +1287,18 @@ import React, {
       target: "calendar",
       type: "navigate",
       screen: SCREENS.CALENDAR,
+      highlight: true,
+      enabled: true,
+    },
+    {
+      id: "season-timeline",
+      label: "Season Timeline",
+      eyebrow: "Where you are",
+      description: "Key dates, the playoff race, and every decision waiting on you.",
+      group: "primary",
+      target: "season-timeline",
+      type: "navigate",
+      screen: SCREENS.SEASON_HUB,
       highlight: true,
       enabled: true,
     },
@@ -1598,7 +1622,8 @@ import React, {
     routes[OFFICE_NAV_TARGETS.INJURIES] = screenRoute(SCREENS.ROSTER);
     routes[OFFICE_NAV_TARGETS.DEPTH_CHART] = screenRoute(SCREENS.ROSTER);
     routes[OFFICE_NAV_TARGETS.CALENDAR] = screenRoute(SCREENS.CALENDAR);
-    routes[OFFICE_NAV_TARGETS.EVENTS] = screenRoute(SCREENS.CALENDAR);
+    routes[OFFICE_NAV_TARGETS.EVENTS] = screenRoute(SCREENS.SEASON_HUB);
+    routes["season-timeline"] = screenRoute(SCREENS.SEASON_HUB);
     routes[OFFICE_NAV_TARGETS.NEXT_GAME] = screenRoute(SCREENS.CALENDAR);
     routes[OFFICE_NAV_TARGETS.DRAFT_CLASS] = screenRoute(SCREENS.DRAFT_CLASS);
     routes[OFFICE_NAV_TARGETS.DRAFT_BOARD] = screenRoute(SCREENS.DRAFT_CLASS);
@@ -4267,6 +4292,7 @@ import React, {
     hovered = false,
     position = [0, 2.52, -3.32],
     scale = 0.82,
+    accent = "#c9a86a",
   }) {
     return (
       <group position={position} scale={[scale, scale, scale]} raycast={() => null}>
@@ -4285,8 +4311,8 @@ import React, {
         <mesh position={[0, 0, -0.014]}>
           <ringGeometry args={[0.6, 0.66, 56]} />
           <meshStandardMaterial
-            color={OFFICE_PALETTE.gold}
-            emissive={OFFICE_PALETTE.gold}
+            color={accent || OFFICE_PALETTE.gold}
+            emissive={accent || OFFICE_PALETTE.gold}
             emissiveIntensity={hovered ? 0.34 : 0.16}
             roughness={0.38}
             metalness={0.72}
@@ -4305,7 +4331,7 @@ import React, {
         <AccentLight
           position={[0, 0, 0.28]}
           intensity={hovered ? 0.38 : 0.18}
-          color="#c9a86a"
+          color={accent || "#c9a86a"}
           distance={1.8}
         />
       </group>
@@ -6303,6 +6329,7 @@ import React, {
                 teamLogo={teamLogo}
                 teamName={teamName}
                 hovered={hovered}
+                accent={franchiseState?.franchise_identity?.colors?.primary || "#c9a86a"}
                 position={[crest.position[0], crest.position[1] + 0.1, crest.position[2] + 0.22]}
                 scale={1.12}
               />
@@ -6624,6 +6651,7 @@ import React, {
                 teamLogo={teamLogo}
                 teamName={teamName}
                 hovered={hovered}
+                accent={franchiseState?.franchise_identity?.colors?.primary || "#c9a86a"}
                 position={[0, 0.278, 0.07]}
                 scale={0.42}
               />
@@ -7793,11 +7821,15 @@ import React, {
     // the 3D view is visible, so stop redrawing it. Sampled twice a second; the canvas keeps
     // its last frame, so nothing changes on screen.
     const [hubCovered, setHubCovered] = useState(false);
+    const glRef = useRef(null);
     useEffect(() => {
       if (!active) {
         setHubCovered(true);
         return undefined;
       }
+      // Coming back from a menu: the last "covered" reading must not stick, or the
+      // room stays on a demand frameloop with nothing asking it to draw.
+      setHubCovered(false);
       const check = () => {
         const host = canvasHostRef.current;
         if (!host || document.hidden) {
@@ -7821,6 +7853,34 @@ import React, {
         window.clearInterval(id);
         document.removeEventListener("visibilitychange", check);
       };
+    }, [active]);
+
+    // A context lost while the office was covered does not always fire the event.
+    // Probe on the way back in and rebuild instead of leaving a frozen frame.
+    useEffect(() => {
+      if (!active) return undefined;
+      let tries = 0;
+      let timer = 0;
+      const probe = () => {
+        tries += 1;
+        const renderer = glRef.current;
+        let lost = false;
+        try {
+          const ctx = renderer?.getContext?.();
+          lost = Boolean(ctx && typeof ctx.isContextLost === "function" && ctx.isContextLost());
+        } catch (_e) {
+          lost = true;
+        }
+        if (lost) {
+          setGlEpoch((n) => n + 1);
+          return;
+        }
+        const host = canvasHostRef.current;
+        const box = host?.getBoundingClientRect?.();
+        if ((!box || box.width < 4) && tries < 10) timer = window.setTimeout(probe, 150);
+      };
+      timer = window.setTimeout(probe, 50);
+      return () => window.clearTimeout(timer);
     }, [active]);
 
     // Once the camera has settled on an open station panel the room is effectively static.
@@ -7910,7 +7970,7 @@ import React, {
             <Canvas
               key={`office-gl-${glEpoch}`}
               shadows={!effectiveLowPower}
-              frameloop={effectiveLowPower || panelSettled || hubCovered ? "demand" : "always"}
+              frameloop={!active || effectiveLowPower || panelSettled || hubCovered ? "demand" : "always"}
               dpr={effectiveLowPower ? [1, 1] : [1, 1.5]}
               eventSource={canvasHostRef}
               camera={{
@@ -7929,6 +7989,7 @@ import React, {
               }}
               onCreated={(state) => {
                 const { gl } = state;
+                glRef.current = gl;
                 try {
                   gl.domElement.addEventListener(
                     "webglcontextlost",
@@ -7949,7 +8010,10 @@ import React, {
                 gl.outputColorSpace = THREE.SRGBColorSpace;
               }}
             >
-              {effectiveLowPower && !panelSettled && !hubCovered ? <FrameLimiter fps={30} /> : null}
+              <WakeOnShow active={active} />
+              {active && !hubCovered && (effectiveLowPower || panelSettled) ? (
+                <FrameLimiter fps={30} />
+              ) : null}
               <Suspense fallback={null}>
                 <OfficeScene
                   teamName={teamName}

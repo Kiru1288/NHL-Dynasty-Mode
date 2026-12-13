@@ -189,6 +189,7 @@ def player_dossier_row(session: Any, player_id: str) -> Dict[str, Any]:
     if entry is None:
         return {"found": False, "player_id": str(player_id)}
     p, level, team, club, code = entry
+    from services.ahl_league import player_ahl_dossier_seasons
     from services.franchise_sim import _serialize_player_row
 
     kind = {"AHL": "ahl", "ECHL": "echl"}.get(level, "")
@@ -198,6 +199,7 @@ def player_dossier_row(session: Any, player_id: str) -> Dict[str, Any]:
         _log.exception("dossier row serialize failed for %s", player_id)
         row = {"player_id": _pid(p), "name": _name(p), "age": _age(p), "position": _pos(p), "ovr": _ovr(p)}
     row = dict(row)
+    row["ahl_seasons"] = player_ahl_dossier_seasons(session, p)
     row.setdefault("player_id", _pid(p))
     row["search_level"] = level
     row["level_club"] = club

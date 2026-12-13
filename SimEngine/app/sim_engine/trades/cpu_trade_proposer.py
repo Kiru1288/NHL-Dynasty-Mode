@@ -40,7 +40,7 @@ CPU_PANIC_BUYS_PER_SEASON = 2  # a sliding contender goes all-in once or twice, 
 CPU_TEAM_COOLDOWN_DAYS = 10
 CPU_TEAM_COOLDOWN_DEADLINE_WEEK = 2
 CPU_TEAM_FATIGUE_SCORE_PER_TRADE = 0.07  # plan-score penalty per trade the club made this season
-CPU_TEAM_FATIGUE_EXEMPT = ("panic_buy", "locker_room", "cap_dump")
+CPU_TEAM_FATIGUE_EXEMPT = ("panic_buy", "locker_room", "cap_dump", "depth_add")
 CPU_PLAYER_TRADES_2_SEASONS = 2  # a player moved twice in two seasons is off the CPU market
 # League-wide per-season budgets (season = the trade-history season key, summer included).
 # Swaps and surplus sales were ~35 of ~70 CPU trades a season (target 25-40 total); the
@@ -49,7 +49,7 @@ CPU_PLAYER_TRADES_2_SEASONS = 2  # a player moved twice in two seasons is off th
 CPU_SEASON_MOTIVE_CAPS = {
     "hockey_swap": 3,
     "surplus_sale": 3,
-    "depth_add": 2,
+    "depth_add": 14,  # small depth pickups (incl. "future considerations") all season
     "upgrade_buy": 4,
     "panic_buy": 3,
     "seller_futures": 8,
@@ -344,6 +344,12 @@ def build_league_trade_context(
     season_year: Optional[int] = None,
     draft_year: Optional[int] = None,
 ) -> Dict[str, Any]:
+    try:
+        from app.sim_engine.trades.trade_asset import register_lookup_league
+
+        register_lookup_league(league)
+    except Exception:
+        pass
     if season_year is None:
         season_year = int(getattr(league, "current_season", 0) or getattr(league, "season_year", 2025) or 2025)
     else:
@@ -415,8 +421,15 @@ def _pick_trade_candidates(
         return []
     deadline = _safe_float(ctx.get("deadline_phase"), 0.0)
     window = _team_window(team)
+    try:
+        from app.sim_engine.progression.transcendent_gravity import is_transcendent as _is_myth
+    except Exception:
+        _is_myth = None
     scored: List[Tuple[float, float, Any]] = []
     for p in roster:
+        if _is_myth is not None and _is_myth(p):
+            # CPU clubs do not put him on the block. A user-built offer still has a price.
+            continue
         if not _tradeable_player(p, acquiring_team_id, ctx=ctx):
             continue
         ovr = _player_ovr(p)
@@ -1959,8 +1972,11 @@ def propose_ahl_depth_trades(
     *,
     calendar_cursor: int = 0,
     regular_season_last_index: int = 192,
+    allow_scenery: bool = True,
+    post_deadline: bool = True,
 ) -> List[Dict[str, Any]]:
-    """Post-deadline minor-league swaps: AHL player for AHL player, each club fixing a shortage."""
+    """Minor-league swaps: AHL player for AHL player (all season; the only kind legal after the
+    deadline). Either a club fixing a positional shortage, or a change-of-scenery swap."""
     from app.sim_engine.trades.needs_matcher import plan_ahl_depth_swap
     from app.sim_engine.trades.trade_evaluator import evaluate_trade_package
     from app.sim_engine.trades.trade_executor import execute_validated_trade
@@ -1979,26 +1995,40 @@ def propose_ahl_depth_trades(
 
     base_rng = getattr(league, "rng", None)
     rng = _random.Random(int(base_rng.randint(1, 2_000_000_000)) if hasattr(base_rng, "randint") else calendar_cursor)
-    plan = plan_ahl_depth_swap(teams, rng=rng, used_players=set())
-    if plan is None:
-        return []
-    team_a, pa, team_b, pb = plan
-    aid, bid = team_id_of(team_a), team_id_of(team_b)
-    package = {
-        bid: [{"type": "player", "id": _player_id(pa), "team": aid}],
-        aid: [{"type": "player", "id": _player_id(pb), "team": bid}],
-    }
-    try:
-        evaluation = evaluate_trade_package(package, league=league, team_by_id=ctx["team_by_id"], context=ctx, user_team_id=None)
-        if not evaluation.get("can_execute") or not evaluation.get("accepted"):
+    tried: set = set()
+    result = None
+    for _look in range(3):  # a few calls around the league before giving up for the day
+        plan = plan_ahl_depth_swap(teams, rng=rng, used_players=tried, allow_scenery=allow_scenery)
+        if plan is None:
             return []
-        result = execute_validated_trade(evaluation, league=league, team_by_id=ctx["team_by_id"], context=ctx, user_team_id=None)
-    except Exception:
+        team_a, pa, team_b, pb = plan
+        tried.update({_player_id(pa), _player_id(pb)})
+        aid, bid = team_id_of(team_a), team_id_of(team_b)
+        package = {
+            bid: [{"type": "player", "id": _player_id(pa), "team": aid}],
+            aid: [{"type": "player", "id": _player_id(pb), "team": bid}],
+        }
+        try:
+            evaluation = evaluate_trade_package(
+                package, league=league, team_by_id=ctx["team_by_id"], context=ctx, user_team_id=None
+            )
+            if not evaluation.get("can_execute") or not evaluation.get("accepted"):
+                continue
+            result = execute_validated_trade(
+                evaluation, league=league, team_by_id=ctx["team_by_id"], context=ctx, user_team_id=None
+            )
+            break
+        except Exception:
+            continue
+    if not result:
         return []
     a_abbr, b_abbr = _team_abbr_upper(team_a), _team_abbr_upper(team_b)
     name_a = str(getattr(pa, "name", None) or "Player")
     name_b = str(getattr(pb, "name", None) or "Player")
-    reason_text = f"Minor-league swap: {a_abbr} and {b_abbr} balance their AHL depth after the deadline."
+    reason_text = (
+        f"Minor-league swap: {a_abbr} and {b_abbr} balance their AHL depth"
+        + (" after the deadline." if post_deadline else ".")
+    )
     try:
         for row in reversed(list(getattr(league, "trade_history", None) or [])):
             if isinstance(row, dict) and str(row.get("trade_id") or "") == str(result.get("trade_id") or ""):

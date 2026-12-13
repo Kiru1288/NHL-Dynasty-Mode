@@ -315,3 +315,160 @@ def line_fit(session: Any, player_ids: List[str], unit: str = "fwd", limit: int 
     mine = [r for r in rows if r["on_your_team"]][:4]
     return {"ok": True, "unit": unit, "with": [_row(m, by_id[str(getattr(m, 'id', ''))][1]) for m in mates],
             "league": [r for r in rows if not r["on_your_team"]][:limit], "yours": mine}
+
+
+# ----------------------------------------------------------------- impact, usage, history
+# "What would this do to us?" in scoresheet terms, who in the league runs it right now and
+# how they're doing, and how clubs that ran it have fared in this save's history.
+_EV_ATTEMPTS = 54.0      # 5v5 + all-situations shot attempts per game, league norm
+_PIM_PER_GAME = 8.0
+_PP_GOALS = 0.62
+
+
+def _league_avgs(session: Any) -> Dict[str, float]:
+    recs = (getattr(getattr(session, "standings", None), "records", None) or {})
+    gp = sum(float(getattr(r, "gp", 0) or 0) for r in recs.values())
+    gf = sum(float(getattr(r, "gf", 0) or 0) for r in recs.values())
+    pts = sum(float(getattr(r, "points", 0) or 0) for r in recs.values())
+    return {"gf_pg": round(gf / gp, 2) if gp >= 40 else 3.05, "pts_pct": round(pts / (2 * gp), 3) if gp >= 40 else 0.5}
+
+
+def projection(session: Any, team: Any, cat: str, opt: str, match: Optional[int] = None) -> Dict[str, Any]:
+    """Estimated per-game change vs a league-average club, from the engine's own deltas."""
+    t = _t()
+    match = t.system_match(team, cat, opt) if match is None else match
+    d = t.option_stat_deltas(team, cat, opt, match) or {}
+    lg = _league_avgs(session)
+    gpg = lg["gf_pg"]
+    vol, allow, xg = float(d.get("vol", 0)), float(d.get("allow", 0)), float(d.get("xg", 0))
+    ev_share = 0.8
+    gf = gpg * ev_share * ((1 + vol) * (1 + xg) - 1) + _PP_GOALS * float(d.get("pp", 0))
+    ga = gpg * ev_share * allow + _PP_GOALS * float(d.get("pk", 0))
+    diff = gf - ga
+    return {
+        "gf_pg": round(gf, 2), "ga_pg": round(ga, 2), "diff_pg": round(diff, 2),
+        "attempts_for": round(_EV_ATTEMPTS * vol, 1), "attempts_against": round(_EV_ATTEMPTS * allow, 1),
+        "pim_pg": round(_PIM_PER_GAME * float(d.get("pen", 0)), 1),
+        "season_goal_diff": round(diff * 82, 1),
+        # ~6 goals of differential is worth a win (2 points) over a season.
+        "season_points": round(diff * 82 / 3.0, 1),
+        "match": match,
+        "note": "Estimate vs a league-average club at your roster's match for this option. Learning it raises the match over ~30 games.",
+    }
+
+
+def _rec_row(rec: Any) -> Dict[str, float]:
+    gp = float(getattr(rec, "gp", 0) or 0)
+    return {"gp": gp, "pts": float(getattr(rec, "points", 0) or 0), "gf": float(getattr(rec, "gf", 0) or 0),
+            "ga": float(getattr(rec, "ga", 0) or 0)}
+
+
+def _summ(rows: List[Dict[str, float]]) -> Dict[str, Any]:
+    gp = sum(r["gp"] for r in rows)
+    if gp <= 0:
+        return {"teams": len(rows), "gp": 0, "pts_pct": None, "gf_pg": None, "ga_pg": None}
+    return {"teams": len(rows), "gp": int(gp), "pts_pct": round(sum(r["pts"] for r in rows) / (2 * gp), 3),
+            "gf_pg": round(sum(r["gf"] for r in rows) / gp, 2), "ga_pg": round(sum(r["ga"] for r in rows) / gp, 2)}
+
+
+def league_usage(session: Any, cat: str, opt: str) -> Dict[str, Any]:
+    """Clubs running this option right now, with their records."""
+    t = _t()
+    recs = (getattr(getattr(session, "standings", None), "records", None) or {})
+    uid = str(getattr(session, "user_team_id", "") or "")
+    rows, clubs, others = [], [], []
+    for tm in _league_teams(session):
+        tid = _tid(tm)
+        rec = recs.get(tid)
+        r = _rec_row(rec) if rec is not None else {"gp": 0, "pts": 0, "gf": 0, "ga": 0}
+        if t.team_systems(tm).get(cat) == opt:
+            rows.append(r)
+            gp = r["gp"] or 0
+            clubs.append({"team_id": tid, "abbr": str(getattr(tm, "abbreviation", "") or ""), "name": str(getattr(tm, "name", "") or ""),
+                          "user": tid == uid, "gp": int(gp),
+                          "pts_pct": round(r["pts"] / (2 * gp), 3) if gp else None,
+                          "gf_pg": round(r["gf"] / gp, 2) if gp else None, "ga_pg": round(r["ga"] / gp, 2) if gp else None})
+        else:
+            others.append(r)
+    clubs.sort(key=lambda c: -(c["pts_pct"] or 0))
+    return {"clubs": clubs, "summary": _summ(rows), "rest": _summ(others)}
+
+
+def snapshot_league_systems(session: Any) -> Dict[str, Dict[str, str]]:
+    t = _t()
+    return {_tid(tm): dict(t.team_systems(tm)) for tm in _league_teams(session)}
+
+
+def league_history(session: Any, cat: str, opt: str) -> Dict[str, Any]:
+    """Every archived season where we know who ran what: team-seasons, results, Cups."""
+    lg = getattr(session, "legacy", None)
+    seasons = (lg or {}).get("seasons") if isinstance(lg, dict) else None
+    rows, cups, finals, playoffs, best = [], 0, 0, 0, None
+    years = []
+    for y, row in sorted((seasons or {}).items(), key=lambda kv: str(kv[0])):
+        sysmap = (row or {}).get("systems") or {}
+        if not sysmap:
+            continue
+        years.append(y)
+        standings = row.get("standings") or {}
+        po = set()
+        for s in row.get("playoff_series") or []:
+            po.update({str(s.get("team_high_id") or ""), str(s.get("team_low_id") or "")})
+        for tid, sm in sysmap.items():
+            if (sm or {}).get(cat) != opt:
+                continue
+            st = standings.get(str(tid)) or {}
+            r = {"gp": float(st.get("gp") or 0), "pts": float(st.get("pts") or 0), "gf": float(st.get("gf") or 0), "ga": float(st.get("ga") or 0)}
+            rows.append(r)
+            if str(tid) == str(row.get("champion_id") or ""):
+                cups += 1
+            if str(tid) in (str(row.get("champion_id") or ""), str(row.get("finalist_id") or "")):
+                finals += 1
+            if str(tid) in po:
+                playoffs += 1
+            if r["gp"] and (best is None or r["pts"] / r["gp"] > best["ppg"]):
+                fr = ((lg or {}).get("franchises") or {}).get(str(tid)) or {}
+                vers = fr.get("versions") or []
+                name = (vers[-1] or {}).get("name") if vers else ""
+                best = {"season": y, "team_id": str(tid), "name": name or str(tid), "ppg": r["pts"] / r["gp"],
+                        "record": f"{int(r['pts'])} pts in {int(r['gp'])} GP", "champion": str(tid) == str(row.get("champion_id") or "")}
+    s = _summ(rows)
+    s.update({"cups": cups, "finals": finals, "playoff_trips": playoffs, "seasons_tracked": len(years),
+              "best": best, "playoff_rate": round(playoffs / len(rows), 2) if rows else None})
+    return s
+
+
+def option_extras(session: Any, team: Any, cat: str, opt: str, match: Optional[int] = None) -> Dict[str, Any]:
+    return {"projection": projection(session, team, cat, opt, match), "usage": league_usage(session, cat, opt),
+            "history": league_history(session, cat, opt), "league": _league_avgs(session)}
+
+
+_orig_systems_payload = systems_payload
+_orig_option_detail = option_detail
+
+
+def systems_payload(session: Any, league_top: int = 10) -> Dict[str, Any]:  # noqa: F811
+    out = _orig_systems_payload(session, league_top)
+    if not out.get("ok"):
+        return out
+    team = _user_team(session)
+    t = _t()
+    try:
+        allsys = snapshot_league_systems(session)
+        for c in out["categories"]:
+            for o in c["options"]:
+                o["clubs_running"] = sum(1 for sm in allsys.values() if sm.get(c["key"]) == o["key"])
+                o["projection"] = projection(session, team, c["key"], o["key"], o.get("match"))
+    except Exception:
+        log.debug("systems extras failed", exc_info=True)
+    return out
+
+
+def option_detail(session: Any, category: str, option: str, league_top: int = 12) -> Dict[str, Any]:  # noqa: F811
+    out = _orig_option_detail(session, category, option, league_top)
+    if out.get("ok"):
+        try:
+            out.update(option_extras(session, _user_team(session), category, option, out.get("match")))
+        except Exception:
+            log.debug("option extras failed", exc_info=True)
+    return out

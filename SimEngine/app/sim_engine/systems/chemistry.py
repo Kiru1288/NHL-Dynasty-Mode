@@ -114,6 +114,35 @@ _COACH_SYSTEM_FIT: Dict[str, Tuple[Tuple[str, ...], Tuple[str, ...]]] = {
     "trap": (("shutdown", "defensive_defenseman", "grinder"), ("offensive_defenseman", "sniper")),
 }
 
+# Rating groups each coach system leans on (weights). Read by coach_system_fit_score.
+_COACH_SYSTEM_DEMAND: Dict[str, Dict[str, float]] = {
+    "balanced": {},
+    "defense_first": {"def": 2.0, "phy": 1.0, "iqm": 1.0},
+    "defensive": {"def": 2.0, "phy": 1.0, "iqm": 1.0},
+    "shutdown": {"def": 2.0, "phy": 1.2, "iqm": 0.8},
+    "offense_first": {"off": 1.5, "pm": 1.5, "pc": 1.0},
+    "offensive": {"off": 1.5, "pm": 1.5, "pc": 1.0},
+    "attack": {"off": 1.5, "pm": 1.2, "skg": 1.0},
+    "run_and_gun": {"skg": 1.5, "off": 1.2, "pm": 1.2},
+    "young_fast": {"skg": 2.0, "pm": 1.0, "pc": 1.0},
+    "speed": {"skg": 2.0, "pc": 1.0, "pm": 0.8},
+    "puck_possession": {"pm": 1.5, "pc": 1.5, "iqm": 1.0},
+    "forecheck": {"phy": 1.5, "skg": 1.3, "def": 0.8},
+    "trap": {"def": 1.8, "iqm": 1.4, "phy": 0.6},
+}
+
+# Chemistry blend (Dec 2026). On-ice fit from ratings is the core; time together,
+# personality and the coach's system sit around it. Calibrated on a 32-team save so
+# the league mean and spread match the old score (the sim's results curves read it).
+_W_FIT = 0.55
+_W_FAMILIARITY = 0.20
+_W_PERSONALITY = 0.15
+_W_COACH = 0.10
+# Bump when the scoring model changes so chemistry cached inside old saves is rebuilt.
+CHEM_MODEL_VERSION = 2
+_CHEM_CAL_SCALE = 1.3
+_CHEM_CAL_SHIFT = -11.5
+
 _FAMILIARITY_GAME_BASE = 0.80  # was 0.42: ~70 games to reach the bonus, i.e. never
 # Learning curve: every game a unit plays together builds chemistry toward a
 # ceiling. Bad-fit units have the most room to grow, so time fixes a bad line.
@@ -592,7 +621,7 @@ def get_cached_unit_chemistry_score(
         return 55.0
     fam_ver = int(getattr(team, "_chemistry_fam_version", 0) or 0)
     deploy_sig = _deployed_unit_signature(team)
-    key = (str(unit_kind), ids, fam_ver, deploy_sig)
+    key = (str(unit_kind), ids, fam_ver, deploy_sig, CHEM_MODEL_VERSION)
     cache = getattr(team, "_unit_chem_cache", None)
     if not isinstance(cache, dict):
         cache = {}
@@ -1067,14 +1096,23 @@ def coach_system_fit_score(
     style_raw = getattr(coach, "system", None) or getattr(coach, "style", None) or getattr(team, "system", None)
     sys_key = _normalize_coach_system_key(style_raw)
     favored, penalized = _COACH_SYSTEM_FIT.get(sys_key, _COACH_SYSTEM_FIT["balanced"])
-    playstyle = str(prof.get("playstyle", "balanced"))
-    bonus = 0.0
-    if playstyle in favored:
-        bonus += 10.0
-    if playstyle in penalized:
-        bonus -= 7.0
-    score = 0.40 * buy_in + 0.32 * coachability + 0.28 * adaptability + bonus
-    return clamp(score, 0.0, 100.0)
+    # What the system asks of a player, read from his ratings (not his archetype label):
+    # does he have the tools the coach's game needs?
+    demand = _COACH_SYSTEM_DEMAND.get(sys_key, {})
+    if demand:
+        try:
+            from app.sim_engine.systems.line_fit import full_profile
+
+            g = full_profile(player)["g"]
+            tot = sum(demand.values())
+            have = sum(g.get(k, 65.0) * w for k, w in demand.items()) / tot
+            tools = clamp(50.0 + (have - 82.0) * 2.5, 0.0, 100.0)
+        except Exception:
+            tools = 50.0
+    else:
+        tools = 60.0
+    attitude = 0.40 * buy_in + 0.32 * coachability + 0.28 * adaptability
+    return clamp(0.5 * attitude + 0.5 * tools, 0.0, 100.0)
 
 
 def _played_unit_index(player: Any) -> Optional[float]:
@@ -1163,6 +1201,15 @@ def calculate_pair_chemistry(player_a: Any, player_b: Any, context: Optional[Dic
 
     p_comp = personality_compatibility(player_a, player_b, profile_a=pa, profile_b=pb)
     s_comp = playstyle_compatibility(player_a, player_b, profile_a=pa, profile_b=pb)
+    pos_a, pos_b = _player_position(player_a), _player_position(player_b)
+    fit_unit = "defense" if pos_a in ("D", "LD", "RD") and pos_b in ("D", "LD", "RD") else "forward"
+    try:
+        from app.sim_engine.systems.line_fit import pair_fit
+
+        fit_score, fit_reasons, fit_concerns = pair_fit(player_a, player_b, fit_unit)
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
+        fit_score, fit_reasons, fit_concerns = 62, [], []
     mood = (psych_a["morale"] + psych_b["morale"] + psych_a["confidence"] + psych_b["confidence"]) / 4.0
     ego_a = _to_num(pa.get("ego"), 50.0)
     ego_b = _to_num(pb.get("ego"), 50.0)
@@ -1180,25 +1227,28 @@ def calculate_pair_chemistry(player_a: Any, player_b: Any, context: Optional[Dic
     role_balance = clamp(100.0 - abs(ego_a - ego_b) * 0.55, 0.0, 100.0)
     morale = mood * 100.0
 
-    # Fit-only blend: morale and usage are reported in scheme_fit but not in the score.
+    # Ratings fit is the core; morale and usage are reported in scheme_fit but not scored.
+    # Archetype labels are no longer scored (they double-counted and ignored skill level).
     score01 = (
-        0.28 * p_comp
-        + 0.27 * s_comp
-        + 0.15 * (familiarity / 100.0)
-        + 0.14 * (pos_fit / 100.0)
-        + 0.10 * (coach_fit / 100.0)
-        + 0.06 * (role_balance / 100.0)
+        _W_FIT * (fit_score / 100.0)
+        + _W_FAMILIARITY * (familiarity / 100.0)
+        + _W_PERSONALITY * p_comp
+        + _W_COACH * (coach_fit / 100.0)
         - 0.08 * tension_pen
     )
-    synergy_bonus = _playstyle_synergy_points(pa.get("playstyle"), pb.get("playstyle"))
-    synergy_bonus += _personality_synergy_points(pa.get("personality"), pb.get("personality"))
+    raw = score01 * 100.0 * _CHEM_CAL_SCALE + _CHEM_CAL_SHIFT
+    # A player out of his natural slot costs a little (88 = natural spot).
+    raw += (pos_fit - 88.0) * 0.15
+    # Personality pairings (mentor + young skill, two big stars): one entry per pair.
+    pers_a, pers_b = str(pa.get("personality") or "balanced"), str(pb.get("personality") or "balanced")
+    synergy_bonus = 0.5 * float(_PERSONALITY_SYNERGY_POINTS.get((pers_a, pers_b), _PERSONALITY_SYNERGY_POINTS.get((pers_b, pers_a), 0.0)))
     if ego_a > _EGO_TENSION_EACH_THRESHOLD and ego_b > _EGO_TENSION_EACH_THRESHOLD:
         over = min(ego_a, ego_b) - _EGO_TENSION_EACH_THRESHOLD
         synergy_bonus -= min(14.0, 4.0 + over * 0.35)
     # Time together: a learning curve on games played as a unit. It replaces the old
     # familiarity >= 80 bonus (reached after ~70 games, so almost never). Bad fits have
     # the most room to grow; adaptable players learn faster, two big egos slower.
-    base_score = clamp(score01 * 100.0 + synergy_bonus, 0.0, 100.0)
+    base_score = clamp(raw + synergy_bonus, 0.0, 100.0)
     games_tog = _games_together(player_a, player_b)
     curve = learning_curve(
         base_score,
@@ -1209,7 +1259,7 @@ def calculate_pair_chemistry(player_a: Any, player_b: Any, context: Optional[Dic
     score = int(round(clamp(base_score + curve["gain"], 0.0, 100.0)))
     scheme = {
         "position_fit": int(round(pos_fit)),
-        "linemate_compatibility": int(round(clamp(0.5 * p_comp + 0.5 * s_comp, 0.0, 1.0) * 100.0)),
+        "linemate_compatibility": int(round(clamp(fit_score, 0, 100))),
         "role_balance": int(round(role_balance)),
         "coach_system_fit": int(round(coach_fit)),
         "familiarity": int(round(clamp(familiarity, 0, 100))),
@@ -1218,18 +1268,7 @@ def calculate_pair_chemistry(player_a: Any, player_b: Any, context: Optional[Dic
     }
     # Name the actual relationship so the lineup screen can say why two players work,
     # rather than showing a bare number the GM cannot act on.
-    reasons: List[str] = []
-    sa = str(pa.get("playstyle") or "")
-    sb = str(pb.get("playstyle") or "")
-    styles = {sa, sb}
-    if "playmaker" in styles and "sniper" in styles:
-        reasons.append("Playmaker feeds the finisher")
-    if "shutdown" in styles and "puck_mover" in styles:
-        reasons.append("Shutdown presence frees the puck mover")
-    if "offensive_defenseman" in styles and "defensive_defenseman" in styles:
-        reasons.append("Balanced pair: one joins the rush, one stays home")
-    if sa == sb and sa in ("sniper", "offensive_defenseman"):
-        reasons.append(f"Overlapping roles — two {sa.replace('_', ' ')}s")
+    reasons: List[str] = list(fit_reasons[:3]) + list(fit_concerns[:2])
     if pa["personality"] == "high_ego_star" and pb["personality"] == "high_ego_star":
         reasons.append("Two high-ego stars competing for the same touches")
     if "young_skilled" in (pa["personality"], pb["personality"]) and (
@@ -1252,6 +1291,9 @@ def calculate_pair_chemistry(player_a: Any, player_b: Any, context: Optional[Dic
         "chemistry": score,
         "label": chemistry_label(score),
         "familiarity": scheme["familiarity"],
+        "fit": int(fit_score),
+        "fit_reasons": list(fit_reasons),
+        "fit_concerns": list(fit_concerns),
         "reasons": reasons,
         "scheme_fit": scheme,
         "time_together": {
@@ -1365,8 +1407,15 @@ def calculate_forward_line_chemistry(players: List[Any], context: Optional[Dict[
     profs = [ensure_player_chemistry_profile(p) for p in line]
     styles = [prof.get("playstyle", "balanced") for prof in profs]
     personalities = [prof.get("personality", "balanced") for prof in profs]
-    if "playmaker" in styles and "sniper" in styles:
-        base += 4.0
+    cov_adj, cov_reasons, cov_concerns = 0.0, [], []
+    if len(line) >= 3:
+        try:
+            from app.sim_engine.systems.line_fit import unit_coverage
+
+            cov_adj, cov_reasons, cov_concerns = unit_coverage(line)
+        except Exception:
+            _swallowed_log.debug("suppressed exception", exc_info=True)
+    base += cov_adj * _W_FIT * _CHEM_CAL_SCALE
     if personalities.count("high_ego_star") >= 2:
         base -= 4.0
     defensive_buy_in = sum(prof.get("defensive_buy_in", 50) for prof in profs) / len(line)
@@ -1374,10 +1423,15 @@ def calculate_forward_line_chemistry(players: List[Any], context: Optional[Dict[
         base -= 3.0
     score = int(round(clamp(base, 0.0, 100.0)))
     ident, risk = _line_identity(line, score, styles=styles)
-    factors = []
-    concerns = []
-    if "playmaker" in styles and "sniper" in styles:
-        factors.append("Strong playmaker/sniper fit")
+    factors = list(cov_reasons)
+    concerns = list(cov_concerns)
+    for pr_ in pairs:
+        for r_ in (pr_.get("fit_reasons") or [])[:2]:
+            if r_ not in factors and len(factors) < 4:
+                factors.append(r_)
+        for c_ in (pr_.get("fit_concerns") or [])[:1]:
+            if c_ not in concerns and len(concerns) < 3:
+                concerns.append(c_)
     if defensive_buy_in >= 62:
         factors.append("Good defensive buy-in")
     if score >= 74:
@@ -1451,19 +1505,12 @@ def calculate_defense_pair_chemistry(players: List[Any], context: Optional[Dict[
         pair[1],
         context={**context, "slot_a": "LD", "slot_b": "RD"},
     )
-    sa = ensure_player_chemistry_profile(pair[0]).get("playstyle", "balanced")
-    sb = ensure_player_chemistry_profile(pair[1]).get("playstyle", "balanced")
-    score = float(p["chemistry"])
-    if {sa, sb} == {"shutdown", "puck_mover"} or {sa, sb} == {"defensive_defenseman", "offensive_defenseman"}:
-        score += 6.0
-    if sa == sb and sa in ("offensive_defenseman", "puck_mover"):
-        score -= 5.0
-    score = int(round(clamp(score, 0.0, 100.0)))
-    factors = []
-    concerns = []
-    if score >= 70:
-        factors.append("Strong pair role balance")
-    if score < 50:
+    # The pair's game fit (mover + stay-at-home, handedness, coverage) is already in the
+    # pair score from ratings; no extra archetype-label adjustment on top.
+    score = int(round(clamp(float(p["chemistry"]), 0.0, 100.0)))
+    factors = list(p.get("fit_reasons") or [])[:3]
+    concerns = list(p.get("fit_concerns") or [])[:3]
+    if score < 50 and not concerns:
         concerns.append("Coverage communication risk")
     return {
         "chemistry": score,
@@ -1509,7 +1556,7 @@ def _team_players(team: Any) -> List[Any]:
 
 
 def calculate_team_room_chemistry(team: Any, session: Optional[Any] = None) -> Dict[str, Any]:
-    sig = _roster_signature(team)
+    sig = f"{_roster_signature(team)}|m{CHEM_MODEL_VERSION}"
     cached_sig = str(getattr(team, "_chemistry_room_sig", "") or "")
     cached = getattr(team, "_chemistry_cache", None)
     if isinstance(cached, dict) and cached_sig == sig and cached:

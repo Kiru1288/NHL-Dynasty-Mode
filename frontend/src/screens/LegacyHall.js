@@ -24,7 +24,7 @@ const SECTIONS = [
   { id: "archive", label: "Archive", sub: "Every event on file", glyph: "▤" },
 ];
 const STATS = [["pts", "Points"], ["g", "Goals"], ["a", "Assists"], ["gp", "Games"], ["plus_minus", "+/-"], ["w", "Goalie wins"], ["so", "Shutouts"]];
-const EVENT_TYPES = ["", "championship", "career_milestone", "franchise_record", "captaincy_start", "captaincy_end", "rebrand", "retirement", "hall_of_fame", "number_retired", "first_playoffs_in_save"];
+const EVENT_TYPES = ["", "championship", "career_milestone", "franchise_record", "captaincy_start", "captaincy_end", "rebrand", "retirement", "death", "hall_of_fame", "number_retired", "first_playoffs_in_save"];
 const pretty = (s) => String(s || "").replace(/_/g, " ");
 const isG = (pos) => String(pos || "").toUpperCase().startsWith("G");
 
@@ -548,7 +548,10 @@ function Dossier({ pid, teamName, tid, isUser }) {
   const playedHere = (d.teams || []).some((t) => String(t.team_id) === String(tid));
   const seasons = d.seasons || [];
   const peak = Math.max(1, ...seasons.map((s) => (goalie ? s.w : s.pts) || 0));
-  const status = d.active ? "Active" : d.retired_season ? `Retired ${seasonLabel(d.retired_season)}` : "Not on a roster";
+  const dead = d.deceased || null;
+  const status = dead
+    ? `In memoriam${dead.died_on ? ` · ${dead.died_on}` : ` · ${seasonLabel(dead.season)}`}`
+    : d.active ? "Active" : d.retired_season ? `Retired ${seasonLabel(d.retired_season)}` : "Not on a roster";
   return (
     <section className="lgh-panel lgh-dossier">
       <header className="lgh-dossier__banner">
@@ -556,7 +559,8 @@ function Dossier({ pid, teamName, tid, isUser }) {
         <div>
           <h3>{d.name}</h3>
           <div className="lgh-badges">
-            <span className={`lgh-badge ${d.active ? "is-lime" : ""}`}>{status}</span>
+            <span className={`lgh-badge ${d.active ? "is-lime" : ""}${dead ? " is-memoriam" : ""}`}>{status}</span>
+            {dead?.age ? <span className="lgh-badge">Age {dead.age}{dead.team_name ? ` · ${dead.team_name}` : ""}</span> : null}
             {d.hall_of_fame ? <span className="lgh-badge is-gold">Hall of Fame</span> : null}
             {(d.championships || []).map((s) => (
               <span key={s} className="lgh-badge is-gold">
@@ -765,6 +769,21 @@ function LeagueHistory({ teamName, openPlayer }) {
                 <span>{x.titles.map(seasonLabel).join(" · ")}</span>
               </div>
             ))}
+          </Panel>
+        ) : null}
+        {(d.in_memoriam || []).length ? (
+          <Panel title="In memoriam" tone="orange">
+            <ol className="lgh-timeline is-compact">
+              {d.in_memoriam.map((m) => (
+                <li key={m.player_id} className="lgh-tl is-death is-link" {...act(() => openPlayer(m.player_id))}>
+                  <span className="lgh-tl__season">{m.died_on || seasonLabel(m.season)}</span>
+                  <span className="lgh-tl__txt">
+                    {m.name}
+                    <small>{[m.position, m.age ? `age ${m.age}` : "", m.team_name].filter(Boolean).join(" · ")}</small>
+                  </span>
+                </li>
+              ))}
+            </ol>
           </Panel>
         ) : null}
         {d.hall_of_fame.length ? (

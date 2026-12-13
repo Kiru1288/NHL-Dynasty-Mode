@@ -198,34 +198,31 @@ def archive_minor_league_lines(session: Any, season_year: int, players: Optional
     every level a player skated at (they used to vanish at rollover)."""
     label = season_label(season_year)
     players = players if players is not None else _players_by_id(session)
-    try:
-        from services.ahl_league import get_player_ahl_season_line
-    except Exception:
-        get_player_ahl_season_line = None  # type: ignore
+    from services.ahl_league import played_ahl_career_lines
+
     try:
         from services.franchise_sim import _draft_league_display
     except Exception:
         _draft_league_display = lambda c, n="": str(c or n or "Junior")  # type: ignore
     n = 0
-    for pid, p in players.items():
+    for p in players.values():
         pos = str(getattr(getattr(getattr(p, "identity", None), "position", None), "value", "") or getattr(getattr(p, "identity", None), "position", "") or "").upper()
         goalie = pos.startswith("G")
-        if get_player_ahl_season_line is not None:
-            try:
-                al = get_player_ahl_season_line(session, pid, season_year)
-            except Exception:
-                al = None
-            if isinstance(al, dict) and _i(al.get("gp")) > 0:
-                team = str(al.get("team") or al.get("team_name") or "AHL")
-                line: Dict[str, Any] = {"season": label, "team": team, "team_abbrev": team, "league": "AHL", "gp": _i(al.get("gp")), "source": "ahl_sim"}
-                if goalie:
-                    line.update({"wins": _i(al.get("wins")), "losses": _i(al.get("losses")), "otl": _i(al.get("ot_losses")),
-                                 "sv_pct": al.get("save_pct"), "gaa": al.get("gaa"), "shutouts": _i(al.get("shutouts"))})
-                else:
-                    g, a = _i(al.get("goals")), _i(al.get("assists"))
-                    line.update({"g": g, "a": a, "pts": g + a, "plus_minus": _i(al.get("plus_minus")), "pim": _i(al.get("pim"))})
-                if _append_career_line(p, line):
-                    n += 1
+        ahl_lines = played_ahl_career_lines(session, p, season_year)
+        if ahl_lines:
+            career = getattr(p, "career_stats", None)
+            career = dict(career) if isinstance(career, dict) else {}
+            seasons = list(career.get("seasons") or career.get("by_season") or career.get("history") or [])
+            previous_ahl = [
+                row for row in seasons if isinstance(row, dict)
+                and row.get("source") == "ahl_sim" and row.get("season") == label
+            ]
+            for line in ahl_lines:
+                line.pop("is_current_season")
+            if previous_ahl != ahl_lines:
+                career["seasons"] = [row for row in seasons if row not in previous_ahl] + ahl_lines
+                p.career_stats = career
+                n += len(ahl_lines)
         if getattr(p, "real_nhl_import", False) or getattr(p, "real_player", False):
             continue
         st = getattr(p, "_prospect_season_stats", None)

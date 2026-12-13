@@ -688,6 +688,13 @@ def maybe_injure_roster_subset(
 
     for player in roster[:checks]:
         p_inj = _injury_probability(player, chaos_index, low_intensity) * max(0.0, float(rate_mult or 1.0))
+        try:
+            from app.sim_engine.progression.transcendent_gravity import INJURY_MULT, is_transcendent
+
+            if is_transcendent(player):
+                p_inj *= INJURY_MULT
+        except Exception:
+            pass
 
         if rng.random() >= p_inj:
             continue

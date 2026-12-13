@@ -316,13 +316,26 @@ def _club_ahead_would_claim(session: Any, league: Any, entry: Dict[str, Any], pl
         [t for tid, t in teams.items() if tid != str(entry.get("original_team_id"))],
         key=lambda t: _waiver_priority_key(session, t),
     )
+    # One read per club per day: CPU clubs put many players on waivers in one roster pass
+    # and each placement re-scored every club ahead of the user (needs + cap snapshot).
+    day = _cursor(session)
+    memo = getattr(session, "_waiver_ahead_memo", None)
+    if not isinstance(memo, dict) or memo.get("day") != day:
+        memo = {"day": day, "ctx": {}, "room": {}}
+        try:
+            session._waiver_ahead_memo = memo
+        except Exception:
+            pass
     for team in order:
         tid = _tid(team)
         if tid == user_tid:
             return False
         try:
-            ctx = evaluate_team_position_needs(team, league, getattr(session, "sim", None))
-            if int(ctx.get("slots_remaining") or 0) <= 0 or not _claim_room(team, league, entry):
+            ctx = memo["ctx"].get(tid)
+            if ctx is None:
+                ctx = evaluate_team_position_needs(team, league, getattr(session, "sim", None))
+                memo["ctx"][tid] = ctx
+            if int(ctx.get("slots_remaining") or 0) <= 0 or not _claim_room(team, league, entry, memo["room"]):
                 continue
             if score_waiver_claim_fit(team, player, ctx, league) >= 0.42:
                 return True

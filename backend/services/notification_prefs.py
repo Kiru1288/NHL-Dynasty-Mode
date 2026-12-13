@@ -13,8 +13,13 @@ import os
 from typing import Any, Dict, List, Optional
 
 LEVELS = ("popup", "ticker", "off")
-CATEGORIES: List[Dict[str, str]] = [
-    {"key": "trade_calls", "label": "Trade calls to you", "hint": "CPU clubs phoning with offers"},
+CATEGORIES: List[Dict[str, Any]] = [
+    # Offers made TO you always pop up and stop the sim (they're answered the day they arrive),
+    # so this setting only covers price-drop tips on other clubs' players.
+    {"key": "trade_calls", "label": "Trade opportunities", "hint": "Another club's player whose price just dropped (offers to you always pop up)"},
+    {"key": "my_team", "important": True, "label": "Your team", "hint": "Injuries, news, milestones and contract news about your own players"},
+    {"key": "morale", "important": True, "label": "Player morale", "hint": "One of your players turns unhappy, slides fast or bounces back; the room sours."},
+    {"key": "league", "important": True, "label": "League Wire", "hint": "Weekly digest of trades, big extensions, long injuries and standings, plus stars hurt anywhere."},
     {"key": "trade_wire", "label": "League trades", "hint": "Deals between other clubs"},
     {"key": "waivers", "label": "Waivers", "hint": "Players placed on or claimed off waivers"},
     {"key": "injuries", "label": "Injuries", "hint": "Who's hurt and for how long"},
@@ -24,11 +29,45 @@ CATEGORIES: List[Dict[str, str]] = [
     {"key": "storylines", "label": "Storylines & news", "hint": "Locker room, media and league news"},
 ]
 CAT_KEYS = [c["key"] for c in CATEGORIES]
+# Flagged "important" in the UI. They follow the master switch like everything else
+# (All = Off means off); set the category itself to keep it popping up.
+IMPORTANT_CATS = ("my_team", "morale", "league")
+_MINE_FROM = ("injuries", "storylines", "milestones", "contracts")
+
+
+def _is_mine(session: Any, pop: Dict[str, Any]) -> bool:
+    """News about the user's own club (his injuries, his players' stories)."""
+    uid = str(getattr(session, "user_team_id", "") or "")
+    if not uid:
+        return False
+    if pop.get("is_user_team") is True or str(pop.get("team_id") or "") == uid:
+        return True
+    pid = str(pop.get("player_id") or "")
+    if not pid:
+        return False
+    team = (getattr(session, "team_by_id", None) or {}).get(uid)
+    for attr in ("roster", "ahl_roster"):
+        for p in list(getattr(team, attr, None) or []):
+            if str(getattr(p, "id", "")) == pid:
+                return True
+    return False
+
+
+def category_for(session: Any, pop: Dict[str, Any]) -> str:
+    cat = classify(pop)
+    if cat in _MINE_FROM and _is_mine(session, pop):
+        return "my_team"
+    return cat
 TICKER_MAX = 60
 
 
+#: v2: settings are per save and start ON. (v1 kept one global file, so a single "off"
+#: silently became every franchise's default.)
+PREFS_VERSION = 2
+
+
 def defaults() -> Dict[str, Any]:
-    return {"mode": "popup", "cats": {}}
+    return {"mode": "popup", "cats": {}, "v": PREFS_VERSION}
 
 
 _PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "saves", "alert_prefs.json")
@@ -63,14 +102,17 @@ def _write_global(p: Dict[str, Any]) -> None:
 
 
 def prefs(session: Any) -> Dict[str, Any]:
-    """Alert settings are the player's, not the save's: kept in saves/alert_prefs.json so they
-    survive server restarts, reloaded saves and new franchises."""
-    p = _read_global()
-    if p is None:
-        p = getattr(session, "notification_prefs", None)
-        p = dict(p) if isinstance(p, dict) else defaults()
+    """Alert settings for this save. A new franchise starts with alerts ON; settings saved
+    before v2 (inherited from the old global file) reset once to the default."""
+    p = getattr(session, "notification_prefs", None)
+    if not isinstance(p, dict) or int(p.get("v") or 0) < PREFS_VERSION:
+        p = defaults()
+        try:
+            session.notification_prefs = dict(p, cats={})
+        except Exception:
+            pass
+    p = dict(p, cats=dict(p.get("cats") or {}))
     p.setdefault("mode", "popup")
-    p.setdefault("cats", {})
     return p
 
 
@@ -85,8 +127,8 @@ def set_prefs(session: Any, mode: Any = None, cats: Any = None) -> Dict[str, Any
                     p["cats"][k] = v
                 elif v in (None, "", "inherit"):
                     p["cats"].pop(k, None)
+    p["v"] = PREFS_VERSION
     session.notification_prefs = p
-    _write_global(p)
     apply(session)
     return payload(session)
 
@@ -99,11 +141,30 @@ def classify(p: Dict[str, Any]) -> str:
     pt = str(p.get("presentation_type") or "").lower()
     kind = str(p.get("kind") or "").lower()
     t = _txt(p)
+    # A death is always announced, whatever the settings ("X has died" matched nothing here,
+    # so with alerts off the league announcement was silently dropped).
+    if kind in ("player_death", "obituary") or str(p.get("theme") or "") == "obituary" or " has died" in t:
+        return "critical"
+    # A storyline decision waits on the Storylines desk; the pop-up is only a heads-up, so it
+    # follows the settings instead of always stopping the sim.
+    if kind == "storyline" and p.get("requires_decision") and not p.get("requires_action"):
+        return "my_team"
     if (pt.startswith("trade_demand") or kind in ("fa_decision", "wjc_loan_permission", "cap_plot_game_over", "disaster_draft")
             or "retirement_decision" in t or "mourning" in t or "passed away" in t or p.get("requires_action")
             or p.get("death") or p.get("cap_plot")):
         return "critical"
-    if p.get("trade_offer") or pt == "trade_call" or pt == "trade_opportunity":
+    # A trade offer to you, or an injury that needs a replacement today, must be answered
+    # the same day: never muted, never moved to the ticker.
+    if p.get("trade_offer") or pt == "trade_call" or p.get("requires_decision"):
+        return "critical"
+    # A player asking to meet needs an answer (it sits in Storylines until it expires).
+    if kind == "player_meeting" or "meeting request" in t:
+        return "critical"
+    if p.get("morale_alert"):
+        return "morale"
+    if p.get("league_wire"):
+        return "league"
+    if pt == "trade_opportunity":
         return "trade_calls"
     if kind == "waiver" or any(isinstance(a, dict) and str(a.get("id") or "") == "waiver_claim" for a in (p.get("actions") or [])):
         return "waivers"
@@ -120,10 +181,45 @@ def classify(p: Dict[str, Any]) -> str:
     return "storylines"
 
 
-def level_for(session: Any, cat: str) -> str:
-    if cat == "critical":
-        return "popup"
+def is_trade_call(pop: Optional[Dict[str, Any]]) -> bool:
+    """A CPU club phoning in an offer to YOU (expires in days, needs an answer)."""
+    if not isinstance(pop, dict):
+        return False
+    kind = str(pop.get("kind") or "").lower()
+    return bool(
+        pop.get("trade_offer")
+        or str(pop.get("presentation_type") or "").lower() == "trade_call"
+        or kind in ("trade_offer", "inbound_trade_offer", "trade_call")
+    )
+
+
+def hard_block(pop: Dict[str, Any]) -> bool:
+    """The few things the game cannot continue without: these pop up even with alerts off.
+
+    Incoming trade calls count: an offer to you is answered the day it's made (it
+    expires in a few days). With alerts off they used to drop to the ticker, so a
+    bulk sim never stopped for them and every call piled up in the Trade Hub until
+    the sim ended.
+    """
+    kind = str(pop.get("kind") or "").lower()
+    return bool(
+        kind in ("cap_plot_game_over", "disaster_draft")
+        or pop.get("cap_plot")
+        or pop.get("requires_action")
+        or is_trade_call(pop)
+    )
+
+
+def level_for(session: Any, cat: str, pop: Optional[Dict[str, Any]] = None) -> str:
     p = prefs(session)
+    if cat == "inbound_trade_calls" or is_trade_call(pop):
+        return "popup"
+    if cat in ("critical",):
+        # Alerts OFF means off: same-day items go to the ticker and wait on their own desk
+        # (trade offers in Trade Hub, meetings and decisions in Storylines).
+        if p.get("mode") == "off" and not (pop is not None and hard_block(pop)):
+            return "ticker"
+        return "popup"
     return str(p["cats"].get(cat) or p.get("mode") or "popup")
 
 
@@ -143,8 +239,8 @@ def apply(session: Any) -> None:
         if not isinstance(pop, dict):
             keep.append(pop)
             continue
-        cat = classify(pop)
-        lvl = level_for(session, cat)
+        cat = category_for(session, pop)
+        lvl = level_for(session, cat, pop)
         if lvl == "popup":
             keep.append(pop)
             continue

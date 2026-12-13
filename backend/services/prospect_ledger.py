@@ -8,7 +8,37 @@ from typing import Any, Dict, List
 _log = logging.getLogger(__name__)
 
 
-def _age(p: Any) -> int:
+def _birth_ymd(p: Any) -> tuple:
+    ident = getattr(p, "identity", None)
+    bdate = str(getattr(p, "birth_date", "") or getattr(ident, "birth_date", "") or "")
+    parts = [x for x in bdate.split("-")[:3] if x.isdigit()]
+    if len(parts) == 3:
+        return int(parts[0]), int(parts[1]), int(parts[2])
+    try:
+        by = int(getattr(ident, "birth_year", 0) or getattr(p, "birth_year", 0) or 0)
+        bm = int(getattr(ident, "birth_month", 0) or 0)
+        bd = int(getattr(ident, "birth_day", 0) or 0)
+    except (TypeError, ValueError):
+        return 0, 0, 0
+    return by, bm, bd
+
+
+def _age(p: Any, on_iso: str | None = None) -> int:
+    """Age on the franchise calendar date when a birth date is on file.
+
+    The stored identity age only moves at rollover, so it can disagree with the
+    birth date that draft eligibility is computed from.
+    """
+    by, bm, bd = _birth_ymd(p)
+    if by > 0 and on_iso and str(on_iso)[:4].isdigit():
+        try:
+            y, m, d = (int(x) for x in str(on_iso)[:10].split("-"))
+            age = y - by
+            if bm and (m, d) < (bm, bd or 1):
+                age -= 1
+            return age
+        except (TypeError, ValueError):
+            pass
     ident = getattr(p, "identity", None)
     try:
         return int(getattr(ident, "age", None) or getattr(p, "age", 0) or 0)
@@ -28,6 +58,13 @@ def _name(p: Any) -> str:
 
 
 def build_prospect_ledger(session: Any) -> Dict[str, Any]:
+    # Same as the draft board: bring prospect lines to today before reading them.
+    try:
+        from services.franchise_sim import ensure_prospect_stats_current_for_scouting
+
+        ensure_prospect_stats_current_for_scouting(session)
+    except Exception:
+        _log.debug("prospect sync failed", exc_info=True)
     league = getattr(getattr(session, "sim", None), "league", None)
     day = int(getattr(session, "calendar_cursor", 0) or 0)
     # Rights move on draft day and in trades without the calendar moving; key on those too.
@@ -38,6 +75,8 @@ def build_prospect_ledger(session: Any) -> Dict[str, Any]:
         len(ds.get("completed_picks") or []) if isinstance(ds, dict) else 0,
         int(getattr(session, "_stats_revision", 0) or 0),
         len(list(getattr(session, "trade_history", None) or [])),
+        str(getattr(session, "_prospect_stats_synced_iso", "") or ""),
+        int(getattr(session, "_prospect_revision", 0) or 0),
     )
     cache = getattr(session, "_prospect_ledger_cache", None)
     if isinstance(cache, dict) and cache.get("day") == ckey and cache.get("payload"):
@@ -94,7 +133,7 @@ def build_prospect_ledger(session: Any) -> Dict[str, Any]:
                     # never show fewer games than the line already on file.
                     st = cached if isinstance(cached, dict) else {}
                 gp = int(st.get("gp") or st.get("games_played") or 0)
-                age = _age(p)
+                age = _age(p, cal_iso)
                 pos = _pos(p)
                 rights = str(getattr(p, "nhl_rights_team_id", None) or getattr(p, "rights_team_id", None) or "")
                 # Only rights earned in a draft this franchise played count. Startup filler
@@ -124,7 +163,7 @@ def build_prospect_ledger(session: Any) -> Dict[str, Any]:
                     "g": g,
                     "a": a,
                     "pts": int(st.get("points") or (g + a)),
-                    "ppg": round((g + a) / gp, 2) if gp else 0.0,
+                    "ppg": round((g + a) / gp, 2) if gp else None,
                     "pim": int(st.get("pim") or 0),
                     "drafted": drafted,
                     "rights_team": str(getattr(rt, "abbr", None) or getattr(rt, "abbreviation", None) or getattr(rt, "name", None) or "") if rt else "",
@@ -181,7 +220,7 @@ def build_prospect_ledger(session: Any) -> Dict[str, Any]:
         asg = getattr(p, "_franchise_assignment", None) or {}
         code = code or str(asg.get("league_code") or "")
         rows.append({
-            "player_id": pid, "name": _name(p), "age": _age(p), "position": _pos(p),
+            "player_id": pid, "name": _name(p), "age": _age(p, cal_iso), "position": _pos(p),
             "league_code": code, "league": lname or code or "—",
             "club": club or str(asg.get("club") or ""), "gp": None, "g": None, "a": None, "pts": None, "ppg": None,
             "drafted": team is not None,

@@ -58,6 +58,13 @@ def update_after_team_result(
         delta += 1.1 + 0.35 * max(0, min(4, goal_diff_for_team))
     else:
         delta -= 1.0 + 0.3 * max(0, min(4, -goal_diff_for_team))
+    # Accepted his role in a GM meeting: depth minutes stop eating at him game to game.
+    _pact_floor = getattr(player, "_role_accept_sat_floor", None)
+    if _pact_floor is not None:
+        try:
+            role_satisfaction_proxy = max(float(role_satisfaction_proxy), float(_pact_floor) / 100.0)
+        except (TypeError, ValueError):
+            pass
     delta += (float(role_satisfaction_proxy) - 0.5) * 0.4
     delta *= 0.9 + 0.12 * rng.random()
     # Diminishing returns: a hot streak lifts a content room less and less, and a slump

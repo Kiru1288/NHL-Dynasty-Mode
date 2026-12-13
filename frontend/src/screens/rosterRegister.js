@@ -9,8 +9,53 @@ export const ROSTER_VIEWS = [
   { id: "health", label: "Health" },
   { id: "relationships", label: "Relationships" },
   { id: "transactions", label: "Transactions" },
+  { id: "attributes", label: "Attributes" },
   { id: "depth", label: "Depth" },
 ];
+
+/** Attribute search keys — match backend PLAYER_ATTR_GROUPS (player row ``attr``). */
+export const ATTR_SEARCH_OPTIONS = [
+  { value: "", label: "Any attribute" },
+  { value: "phy", label: "Physicality" },
+  { value: "str", label: "Strength" },
+  { value: "chk", label: "Checking" },
+  { value: "agg", label: "Aggression" },
+  { value: "dur", label: "Durability" },
+  { value: "spd", label: "Speed" },
+  { value: "skt", label: "Skating" },
+  { value: "sht", label: "Shooting" },
+  { value: "net", label: "Net-front" },
+  { value: "pas", label: "Passing" },
+  { value: "hnd", label: "Hands" },
+  { value: "def", label: "Defence" },
+  { value: "fo", label: "Faceoffs" },
+  { value: "iq", label: "Hockey IQ" },
+  { value: "gk", label: "Goaltending" },
+  { value: "ht", label: "Height (cm)" },
+  { value: "wt", label: "Weight (kg)" },
+];
+
+export function attrLabel(key) {
+  return (ATTR_SEARCH_OPTIONS.find((o) => o.value === key) || {}).label || "";
+}
+
+/** Value of one search attribute (``attr`` row from the backend), or null when unknown. */
+export function attrValue(player, key) {
+  if (!key) return null;
+  const a = player?.attr || player?.raw?.attr || player?.source?.attr;
+  const v = a ? a[key] : null;
+  return v == null || !Number.isFinite(Number(v)) ? null : Number(v);
+}
+
+export function sizeLine(player) {
+  const h = attrValue(player, "ht");
+  const w = attrValue(player, "wt");
+  if (!h && !w) return "";
+  const inches = h ? Math.round(h / 2.54) : 0;
+  const ht = h ? `${Math.floor(inches / 12)}'${inches % 12}"` : "";
+  const wt = w ? `${Math.round(w * 2.2046)} lb` : "";
+  return [ht, wt].filter(Boolean).join(" · ");
+}
 
 function num(value) {
   const n = Number(value);
@@ -76,7 +121,7 @@ export function rosterShape(players) {
   const strong = ranked[0];
   const soft = ranked[ranked.length - 1];
   const detail = reads.map((row) => `${row.name} ${row.avg.toFixed(1)}`).join(" · ");
-  const headline = strong.name === soft.name ? strong.name : `${soft.name} are the soft spot`;
+  const headline = soft.name;
   return { headline, detail, strong: strong.name, soft: soft.name };
 }
 
@@ -211,18 +256,22 @@ function moraleLine(player) {
   return "Unhappy";
 }
 
-export function viewHeaders(view) {
-  if (view === "performance") return ["Player", "Pos", "OVR", "GP", "G / W", "A / SV%", "PTS / GAA"];
-  if (view === "financial") return ["Player", "Pos", "OVR", "Cap hit", "Term", "Clause", "Read"];
-  if (view === "development") return ["Player", "Pos", "OVR", "Age", "Outlook", "Trend", "Stage"];
-  if (view === "deployment") return ["Player", "Pos", "OVR", "Slot", "Unit", "Special teams", "Calibre"];
-  if (view === "health") return ["Player", "Pos", "OVR", "Status", "Fatigue", "Morale", "Injury"];
-  if (view === "relationships") return ["Player", "Pos", "OVR", "Morale", "Trait", "Coach", "Role fit"];
-  if (view === "transactions") return ["Player", "Pos", "OVR", "Clause", "Waivers", "Trade", "Status"];
-  return ["Player", "Pos", "OVR", "Age", "Cap hit", "Stage", "Season"];
+export function viewHeaders(view, attrKey = "") {
+  if (view === "attributes") {
+    const first = attrKey && !["phy", "ht", "wt"].includes(attrKey) ? attrLabel(attrKey) : "Physicality";
+    return ["Player", "Pos", "OVR · POT", first, "Skating", "Shoot / GK", "Size"];
+  }
+  if (view === "performance") return ["Player", "Pos", "OVR · POT", "GP", "G / W", "A / SV%", "PTS / GAA"];
+  if (view === "financial") return ["Player", "Pos", "OVR · POT", "Cap hit", "Term", "Clause", "Read"];
+  if (view === "development") return ["Player", "Pos", "OVR · POT", "Age", "Outlook", "Trend", "Stage"];
+  if (view === "deployment") return ["Player", "Pos", "OVR · POT", "Slot", "Unit", "Special teams", "Calibre"];
+  if (view === "health") return ["Player", "Pos", "OVR · POT", "Status", "Fatigue", "Morale", "Injury"];
+  if (view === "relationships") return ["Player", "Pos", "OVR · POT", "Morale", "Trait", "Coach", "Role fit"];
+  if (view === "transactions") return ["Player", "Pos", "OVR · POT", "Clause", "Waivers", "Trade", "Status"];
+  return ["Player", "Pos", "OVR · POT", "Age", "Cap hit", "Stage", "Season"];
 }
 
-export function viewCells(player, view, deploy) {
+export function viewCells(player, view, deploy, attrKey = "") {
   const s = stats(player);
   const goalie = String(player?.position || "").toUpperCase() === "G";
   const money = contractRead(player);
@@ -231,6 +280,14 @@ export function viewCells(player, view, deploy) {
   const trend = Math.abs(growth) < 0.3 ? "Holding" : growth > 0 ? "Rising" : "Slipping";
   const blank = "—";
 
+  if (view === "attributes") {
+    const shown = attrKey && !["phy", "ht", "wt"].includes(attrKey) ? attrKey : "phy";
+    const v = (k) => {
+      const x = attrValue(player, k);
+      return x == null ? blank : String(x);
+    };
+    return [v(shown), goalie ? blank : v("skt"), goalie ? v("gk") : v("sht"), sizeLine(player) || blank];
+  }
   if (view === "performance") {
     if (goalie) {
       return [
@@ -273,8 +330,11 @@ export function viewCells(player, view, deploy) {
     ];
   }
   if (view === "relationships") {
-    const coach = text(player?.humanDossier?.trusts?.coach);
-    const fit = text(player?.humanDossier?.current_state?.role_satisfaction || player?.humanDossier?.state?.role_satisfaction);
+    const word = (v, hi, mid, lo) => (v == null || v === "" || !Number.isFinite(Number(v)) ? "" : Number(v) >= 70 ? hi : Number(v) >= 45 ? mid : lo);
+    const trustRaw = player?.coach_trust ?? player?.coachTrust ?? player?.raw?.coach_trust ?? player?.source?.coach_trust;
+    const fitRaw = player?.role_satisfaction ?? player?.roleSatisfaction ?? player?.raw?.role_satisfaction ?? player?.source?.role_satisfaction;
+    const coach = text(player?.humanDossier?.trusts?.coach) || (word(trustRaw, "Trusted", "Earning it", "On a short leash") ? `${word(trustRaw, "Trusted", "Earning it", "On a short leash")} · ${Math.round(Number(trustRaw))}` : "");
+    const fit = text(player?.humanDossier?.current_state?.role_satisfaction || player?.humanDossier?.state?.role_satisfaction) || (word(fitRaw, "Happy with his role", "Accepts it", "Wants more") ? `${word(fitRaw, "Happy with his role", "Accepts it", "Wants more")} · ${Math.round(Number(fitRaw))}` : "");
     return [moraleLine(player) || blank, traitLine(player) || "No standout trait", coach || blank, fit || blank];
   }
   if (view === "transactions") {

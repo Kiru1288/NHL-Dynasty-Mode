@@ -961,10 +961,20 @@ def defense_impact_point_credit(player: Any, gp: int) -> float:
     minutes = float(toi or 0.0)
     if minutes > 60.0:
         per60 = minutes / 3600.0
-        if xga is not None:
-            credit += (2.40 - (xga / per60)) * (gp_i / 82.0) * 14.0
-        elif ga_on is not None:
-            credit += (2.50 - (ga_on / per60)) * (gp_i / 82.0) * 12.0
+        # Some lines carry on-ice goals against as a per-game rate, not a season total.
+        # Read as a total, 0.5 a game over a 60-game AHL year came out at 0.02 per 60
+        # and handed every defenceman about +33 points of "credit". A real season total
+        # can't sit under a quarter of a goal a game, so treat that as a rate.
+        def _total(v: Optional[float]) -> Optional[float]:
+            if v is None:
+                return None
+            return v * gp_i if (gp_i >= 10 and 0.0 < v < 0.25 * gp_i) else v
+
+        xga_t, ga_t = _total(xga), _total(ga_on)
+        if xga_t is not None and xga_t > 0.0:
+            credit += max(-12.0, min(12.0, (2.40 - (xga_t / per60)) * (gp_i / 82.0) * 14.0))
+        elif ga_t is not None and ga_t > 0.0:
+            credit += max(-12.0, min(12.0, (2.50 - (ga_t / per60)) * (gp_i / 82.0) * 12.0))
     return float(credit)
 
 
@@ -1278,12 +1288,14 @@ def _runway_development_floor(player: Any, age: int, gap: float, gp: int, level:
         return 0.0
     if gap < 5.0 or age > (25 if goalie else 23) or gp < (8 if goalie else 10):
         return 0.0
+    # Soft runway only pads an already-graded alright year. Meh seasons stay at 0;
+    # boom/good years come from the season grade table, not this floor.
     if level == "ahl":
-        per_gap, cap, full_gp = 0.26, 3.4, 45.0
+        per_gap, cap, full_gp = 0.08, 0.75, 45.0
     elif level == "echl":
-        per_gap, cap, full_gp = 0.22, 3.0, 45.0
+        per_gap, cap, full_gp = 0.06, 0.6, 45.0
     else:
-        per_gap, cap, full_gp = 0.22, 3.0, 50.0
+        per_gap, cap, full_gp = 0.06, 0.6, 50.0
     if goalie:
         # Goalies develop later and need starts: a starter's 30 games is a full year.
         full_gp = 30.0
@@ -1302,6 +1314,14 @@ def _runway_development_floor(player: Any, age: int, gap: float, gp: int, level:
             if toi_pg > 0:
                 usage = 0.75 + 0.30 * min(1.0, toi_pg / 17.0)
     return float(min(cap, gap * per_gap) * age_w * share * usage)
+
+
+# Season grade ladder (overall points). Booms stay rare and big, just not +15 big.
+BOOM_BASE, BOOM_EXTRA = 6.5, 2.5  # boom season: +6.5 to +9
+GOOD_BASE, GOOD_EXTRA = 3.5, 1.5  # good season: +3.5 to +5
+PROSPECT_SEASON_CAP = 10.0  # was 15
+GOALIE_SEASON_CAP_MINORS = 8.5
+GOALIE_SEASON_CAP_NHL = 4.0
 
 
 def season_growth_context(player: Any, *, bucket: str = "") -> Dict[str, Any]:
@@ -1350,34 +1370,32 @@ def season_growth_context(player: Any, *, bucket: str = "") -> Dict[str, Any]:
                 gain = 1.0
                 reason = "save percentage is ordinary once it is read as an NHL number"
             else:
-                gain = max(0.3, (sv - 0.910) / 0.008)
+                # Junior/European save percentages swing a lot on small samples: a full
+                # season counts in full, half a season half. Boom years still pay ~+5.
+                gain = max(0.2, min(5.0, (sv - 0.910) / 0.018)) * min(1.0, gp / 30.0)
                 reason = f"rights-held goalie, {sv:.3f} save percentage"
         else:
-            # A normal junior year is a point or two. A real point-per-game
-            # season is the thing that moves a prospect several overall.
+            # Affiliated prospects need real season grades or a 65 never climbs to
+            # potential: boom +6.5–9, good +3.5–5, alright +1–2, meh 0. (Booms were
+            # +10–15 a year: a prospect could go 65 -> 90 in two seasons.)
             if ppg >= 1.55:
-                gain = 4.2
-                reason = f"rights-held breakout, {ppg:.2f} points per game"
+                gain = BOOM_BASE + min(BOOM_EXTRA, (ppg - 1.55) * 5.0)
+                reason = f"rights-held boom season, {ppg:.2f} points per game"
             elif ppg >= 1.15:
-                gain = 2.6
-                reason = f"rights-held strong year, {ppg:.2f} points per game"
-            elif ppg >= 0.80:
-                gain = 1.5
-                reason = f"rights-held production, {ppg:.2f} points per game"
-            elif ppg >= 0.50:
-                gain = 0.7
-                reason = f"rights-held ordinary year, {ppg:.2f} points per game"
+                gain = GOOD_BASE + min(GOOD_EXTRA, (ppg - 1.15) * 4.0)
+                reason = f"rights-held good season, {ppg:.2f} points per game"
+            elif ppg >= 0.75:
+                gain = 1.0 + min(1.0, (ppg - 0.75) * 2.5)
+                reason = f"rights-held alright season, {ppg:.2f} points per game"
             else:
                 gain = 0.0
-                reason = f"quiet junior year, {ppg:.2f} points per game"
+                reason = f"meh junior year, {ppg:.2f} points per game"
             if gap < 4:
-                gain = min(gain, 0.8)
+                gain = min(gain, 1.5)
             gain *= _junior_age_ppg_factor(age)
-        gain = max(-1.0, min(6.0, gain))
+        gain = max(-1.0, min(PROSPECT_SEASON_CAP, gain))
     elif level in ("ahl", "echl"):
-        # The AHL is a development league and a place a journeyman can still
-        # get better. A kid with room grows on a real season. An older player
-        # grows when the year was actually productive. Neither grows on no games.
+        # Same boom / good / alright / meh ladder for NHL-affiliated minor-league kids.
         # ECHL: one level down, so the same overall should score more there.
         expected = 0.35 + max(0.0, ovr - 65.0) * 0.018
         if level == "echl":
@@ -1391,41 +1409,36 @@ def season_growth_context(player: Any, *, bucket: str = "") -> Dict[str, Any]:
             reason = "AHL season still early"
         else:
             beat = ppg - expected
-            if ppg >= 1.15 or beat >= 0.50:
-                gain = 3.6 + min(1.6, max(0.0, beat) * 2.5)
+            # Affiliated AHL ladder: boom +6.5–9, good +3.5–5, alright +1–2, meh 0.
+            if ppg >= 1.05 or beat >= 0.58:
+                gain = BOOM_BASE + min(BOOM_EXTRA, max(0.0, beat) * 3.5 + max(0.0, ppg - 1.05) * 3.0)
                 if journeyman and gap < 4.0:
-                    gain = min(gain, 2.4)
-                reason = f"AHL breakout, {ppg:.2f} points per game against a {expected:.2f} pace"
-            elif developing and (ppg >= 0.50 or beat >= 0.0):
-                gain = 2.6 if gap >= 10.0 else 2.0
-                reason = f"young AHL season with room to grow, {ppg:.2f} points per game"
-            elif ppg >= 0.90 or beat >= 0.22:
-                gain = 2.4 if developing else 2.2
-                reason = f"strong AHL year, {ppg:.2f} points per game"
-            elif ppg >= 0.70 or beat >= 0.15:
-                gain = 2.2 if developing else 1.6
-                reason = f"strong AHL year, {ppg:.2f} points per game"
-            elif developing and ppg >= 0.32:
-                gain = 1.6 if gap >= 8.0 else 1.2
-                reason = f"development year in the AHL, {ppg:.2f} points per game"
-            elif ppg >= 0.42 or beat >= -0.06:
-                gain = 1.2 if journeyman or gap >= 4.0 else 0.6
-                reason = f"productive AHL year, {ppg:.2f} points per game"
-            elif developing and gap >= 10.0 and ppg >= 0.22:
-                gain = 0.8
-                reason = f"tough AHL year, still a prospect with room, {ppg:.2f} points per game"
+                    gain = min(gain, 4.0)
+                reason = f"AHL boom season, {ppg:.2f} points per game against a {expected:.2f} pace"
+            elif ppg >= 0.78 or beat >= 0.28:
+                gain = GOOD_BASE + min(GOOD_EXTRA, max(0.0, beat) * 3.0)
+                if journeyman and gap < 4.0:
+                    gain = min(gain, 3.0)
+                reason = f"AHL good season, {ppg:.2f} points per game"
+            elif ppg >= 0.55 or beat >= 0.08:
+                gain = 1.0 + min(1.0, max(0.0, beat) * 2.0 + max(0.0, ppg - 0.55) * 2.0)
+                reason = f"AHL alright season, {ppg:.2f} points per game"
+            elif developing and ppg >= 0.48:
+                gain = 1.5 if gap >= 10.0 else 1.0
+                reason = f"AHL alright development year, {ppg:.2f} points per game"
             else:
                 gain = 0.0
-                reason = f"AHL year below the pace for this overall, {ppg:.2f} points per game"
-        _floor = _runway_development_floor(player, age, gap, gp, level)
-        if _floor > gain:
-            gain = _floor
-            reason = f"young AHL season with room to grow, {gp} games of development"
+                reason = f"meh AHL year, {ppg:.2f} points per game"
+        # Runway floor only softens an already-alright year — never invents growth on meh.
+        if gain > 0.0:
+            _floor = _runway_development_floor(player, age, gap, gp, level)
+            if _floor > gain:
+                gain = _floor
+                reason = f"young AHL season with room to grow, {gp} games of development"
         # Journeymen: the AHL rarely makes a 27-year-old better. Taper growth with
         # age (a true breakout still pays something) and let 30+ slip on a quiet year.
-        # Without this every AHL veteran gained ~+2 a season and none ever declined.
         if journeyman and gain > 0.0:
-            breakout = reason.startswith("AHL breakout")
+            breakout = "boom" in reason or reason.startswith("AHL boom")
             if age >= 31:
                 taper = 0.35 if breakout else 0.0
             elif age >= 29:
@@ -1439,13 +1452,26 @@ def season_growth_context(player: Any, *, bucket: str = "") -> Dict[str, Any]:
                 reason += f" (age {age} slows AHL growth)"
         # Age decline for minor-leaguers is applied once at year end
         # (_apply_minor_and_fa_aging_decline), not by the in-season tick.
-        gain = max(0.0, min(6.0, gain))
+        gain = max(0.0, min(PROSPECT_SEASON_CAP, gain))
         if _is_goalie(player) and sv is not None and gp >= 8:
             if getattr(player, "_dev_goalie_modest", False):
-                gain = min(gain, 1.4)
+                # Ordinary NHL-eq SV% is an alright development year, not a boom and not zero.
+                gain = 1.0 if developing else min(max(gain, 0.8), 1.4)
                 reason = "AHL save percentage is ordinary once it is read as an NHL number"
             else:
-                gain = max(gain, (sv - 0.905) / 0.006 + (1.5 if age <= 24 else 0.4))
+                # Goalie boom years still pay (+6–8.5), but an AHL .930 over 10 games is
+                # not a +15 season. The sample counts: 30+ games in full, fewer in part.
+                sv_gain = (sv - 0.905) / 0.012
+                if sv >= 0.930:
+                    sv_gain = max(sv_gain, 6.0 + min(2.5, (sv - 0.930) / 0.004 * 2.5))
+                elif sv >= 0.920:
+                    sv_gain = max(sv_gain, 3.0 + min(1.5, (sv - 0.920) / 0.005 * 1.5))
+                elif sv >= 0.910:
+                    sv_gain = max(sv_gain, 1.0)
+                else:
+                    sv_gain = 0.0
+                sv_gain = min(GOALIE_SEASON_CAP_MINORS, sv_gain) * min(1.0, 0.35 + gp / 40.0)
+                gain = max(gain * 0.7, sv_gain)
                 reason = f"AHL goalie, {sv:.3f} save percentage"
     else:
         surplus = getattr(player, "_dev_season_points_surplus", None)
@@ -1460,13 +1486,22 @@ def season_growth_context(player: Any, *, bucket: str = "") -> Dict[str, Any]:
                 reason = "goalie season without a save percentage yet"
             else:
                 # .905 is the league. Each chunk above it is a real year.
-                # Nothing here stops a historic save percentage.
-                gain = (save - 0.905) / 0.007
-                if age <= 26 and save >= 0.925:
-                    gain = max(gain, 4.0 + (save - 0.925) / 0.004)
-                elif age >= 33 and 0.0 < gain < 0.5:
-                    gain = min(gain, 0.4)
-                reason = f"goalie save percentage {save:.3f}"
+                # Goalies were climbing several overall a season on an ordinary
+                # .915; the same save percentage now moves them less.
+                # .905 is the league. A save percentage over a handful of starts is noise:
+                # the season counts in full at 25+ games. Young goalies with a big year
+                # still boom (up to ~+4); veterans don't climb on one hot stretch.
+                weight = min(1.0, max(0.25, gp / 25.0))
+                gain = (save - 0.905) / 0.016
+                if age <= 26 and save >= 0.925 and gp >= 15:
+                    gain = max(gain, 1.6 + (save - 0.925) / 0.010)
+                gain *= weight
+                if age >= 34:
+                    gain = min(gain, 0.5 if save < 0.925 else 1.0)
+                elif age >= 31:
+                    gain = min(gain, 1.5)
+                gain = min(gain, GOALIE_SEASON_CAP_NHL)
+                reason = f"goalie save percentage {save:.3f} over {gp} games"
         else:
             # The line moves with the job, the team, the on-ice results and
             # how the player feels. Points are still the main number.
@@ -1532,7 +1567,22 @@ def season_growth_context(player: Any, *, bucket: str = "") -> Dict[str, Any]:
         gain *= _cmd_knob("prog_decline", 1.0)
         if age >= 31:
             gain *= _cmd_knob("aging_curve", 1.0)
-    gain = max(-8.0, min(8.0, gain))
+    # A full year beside him is its own development. It does not replace a boom.
+    try:
+        from app.sim_engine.progression.transcendent_gravity import linemate_growth
+
+        _beside = int(getattr(player, "_games_beside_transcendent", 0) or 0)
+        _aura = linemate_growth(player, games=_beside)
+    except Exception:
+        _aura = 0.0
+    if _aura and gain < 6.0:
+        gain += _aura
+        reason = f"{reason}; the year beside him counted"
+    # Prospects can still boom; NHL roster stays tighter.
+    if level in ("rights", "ahl", "echl"):
+        gain = max(-2.0, min(PROSPECT_SEASON_CAP, gain))
+    else:
+        gain = max(-8.0, min(8.0, gain))
 
     try:
         setattr(player, "_season_growth_context", {
@@ -1561,11 +1611,16 @@ def offseason_growth_points(player: Any) -> float:
     if gain < 0.0:
         return 0.0
     extra = 0.0
-    if gain >= 0.5:
-        # The summer is its own period, and a good year is worth more than a point.
-        extra = max(1.5, min(3.0, gain * 0.70))
+    if gain >= BOOM_BASE:
+        # Boom seasons already paid the boom; summer does not stack another raise.
+        extra = 0.0
+    elif gain >= 0.5:
+        # Good / alright years still get a summer bump, capped so the year stays honest.
+        extra = max(1.0, min(2.0, gain * 0.4))
     elif gain >= 0.0 and gp >= 25 and age <= 26:
         extra = 1.0
+    if _is_goalie(player):
+        extra *= 0.5  # goalie years are noisier; the summer doesn't double down on one
     return float(extra) * max(0.0, _cmd_knob("offseason_growth", 1.0))
 
 
@@ -3229,14 +3284,478 @@ def _player_ovr99(player: Any) -> float:
     return ovr01 * 99.0 if ovr01 <= 1.5 else float(ovr01)
 
 
-def _growth_ceiling99(player: Any) -> Optional[float]:
-    raw = getattr(player, "_dev_real_ceiling", None)
+# ---------------------------------------------------------------------------
+# The card and the hidden ceiling.
+#
+# From draft day the potential on his card never changes. What moves is the hidden
+# ceiling: every season after the draft (D+1, D+2, ... junior, AHL, his first NHL
+# years) pushes it up or down on how he actually played. The user never sees it;
+# he only sees a player outgrow or stall short of his card.
+
+CEILING_SHIFT_MIN = -12.0
+CEILING_SHIFT_MAX = 10.0
+# Depth picks swing harder than blue chips (their ceilings were always the unknown).
+CEILING_BAND_SWING = {"blue_chip": 0.70, "first": 0.85, "middle": 1.0, "depth": 1.30}
+# How much a season counts, by seasons since his draft (D+1 = 1).
+CEILING_SEASON_WEIGHT = {1: 1.0, 2: 1.0, 3: 1.0, 4: 0.7, 5: 0.5}
+def season_analytics_score(player: Any) -> Optional[float]:
+    """On-ice analytics vs. even, in percentage points: xGF% and shot share (CF%).
+
+    +8 is a play-driver, -8 is getting buried. None when he has no NHL/AHL on-ice data.
+    """
+    parts: List[float] = []
+    xgf = getattr(player, "_dev_xgf_pct", None)
+    try:
+        if xgf is not None and float(xgf) > 0:
+            x = float(xgf)
+            x = x / 100.0 if x > 1.5 else x
+            parts.append((x - 0.5) * 100.0)
+    except (TypeError, ValueError):
+        pass
+    try:
+        cf = float(getattr(player, "_dev_cf", 0) or 0)
+        ca = float(getattr(player, "_dev_ca", 0) or 0)
+        if cf + ca >= 60:
+            parts.append((cf / (cf + ca) - 0.5) * 100.0)
+    except (TypeError, ValueError):
+        pass
+    if not parts:
+        return None
+    return float(sum(parts) / len(parts))
+
+
+def underuse_factor(player: Any, gp: int) -> float:
+    """0.3 for a regular, up to 0.75 for a player buried in the lineup (low minutes)."""
+    try:
+        toi = float(getattr(player, "_dev_toi_sec", 0) or 0)
+    except (TypeError, ValueError):
+        toi = 0.0
+    if toi <= 0 or gp <= 0:
+        return 0.3
+    per_game = toi / float(gp) / 60.0
+    full = 20.0 if _is_defense(player) else 17.0
+    low = 11.0 if _is_defense(player) else 9.0
+    if per_game >= full:
+        return 0.3
+    if per_game <= low:
+        return 0.75
+    return 0.3 + 0.45 * (full - per_game) / (full - low)
+
+
+def CEILING_AGE_WEIGHT(age: int) -> float:
+    """How much a season moves the ceiling outside the D+1..D+5 window, by age."""
+    if age <= 23:
+        return 1.0
+    if age <= 26:
+        return 0.7
+    if age <= 29:
+        return 0.45
+    if age <= 32:
+        return 0.3
+    return 0.2
+
+
+# Any other system that tries to move the card (reviews, tournaments, camps) is read
+# as a weak hint toward the hidden ceiling instead.
+CARD_WRITE_SIGNAL_SHARE = 0.35
+
+
+def _is_drafted(player: Any) -> bool:
+    try:
+        if int(getattr(player, "draft_overall_pick", 0) or 0) > 0:
+            return True
+    except (TypeError, ValueError):
+        pass
+    if bool(getattr(player, "drafted", False)) and bool(getattr(player, "draft_year", None)):
+        return True
+    # Imported real prospects: an NHL club holds his rights, but no draft record came with him.
+    if getattr(player, "nhl_rights_team_id", None) or getattr(player, "rights_team_id", None):
+        return True
+    # Everyone else past draft age (undrafted pros, Europeans, free agents) has a fixed
+    # card too. Only undrafted draft-eligible kids keep a moving scouting estimate.
+    return _get_player_age(player) >= 21
+
+
+def card_potential99(player: Any) -> Optional[float]:
+    raw = getattr(player, "_card_potential", None)
     if raw is None:
         return None
     try:
         return float(raw)
     except (TypeError, ValueError):
         return None
+
+
+# The card reads a little higher than the talent behind it, so a first-rounder never
+# shows a discouraging 83. Half of the bump is real (it feeds the hidden ceiling roll),
+# half is the optimism every draft card carries.
+CARD_BUMP = 1.5
+CARD_FLOOR_BY_PICK = ((15, 86.0), (32, 83.0), (96, 78.0))
+CARD_BUMP_VERSION = 2  # v1 was +3 with 88/85/80 floors: read a little too high
+CARD_BUMP_REAL_SHARE = 0.5
+
+
+def card_bump_for_pick(pick: int, pot99: float) -> float:
+    """Points added to a draft card: +3, and a floor for the early rounds."""
+    card = float(pot99) + CARD_BUMP
+    for last, floor in CARD_FLOOR_BY_PICK:
+        if 1 <= int(pick or 0) <= last:
+            card = max(card, floor)
+            break
+    return max(0.0, min(99.0, card) - float(pot99))
+
+
+def _ceiling_basis99(player: Any) -> float:
+    """The potential his hidden ceiling is rolled from: the card minus the optimism."""
+    pot = float(_scout_potential99(player))
+    bonus = _safe_float(getattr(player, "_card_bonus", 0.0), 0.0)
+    return pot - CARD_BUMP_REAL_SHARE * max(0.0, bonus)
+
+
+def _rebase_card_bump(player: Any, card: float) -> float:
+    """One-time correction: a card bumped under the old (+3) rule drops to the new bump."""
+    try:
+        setattr(player, "_card_bump_v", CARD_BUMP_VERSION)
+    except Exception:
+        return card
+    old = _safe_float(getattr(player, "_card_bonus", 0.0), 0.0)
+    if old <= 0.0:
+        return card
+    base = card - old
+    try:
+        pick = int(getattr(player, "draft_overall_pick", 0) or 0)
+    except (TypeError, ValueError):
+        pick = 0
+    new = card_bump_for_pick(pick, base)
+    if new >= old - 0.05:
+        return card
+    card = round(min(99.0, base + new), 2)
+    try:
+        setattr(player, "_card_bonus", round(new, 2))
+        if getattr(player, "_card_potential", None) is not None:
+            setattr(player, "_card_potential", card)
+        from app.sim_engine.progression.potential import write_player_potential99
+
+        setattr(player, "_card_write_bypass", True)
+        write_player_potential99(player, card)
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
+    finally:
+        try:
+            setattr(player, "_card_write_bypass", False)
+        except Exception:
+            pass
+    return card
+
+
+def stamp_card_potential(player: Any, *, force: bool = False) -> Optional[float]:
+    """Freeze the potential on his card (drafted players). Returns the card value.
+
+    A young drafted player without a card bump yet (classes built before the bump, or
+    an existing save) gets it once here, then the card never moves again.
+    """
+    if player is None or not _is_drafted(player):
+        return None
+    existing = card_potential99(player)
+    if getattr(player, "_card_bonus", None) is not None and int(getattr(player, "_card_bump_v", 1) or 1) < CARD_BUMP_VERSION:
+        rebased = _rebase_card_bump(player, existing if existing is not None else float(_scout_potential99(player)))
+        if existing is not None:
+            existing = rebased
+    if existing is not None and not force:
+        return existing
+    pot = float(_scout_potential99(player))
+    if pot <= 40.0:
+        return None
+    if getattr(player, "_card_bonus", None) is None and _get_player_age(player) <= 24:
+        try:
+            pick = int(getattr(player, "draft_overall_pick", 0) or 0)
+        except (TypeError, ValueError):
+            pick = 0
+        bonus = card_bump_for_pick(pick, pot)
+        try:
+            setattr(player, "_card_bonus", round(bonus, 2))
+        except Exception:
+            bonus = 0.0
+        if bonus > 0.0:
+            pot = min(99.0, pot + bonus)
+            try:
+                from app.sim_engine.progression.potential import write_player_potential99
+
+                setattr(player, "_card_write_bypass", True)
+                write_player_potential99(player, pot)
+            except Exception:
+                _swallowed_log.debug("suppressed exception", exc_info=True)
+            finally:
+                try:
+                    setattr(player, "_card_write_bypass", False)
+                except Exception:
+                    pass
+    try:
+        setattr(player, "_card_potential", round(pot, 2))
+        setattr(player, "_card_bump_v", CARD_BUMP_VERSION)
+    except Exception:
+        return None
+    return pot
+
+
+def add_ceiling_shift(player: Any, delta: float, *, season: Any = None, reason: str = "") -> float:
+    """Move the hidden ceiling. Returns what actually moved after the bounds."""
+    cur = _safe_float(getattr(player, "_dev_ceiling_shift", 0.0), 0.0)
+    new = max(CEILING_SHIFT_MIN, min(CEILING_SHIFT_MAX, cur + float(delta)))
+    moved = new - cur
+    if abs(moved) < 1e-6:
+        return 0.0
+    try:
+        setattr(player, "_dev_ceiling_shift", round(new, 3))
+        log = list(getattr(player, "_dev_ceiling_log", None) or [])
+        log.append({"season": str(season or getattr(player, "_active_dev_season", "") or ""), "delta": round(moved, 2), "why": reason})
+        setattr(player, "_dev_ceiling_log", log[-10:])
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
+    return moved
+
+
+def ensure_hidden_ceiling(player: Any) -> Optional[float]:
+    """Every player has a hidden ceiling, not only draft picks. Rolled once, seeded by id.
+
+    23 and under use the prospect roll. 24-28 land a few points either side of the card
+    (some still have a gear left, some are already done). Veterans mostly sit at their
+    level with a little late-bloom room. It never starts below today's overall; seasons
+    move it from there.
+    """
+    if player is None or getattr(player, "retired", False):
+        return None
+    if getattr(player, "_dev_real_ceiling", None) is not None:
+        return _growth_ceiling99(player)
+    age = _get_player_age(player)
+    if age <= 23:
+        try:
+            assign_prospect_realization(player)
+        except Exception:
+            _swallowed_log.debug("suppressed exception", exc_info=True)
+        if getattr(player, "_dev_real_ceiling", None) is not None:
+            return _growth_ceiling99(player)
+    try:
+        ovr99 = _player_ovr99(player)
+        basis = _ceiling_basis99(player)
+    except Exception:
+        return None
+    if ovr99 <= 0:
+        return None
+    r = _realization_rng(player)
+    r.random()
+    if age <= 28:
+        room = max(0.0, basis - ovr99)
+        ceiling = ovr99 + room * r.uniform(0.35, 1.0) + r.gauss(0.0, 1.6)
+    else:
+        ceiling = ovr99 + max(0.0, r.gauss(0.2, 1.1))
+    ceiling = max(ovr99, min(99.0, ceiling))
+    try:
+        setattr(player, "_dev_real_ceiling", round(float(ceiling), 2))
+        setattr(player, "_dev_realization_base_ovr", round(float(ovr99), 2))
+        setattr(player, "_dev_realization_pot", round(float(max(basis, ovr99)), 2))
+        if getattr(player, "_dev_realization", None) is None:
+            span = max(0.5, basis - ovr99)
+            setattr(player, "_dev_realization", round(max(0.05, min(0.98, (ceiling - ovr99) / span)), 4))
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
+    return _growth_ceiling99(player)
+
+
+HIDDEN_EDGE_PER_POINT = 0.40
+HIDDEN_EDGE_MAX = 3.5
+
+
+def refresh_hidden_edge(player: Any) -> float:
+    """How much better than his overall a player actually plays (game engine only).
+
+    0.4 per point of room under his hidden ceiling, up to +3.5, through age 27. A kid
+    the scouts undersold out-drives his rating on the ice; a stalled one gets nothing.
+    Never shown; the user can only see it in the analytics.
+    """
+    edge = 0.0
+    try:
+        age = _get_player_age(player)
+        ceiling = _growth_ceiling99(player)
+        if ceiling is not None and age <= 27:
+            room = float(ceiling) - _player_ovr99(player)
+            taper = 1.0 if age <= 24 else 0.6
+            edge = max(0.0, min(HIDDEN_EDGE_MAX, room * HIDDEN_EDGE_PER_POINT * taper))
+    except Exception:
+        edge = 0.0
+    try:
+        setattr(player, "_hidden_edge", round(edge, 2))
+        cache = getattr(player, "_gm_runtime_cache", None)
+        if isinstance(cache, dict):
+            cache.clear()
+    except Exception:
+        pass
+    return edge
+
+
+def card_write_signal(player: Any, attempted99: float, card99: float) -> float:
+    """Another system tried to move the card: a small hint for the hidden ceiling.
+
+    Capped at +/-2 per season, ignored past 26, and a "floor potential to overall"
+    write carries no information (it fires daily), so it never moves anything.
+    """
+    diff = float(attempted99) - float(card99)
+    if abs(diff) < 0.5:
+        return 0.0
+    if diff > 0 and float(attempted99) <= _player_ovr99(player) + 0.6:
+        return 0.0
+    key = str(getattr(player, "_active_dev_season", None) or "season")
+    if str(getattr(player, "_dev_signal_season", "")) != key:
+        try:
+            setattr(player, "_dev_signal_season", key)
+            setattr(player, "_dev_signal_sum", 0.0)
+        except Exception:
+            return 0.0
+    used = _safe_float(getattr(player, "_dev_signal_sum", 0.0), 0.0)
+    want = max(-2.0, min(2.0, diff * CARD_WRITE_SIGNAL_SHARE))
+    room = (2.0 - used) if want > 0 else (-2.0 - used)
+    step = min(want, room) if want > 0 else max(want, room)
+    if abs(step) < 0.05:
+        return 0.0
+    moved = add_ceiling_shift(player, step, season=key, reason="signal")
+    try:
+        setattr(player, "_dev_signal_sum", round(used + moved, 3))
+    except Exception:
+        pass
+    return moved
+
+
+def enforce_card_potential(player: Any) -> float:
+    """Put the card back if anything moved it; the move becomes a hidden-ceiling hint."""
+    card = stamp_card_potential(player)
+    try:
+        ensure_hidden_ceiling(player)
+        refresh_hidden_edge(player)
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
+    if card is None:
+        return 0.0
+    now = float(_scout_potential99(player))
+    diff = now - card
+    if abs(diff) < 0.5:
+        return 0.0
+    card_write_signal(player, now, card)
+    try:
+        from app.sim_engine.progression.potential import write_player_potential99
+
+        setattr(player, "_card_write_bypass", True)
+        write_player_potential99(player, card)
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
+    finally:
+        try:
+            setattr(player, "_card_write_bypass", False)
+        except Exception:
+            pass
+    return diff
+
+
+def _seasons_since_draft(player: Any, season: Any) -> int:
+    try:
+        dy = int(getattr(player, "draft_year", 0) or 0)
+        if dy <= 0:
+            # No draft record (imported rights): assume he was drafted at 18.
+            dy = int(season) - max(0, _get_player_age(player) - 18)
+        return int(season) - dy
+    except (TypeError, ValueError):
+        return 0
+
+
+# How far the hidden ceiling may sit above the potential on his card, by draft slot.
+# Top picks are scouted to death: what you see is close to what you get. Depth picks
+# are where the hidden ceiling matters: wider misses, but the real gems live there.
+CEILING_FREE_OVER_POT = 4.0  # default / middle rounds
+CEILING_EXCESS_SHARE = 0.35
+CEILING_BAND_ALLOWANCE = {
+    "blue_chip": (1.5, 0.15),  # picks 1-15
+    "first": (2.5, 0.25),  # 16-32
+    "middle": (4.0, 0.35),  # rounds 2-3
+    "depth": (6.5, 0.55),  # rounds 4-7
+}
+# (within 2 of potential, 3-7 short; the rest bust 9-14) and (gem chance, gem size)
+REALIZATION_BY_BAND = {
+    "blue_chip": ((0.52, 0.94), (0.0, (0.0, 0.0))),
+    "first": ((0.43, 0.90), (0.03, (1.0, 4.0))),
+    # Gems trimmed (were 7% / +2-6 and 14% / +3-9): late-round steals were turning up
+    # in nearly every class's top 32. Still there, just rarer.
+    "middle": ((0.36, 0.87), (0.045, (2.0, 5.0))),
+    "depth": ((0.30, 0.82), (0.08, (2.5, 7.0))),
+}
+
+
+def draft_band(player: Any) -> str:
+    """blue_chip / first / middle / depth from his draft slot ("" if unknown)."""
+    try:
+        pick = int(getattr(player, "draft_overall_pick", 0) or 0)
+    except (TypeError, ValueError):
+        pick = 0
+    if 1 <= pick <= 15:
+        return "blue_chip"
+    if 16 <= pick <= 32:
+        return "first"
+    if 33 <= pick <= 96:
+        return "middle"
+    if pick >= 97:
+        return "depth"
+    return ""  # undrafted / unknown slot: the original roll and allowance
+
+
+def _growth_ceiling99(player: Any) -> Optional[float]:
+    raw = getattr(player, "_dev_real_ceiling", None)
+    if raw is None:
+        if abs(_safe_float(getattr(player, "_dev_ceiling_shift", 0.0), 0.0)) > 0.01 and _get_player_age(player) <= 26:
+            if card_potential99(player) is not None:
+                return _apply_ceiling_shift(player, _ceiling_basis99(player))
+        return None
+    try:
+        ceiling = float(raw)
+    except (TypeError, ValueError):
+        return None
+    # The ceiling is rolled once, from draft-day potential. Scouting reviews then cut
+    # many cards by 10-16 points while the ceiling stayed put, so a #168 pick showing
+    # 75 potential still grew toward 91. Up to 4 points over the card is a real hidden
+    # gem; past that only a third of the old roll survives.
+    try:
+        pot = float(_ceiling_basis99(player))
+    except Exception:
+        pot = 0.0
+    # Damp against the potential he was first rolled from (or a lower card after a
+    # review), never against a card that grew with him. Year-end floors potential to
+    # OVR; measured against that, every good year loosened the damping until a #180
+    # pick reached his full raw roll (76/82 → 81/84 → 87/87 → 90/90 → 93/93).
+    if pot > 40.0:
+        # The potential the hidden ceiling was rolled from; else the first card we damped against.
+        anchor = getattr(player, "_dev_realization_pot", None) or getattr(player, "_ceiling_pot_anchor", None)
+        try:
+            anchor = float(anchor) if anchor is not None else None
+        except (TypeError, ValueError):
+            anchor = None
+        if anchor is None or anchor <= 40.0:
+            try:
+                setattr(player, "_ceiling_pot_anchor", round(pot, 2))
+            except Exception:
+                pass
+        else:
+            pot = min(pot, anchor)
+    free, share = CEILING_BAND_ALLOWANCE.get(draft_band(player), (CEILING_FREE_OVER_POT, CEILING_EXCESS_SHARE))
+    if pot > 40.0 and ceiling > pot + free:
+        ceiling = pot + free + share * (ceiling - pot - free)
+    return _apply_ceiling_shift(player, ceiling)
+
+
+def _apply_ceiling_shift(player: Any, ceiling: float) -> float:
+    """Rolled ceiling + what his seasons since the draft have done to it (hidden)."""
+    shift = _safe_float(getattr(player, "_dev_ceiling_shift", 0.0), 0.0)
+    out = float(ceiling) + shift
+    # A bad year takes away future growth, not the player he already is.
+    if _get_player_age(player) <= 26:
+        out = max(out, _player_ovr99(player))
+    return float(max(40.0, min(99.0, out)))
 
 
 def _realization_room99(player: Any) -> Optional[float]:
@@ -3246,19 +3765,23 @@ def _realization_room99(player: Any) -> Optional[float]:
     return float(ceiling) - _player_ovr99(player)
 
 
-def roll_prospect_realization(rng: random.Random, gap_points: float) -> float:
+def roll_prospect_realization(rng: random.Random, gap_points: float, band: str = "") -> float:
     """Hidden share of (potential − overall) he actually reaches.
 
     Mean is about 0.75 on a normal prospect gap. About 37% finish within 2 of
-    the scouted potential, most finish 3–8 short, and some bust.
+    the scouted potential, most finish 3–8 short, and some bust. With a draft
+    ``band`` the split moves: top picks are surer things, depth picks swing more.
     """
     gap = max(1.0, float(gap_points))
     if gap <= 3.0:
         return float(rng.uniform(0.70, 0.98))
+    near, mid = (0.37, 0.88)
+    if band in REALIZATION_BY_BAND:
+        near, mid = REALIZATION_BY_BAND[band][0]
     roll = rng.random()
-    if roll < 0.37:
+    if roll < near:
         short = rng.uniform(0.0, 2.0)
-    elif roll < 0.88:
+    elif roll < mid:
         short = rng.uniform(3.0, 7.0)
     else:
         short = rng.uniform(9.0, 14.0)
@@ -3291,8 +3814,15 @@ def assign_prospect_realization(player: Any, rng: Any = None, *, force: bool = F
             ceiling = _growth_ceiling99(player)
             # Rolled before potential was on the card. The hidden ceiling sat on
             # today's overall, so a 78/90 never moved again.
+            # Only a roll that sat on his overall at the time is broken. A player who
+            # grew INTO a real ceiling (and then had his card raised) has reached it;
+            # re-rolling him lifted a #164 pick's hidden ceiling 83.5 -> 91.5 -> 97.
+            _raw_c = _safe_float(getattr(player, "_dev_real_ceiling", None), 0.0)
+            _base_c = _safe_float(getattr(player, "_dev_realization_base_ovr", None), _raw_c)
+            _legacy_roll = _raw_c <= _base_c + 1.5
             if (
                 ceiling is not None
+                and _legacy_roll
                 and pot99 - ovr99 >= 4.0
                 and float(ceiling) <= ovr99 + 1.5
             ):
@@ -3314,16 +3844,34 @@ def assign_prospect_realization(player: Any, rng: Any = None, *, force: bool = F
     if not force and _get_player_age(player) > 23:
         return None
     ovr99 = _player_ovr99(player)
-    pot99 = _scout_potential99(player)
+    pot99 = _ceiling_basis99(player)
     gap = pot99 - ovr99
     if gap <= 0.5:
         realization = 1.0
         ceiling = pot99
     else:
         roller = rng if isinstance(rng, random.Random) else _realization_rng(player)
-        realization = roll_prospect_realization(roller, gap)
+        band = draft_band(player) if _get_player_age(player) <= 21 else ""
+        realization = roll_prospect_realization(roller, gap, band)
         ceiling = ovr99 + realization * gap
     ceiling = min(float(pot99), max(float(ovr99), float(ceiling)))
+    # The hidden gem: a depth pick the scouts undersold. His real ceiling is above the
+    # card. Much likelier late than early; never on a blue-chip pick.
+    if gap > 0.5 and _get_player_age(player) <= 21:
+        gem_p, (g_lo, g_hi) = REALIZATION_BY_BAND.get(draft_band(player), (None, (0.0, (0.0, 0.0))))[1]
+        gem_rng = _realization_rng(player)
+        gem_rng.random()
+        if gem_p and gem_rng.random() < gem_p:
+            ceiling = min(99.0, float(pot99) + gem_rng.uniform(g_lo, g_hi))
+            realization = max(float(realization), 1.0)
+    # Character risk: a red-flag prospect's outcome is wider. Some never put it
+    # together, most land near a normal path, a few mature and use all of it.
+    if gap > 0.5 and bool(getattr(player, "character_concerns", False)) and not getattr(player, "cant_miss", False):
+        outcome, realization, ceiling = _character_outcome(player, ovr99, pot99, realization, ceiling)
+        try:
+            setattr(player, "_character_outcome", outcome)
+        except Exception:
+            pass
     try:
         setattr(player, "_dev_realization", round(float(realization), 4))
         setattr(player, "_dev_realization_base_ovr", round(float(ovr99), 2))
@@ -3334,43 +3882,117 @@ def assign_prospect_realization(player: Any, rng: Any = None, *, force: bool = F
     return float(realization)
 
 
+# Hidden outcome for a prospect with character concerns, rolled once and seeded.
+# (share, realization multiplier range or floor). Shown to the user only as odds.
+CHARACTER_OUTCOMES = (
+    ("washout", 0.30, (0.20, 0.50)),   # never puts it together: a fraction of the gap
+    ("uneven", 0.45, (0.80, 1.00)),    # a normal-ish path with rough patches
+    ("matures", 0.25, None),           # grows up: reaches (nearly) all of it
+)
+
+
+def _character_outcome(player: Any, ovr99: float, pot99: float, realization: float, ceiling: float) -> Tuple[str, float, float]:
+    r = _realization_rng(player)
+    r.seed(f"character|{r.random()}")
+    u = r.random()
+    acc = 0.0
+    gap = max(0.0, float(pot99) - float(ovr99))
+    for name, share, rng_mult in CHARACTER_OUTCOMES:
+        acc += share
+        if u < acc:
+            if rng_mult is None:
+                real = max(float(realization), r.uniform(0.92, 1.0))
+            else:
+                real = float(realization) * r.uniform(*rng_mult)
+            new_ceiling = float(ovr99) + max(0.0, real) * gap
+            return name, round(real, 4), max(float(ovr99), min(float(pot99), new_ceiling))
+    return "uneven", float(realization), float(ceiling)
+
+
 def nudge_prospect_realization(player: Any, season: Any = None) -> float:
-    """A good year opens the hidden ceiling a little. A bad year closes it."""
-    raw = getattr(player, "_dev_realization", None)
-    if raw is None:
-        return 0.0
+    """One season moves his hidden ceiling (once per season, D+1 through about D+5).
+
+    The signal is production against what his rating and minutes should produce, at
+    whatever level he played: junior and Europe (NHL-equivalent), the AHL, or his first
+    NHL years. A big year lifts the ceiling, a bad one lowers it. Depth picks swing more.
+    The card never changes. Returns the points moved.
+    """
     key = str(season if season not in (None, "") else getattr(player, "_active_dev_season", None) or "year")
     if str(getattr(player, "_dev_realization_nudged_season", "")) == key:
         return 0.0
-    gp = _get_games_played(player)
-    if gp < 15:
+    stamp_card_potential(player)
+    if card_potential99(player) is None:
         return 0.0
+    ensure_hidden_ceiling(player)
+    age = _get_player_age(player)
+    d_n = _seasons_since_draft(player, key)
+    weight = CEILING_SEASON_WEIGHT.get(d_n, 0.0) if d_n >= 1 else 0.0
+    # Past the draft window the ceiling still breathes, less with age.
+    weight = max(weight, CEILING_AGE_WEIGHT(age))
+    if weight <= 0.0:
+        return 0.0
+    gp = _get_games_played(player)
+    try:
+        setattr(player, "_dev_realization_nudged_season", key)
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
+    if gp < 15:
+        return 0.0  # hurt or buried all year: no read on him either way
     if _is_goalie(player):
         prod = _safe_attr_float(
             player,
             ["production_score", "recent_performance_score", "points_signal", "production"],
             0.5,
         )
-        delta = 0.05 if prod >= 0.70 else (-0.05 if prod <= 0.42 else 0.0)
+        raw = (prod - 0.56) * 14.0
     else:
         surplus = float(getattr(player, "_dev_season_points_surplus", 0.0) or 0.0)
-        delta = 0.05 if surplus >= 6.0 else (-0.05 if surplus <= -6.0 else 0.0)
-    try:
-        setattr(player, "_dev_realization_nudged_season", key)
-    except Exception:
-        _swallowed_log.debug("suppressed exception", exc_info=True)
-    if delta == 0.0:
+        # Points above/below what he should have scored, as a 60-game pace. Junior and
+        # European lines run about +0.065 a game over their NHL-equivalent expectation
+        # for everyone, so that much is a normal year there, not a good one.
+        level = str(getattr(player, "_dev_growth_league", "") or "").upper()
+        bias = 0.0 if level in ("", "NHL", "AHL", "ECHL") else 0.065
+        pace = (surplus / max(1, gp) - bias) * 60.0
+        raw = pace * 0.15  # +20 over a 60-game pace is a monster year (+3)
+        if abs(pace) < 3.0:
+            raw *= 0.4  # an ordinary year barely moves it
+        # Analytics are half the read, and most of it for a player the coach under-used:
+        # a fourth-liner with a 58% xGF and real possession numbers is telling you something
+        # his points can't.
+        a_gap = getattr(player, "_analytics_gap", None)
+        a_score = season_analytics_score(player)
+        if a_gap is not None or a_score is not None:
+            u = underuse_factor(player, gp)
+            if a_gap is not None:
+                # Team-relative, league-normed read: "plays like overall + X".
+                a_raw = max(-3.0, min(3.0, float(a_gap) * 0.6))
+            else:
+                a_raw = max(-3.0, min(3.0, float(a_score) * 0.22))
+            raw = raw * (1.0 - u) + a_raw * u
+    raw = max(-3.0, min(3.0, raw))
+    delta = raw * weight * CEILING_BAND_SWING.get(draft_band(player), 1.0)
+    # Not everything shows up in the box score: a hidden wobble every year, and now and
+    # then something clicks (or a step is gone). This is what keeps careers from being
+    # a straight line. Seeded per player and season, so a reload doesn't reroll it.
+    hr = _realization_rng(player)
+    hr.seed(f"{hr.random()}|{key}")
+    youth = 1.0 if age <= 23 else 0.75 if age <= 27 else 0.45
+    delta += hr.gauss(0.0, 0.8) * youth
+    event = ""
+    roll = hr.random()
+    if age <= 27 and roll < 0.06:
+        delta += hr.uniform(2.0, 4.0)
+        event = " +clicked"
+    elif age >= 24 and roll > 0.94:
+        delta -= hr.uniform(2.0, 4.0) * (0.6 if age <= 26 else 1.0)
+        event = " -lost a step"
+    if abs(delta) < 0.05:
         return 0.0
-    realization = max(0.05, min(0.98, float(raw) + delta))
-    base = float(getattr(player, "_dev_realization_base_ovr", _player_ovr99(player)) or 0.0)
-    pot = float(getattr(player, "_dev_realization_pot", _scout_potential99(player)) or base)
-    ceiling = min(pot, base + realization * max(0.0, pot - base))
-    try:
-        setattr(player, "_dev_realization", round(realization, 4))
-        setattr(player, "_dev_real_ceiling", round(ceiling, 2))
-    except Exception:
-        _swallowed_log.debug("suppressed exception", exc_info=True)
-    return float(delta)
+    level = str(getattr(player, "_dev_growth_league", "") or "").upper() or "season"
+    tag = f"D+{d_n}" if 1 <= d_n <= 5 else f"age {age}"
+    moved = float(add_ceiling_shift(player, delta, season=key, reason=f"{tag} {level.lower()} {'up' if delta > 0 else 'down'}{event}"))
+    refresh_hidden_edge(player)
+    return moved
 
 
 def record_season_form(player: Any, overperf: float, ovr99: float) -> None:
@@ -3544,6 +4166,7 @@ def calculate_season_growth_budget(
         age_for_ceiling <= 25
         and scout_pot - ovr99_now >= 6.0
         and (ceiling99 is None or float(ceiling99) <= ovr99_now + 1.5)
+        and _safe_float(getattr(player, "_dev_ceiling_shift", 0.0), 0.0) > -0.5
     ):
         # Displayed potential is the destination when the hidden ceiling is stuck.
         expected = max(
@@ -4096,6 +4719,15 @@ def settle_season_displayed_ovr(
     target = float(shown)
     cur = float(player_current_ovr_01(player))
     actual = (cur - float(start_01)) * 99.0
+    # Settling rounds a year's growth; it never carries him through his hidden ceiling.
+    # (A stale season-start reading made every year look "owed" and pushed players
+    # past it by about a point a year.)
+    try:
+        _ceil = _growth_ceiling99(player)
+    except Exception:
+        _ceil = None
+    if _ceil is not None:
+        target = min(target, max(actual, float(_ceil) - float(start_01) * 99.0))
     if actual + 0.30 < target:
         ensure_displayed_ovr_delta(
             player,
@@ -4111,10 +4743,14 @@ def settle_season_displayed_ovr(
     # spray that crossed into the next one.
     ratings = getattr(player, "ratings", None)
     start_disp = int(display_rating(start_01))
+    # Only pull back a spray this call made. Points he already had when settling began
+    # (a World Juniors boost, a camp bump) are not "overshoot": cutting them walked junior
+    # goalies down 3-5 overall in the middle of a season.
+    allowed = max(shown, int(display_rating(cur)) - start_disp)
     if isinstance(ratings, dict) and ratings:
         for _ in range(5):
             shown_now = int(display_rating(player_current_ovr_01(player))) - start_disp
-            if shown_now <= shown:
+            if shown_now <= allowed:
                 break
             skill_keys = [k for k in ratings.keys() if str(k).lower() not in _META_RATING_KEYS]
             if not skill_keys:
@@ -5056,10 +5692,9 @@ _PROSPECT_POT_MIN_GP = 12
 def prospect_year_cap(player: Any, phase: str = "NORMAL") -> float:
     """One season of prospect OVR growth, on the 0–1 scale, scaled by the gap to potential.
 
-    A flat 0.028 cap is about +2.8 overall and pins a 78 with 92 potential in the
-    high 70s. 0.40 × (potential − overall) / 99 puts that same gap near +5.6,
-    inside 4–7, and a 4-point gap stays near +1.6. The ceiling is +7, or +8 for
-    a top-10 pick or an elite curve.
+    Boom seasons can pay up to ~+15 overall when the stats grade that high
+    (via prospect_year_payment). The gap-scaled baseline here covers ordinary
+    runway years so a 65 with a 90 ceiling can still climb without a boxcar.
     """
     profile = resolve_development_profile(player)
     pot = float(profile.get("expected_ceiling", 0.5) or 0.5)
@@ -5070,19 +5705,19 @@ def prospect_year_cap(player: Any, phase: str = "NORMAL") -> float:
     if realized is not None:
         pot99 = float(realized)
     gap = max(0.0, pot99 - ovr99)
-    share = 0.40
+    share = 0.45
     age = _get_player_age(player)
     if 18 <= age <= 22 and gap > 0.0:
         # 18-22: spread the remaining gap over the years left to ~23 instead of a flat
-        # 40% a year. 40% front-loaded the whole climb into two seasons (a 10-point
-        # gap paid +4, +2.4, +1.4, ...), which read as "nobody grows after year 2".
+        # share a year. Still lets a big gap pay a real season without dumping it all
+        # into year one.
         years_left = max(1.25, 23.5 - float(age))
-        share = max(0.33, min(0.55, 1.6 / years_left))
+        share = max(0.38, min(0.62, 1.85 / years_left))
     if realized is not None:
         # Pay toward the hidden ceiling, and do not step past it.
-        cap = min(0.07, share * gap / 99.0, gap / 99.0)
+        cap = min(PROSPECT_SEASON_CAP / 99.0, share * gap / 99.0, gap / 99.0)
     else:
-        cap = max(0.015, min(0.07, share * gap / 99.0))
+        cap = max(0.015, min(PROSPECT_SEASON_CAP / 99.0, share * gap / 99.0))
     pick = 99
     ident = getattr(player, "identity", None)
     sources = (
@@ -5106,9 +5741,9 @@ def prospect_year_cap(player: Any, phase: str = "NORMAL") -> float:
         or bool(getattr(player, "_pipeline_franchise_flag", False))
     )
     if elite:
-        cap = min(0.08, cap + 0.01)
+        cap = min(PROSPECT_SEASON_CAP / 99.0 + 0.01, cap + 0.01)
     if str(phase or "").upper() == "SPIKE":
-        cap = min(0.09, cap + 0.008)
+        cap = min(PROSPECT_SEASON_CAP / 99.0 + 0.015, cap + 0.01)
     cap *= _elite_growth_scale(ovr99)
     if realized is not None:
         cap = min(float(cap), gap / 99.0)
@@ -5157,13 +5792,21 @@ def _prospect_payment_multiplier(player: Any) -> float:
 def prospect_year_payment(player: Any, phase: str = "NORMAL") -> float:
     """Gap-scaled prospect year, after the age weight or the modest-goalie cut.
 
-    An AHL breakout or a big junior year replaces that with the season the
-    stats actually earned, which can run from a few points up to 10.
+    Once an AHL/junior counting line exists, the season grade is the year:
+    boom +10–15, good +5–7, alright +1–2, meh 0. Gap runway only fills in
+    before enough games have been played.
     """
     paid = float(prospect_year_cap(player, phase)) * _prospect_payment_multiplier(player)
     ctx = season_growth_context(player)
-    if ctx.get("level") in ("ahl", "echl", "rights") and ctx.get("has_line") and float(ctx.get("gain") or 0.0) > 0:
-        paid = max(paid, float(ctx["gain"]) / 99.0)
+    if ctx.get("level") in ("ahl", "echl", "rights") and ctx.get("has_line"):
+        paid = float(ctx.get("gain") or 0.0) / 99.0
+    # Never pay more overall than the remaining gap to potential.
+    try:
+        pot99 = float(_scout_potential99(player))
+        ovr99 = float(_get_player_ovr_0_100(player))
+        paid = min(paid, max(0.0, (pot99 - ovr99) / 99.0))
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
     return float(paid)
 
 
@@ -5314,7 +5957,8 @@ def apply_prospect_in_season_pulse(player: Any, rng: Any, season_id: Any) -> flo
     cum_target = total * min(1.0, progress * rng.uniform(0.9, 1.1))
     achieved = ovr_before_01 - float(plan["start_ovr01"])
     step = cum_target - achieved
-    step = max(-0.008, min(0.008, float(step)))
+    # Boom years (~+15 OVR) need a wider pulse so catch-up can finish the schedule.
+    step = max(-0.016, min(0.016, float(step)))
     if (total > 0 and step <= 0.0004) or (total < 0 and step >= -0.0004) or total == 0:
         return _finish_prospect_pulse(player, plan, rng, ovr_before_01)
     archetype = str(getattr(player, "_dev_archetype", "") or "") or None
@@ -5564,11 +6208,18 @@ def apply_live_overall_step(player: Any, *, season_id: Any, bucket: str, day: in
     # down on every tick, which walked a 38-year-old down 25 overall.
     if gained <= -6.0 and target < 0:
         return 0
-    if gained >= 6.0 and target > 0:
+    # Prospects can bank boom seasons up to the prospect cap; NHL live ticks stay near +6.
+    live_cap = PROSPECT_SEASON_CAP if str(ctx.get("level") or "") in ("rights", "ahl", "echl") else 6.0
+    if gained >= live_cap and target > 0:
         return 0
-    if gained > target + 0.5:
+    # Only a graded season moves the card. Before, a player below his October mark
+    # (summer age decline, an early slump) with a 0 target was ticked back UP to it,
+    # which quietly undid aging: 36-38-year-old goalies gained +3 to +4 by February.
+    # Goalies are never walked down by the tick (a cold run is not a lost skill).
+    has_line = bool(ctx.get("has_line"))
+    if gained > target + 1.5 and (has_line or target < 0.0) and not _is_goalie(player):
         direction = -1
-    elif gained < target - 0.5:
+    elif gained < target - 0.5 and target >= 1.0:
         direction = 1
     else:
         return 0

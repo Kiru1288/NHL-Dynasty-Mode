@@ -16,6 +16,10 @@ def _slim_row(row: Any) -> Any:
     if not isinstance(row, dict):
         return row
     out = {k: v for k, v in row.items() if k not in _HEAVY and k not in ("playerId",)}
+    # The list shows the destination-fit chip: keep its label and score, drop the breakdown.
+    fit = row.get("destination_fit")
+    if isinstance(fit, dict) and (fit.get("label") or fit.get("score") is not None):
+        out["destination_fit"] = {"label": fit.get("label"), "score": fit.get("score")}
     it = out.get("interested_teams")
     if isinstance(it, list) and len(it) > 4:
         out["interested_teams"] = it[:4]
@@ -40,4 +44,8 @@ def slim_fa_payload(payload: Any) -> Any:
             if isinstance(mk.get(k), list):
                 mk[k] = [_slim_row(r) for r in mk[k]]
         out["free_agency_market"] = mk
+        # The same ~900 rows were sent twice (market and top level). The client reads the
+        # market's list; keep the top-level key only when the market has none.
+        if isinstance(mk.get("free_agents"), list) and mk["free_agents"] and isinstance(out.get("free_agents"), list):
+            out.pop("free_agents", None)
     return out

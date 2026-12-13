@@ -396,6 +396,13 @@ def opening_line(mc: Dict[str, Any], topic: str, seed: str, base_line: str = "")
             ask_pool = role_opening_pool(mc, itype)
         except Exception:
             ask_pool = None
+    if ask_pool is None and itype.startswith("program_"):
+        try:
+            from app.sim_engine.franchise.player_directives import program_opening_pool  # noqa: WPS433
+
+            ask_pool = program_opening_pool(mc, itype)
+        except Exception:
+            ask_pool = None
     if not ask_pool:
         if base_line and not any(ch.isdigit() for ch in base_line):
             ask_pool = (base_line,)
@@ -537,6 +544,13 @@ def reaction_line(mc: Dict[str, Any], topic: str, reaction: str, seed: str, appr
             from app.sim_engine.franchise.role_acceptance import role_reaction_tail  # noqa: WPS433
 
             tail = role_reaction_tail(mc, itype, reaction, seed) or tail
+        except Exception:
+            pass
+    elif itype.startswith("program_"):
+        try:
+            from app.sim_engine.franchise.player_directives import program_reaction_tail  # noqa: WPS433
+
+            tail = program_reaction_tail(mc, itype, reaction, seed) or tail
         except Exception:
             pass
     return " ".join(p for p in (line, tail) if p).strip()

@@ -1452,9 +1452,9 @@ _PIPELINE_OVR_REPAIR = {
     "transcendent": (0.90, 0.92, 0.98),
     # Only the old ~50-overall stars get lifted. A normal first-rounder now
     # sits in the high 60s or low 70s and must be left there.
-    "franchise": (0.68, 0.72, 0.80),
-    "elite": (0.64, 0.67, 0.76),
-    "top": (0.60, 0.63, 0.72),
+    "franchise": (0.74, 0.78, 0.86),
+    "elite": (0.68, 0.72, 0.80),
+    "top": (0.64, 0.68, 0.76),
 }
 
 # Depth quality is independent of star power — a class can be top-heavy or deep.
@@ -1904,23 +1904,16 @@ def _shape_draft_class_pipeline(
     )
     by_id: Dict[int, Any] = {}
     used_profiles: set = set()
-    quality = sorted(
-        range(len(profiles)),
-        key=lambda i: (
-            0 if profiles[i].kind == "career" else 1 if profiles[i].kind == "fringe" else 2,
-            -profiles[i].potential,
-            profiles[i].slot,
-        ),
-    )
+    # Slot order, not "highest ceiling first". Waves and character are already
+    # in the profile, so potential and overall rise and fall down the board.
     qi = 0
     tagged.sort(key=lambda row: row[0])
     for _rank, _pp in tagged:
-        if qi >= len(quality):
+        if qi >= len(profiles):
             break
-        idx = quality[qi]
+        by_id[id(_pp)] = profiles[qi]
+        used_profiles.add(qi)
         qi += 1
-        by_id[id(_pp)] = profiles[idx]
-        used_profiles.add(idx)
 
     if generational_goalie is not None and id(generational_goalie) not in by_id:
         best_i = None
@@ -1965,17 +1958,39 @@ def _shape_draft_class_pipeline(
             continue
         shaped_ids.add(id(p))
         ovr01 = max(0.42, min(0.90, float(prof.overall) / 99.0))
+        # The card reads a little above the talent behind it (see card_bump_for_pick);
+        # half of that is real when the hidden ceiling is rolled.
+        try:
+            from app.sim_engine.progression.development import card_bump_for_pick
+
+            _bump = card_bump_for_pick(int(prof.slot), float(prof.potential))
+        except Exception:
+            _bump = 0.0
+        _card_pot = int(round(min(99.0, float(prof.potential) + _bump)))
+        try:
+            setattr(p, "_card_bonus", round(float(_card_pot - int(prof.potential)), 2))
+        except Exception:
+            _swallowed_log.debug("suppressed exception", exc_info=True)
         _apply_shaped_player(
             p,
             tier=str(prof.tier),
             lo=ovr01,
             hi=ovr01,
-            pot_lo=int(prof.potential),
-            pot_hi=int(prof.potential),
+            pot_lo=_card_pot,
+            pot_hi=_card_pot,
             rng=rng,
             code_by_id=code_by_id,
             rng_inst=rng,
         )
+        character = str(getattr(prof, "character", "average") or "average")
+        try:
+            setattr(p, "draft_character", character)
+            if character == "low":
+                setattr(p, "character_concerns", True)
+            elif character == "high":
+                setattr(p, "character_concerns", False)
+        except Exception:
+            _swallowed_log.debug("suppressed exception", exc_info=True)
         if prof.kind == "career" and prof.slot > 48:
             try:
                 setattr(p, "later_round_upside", True)
@@ -2683,9 +2698,9 @@ def ensure_board_prospect_ovr_floors(
     floors = (
         # Lift only a broken card (a ~50 overall sitting at #1). A normal
         # first-rounder in the mid-60s is already where the hit rates put him.
-        (5, "franchise", 0.66, 0.70, 0.78, 88, 95),
-        (16, "elite", 0.60, 0.64, 0.72, 82, 90),
-        (32, "round1_tail", 0.54, 0.58, 0.66, 74, 84),
+        (5, "franchise", 0.74, 0.78, 0.86, 93, 98),
+        (16, "elite", 0.68, 0.72, 0.80, 87, 94),
+        (32, "round1_tail", 0.62, 0.66, 0.74, 80, 88),
     )
     repaired = 0
     lookup = player_by_key or {}

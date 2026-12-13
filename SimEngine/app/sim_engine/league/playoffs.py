@@ -110,13 +110,14 @@ def _build_league_bracket(
 
 # --- Playoff realism tuning constants -----------------------------------
 # Logistic maps strength gaps onto per-game odds:
-#   ~0.10 gap (typical 1 vs 8) -> ~59% favorite
-#   ~0.40 gap (70-win vs 30-win) -> ~82-88% favorite
-# Hard floor/ceiling still leave a path for upsets, but not coin-flips
-# when the regular season was a mismatch.
-_SERIES_LOGISTIC_K = 3.8
-_SERIES_P_MIN = 0.22
-_SERIES_P_MAX = 0.88
+#   ~0.10 gap (typical 1 vs 8) -> ~63% favorite
+#   ~0.20 gap (clear points mismatch) -> ~75% favorite
+#   ~0.40 gap (70-win vs 30-win) -> ~90% favorite
+# Floor and ceiling still leave a path for an upset. A real gap is no longer
+# a coin flip stretched across seven games.
+_SERIES_LOGISTIC_K = 5.4
+_SERIES_P_MIN = 0.14
+_SERIES_P_MAX = 0.90
 # Home-ice swing per game (games 1, 2, 5, 7 for the higher seed).
 _HOME_ICE_GAME_EDGE = 0.038
 
@@ -168,7 +169,8 @@ def _simulate_series(
     series.wins_high = wins_high
     series.wins_low = wins_low
     # upset if lower seed wins and there is a clear seed gap
-    if series.winner_id() == series.team_low_id and series.seed_high + 1 < series.seed_low:
+    seed_gap = int(series.seed_low or 0) - int(series.seed_high or 0)
+    if series.winner_id() == series.team_low_id and seed_gap >= 3:
         series.upset = True
     return series
 
@@ -245,11 +247,12 @@ def _augment_strength_with_results(
         ppct = float(getattr(rec, "points", 0) or 0) / (2.0 * gp)
         gd_pg = (float(getattr(rec, "gf", 0) or 0) - float(getattr(rec, "ga", 0) or 0)) / gp
         adj = float(out.get(tid, 0.5))
-        adj += 0.62 * (ppct - 0.5)
-        adj += 0.038 * max(-2.0, min(2.0, gd_pg))
+        adj += 1.15 * (ppct - 0.5)
+        adj += 0.05 * max(-2.0, min(2.0, gd_pg))
         if tid in xg_share_by_tid:
-            # Season xG can contradict a lucky/unlucky record.
-            adj += 0.90 * (xg_share_by_tid[tid] - 0.5)
+            # A nudge when the shot share disagrees with the standings.
+            # It does not get to erase a 20-point gap.
+            adj += 0.35 * (xg_share_by_tid[tid] - 0.5)
         if tid in goalie_by_tid and g_mean > 0:
             adj += 0.20 * (goalie_by_tid[tid] - g_mean)
         if tid in top6_by_tid and s_mean > 0:

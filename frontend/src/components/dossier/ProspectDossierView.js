@@ -899,6 +899,10 @@ export function DossierIntel({ model }) {
               </div>
             ))}
           </div>
+          {model.wjc.summary ? <p className="dd-sentence">{model.wjc.summary}</p> : null}
+          {(model.wjc.impactLines || []).length ? (
+            <p className="dd-sentence">{model.wjc.impactLines.join(" · ")}</p>
+          ) : null}
         </section>
       ) : null}
     </div>

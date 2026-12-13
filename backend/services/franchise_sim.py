@@ -1921,10 +1921,14 @@ def _franchise_log_injury_and_ui(
                 "popup_scope": "user_team" if is_user_team else "league_news",
                 "choices": (
                     [
-                        {"id": "call_up_player", "label": "Call Up Depth Player"},
-                        {"id": "shuffle_lines", "label": "Shuffle Lines"},
-                        {"id": "play_short_roster", "label": "Play Short Roster"},
-                        {"id": "place_on_ir", "label": "Place On IR"},
+                        {"id": "call_up_player", "label": "Call Up Depth Player", "recommended": True,
+                         "description": "Recall the best depth player from the AHL to take his spot."},
+                        {"id": "shuffle_lines", "label": "Shuffle Lines",
+                         "description": "Move your current players up the lineup. No roster move."},
+                        {"id": "play_short_roster", "label": "Play Short Roster",
+                         "description": "Dress one fewer player until he's back."},
+                        {"id": "place_on_ir", "label": "Place On IR",
+                         "description": "Frees his cap hit and roster spot while he's out."},
                     ]
                     if requires_decision
                     else []
@@ -1947,8 +1951,9 @@ def _franchise_log_injury_and_ui(
                         "team_abbrev": team_abbr,
                         "player_id": pid,
                         "player_name": player_label,
-                        "title": "Injury Decision Required",
+                        "title": f"{player_label} is hurt: replace him today",
                         "summary": summary,
+                        "message": f"{summary} The sim waits until you choose; tonight's lineup depends on it.",
                         "choices": popup["choices"],
                         "resolved": False,
                     },
@@ -3466,7 +3471,20 @@ def _emergency_call_up_goalie(team: Any) -> Optional[Any]:
     candidates = _goalies_in_affiliates(team)
     if not candidates:
         return None
-    candidates.sort(key=lambda p: -_player_ovr99(p))
+    # A goalie on an NHL contract first (AHL before ECHL); a minor-league deal only if
+    # there is truly nobody else, since a game can't be played without two goalies.
+    try:
+        from services.contract_economy import uses_nhl_contract_slot as _spc
+
+        spc = [p for p in candidates if _spc(p)]
+    except Exception:
+        spc = []
+    if spc:
+        ahl_ids = {id(p) for p in (getattr(team, "ahl_roster", None) or [])}
+        spc.sort(key=lambda p: (id(p) not in ahl_ids, -_player_ovr99(p)))
+        candidates = spc
+    else:
+        candidates.sort(key=lambda p: -_player_ovr99(p))
     pick = candidates[0]
 
     nhl = list(getattr(team, "roster", None) or [])
@@ -3762,6 +3780,16 @@ def _row_team_slices(row: Dict[str, Any]) -> List[Tuple[str, Dict[str, int]]]:
     out: List[Tuple[str, Dict[str, int]]] = []
     prior: Dict[str, int] = {}
     cur_tid = str(row.get("team_id") or "")
+    # Saves from before trades wrote by_team only have the trade's team_splits.
+    splits = row.get("team_splits") or []
+    if isinstance(splits, list) and splits:
+        by = dict(by) if isinstance(by, dict) else {}
+        for sp in splits:
+            if not isinstance(sp, dict):
+                continue
+            tid = str(sp.get("team_id") or "")
+            if tid and tid != cur_tid and tid not in by:
+                by[tid] = sp
     if isinstance(by, dict):
         for tid, sl in by.items():
             if not isinstance(sl, dict):
@@ -3943,7 +3971,10 @@ def _slot_stat_score(
 
 def _repair_team_by_id(session: FranchiseSession) -> None:
     tb = getattr(session, "team_by_id", None) or {}
-    for tm in list(getattr(getattr(session.sim, "league", None), "teams", None) or []):
+    sim = getattr(session, "sim", None)
+    if sim is None:
+        return
+    for tm in list(getattr(getattr(sim, "league", None), "teams", None) or []):
         tid = str(getattr(tm, "team_id", None) or getattr(tm, "id", "") or "")
         if tid and tid not in tb:
             tb[tid] = tm
@@ -4581,7 +4612,10 @@ def _accumulate_franchise_game_stats(
         stat_authority = "session.player_season_stats"
 
     scratch_ledger: Dict[str, Dict[str, Any]] = {}
-    sim._franchise_gp_calendar_day = int(calendar_day) if not bool(is_playoff) else None
+    # Day key for per-day engine caches (league slot means). Playoff nights get their own
+    # key range: with None the slot means were rebuilt for every call in every playoff game
+    # (15x the rating work of a regular-season game).
+    sim._franchise_gp_calendar_day = int(calendar_day) if not bool(is_playoff) else 1_000_000 + int(calendar_day or 0)
     sim._franchise_gp_by_day_set = gp_set
     gp_before = set(gp_set) if gp_set is not None else None
     try:
@@ -8690,6 +8724,70 @@ def _display_play_role(p: Any) -> Optional[str]:
         return "Defensive F"
     return "Power forward" if dev["offence"] >= 0 else "Grinder"
 
+#: Compact attribute summary for roster / free-agency search (key, label, rating keys).
+#: Averages of the raw 0-99 ratings; goalies get GK instead of the skater groups.
+PLAYER_ATTR_GROUPS = (
+    ("phy", "Physicality", ("phy_strength", "phy_checking", "phy_physicality", "phy_balance")),
+    ("str", "Strength", ("phy_strength",)),
+    ("chk", "Checking", ("phy_checking", "def_board_battles")),
+    ("agg", "Aggression", ("phy_aggression",)),
+    ("dur", "Durability", ("phy_durability", "phy_injury_resistance")),
+    ("spd", "Speed", ("skg_speed", "skg_acceleration", "skg_explosiveness")),
+    ("skt", "Skating", ("skg_speed", "skg_acceleration", "skg_agility", "skg_edge_work", "skg_balance_skating",
+                        "skg_pivot_speed", "skg_stride_efficiency", "skg_transition_speed")),
+    ("sht", "Shooting", ("off_wrist_shot_accuracy", "off_wrist_shot_power", "off_slap_shot_accuracy",
+                         "off_slap_shot_power", "off_one_timer", "off_finishing")),
+    ("net", "Net-front", ("off_net_front_presence", "off_tip_deflection", "off_rebound_control_off")),
+    ("pas", "Passing", ("pm_passing_accuracy", "pm_passing_speed", "pm_passing_vision", "pm_playmaking_creativity",
+                        "pm_decision_making")),
+    ("hnd", "Hands", ("pc_puck_control", "pc_stickhandling", "pc_deking", "pc_tight_space_control",
+                      "pc_control_under_pressure")),
+    ("def", "Defence", ("def_defensive_awareness", "def_gap_control", "def_stick_checking", "def_shot_blocking",
+                        "def_body_positioning", "def_defensive_reads", "def_net_coverage")),
+    ("fo", "Faceoffs", ("def_faceoffs",)),
+    ("iq", "Hockey IQ", ("iqm_hockey_iq", "iqm_game_sense", "iqm_awareness", "iqm_composure")),
+    ("gk", "Goaltending", ("g_reflexes", "g_positioning", "g_rebound_control_g", "g_athleticism", "g_glove",
+                           "g_blocker", "g_lateral_movement", "g_screen_tracking")),
+)
+
+
+def player_attr_summary(p: Any) -> Dict[str, int]:
+    """{group: 0-99} for the search tools, plus ht (cm) / wt (kg). Cheap: no session work."""
+    r = getattr(p, "ratings", None)
+    if not isinstance(r, dict):
+        return {}
+    ident = getattr(p, "identity", None)
+    pos = getattr(getattr(ident, "position", None), "value", getattr(ident, "position", "")) if ident else ""
+    goalie = str(pos or getattr(p, "position", "") or "").upper().startswith("G")
+    out: Dict[str, int] = {}
+    for key, _label, fields in PLAYER_ATTR_GROUPS:
+        if goalie and key not in ("gk", "dur"):
+            continue
+        if not goalie and key == "gk":
+            continue
+        vals = []
+        for f in fields:
+            v = r.get(f)
+            if v is None:
+                continue
+            try:
+                fv = float(v)
+            except (TypeError, ValueError):
+                continue
+            if fv > 0:
+                vals.append(fv * 99.0 if fv <= 1.0 else fv)
+        if vals:
+            out[key] = int(round(sum(vals) / len(vals)))
+    for key, attr in (("ht", "height_cm"), ("wt", "weight_kg")):
+        v = getattr(p, attr, None) or (getattr(ident, attr, None) if ident is not None else None)
+        try:
+            if v:
+                out[key] = int(round(float(v)))
+        except (TypeError, ValueError):
+            pass
+    return out
+
+
 def _serialize_player_row(
     p: Any,
     *,
@@ -8777,6 +8875,11 @@ def _serialize_player_row(
             # One serialization seam for NHL photography and deterministic fallback
             # metadata. Optional fields keep older saves and API consumers valid.
             row = merge_headshot_into_row(row, p)
+        except Exception:
+            _swallowed_log.debug("suppressed exception", exc_info=True)
+    if not light:
+        try:
+            row["attr"] = player_attr_summary(p)
         except Exception:
             _swallowed_log.debug("suppressed exception", exc_info=True)
     _streak = str(getattr(p, "_goofy_streak", "") or "")
@@ -9421,7 +9524,39 @@ def _serialize_player_row(
             wjc_res = wjc_map.get(raw_id)
         if isinstance(wjc_res, dict) and int(wjc_res.get("wjc_gp") or 0) > 0:
             row["wjc_tournament"] = dict(wjc_res)
-            row["wjcStats"] = dict(wjc_res.get("wjc_stats") or wjc_res)
+            stats = dict(wjc_res.get("wjc_stats") or {})
+            if not stats:
+                stats = {
+                    "gp": wjc_res.get("wjc_gp"),
+                    "goals": wjc_res.get("wjc_goals"),
+                    "assists": wjc_res.get("wjc_assists"),
+                    "points": wjc_res.get("wjc_points"),
+                    "plus_minus": wjc_res.get("wjc_plus_minus"),
+                    "team": wjc_res.get("wjc_team"),
+                    "year": wjc_res.get("wjc_year"),
+                    "result": wjc_res.get("wjc_result"),
+                    "summary": wjc_res.get("wjc_summary"),
+                    "performance_grade": wjc_res.get("wjc_performance_grade"),
+                    "confidence_delta": wjc_res.get("wjc_confidence_delta"),
+                    "w": wjc_res.get("wjc_w"),
+                    "l": wjc_res.get("wjc_l"),
+                    "sv_pct": wjc_res.get("wjc_sv_pct"),
+                    "shutouts": wjc_res.get("wjc_shutouts"),
+                }
+            gp = int(stats.get("gp") or stats.get("games") or wjc_res.get("wjc_gp") or 0)
+            stats["gp"] = gp
+            stats["games"] = gp
+            stats["played"] = gp > 0
+            if stats.get("confidence_delta") is None and wjc_res.get("wjc_confidence_delta") is not None:
+                stats["confidence_delta"] = wjc_res.get("wjc_confidence_delta")
+            row["wjcStats"] = stats
+        hist = getattr(session, "wjc_player_history", None) or {}
+        history = hist.get(pid) or hist.get(str(getattr(p, "id", "") or ""))
+        if isinstance(history, list) and history:
+            row["wjc_history"] = [dict(h) for h in history if isinstance(h, dict)]
+    resume = [r for r in list(getattr(p, "international_resume", None) or []) if isinstance(r, dict)]
+    if resume:
+        row["international_resume"] = resume
     return row
 
 
@@ -9778,6 +9913,48 @@ def _rows_from_players_list(
     return rows
 
 
+def _rows_from_rfa_rights_list(
+    rights: Any,
+    *,
+    include_ratings: bool = False,
+    session: Optional[FranchiseSession] = None,
+    team: Optional[Any] = None,
+    league: Optional[Any] = None,
+) -> List[Dict[str, Any]]:
+    """Roster-browser rows for owned RFA rights (off-roster control assets)."""
+    rows: List[Dict[str, Any]] = []
+    try:
+        from services.contract_economy import resolve_rfa_player
+    except Exception:
+        resolve_rfa_player = None  # type: ignore
+    for entry in rights or []:
+        if not isinstance(entry, dict):
+            continue
+        player = resolve_rfa_player(entry, league) if resolve_rfa_player else entry.get("player_ref")
+        if player is None or getattr(player, "retired", False):
+            continue
+        row = _serialize_player_row(
+            player,
+            include_ratings=include_ratings,
+            session=session,
+            _team=team,
+            roster_kind="rfa_rights",
+            light=False,
+        )
+        row["is_rfa_rights"] = True
+        row["status"] = "RFA_RIGHTS"
+        row["rights_status"] = "RFA_RIGHTS"
+        row["league"] = "RFA Rights"
+        row["assignment_level"] = "rfa_rights"
+        if entry.get("qualifying_offer_aav_m") is not None:
+            row["qualifying_offer_aav_m"] = entry.get("qualifying_offer_aav_m")
+        if entry.get("qualified") is not None:
+            row["qualified"] = bool(entry.get("qualified"))
+        rows.append(row)
+    rows.sort(key=lambda x: -float(x.get("ovr") or 0))
+    return rows
+
+
 def _minor_season_line(p: Any) -> Optional[Dict[str, Any]]:
     """This season's junior / college / European line, so prospect growth has receipts."""
     if bool(getattr(p, "real_nhl_import", False)):
@@ -9837,7 +10014,41 @@ def _serialize_development_leagues(blocks: Any) -> List[Dict[str, Any]]:
                 "teams": teams_out,
             }
         )
+    # ~4,000 juniors: only signed ones need a contract on the list, and no row needs the
+    # agent card or development ledgers here (the dossier pulls the full row).
+    for lg in out:
+        for tm in lg.get("teams") or ():
+            for row in tm.get("players") or ():
+                _slim_list_row(row)
+                row.pop("development_history", None)
+                c = row.get("contract")
+                if isinstance(c, dict):
+                    try:
+                        signed = float(c.get("cap_hit") or c.get("cap_hit_m") or c.get("aav") or 0) > 0
+                    except (TypeError, ValueError):
+                        signed = False
+                    if signed:
+                        c.pop("agent", None)
+                    else:
+                        row["contract"] = {
+                            k: c.get(k) for k in ("type", "contract_type", "rights_status", "rights") if c.get(k)
+                        }
     return out
+
+
+_LIST_ROW_DROP = ("rating_history", "development_ledger", "potential_history")
+
+
+def _slim_list_row(row: Dict[str, Any]) -> None:
+    """Trim a roster-browser list row to what list screens read (see _build_roster_browser)."""
+    if not isinstance(row, dict):
+        return
+    cp = row.get("chapter_profile")
+    if isinstance(cp, dict) and ("breakdown" in cp or "extras" in cp):
+        row["chapter_profile"] = {k: v for k, v in cp.items() if k not in ("breakdown", "extras")}
+        row["chapter_profile"]["slim"] = True
+    for k in _LIST_ROW_DROP:
+        row.pop(k, None)
 
 
 def _build_roster_browser(
@@ -9928,6 +10139,13 @@ def _build_roster_browser(
                     session=franchise_session,
                     team=t,
                 ),
+                "rfa_rights": _rows_from_rfa_rights_list(
+                    getattr(t, "rfa_rights", None),
+                    include_ratings=is_user,
+                    session=franchise_session,
+                    team=t,
+                    league=league,
+                ),
             }
         )
     try:
@@ -9936,6 +10154,14 @@ def _build_roster_browser(
         counts: Dict[str, Any] = dict(count_pool_players(league))
     except Exception:
         counts = {}
+    # List rows: the roster list, lines, trade and cap screens read chapter numbers, stats
+    # and contracts. The chapter sub-rating breakdown (~9 KB a player), rating history and
+    # development ledger are dossier detail — the player file pulls the full row on open
+    # (/player/{id}/dossier-row). Without this the payload ran 38-48 MB.
+    for _org in orgs:
+        for _k in ("nhl", "ahl", "echl", "prospects"):
+            for _row in _org.get(_k) or ():
+                _slim_list_row(_row)
     return {
         "organizations": orgs,
         "free_agents": _rows_from_players_list(getattr(league, "free_agents", None), session=franchise_session)[
@@ -11191,7 +11417,13 @@ def build_draft_class_rankings(session: FranchiseSession, sim: Any) -> Dict[str,
             try:
                 from services.franchise_scouting import fog_ceiling
 
-                _shown_ceil, _ceil_band = fog_ceiling(_true_pot, scout_overlay_pct, key)
+                # Without a private file the GM only has the market's read: the band is
+                # centred on the public consensus ceiling, and drifts toward the hidden
+                # truth only as the club's own scouting builds (full weight at 72%).
+                _w_true = max(0.0, min(1.0, float(scout_overlay_pct or 0.0) / 72.0))
+                _public_base = _consensus if _consensus > 0 else _true_pot
+                _fog_base = _public_base * (1.0 - _w_true) + _true_pot * _w_true
+                _shown_ceil, _ceil_band = fog_ceiling(_fog_base, scout_overlay_pct, key)
                 intel = dict(intel)
                 intel["potential_score"] = _shown_ceil
                 intel["expected_ceiling_estimate"] = _shown_ceil
@@ -11430,6 +11662,13 @@ def build_draft_class_rankings(session: FranchiseSession, sim: Any) -> Dict[str,
         _swallowed_log.debug("suppressed exception", exc_info=True)
     for entry in entries:
         stamp_transcendent_public_entry(entry)
+    try:
+        from services.franchise_scouting import redact_board_entry
+
+        for entry in entries:
+            redact_board_entry(entry)
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
 
     audit = log_draft_class_audit(entries, label=str(getattr(league, "draft_class_strength", "")))
 
@@ -11472,7 +11711,19 @@ def snapshot_draft_rank_prev(session: FranchiseSession, sim: Any, *, force: bool
     if not force and week_key and getattr(session, "draft_rank_snapshot_week", "") == week_key:
         return
 
-    board = get_cached_draft_class_rankings(session, sim)
+    # A weekly rank snapshot doesn't need a board rebuilt for today (~2 s): a board built in
+    # the last few days has the same order. Rebuild only when there's none that recent.
+    board = None
+    cached = getattr(session, "_cached_draft_class_rankings", None)
+    if not force and isinstance(cached, dict) and cached.get("entries"):
+        try:
+            age = int(getattr(session, "calendar_cursor", 0) or 0) - int(cached.get("calendar_cursor") or -99)
+            if 0 <= age <= 4:
+                board = cached
+        except (TypeError, ValueError):
+            board = None
+    if board is None:
+        board = get_cached_draft_class_rankings(session, sim)
     entries = board.get("entries") or []
     ranks = {str(e.get("key")): int(e.get("rank", i + 1)) for i, e in enumerate(entries) if e.get("key")}
     cal_iso = _calendar_iso_for_day(session, int(getattr(session, "calendar_cursor", 0) or 0))
@@ -14000,14 +14251,161 @@ def _canonical_lineup_player_id(player: Any) -> str:
         return f"NHL_{raw}" if raw.isdigit() else raw
 
 
+def _stamp_transcendent_line_chart(team: Any, lines: Optional[Dict[str, Any]]) -> None:
+    """Whoever shares his even-strength unit is in his gravity this game."""
+    try:
+        from app.sim_engine.progression.transcendent_gravity import stamp_linemates
+    except Exception:
+        return
+    roster = list(getattr(team, "roster", None) or [])
+    by_id: Dict[str, Any] = {}
+    for player in roster:
+        cid = _canonical_lineup_player_id(player)
+        if cid:
+            by_id[str(cid)] = player
+        raw = str(getattr(player, "id", "") or "")
+        if raw:
+            by_id[raw] = player
+    chart = lines or {}
+    units = []
+    for block_key, slot_keys in (("forwards", ("LW", "C", "RW")), ("defense", ("LD", "RD"))):
+        for block in chart.get(block_key) or []:
+            slots = (block or {}).get("slots") or {}
+            unit = [by_id.get(str(slots.get(key) or "")) for key in slot_keys]
+            if any(player is not None for player in unit):
+                units.append(unit)
+    if not units:
+        return
+    tonight = {id(player) for unit in units for player in unit if player is not None}
+    for player in roster:
+        if id(player) not in tonight and getattr(player, "_transcendent_linemate", False):
+            try:
+                setattr(player, "_transcendent_linemate", False)
+            except Exception:
+                pass
+    for unit in units:
+        stamp_linemates(unit)
+
+
+def _tick_games_beside_transcendent(*teams: Any) -> None:
+    """One night on his line. Views of the chart do not count."""
+    for team in teams:
+        for player in getattr(team, "roster", None) or []:
+            if not getattr(player, "_transcendent_linemate", False):
+                continue
+            try:
+                setattr(
+                    player,
+                    "_games_beside_transcendent",
+                    int(getattr(player, "_games_beside_transcendent", 0) or 0) + 1,
+                )
+            except Exception:
+                _swallowed_log.debug("suppressed exception", exc_info=True)
+
+
+def _apply_transcendent_room(home: Any, away: Any, home_goals: int, away_goals: int) -> None:
+    """His room rides the win. The room that just lost to him feels it."""
+    try:
+        from app.sim_engine.progression.transcendent_gravity import aura_morale_delta, roster_has_transcendent
+        from app.sim_engine.world.morale import get_morale_100, push_to_psych
+    except Exception:
+        return
+    home_has = roster_has_transcendent(getattr(home, "roster", None))
+    away_has = roster_has_transcendent(getattr(away, "roster", None))
+    if not home_has and not away_has:
+        return
+    for team, won, has, opp in (
+        (home, home_goals > away_goals, home_has, away_has),
+        (away, away_goals > home_goals, away_has, home_has),
+    ):
+        for player in getattr(team, "roster", None) or []:
+            if getattr(player, "retired", False):
+                continue
+            delta = aura_morale_delta(
+                player,
+                team_has=has,
+                opponent_has=opp,
+                team_won=won,
+                on_his_line=bool(getattr(player, "_transcendent_linemate", False)),
+            )
+            if not delta:
+                continue
+            current = get_morale_100(player)
+            if delta > 0 and current > 50.0:
+                delta *= max(0.0, (82.0 - current) / 32.0)
+            elif delta < 0 and current < 50.0:
+                delta *= max(0.0, (current - 15.0) / 35.0)
+            if delta:
+                push_to_psych(player, current + delta)
+
+
+def _note_transcendent_milestones(session: FranchiseSession, *teams: Any) -> None:
+    """50, 60, 70 goals and the point marks, once each, from the season ledger."""
+    try:
+        from app.sim_engine.progression.transcendent_gravity import fresh_milestones, is_transcendent
+    except Exception:
+        return
+    stats = getattr(session, "player_season_stats", None) or {}
+    if not isinstance(stats, dict):
+        return
+    seen = [str(x) for x in (getattr(session, "transcendent_milestones", None) or [])]
+    seen_set = set(seen)
+    for team in teams:
+        if team is None:
+            continue
+        tid = str(getattr(team, "team_id", None) or getattr(team, "id", "") or "")
+        abbr = str(getattr(team, "abbreviation", None) or getattr(team, "abbr", "") or "")
+        for player in getattr(team, "roster", None) or []:
+            if not is_transcendent(player):
+                continue
+            pid = str(getattr(player, "id", "") or "")
+            row = stats.get(pid) or stats.get(f"NHL_{pid}") or {}
+            if not isinstance(row, dict):
+                continue
+            goals = int(row.get("g") or row.get("goals") or 0)
+            points = int(row.get("pts") or 0) or goals + int(row.get("a") or row.get("assists") or 0)
+            name = str(
+                getattr(getattr(player, "identity", None), "name", "")
+                or getattr(player, "name", "")
+                or "He"
+            )
+            for key, label in fresh_milestones(pid, goals, points, seen_set):
+                seen.append(key)
+                seen_set.add(key)
+                _record_storyline(session, {
+                    "id": f"transcendent-mark:{key}",
+                    "type": "record",
+                    "kind": "record",
+                    "headline": f"{name} reaches {label}",
+                    "details": f"The league is watching a record, not a season. {abbr or 'His club'} cannot hide him.",
+                    "summary": f"{name} reaches {label}.",
+                    "cause": f"{name} reaches {label}.",
+                    "team": tid,
+                    "team_id": tid,
+                    "team_abbrev": abbr,
+                    "player_id": pid,
+                    "player_name": name,
+                    "priority": "HIGH",
+                })
+    session.transcendent_milestones = seen[-80:]
+
+
 def _hot_hand_line_value(p: Any, stats: Optional[Dict[str, Any]]) -> float:
     """OVR plus how he is producing: points per game against what his rating
     predicts, trusted more as games pile up (+5 / -4 rating points at most).
 
     CPU depth charts sorted by OVR alone, so a depth forward on a heater never
     moved up and a slumping top-liner kept his minutes all season.
+    A transcendent is the first line or the first pair no matter who is hot.
     """
     ovr = float(_player_ovr99(p))
+    try:
+        from app.sim_engine.progression.transcendent_gravity import deploy_value, is_transcendent
+
+        if is_transcendent(p):
+            return deploy_value(p, ovr)
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
     row = (stats or {}).get(str(getattr(p, "id", "") or "")) if stats else None
     if not isinstance(row, dict):
         return ovr
@@ -14205,6 +14603,19 @@ def _synthetic_even_strength_lines_for_team(team: Any, stats: Optional[Dict[str,
     fw = [p for p in skaters if _pos_str(p).upper() not in ("D", "LD", "RD")]
     defs = [p for p in skaters if _pos_str(p).upper() in ("D", "LD", "RD")]
     val: Dict[int, float] = {id(p): _hot_hand_line_value(p, stats) for p in skaters}
+    try:
+        # Analytics-minded coaches trust the underlying numbers: a player who drives play
+        # moves up the lineup, and the minutes are what turn analytics into a breakout.
+        from app.sim_engine.trades.trade_value import team_analytics_savvy
+
+        _savvy = float(team_analytics_savvy(team) or 0.0)
+        if _savvy > 0.0:
+            for p in skaters:
+                _gap = getattr(p, "_analytics_gap", None)
+                if _gap is not None:
+                    val[id(p)] += _savvy * max(-2.5, min(3.0, float(_gap) * 0.8))
+    except Exception:
+        _swallowed_log.debug("analytics deploy weight failed", exc_info=True)
     fw.sort(key=lambda p: -val[id(p)])
     defs.sort(key=lambda p: -val[id(p)])
     goalies = sorted(
@@ -14213,6 +14624,12 @@ def _synthetic_even_strength_lines_for_team(team: Any, stats: Optional[Dict[str,
     )
     forwards: List[Dict[str, Any]] = []
     for n, (lw, c, rw) in enumerate(_auto_forward_lines(fw[:12], val)):
+        try:
+            from app.sim_engine.progression.transcendent_gravity import stamp_linemates
+
+            stamp_linemates((lw, c, rw))
+        except Exception:
+            _swallowed_log.debug("suppressed exception", exc_info=True)
         slots = {
             "LW": _canonical_lineup_player_id(lw) if lw is not None else "",
             "C": _canonical_lineup_player_id(c) if c is not None else "",
@@ -14221,6 +14638,12 @@ def _synthetic_even_strength_lines_for_team(team: Any, stats: Optional[Dict[str,
         forwards.append({"id": f"f{n + 1}", "name": f"Line {n + 1}", "slots": slots})
     defense: List[Dict[str, Any]] = []
     for n, (ld, rd) in enumerate(_auto_defense_pairs(defs[:6], val)):
+        try:
+            from app.sim_engine.progression.transcendent_gravity import stamp_linemates
+
+            stamp_linemates((ld, rd))
+        except Exception:
+            _swallowed_log.debug("suppressed exception", exc_info=True)
         slots = {
             "LD": _canonical_lineup_player_id(ld) if ld is not None else "",
             "RD": _canonical_lineup_player_id(rd) if rd is not None else "",
@@ -14288,6 +14711,7 @@ def _attach_franchise_saved_lineups(
             even = _synthetic_even_strength_lines_for_team(tm, getattr(session, "player_season_stats", None))
         if isinstance(even, dict) and (even.get("forwards") or even.get("defense")):
             setattr(tm, "_franchise_saved_lines", even)
+            _stamp_transcendent_line_chart(tm, even)
             if is_user and even_user is not None:
                 setattr(tm, "_franchise_saved_lines_bundle", lines_root.get("even_strength"))
         if is_user:
@@ -14522,6 +14946,7 @@ def _simulate_franchise_slot(session: FranchiseSession, slot: Any) -> Tuple[Opti
         _attach_franchise_saved_lineups(
             session, home, away, home_id=hid, away_id=aid, user_tid=user_tid
         )
+        _tick_games_beside_transcendent(home, away)
         use_light = not (
             is_user_game and bool(getattr(session, "event_sim_user_games", False))
         )
@@ -14598,6 +15023,7 @@ def _simulate_franchise_slot(session: FranchiseSession, slot: Any) -> Tuple[Opti
                     getattr(getattr(p, "psych", None), "role_satisfaction", 0.5) or 0.5
                 ),
             )
+        _apply_transcendent_room(home, away, hg, ag)
 
         for tm in (home, away):
             tid_tm = str(getattr(tm, "team_id", None) or getattr(tm, "id", "") or "")
@@ -14913,6 +15339,10 @@ def _simulate_franchise_slot(session: FranchiseSession, slot: Any) -> Tuple[Opti
         except Exception:
             _swallowed_log.debug("suppressed exception", exc_info=True)
     _clear_franchise_saved_lineups(home, away)
+    try:
+        _note_transcendent_milestones(session, home, away)
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
     if not isinstance(box, dict):
         box = {}
 
@@ -15273,6 +15703,13 @@ def ensure_prospect_stats_current_for_scouting(session: FranchiseSession) -> Non
         return
     if int(getattr(session, "_bulk_finalize_deferred_days", 0) or 0) > 0:
         return
+    if not bool(getattr(session, "_prospect_rows_daily_v1", False)):
+        # One-shot for saves made while the row list was frozen: catch every line up now.
+        session._prospect_rows_daily_v1 = True
+        session._prospect_sync_rows = None
+        session._prospect_sync_cache_key = ""
+        _sync_prospect_stats_to_calendar(session, force=True)
+        return
     iso = _scouting_calendar_iso(session)
     last_iso = str(getattr(session, "_prospect_stats_synced_iso", "") or "")
     cur_cursor = int(getattr(session, "calendar_cursor", 0) or 0)
@@ -15406,10 +15843,16 @@ def _sync_prospect_stats_to_calendar(session: FranchiseSession, *, force: bool =
             development_league_stat_max_age,
         )
 
+        # Keyed on the day: the row list was built once a season, so a prospect who joined
+        # a junior/college/Euro roster mid-season (sent back, rights seated, injected, aged
+        # into range) was never advanced. His line froze at an old mid-season total until a
+        # reload rebuilt the list, then jumped (522 of ~3,900 lines on one test save).
+        # Rebuilding is one pass over the rosters, small next to advancing every line.
         cache_key = (
             f"{int(getattr(session, 'season_calendar_year', 2025) or 2025)}"
             f"|{len(getattr(getattr(sim, 'league', None), 'development_leagues', []) or [])}"
-            f"|dev_rows_v3"
+            f"|{int(getattr(session, 'calendar_cursor', 0) or 0)}"
+            f"|dev_rows_v4"
         )
         cached_key = str(getattr(session, "_prospect_sync_cache_key", "") or "")
         rows = getattr(session, "_prospect_sync_rows", None)
@@ -16382,17 +16825,20 @@ def _maybe_player_death(session: FranchiseSession) -> None:
             session._deaths_this_season = 0
         except Exception:
             _swallowed_log.debug("suppressed exception", exc_info=True)
-    if int(getattr(session, "_deaths_this_season", 0) or 0) >= 1:
-        return
     cursor = int(getattr(session, "calendar_cursor", 0) or 0)
     rng = random.Random(f"death|{getattr(session, 'session_id', '')}|{cursor}")
-    # About one death every six to eight seasons. Not a per-player roll.
+    # About one death every six to eight seasons at the default. The slider's
+    # top end is several in one year. Not a per-player roll.
     try:
         from app.sim_engine.tuning.command_knobs import knob as _cmd_knob
 
-        _death_p = 0.0004 * max(0.0, float(_cmd_knob("death_rate", 1.0)))
+        _death_mult = max(0.0, float(_cmd_knob("death_rate", 1.0)))
     except Exception:
-        _death_p = 0.0004
+        _death_mult = 1.0
+    _death_cap = 1 if _death_mult <= 1.5 else max(1, int(round(_death_mult)))
+    if int(getattr(session, "_deaths_this_season", 0) or 0) >= _death_cap:
+        return
+    _death_p = 0.0004 * (_death_mult ** 1.7)
     if rng.random() > _death_p:
         return
     league = getattr(getattr(session, "sim", None), "league", None)
@@ -16558,6 +17004,38 @@ def _open_inbound_offer_ids(session: FranchiseSession) -> tuple:
         return tuple()
 
 
+def _bulk_targets_playoff_gate(session: FranchiseSession, eff_mode: str, eff_count: int, target_iso: str = "") -> bool:
+    """True when this multi-day sim is going to run out the regular season.
+
+    A club that is sliding out of the picture piles up trade demands and
+    storyline alerts. Those used to halt the sim while the team was still
+    alive, so the playoff screen never opened. A sim that is actually
+    headed for the end of the schedule should reach that screen.
+    """
+    if str(getattr(session, "phase", "") or "") != "regular":
+        return False
+    last = int(getattr(session, "nhl_regular_season_last_index", 0) or 0)
+    cur = int(getattr(session, "calendar_cursor", 0) or 0)
+    mode = str(eff_mode or "")
+    if mode == "season":
+        return True
+    if mode == "days":
+        return cur + int(eff_count) > last
+    if mode == "to_date" and str(target_iso or "").strip():
+        last_iso = str(_calendar_iso_for_day(session, last) or "")
+        return bool(last_iso) and str(target_iso) > last_iso
+    return False
+
+
+def _deadline_day_pending_flag(session: FranchiseSession) -> bool:
+    try:
+        from services.trade_service import deadline_day_pending
+
+        return bool(deadline_day_pending(session))
+    except Exception:
+        return False
+
+
 def _user_trade_demand_open(session: FranchiseSession) -> bool:
     """A player on the user's club has an open trade demand.
 
@@ -16691,6 +17169,25 @@ def _finalize_regular_calendar_day(
             _plot_tick(session)
         except Exception:
             _swallowed_log.debug("cap plot tick failed", exc_info=True)
+        try:
+            # Weekly: drafted players' card potential stays frozen; in-season writers
+            # (tournaments, reviews) become hidden-ceiling hints instead.
+            if int(getattr(session, "calendar_cursor", 0) or 0) % 7 == 0:
+                from services.unsigned_prospect_development import enforce_card_potentials
+
+                enforce_card_potentials(session, max_age=26)
+        except Exception:
+            _swallowed_log.debug("card potential sweep failed", exc_info=True)
+        try:
+            # Weekly: refresh every skater's analytics read, then look for opportunity
+            # breakouts (strong underlying numbers + a real jump in minutes).
+            if int(getattr(session, "calendar_cursor", 0) or 0) % 7 == 3:
+                from services.fa_player_analytics import check_opportunity_breakouts, refresh_analytics_reads
+
+                refresh_analytics_reads(session)
+                check_opportunity_breakouts(session)
+        except Exception:
+            _swallowed_log.debug("analytics weekly pass failed", exc_info=True)
         try:
             from services.espionage import daily_tick as _esp_tick
 
@@ -16989,6 +17486,15 @@ def _apply_earned_minor_league_growth(session: FranchiseSession) -> int:
         _dev_stamp_season_production = None  # type: ignore
     season_id = int(getattr(session, "season_calendar_year", 0) or 0)
     day = int(getattr(session, "calendar_days_finished", 0) or 0)
+    # A catch-up, not a daily step: it walked every minor-leaguer on every sim call
+    # (~1.5 s). Once every 3 days catches the same stat lines.
+    last = getattr(session, "_earned_minor_growth_day", None)
+    if last is not None and int(last[0]) == season_id and 0 <= day - int(last[1]) < 3:
+        return 0
+    try:
+        session._earned_minor_growth_day = (season_id, day)
+    except Exception:
+        pass
     moved = 0
     for player, bucket in _iter_live_overall_players(session):
         if bucket == "nhl":
@@ -17703,37 +18209,42 @@ def _wjc_compute_performance_impact(
         # Drafted prospects carry no stock delta, so the medal counts here instead.
         score += {"gold": 4.0, "silver": 2.0, "bronze": 1.0}.get(tier, 0.0)
 
+    # Lasting confidence on the 0–1 psychology scale. A breakout World Juniors
+    # is a career marker, not a one-week morale tick.
+    conf = {"breakout": 0.18, "positive": 0.10, "neutral": 0.03, "quiet": -0.05, "setback": -0.10}
+    medal_conf = {"gold": 0.05, "silver": 0.03, "bronze": 0.02}
     if score >= 8.0:
         grade = "breakout"
         skill_bump = min(3.0, 0.14 * score)
         pot_bump = min(2.5, 0.08 * score)
-        summary = "Breakout international tournament — tools and projection upgraded."
+        summary = "Breakout World Juniors — tools, projection, and confidence all jump."
     elif score >= 3.0:
         grade = "positive"
         skill_bump = min(1.8, 0.11 * score)
         pot_bump = min(1.2, 0.05 * score)
-        summary = "Strong WJC showing — modest development bump."
+        summary = "Strong World Juniors — confidence and development both move up."
     elif score <= -3.0:
         grade = "setback"
         skill_bump = max(-1.5, 0.08 * score)
         pot_bump = max(-1.8, 0.06 * score)
-        summary = "Disappointing WJC run — projection trimmed."
+        summary = "Disappointing World Juniors — projection and confidence both take a hit."
     elif score < 0.0:
         grade = "quiet"
         skill_bump = max(-0.8, 0.06 * score)
         pot_bump = max(-1.0, 0.04 * score)
-        summary = "Quiet WJC tournament — slight skepticism on ceiling."
+        summary = "Quiet World Juniors — a little doubt creeps into his confidence."
     else:
         grade = "neutral"
         skill_bump = 0.12 if gp >= 4 else 0.0
         pot_bump = 0.0
-        summary = "Neutral WJC sample — no major projection shift."
+        summary = "Neutral World Juniors — confidence barely moves."
 
     return {
         "performance_score": round(score, 2),
         "performance_grade": grade,
         "skill_bump": round(skill_bump, 2),
         "potential_bump": round(pot_bump, 2),
+        "confidence_01": round(conf.get(grade, 0.0) + medal_conf.get(str(medal_tier or "").lower(), 0.0), 3),
         "summary": summary,
     }
 
@@ -17742,6 +18253,56 @@ def _wjc_compute_performance_impact(
 # drafted_user, other clubs = drafted_nhl) and undrafted U20 juniors off the board.
 _WJC_NO_STOCK_CLASSES = ("drafted_user", "drafted_nhl", "junior_u20")
 _WJC_PLAYED_CLASSES = ("draft_eligible",) + _WJC_NO_STOCK_CLASSES
+
+
+def _stamp_wjc_confidence(
+    session: Any,
+    player: Any,
+    row: Dict[str, Any],
+    st: Dict[str, Any],
+    impact: Dict[str, Any],
+    *,
+    medal_tier: str,
+) -> None:
+    """Write the World Juniors confidence change onto the player and the row."""
+    try:
+        delta = float(impact.get("confidence_01") or 0.0)
+    except (TypeError, ValueError):
+        delta = 0.0
+    if abs(delta) < 0.005:
+        return
+    year = int(getattr(session, "season_calendar_year", 0) or 0)
+    is_goalie = str(row.get("position") or "").upper() == "G"
+    gp = int(st.get("gp") or 0)
+    if is_goalie:
+        line = f"{gp} GP, {int(st.get('w') or 0)}-{int(st.get('l') or 0)}"
+        sv = st.get("sv_pct")
+        if sv:
+            try:
+                line += f", {float(sv):.3f}"
+            except (TypeError, ValueError):
+                pass
+    else:
+        goals = int(st.get("g") or 0)
+        pts = int(st.get("pts") or 0)
+        line = f"{gp} GP, {goals}-{max(0, pts - goals)}-{pts}"
+    team = str(row.get("wjc_country_label") or row.get("wjc_country") or "")
+    result = str(medal_tier or "").replace("_", " ").title()
+    try:
+        from services.international_tournaments import apply_player_confidence
+
+        applied = apply_player_confidence(
+            player, delta,
+            kind="wjc", year=year, team=team, result=result,
+            summary=str(impact.get("summary") or "World Juniors"),
+            line=line,
+        )
+    except Exception:
+        _swallowed_log.debug("wjc confidence failed", exc_info=True)
+        applied = 0.0
+    points = round(applied * 100.0, 1)
+    row["wjc_confidence_delta"] = points
+    impact["confidence_delta"] = points
 
 
 def _apply_wjc_development_to_prospects(
@@ -17815,6 +18376,7 @@ def _apply_wjc_development_to_prospects(
             "sv_pct": row.get("tournament_sv_pct"),
         }
         impact = _wjc_compute_performance_impact(row, st, medal_tier=medal_tier)
+        _stamp_wjc_confidence(session, player, row, st, impact, medal_tier=medal_tier)
         skill_bump = float(impact.get("skill_bump") or 0.0)
         pot_bump = float(impact.get("potential_bump") or 0.0)
         if abs(skill_bump) < 0.05 and abs(pot_bump) < 0.05:
@@ -17973,6 +18535,7 @@ def _store_wjc_tournament_results_on_session(
             "ovr_after": impact.get("ovr_after"),
             "potential_before": impact.get("potential_before"),
             "potential_after": impact.get("potential_after"),
+            "confidence_delta": p.get("wjc_confidence_delta", impact.get("confidence_delta")),
         }
         if gp and pts is not None:
             wjc_stats["ppg"] = round(float(pts) / float(max(1, gp)), 2)
@@ -17998,6 +18561,7 @@ def _store_wjc_tournament_results_on_session(
             "wjc_ovr_after": impact.get("ovr_after"),
             "wjc_potential_before": impact.get("potential_before"),
             "wjc_potential_after": impact.get("potential_after"),
+            "wjc_confidence_delta": p.get("wjc_confidence_delta", impact.get("confidence_delta")),
             "wjc_stats": wjc_stats,
         }
         hist = getattr(session, "wjc_player_history", None)
@@ -21100,6 +21664,16 @@ def _apply_minor_and_fa_aging_decline(session: Any, league: Any, rng: Any, seaso
     return {"declined": declined, "checked": checked, "young_fa_grown": grown}
 
 
+def _alerts_off(session: Any) -> bool:
+    """Franchise Command → Alerts → All: Off. Staff handle routine calls without asking."""
+    try:
+        from services.notification_prefs import prefs as _np
+
+        return str(_np(session).get("mode") or "") == "off"
+    except Exception:
+        return False
+
+
 def _auto_resolve_pending_decisions(session: FranchiseSession) -> None:
     """
     Bulk sim helper only.
@@ -21135,7 +21709,27 @@ def _auto_resolve_pending_decisions(session: FranchiseSession) -> None:
 
         first = opts[0] if isinstance(opts[0], dict) else {"id": str(opts[0])}
         kind_now = str(d.get("kind") or d.get("type") or "")
-        if kind_now == "wjc_u20_loan" or d.get("requires_action"):
+        # A sim that is finishing the regular season answers locker-room
+        # prompts itself. World Juniors loans and other hard asks still wait.
+        _soft_on_the_way_to_playoffs = bool(getattr(session, "_bulk_finish_regular_season", False)) and kind_now in {
+            "data_storyline_decision",
+            "ice_time",
+            "injury_protocol",
+            "prank_call",
+        }
+        # An injury that needs a replacement is answered by the GM the day it happens,
+        # on every sim (including season / finish-the-regular-season runs).
+        _same_day = kind_now == "injury_decision"
+        # Alerts OFF: the staff make the routine calls (injury replacement, WJC loan)
+        # on their recommendation. Only real permission requests still wait.
+        _staff_calls = _alerts_off(session) and not d.get("requires_action")
+        if _staff_calls:
+            _same_day = False
+        if _same_day or (
+            (kind_now == "wjc_u20_loan" or d.get("requires_action"))
+            and not _soft_on_the_way_to_playoffs
+            and not _staff_calls
+        ):
             # Permission requests stay on the desk until the GM answers them.
             session.timeline.append(
                 f"AUTO-RESOLVE: left {kind_now or 'decision'} {d.get('id') or ''} for the GM."
@@ -21143,7 +21737,7 @@ def _auto_resolve_pending_decisions(session: FranchiseSession) -> None:
             session.pending_decisions.append(session.pending_decisions.pop(0))
             if all(
                 isinstance(item, dict)
-                and (str(item.get("kind") or item.get("type") or "") == "wjc_u20_loan" or item.get("requires_action"))
+                and (str(item.get("kind") or item.get("type") or "") in ("wjc_u20_loan", "injury_decision") or item.get("requires_action"))
                 for item in session.pending_decisions
             ):
                 break
@@ -21915,6 +22509,23 @@ def advance_franchise_day(session: FranchiseSession) -> Dict[str, Any]:
     - Move cursor exactly once after successful simulation.
     """
     try:
+        from services.legacy_hall import hydrate_club_look
+
+        hydrate_club_look(session)
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
+    try:
+        from services.trade_service import deadline_day_pending
+
+        if not bool(getattr(session, "_bulk_calendar_advance", False)) and deadline_day_pending(session):
+            return {
+                "status": "blocked",
+                "reason": "trade_deadline_day",
+                "message": "It's Deadline Day! Join the war room or let your staff handle it before simming.",
+            }
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
+    try:
         from services.cap_plot import game_over_payload
 
         _go = game_over_payload(session)
@@ -21927,9 +22538,9 @@ def advance_franchise_day(session: FranchiseSession) -> Dict[str, Any]:
     _ensure_contract_calibration_v1(session)
     _ensure_gp_repair_v3(session)
     try:
-        from services.franchise_command import apply_runtime as _fc_apply_runtime
+        from services.franchise_command import apply as _fc_apply
 
-        _fc_apply_runtime(session)
+        _fc_apply(session)
     except Exception:
         _swallowed_log.debug("suppressed exception", exc_info=True)
     try:
@@ -21979,6 +22590,19 @@ def advance_franchise_day(session: FranchiseSession) -> Dict[str, Any]:
                 fill_team_ahl_minimum(club, rng)
         if user_team is not None:
             gaps = ahl_roster_shortfalls(user_team)
+            if gaps and rng is not None and _alerts_off(session):
+                # Alerts off = staff handle it: sign AHL-only depth to the minimum
+                # (never the NHL roster) instead of halting the sim.
+                try:
+                    added = int(fill_team_ahl_minimum(user_team, rng) or 0)
+                    if added:
+                        session.timeline.append(
+                            f"STAFF: signed {added} AHL depth player{'s' if added != 1 else ''} to cover a short farm roster ("
+                            + ", ".join(gaps) + ")."
+                        )
+                except Exception:
+                    _swallowed_log.debug("suppressed exception", exc_info=True)
+                gaps = ahl_roster_shortfalls(user_team)
             if gaps:
                 return _advance_blocked_result(
                     session,
@@ -22148,6 +22772,15 @@ def advance_franchise_day(session: FranchiseSession) -> Dict[str, Any]:
         )
 
     slots = list(session.by_day.get(idx, []) or [])
+    # Lockout: no deal, no games. The day's games are cancelled, not postponed.
+    try:
+        from services.league_governance import lockout_cancels_day
+
+        if slots and lockout_cancels_day(session, idx, slots):
+            session.by_day[idx] = []
+            slots = []
+    except Exception:
+        _swallowed_log.debug("lockout check failed", exc_info=True)
 
     # 4. User double-booking should already be impossible after group 1 fixes.
     # If it still happens, fail loudly instead of silently shifting the calendar.
@@ -22365,6 +22998,8 @@ def _bulk_stop_message(
     reason = str(stopped or "")
     if reason in ("", "count", "user_stop"):
         return ""
+    if reason == "trade_deadline_day":
+        return "It's Deadline Day! The phones are ringing. Join the war room or let your staff handle it."
     step = dict(last_step or {})
 
     def _popup_title(pid: str, by_player: bool = False) -> str:
@@ -22513,12 +23148,18 @@ def advance_franchise_bulk(
     session._bulk_calendar_advance = True
     session._bulk_fa_days_pending = 0
     session._bulk_auto_resolve_injuries = bool(auto_resolve_decisions)
+    session._bulk_finish_regular_season = bool(auto_resolve_decisions) and _bulk_targets_playoff_gate(
+        session, eff_mode, eff_count, str(target_iso or "")
+    )
     session._defer_payload_invalidation = True
     session._bulk_finalize_start_days = int(getattr(session, "calendar_days_finished", 0) or 0)
     session._bulk_narrative_last_finished_days = int(getattr(session, "calendar_days_finished", 0) or 0)
     session._bulk_finalize_deferred_days = 0
     session._bulk_catchup_steps_pending = 0
     try:
+        # Offers already on the desk when the sim starts don't stop it; every new one does,
+        # whenever it's created (day tick, or the light-bulk catch-up pass after it).
+        _inbound_seen = set(_open_inbound_offer_ids(session))
         while guard < max_iter:
             guard += 1
 
@@ -22527,19 +23168,35 @@ def advance_franchise_bulk(
                 stopped = "user_stop"
                 break
 
-            if auto_resolve_decisions and getattr(session, "pending_decisions", None):
+            if (auto_resolve_decisions or _alerts_off(session)) and getattr(session, "pending_decisions", None):
                 _auto_resolve_pending_decisions(session)
 
-            if _user_trade_demand_open(session):
+            _finish_regular = bool(getattr(session, "_bulk_finish_regular_season", False)) and str(
+                getattr(session, "phase", "") or ""
+            ) == "regular"
+            if _user_trade_demand_open(session) and not _finish_regular:
                 stopped = "trade_demand"
                 break
+
+            # Deadline Day: always stop and invite the GM into the war room — even on a
+            # season / "finish regular" bulk. Auto-skipping here meant the menu never
+            # appeared and the day vanished into staff hands.
+            try:
+                from services.trade_service import deadline_day_pending
+
+                if deadline_day_pending(session):
+                    stopped = "trade_deadline_day"
+                    break
+            except Exception:
+                _swallowed_log.debug("suppressed exception", exc_info=True)
 
             if getattr(session, "pending_decisions", None):
                 stopped = "pending_decisions"
                 break
 
-            interrupt_before = _actionable_interrupt_ids(session) if eff_mode != "season" else None
-            inbound_before = set(_open_inbound_offer_ids(session))
+            # Every sim — season-long included — stops the day something needs an answer.
+            interrupt_before = _actionable_interrupt_ids(session)
+            inbound_before = set(_inbound_seen)
 
             _day_t0 = time.perf_counter()
             with _SimPhase(session, "Games"):
@@ -22576,7 +23233,7 @@ def advance_franchise_bulk(
                 blocked_retries += 1
                 if (
                     blocked_retries <= 3
-                    and auto_resolve_decisions
+                    and (auto_resolve_decisions or _alerts_off(session))
                     and getattr(session, "pending_decisions", None)
                 ):
                     _auto_resolve_pending_decisions(session)
@@ -22609,23 +23266,49 @@ def advance_franchise_bulk(
                     for _grp, (now, before) in enumerate(zip(interrupt_now, interrupt_before)):
                         _tag = ("", "meet:", "press:")[_grp] if _grp < 3 else ""
                         new_interrupts.extend(_tag + x for x in sorted(set(now) - set(before)))
-                    stopped = "user_action"
-                    break
-                interrupt_before = interrupt_now
+                    # Finishing the regular season: waivers and loan permissions
+                    # still stop (they expire). A GM alert or a trade-demand
+                    # notice waits until the bracket is on screen.
+                    if bool(getattr(session, "_bulk_finish_regular_season", False)) and str(
+                        getattr(session, "phase", "") or ""
+                    ) == "regular":
+                        kept = [
+                            x
+                            for x in new_interrupts
+                            if str(x).startswith("w:") or str(x).startswith("perm:") or str(x).startswith("meet:")
+                        ]
+                        if not kept:
+                            new_interrupts.clear()
+                            interrupt_before = interrupt_now
+                        else:
+                            new_interrupts[:] = kept
+                            stopped = "user_action"
+                            break
+                    else:
+                        stopped = "user_action"
+                        break
+                else:
+                    interrupt_before = interrupt_now
             inbound_now = set(_open_inbound_offer_ids(session))
             fresh_calls = inbound_now - inbound_before
+            _inbound_seen = set(inbound_now)
             try:
                 from services.notification_prefs import level_for as _alert_level  # noqa: WPS433
 
-                if _alert_level(session, "trade_calls") != "popup":
-                    fresh_calls = set()  # trade calls muted / on the ticker: they wait in the Trade Hub
+                if _alert_level(session, "inbound_trade_calls") != "popup":
+                    fresh_calls = set()
             except Exception:
                 _swallowed_log.debug("suppressed exception", exc_info=True)
+            _finish_regular = bool(getattr(session, "_bulk_finish_regular_season", False)) and str(
+                getattr(session, "phase", "") or ""
+            ) == "regular"
+            # A trade offer to you is answered the day it's made: stop every sim, even one
+            # running out the regular season.
             if fresh_calls:
                 new_interrupts.extend("c:" + x for x in sorted(fresh_calls))
                 stopped = "user_action"
                 break
-            if _user_trade_demand_open(session):
+            if _user_trade_demand_open(session) and not _finish_regular:
                 stopped = "trade_demand"
                 break
 
@@ -22639,6 +23322,18 @@ def advance_franchise_bulk(
                     if _cu_ms >= SIM_SLOW_PHASE_MS * 2:
                         _write_sim_timing_line(session, f"SLOW CATCHUP {_cu_ms:.0f}ms")
                     session._bulk_catchup_steps_pending = 0
+                    # The catch-up runs the deferred league ticks, which is where most
+                    # bulk-sim trade calls are made. They used to slip past the check
+                    # above (the next day re-baselined) and pile up until the sim ended.
+                    _cu_open = set(_open_inbound_offer_ids(session))
+                    _cu_fresh = _cu_open - _inbound_seen
+                    _inbound_seen = _cu_open
+                    if _cu_fresh:
+                        new_interrupts.extend("c:" + x for x in sorted(_cu_fresh))
+                        if eff_mode in ("days", "games"):
+                            eff_count -= 1  # today is done; resume picks up the rest
+                        stopped = "user_action"
+                        break
 
             if eff_mode == "days":
                 eff_count -= 1
@@ -22676,6 +23371,13 @@ def advance_franchise_bulk(
                 _swallowed_log.debug("suppressed exception", exc_info=True)
     finally:
         session._sim_stop_requested = False
+        if _alerts_off(session) and getattr(session, "pending_decisions", None):
+            # Decisions raised on the last day of the sim: staff handle them too, so
+            # they don't greet you as cards when alerts are off.
+            try:
+                _auto_resolve_pending_decisions(session)
+            except Exception:
+                _swallowed_log.debug("suppressed exception", exc_info=True)
         try:
             session._sim_progress["active"] = False
             session._sim_progress["finalizing"] = True
@@ -22735,11 +23437,18 @@ def advance_franchise_bulk(
         session._defer_prospect_sync = prior_defer
         session._light_game_stat_accumulation = prior_light
         session._bulk_auto_resolve_injuries = prior_bulk_inj
+        session._bulk_finish_regular_season = False
         session._defer_payload_invalidation = prior_defer_inv
         session._bulk_calendar_advance = prior_bulk_cal
         session._lineup_auto_fill = prior_lineup_auto
         if not prior_defer_inv:
             invalidate_session_payload_caches(session, reason="bulk_complete")
+            # The end-of-sim prospect sync runs while invalidation is still deferred, so its
+            # revision bump was parked and never applied: Draft Class profiles kept the stats
+            # from mid-sim. Apply it now that the sim is done.
+            if bool(getattr(session, "_pending_prospect_revision_bump", False)):
+                session._pending_prospect_revision_bump = False
+                _bump_prospect_revision(session)
         session._eligible_sparse_storyline_backfill = bool(
             use_light_bulk and steps_n > 0 and (full_finalize or steps_n >= BULK_INCREMENTAL_CATCHUP_EVERY_STEPS)
         )
@@ -24454,6 +25163,11 @@ def _rebuild_draft_board_entry_index(
             index[pid] = entry
     session._draft_board_entry_by_id = index
     session._draft_board_entry_by_id_rev = rev
+    # The board this index points at is per day; remember which day.
+    raw_c = board.get("calendar_cursor") if isinstance(board, Mapping) else None
+    session._draft_board_entry_by_id_cursor = (
+        int(raw_c) if raw_c is not None else int(getattr(session, "calendar_cursor", 0) or 0)
+    )
     return index
 
 
@@ -24466,16 +25180,21 @@ def _get_draft_board_entry(
     if not pid:
         return None
     rev = int(getattr(session, "_prospect_revision", 0) or 0)
+    cur = int(getattr(session, "calendar_cursor", 0) or 0)
     index = getattr(session, "_draft_board_entry_by_id", None)
     index_rev = _int_attr(session, "_draft_board_entry_by_id_rev")
-    if isinstance(index, dict) and index_rev == rev:
+    # Revision alone let a prospect profile keep reading a board (and its season stats)
+    # from days ago whenever the revision bump was deferred; check the day too.
+    index_cur = _int_attr(session, "_draft_board_entry_by_id_cursor")
+    if isinstance(index, dict) and index_rev == rev and index_cur == cur:
         row = index.get(pid)
         if isinstance(row, dict):
             return row
     board = get_cached_draft_class_rankings(session, sim)
     index = getattr(session, "_draft_board_entry_by_id", None)
     index_rev = _int_attr(session, "_draft_board_entry_by_id_rev")
-    if not isinstance(index, dict) or index_rev != rev:
+    index_cur = _int_attr(session, "_draft_board_entry_by_id_cursor")
+    if not isinstance(index, dict) or index_rev != rev or index_cur != cur:
         index = _rebuild_draft_board_entry_index(session, board)
     row = index.get(pid) if isinstance(index, dict) else None
     return row if isinstance(row, dict) else None
@@ -24535,7 +25254,7 @@ def _get_draft_prospect_profile_cached(
     if not isinstance(cache, dict):
         cache = {}
         session._prospect_profile_by_id_cache = cache
-    cache_key = f"{rev}:{pid}"
+    cache_key = f"{rev}:{int(getattr(session, 'calendar_cursor', 0) or 0)}:{pid}"
     cached = cache.get(cache_key)
     if isinstance(cached, dict) and cached:
         return cached
@@ -27985,6 +28704,15 @@ def _seed_all_mntc_lists(session: FranchiseSession) -> None:
 def build_state_payload(session: FranchiseSession, *, include_heavy: bool = False, crisis_tick: bool = False) -> Dict[str, Any]:
     from services.perf_profiler import span
 
+    # Every advance ends here: get Rosters / Lines / Trade Hub ready before they're opened.
+    try:
+        if not getattr(session, "_cached_roster_browser_payload", None) or not getattr(
+            session, "_cached_trade_assets_payload", None
+        ):
+            schedule_screen_cache_warm(session)
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
+
     _ensure_ratings_v2(session)
     _ensure_dynasty_name_repair(session)
     _ensure_contract_calibration_v1(session)
@@ -28160,6 +28888,7 @@ def _build_lean_core_section(
             ),
             "lineup_gaps": _even_strength_lineup_gaps(session),
             "lineup_toi_mismatches": _lineup_toi_consistency_audit(session),
+            "deadline_day_pending": _deadline_day_pending_flag(session),
         },
         "last_gm_result": dict(getattr(session, "last_gm_result", None) or {}),
         "showcase_archive": list(getattr(session, "showcase_archive", None) or [])[-24:],
@@ -28744,6 +29473,7 @@ def _build_state_payload_impl(session: FranchiseSession, *, include_heavy: bool 
             ),
             "lineup_gaps": _even_strength_lineup_gaps(session),
             "lineup_toi_mismatches": _lineup_toi_consistency_audit(session),
+            "deadline_day_pending": _deadline_day_pending_flag(session),
         },
         "last_gm_result": dict(getattr(session, "last_gm_result", None) or {}),
         "showcase_archive": list(getattr(session, "showcase_archive", None) or [])[-24:],
@@ -28899,6 +29629,9 @@ def _build_state_payload_impl(session: FranchiseSession, *, include_heavy: bool 
         from services.legacy_hall import lean_identity_block
 
         payload["franchise_identity"] = lean_identity_block(session)
+        from services.legacy_hall import lean_league_identities
+
+        payload["league_identities"] = lean_league_identities(session)
     except Exception:
         _swallowed_log.debug("suppressed exception", exc_info=True)
     return payload
@@ -29603,17 +30336,145 @@ def get_cached_draft_class_hud(
     """Revision-keyed cache for the (expensive) HUD prospect profiles so the ~320-profile
     build isn't repeated on every Draft Class open. Calendar/countdown slices refresh every read."""
     rev = int(getattr(session, "_prospect_revision", 0) or 0)
+    cur_cursor = int(getattr(session, "calendar_cursor", 0) or 0)
     cached = getattr(session, "_cached_draft_class_hud_payload", None)
     cached_rev = _int_attr(session, "_cached_draft_class_hud_rev")
     cal_slice = _draft_class_hud_calendar_slice(session, user_team, cal_rec, roster_rows)
-    if isinstance(cached, dict) and cached and cached_rev == rev:
+    # Keyed on the day too (like the board): profiles carry season stats, and a
+    # revision bump can be deferred, so revision alone served mid-season lines.
+    if (
+        isinstance(cached, dict)
+        and cached
+        and cached_rev == rev
+        and _int_attr(session, "_cached_draft_class_hud_cursor") == cur_cursor
+    ):
         return {**cached, **cal_slice}
     payload = _build_draft_class_hud_payload(
         session, user_team, cal_rec, roster_rows, draft_entries=draft_entries
     )
     session._cached_draft_class_hud_payload = payload
     session._cached_draft_class_hud_rev = int(getattr(session, "_prospect_revision", 0) or 0)
+    session._cached_draft_class_hud_cursor = cur_cursor
     return payload
+
+
+def _json_default(o: Any) -> Any:
+    if isinstance(o, (set, frozenset, tuple)):
+        return list(o)
+    v = getattr(o, "value", None)
+    if v is not None and not callable(v):
+        return v
+    if hasattr(o, "isoformat"):
+        try:
+            return o.isoformat()
+        except Exception:
+            pass
+    return str(o)
+
+
+def fast_json_bytes(payload: Any) -> bytes:
+    """Serialize a big payload once (orjson when installed). FastAPI's generic encoder walked
+    the whole roster browser (~20 MB) on every request, cached or not."""
+    try:
+        import orjson  # type: ignore
+
+        return orjson.dumps(
+            payload, default=_json_default, option=orjson.OPT_NON_STR_KEYS | orjson.OPT_SERIALIZE_NUMPY
+        )
+    except ImportError:
+        pass
+    except Exception:
+        _swallowed_log.debug("orjson failed; falling back", exc_info=True)
+    import json as _json
+
+    try:
+        return _json.dumps(payload, default=_json_default, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    except ValueError:
+        from services.json_safe import json_safe
+
+        return _json.dumps(json_safe(payload), default=_json_default, separators=(",", ":")).encode("utf-8")
+
+
+def _cached_json_for(session: Any, attr: str, payload: Any) -> bytes:
+    """Bytes for ``payload``, reused while the same payload object stays cached."""
+    hit = getattr(session, attr, None)
+    if isinstance(hit, tuple) and len(hit) == 2 and hit[0] == id(payload):
+        return hit[1]
+    data = fast_json_bytes(payload)
+    try:
+        setattr(session, attr, (id(payload), data))
+    except Exception:
+        pass
+    return data
+
+
+def get_cached_roster_browser_json(session: FranchiseSession, sim: Any, user_team_id: str) -> bytes:
+    payload = get_cached_roster_browser(session, sim, user_team_id)
+    return _cached_json_for(session, "_cached_roster_browser_json", payload)
+
+
+def get_cached_trade_assets_json(session: FranchiseSession) -> bytes:
+    payload = get_cached_trade_assets_payload(session)
+    return _cached_json_for(session, "_cached_trade_assets_json", payload)
+
+
+#: Seconds the calendar must sit still before the post-sim warm starts (so a run of
+#: day-by-day sims isn't slowed by builds that the next day would throw away).
+SCREEN_WARM_SETTLE_S = 1.2
+
+
+def schedule_screen_cache_warm(session: FranchiseSession) -> None:
+    """Build the Rosters / Lines / Trade Hub payloads in the background after a sim.
+
+    Those screens read the roster browser (~3 s to build) and the trade desk (~2 s); built
+    on first open they made every screen after a sim sit on old data or a loading card.
+    Single-flight; waits for the calendar to settle; drops a build a sim overtook.
+    """
+    if getattr(session, "_screen_warm_running", False):
+        session._screen_warm_again = True
+        return
+    session._screen_warm_running = True
+    session._screen_warm_again = False
+
+    def _cursor() -> Any:
+        return (getattr(session, "calendar_cursor", None), getattr(session, "season_calendar_year", None),
+                getattr(session, "offseason_stage", None))
+
+    def _warm() -> None:
+        import time as _time
+
+        try:
+            while True:
+                session._screen_warm_again = False
+                start = _cursor()
+                _time.sleep(SCREEN_WARM_SETTLE_S)
+                if _cursor() != start or getattr(session, "_screen_warm_again", False):
+                    continue  # still simming
+                sim = getattr(session, "sim", None)
+                if sim is None:
+                    return
+                uid = str(getattr(session, "user_team_id", "") or "")
+                for build in (
+                    lambda: get_cached_roster_browser_json(session, sim, uid),
+                    lambda: get_cached_trade_assets_json(session),
+                ):
+                    if _cursor() != start:
+                        break
+                    try:
+                        build()
+                    except Exception:
+                        _swallowed_log.debug("screen warm build failed", exc_info=True)
+                if _cursor() != start:
+                    # A sim finished while we built: what we stored describes the old day.
+                    session._cached_roster_browser_payload = None
+                    session._cached_trade_assets_payload = None
+                    continue
+                if not getattr(session, "_screen_warm_again", False):
+                    return
+        finally:
+            session._screen_warm_running = False
+
+    threading.Thread(target=_warm, name="screen-cache-warm", daemon=True).start()
 
 
 def get_cached_roster_browser(session: FranchiseSession, sim: Any, user_team_id: str) -> Dict[str, Any]:
@@ -29869,7 +30730,9 @@ def _serialize_player_trade_block(
             or getattr(acquiring_team, "id", "")
             or acq_id
         )
-        if loc == "prospect" and not player_holds_nhl_spc(player) and player_is_tradeable_draft_rights(player):
+        if loc == "rfa_rights":
+            pass  # owned RFA rights are tradeable assets (off-roster control)
+        elif loc == "prospect" and not player_holds_nhl_spc(player) and player_is_tradeable_draft_rights(player):
             pass  # unsigned draft rights are tradeable assets
         elif loc in ("ahl", "echl", "prospect") and not player_holds_nhl_spc(player):
             tradeable = False
@@ -29988,7 +30851,28 @@ def _serialize_player_trade_block(
             "risk_flags": list(valuation.get("risk_flags") or []),
             "contract_flags": list(valuation.get("contract_flags") or []),
             "cap_impact": valuation.get("cap_impact"),
+            "rights_status": valuation.get("rights_status") or "",
+            "rights_mult": valuation.get("rights_mult"),
+            "no_contract": bool(valuation.get("no_contract")),
         })
+    if loc == "rfa_rights":
+        row["no_contract"] = True
+        row["rights_status"] = row.get("rights_status") or "rfa_rights"
+        row["cap_hit"] = 0.0
+        row["contract_years_remaining"] = 0
+        # Where the rights came from (traded rights carry a history).
+        try:
+            for ent in list(getattr(source_team, "rfa_rights", None) or []):
+                if isinstance(ent, dict) and str(ent.get("player_id") or "") == pid:
+                    hist = [h for h in list(ent.get("rights_history") or []) if isinstance(h, dict)]
+                    if hist:
+                        row["rights_history"] = hist[-4:]
+                    for k in ("qualified", "qualifying_offer_aav_m", "tender_aav_m", "arbitration_eligible"):
+                        if ent.get(k) is not None:
+                            row["rfa_" + k] = ent.get(k)
+                    break
+        except Exception:
+            _swallowed_log.debug("suppressed exception", exc_info=True)
     return row
 
 
@@ -30282,7 +31166,7 @@ def get_franchise_chemistry_report(session: FranchiseSession) -> Dict[str, Any]:
     stats_rev = int(getattr(session, "_stats_revision", 0) or 0)
     lines_blob = getattr(session, "lines", None) or {}
     lines_key = str(_stable_hash(repr(lines_blob)))
-    cache_key = f"{stats_rev}|{lines_key}|chem_v8"
+    cache_key = f"{stats_rev}|{lines_key}|chem_v9"
     cached = getattr(session, "_cached_chemistry_report", None)
     if isinstance(cached, dict) and str(cached.get("key") or "") == cache_key:
         payload = cached.get("payload")
@@ -30332,21 +31216,44 @@ def get_cached_trade_assets_payload(session: FranchiseSession, *, force: bool = 
         or int(session_ver or -1) != int(TRADE_ASSETS_CACHE_VERSION)
     )
     if need_rebuild:
-        try:
-            import importlib
+        # Reloading the valuation module is a dev escape hatch for SimEngine edits
+        # that sit outside uvicorn's watch path. Doing it on every desk open reparsed
+        # that module and then repriced the whole league.
+        if force:
+            try:
+                import importlib
 
-            from app.sim_engine.trades import trade_value as tv_mod
+                from app.sim_engine.trades import trade_value as tv_mod
 
-            importlib.reload(tv_mod)
-        except Exception:
-            _swallowed_log.debug("suppressed exception", exc_info=True)
-        payload = build_trade_assets_payload(session)
-        if not isinstance(payload, dict):
-            payload = {"teams": {}}
-        payload["formula_version"] = int(TRADE_ASSETS_CACHE_VERSION)
-        session._cached_trade_assets_payload = payload
-        session._trade_value_formula_version = int(TRADE_ASSETS_CACHE_VERSION)
-        return payload
+                importlib.reload(tv_mod)
+            except Exception:
+                _swallowed_log.debug("suppressed exception", exc_info=True)
+        lock = getattr(session, "_trade_assets_build_lock", None)
+        if lock is None:
+            import threading
+
+            lock = threading.Lock()
+            session._trade_assets_build_lock = lock
+        with lock:
+            cached = getattr(session, "_cached_trade_assets_payload", None)
+            cached_ver = cached.get("formula_version") if isinstance(cached, dict) else None
+            session_ver = getattr(session, "_trade_value_formula_version", None)
+            still_needed = (
+                force
+                or not isinstance(cached, dict)
+                or not cached
+                or int(cached_ver or -1) != int(TRADE_ASSETS_CACHE_VERSION)
+                or int(session_ver or -1) != int(TRADE_ASSETS_CACHE_VERSION)
+            )
+            if not still_needed:
+                return cached
+            payload = build_trade_assets_payload(session)
+            if not isinstance(payload, dict):
+                payload = {"teams": {}}
+            payload["formula_version"] = int(TRADE_ASSETS_CACHE_VERSION)
+            session._cached_trade_assets_payload = payload
+            session._trade_value_formula_version = int(TRADE_ASSETS_CACHE_VERSION)
+            return payload
     return cached
 
 

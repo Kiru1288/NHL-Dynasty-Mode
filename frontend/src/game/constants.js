@@ -34,6 +34,8 @@ export const SCREENS = {
   SETTINGS: "settings",
   PLACEHOLDER: "placeholder",
   SIM_TRACKER: "sim_tracker",
+  DEADLINE_DAY: "deadline_day",
+  SEASON_HUB: "season_hub",
 };
 
 /** Hub left-rail entries (controller order). */

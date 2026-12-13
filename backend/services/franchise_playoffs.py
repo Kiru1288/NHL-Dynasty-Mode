@@ -643,11 +643,13 @@ def _effective_playoff_strength(
         pts = float(getattr(rec, "points", 0) or 0)
         gf = float(getattr(rec, "gf", 0) or 0)
         ga = float(getattr(rec, "ga", 0) or 0)
-        base += 0.62 * ((pts / (2.0 * gp)) - 0.5)
-        base += 0.038 * max(-2.0, min(2.0, (gf - ga) / gp))
+        # Points are the standings. A 20-point gap has to show up in the
+        # series, not get washed out by a noisy expected-goals share.
+        base += 1.15 * ((pts / (2.0 * gp)) - 0.5)
+        base += 0.05 * max(-2.0, min(2.0, (gf - ga) / gp))
     xg = _xg_share_for(session, tid)
     if xg is not None:
-        base += 0.90 * (xg - 0.5)
+        base += 0.35 * (xg - 0.5)
     return max(0.05, min(0.99, base))
 
 
@@ -758,6 +760,7 @@ def _simulate_one_game(
 
     game_no = len(row.get("game_log") or []) + 1
     home_high = _home_is_high(game_no)
+    po_gid = None
     home_id = hi if home_high else lo
     away_id = lo if home_high else hi
     from services.franchise_sim import (  # noqa: WPS433
@@ -795,6 +798,14 @@ def _simulate_one_game(
         ) & 0xFFFFFFFF
         rng = _random.Random(seed)
         smap = dict(getattr(session, "strength_map", None) or {})
+        # The regular-season map is roster talent only. A 1-seed and an 8-seed
+        # often sit close on that number, so the lower seed won about 40% of
+        # series. Fold the season record in before the game is scored.
+        for _tid in (home_id, away_id):
+            try:
+                smap[_tid] = _effective_playoff_strength(session, _tid)
+            except Exception:
+                _swallowed_log.debug("playoff strength blend failed", exc_info=True)
         po_day = int(day)
         po_scope = _franchise_stat_scope(session, is_playoff=True)
         po_gid = _stable_franchise_game_id_for(
@@ -926,10 +937,21 @@ def _simulate_one_game(
             except Exception:
                 _swallowed_log.debug("suppressed exception", exc_info=True)
     else:
-        raise RuntimeError(
-            f"Cannot simulate playoff game {home_id} vs {away_id}: "
-            f"sim={sim is not None} home={home is not None} away={away is not None}"
+        hs, as_, ot, ot_periods = _legacy_playoff_score(
+            session, row, game_no, home_id, away_id, hi, lo, home_high
         )
+        winner_id = home_id if int(hs) > int(as_) else away_id
+        entry = {
+            "game": game_no,
+            "home_id": home_id,
+            "away_id": away_id,
+            "home_score": int(hs),
+            "away_score": int(as_),
+            "ot": bool(ot),
+            "ot_periods": int(ot_periods),
+            "winner_id": winner_id,
+            "playoff_day": day,
+        }
 
     winner_id = str(entry.get("winner_id") or "")
     ot = bool(entry.get("ot"))
@@ -964,7 +986,8 @@ def _simulate_one_game(
                 _detect_playoff_events(live, row, entry, p_winner)
             except Exception:
                 _swallowed_log.debug("suppressed exception", exc_info=True)
-    _processed_playoff_game_ids(session).add(po_gid)
+    if po_gid:
+        _processed_playoff_game_ids(session).add(po_gid)
     return entry
 
 
@@ -1010,7 +1033,8 @@ def _detect_playoff_events(
         push("marathon_ot", ot_periods=otp)
     elif otp and complete:
         push("ot_elimination", ot_periods=otp)
-    if not complete and p_winner < 0.33:
+    # Only a real underdog win. A 45/55 game is not an upset.
+    if not complete and p_winner < 0.28:
         push("upset_game", win_prob=round(p_winner, 3))
     if not complete and wh == 3 and wl == 3:
         push("game7_set")
@@ -1039,7 +1063,9 @@ def _detect_playoff_events(
         sl = int(base["seed_loser"] or 0)
     except (TypeError, ValueError):
         sw = sl = 0
-    if winner == lo and (not (sw and sl) or sw > sl):
+    # Lower seed winning a 4-vs-5 is a close series. Call it an upset when
+    # the winner was at least three seeds worse (1-vs-4, 2-vs-5, 1-vs-8).
+    if winner == lo and sw and sl and (sw - sl) >= 3:
         push("upset_series")
     if uid and loser == uid:
         push("user_eliminated")

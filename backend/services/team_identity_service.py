@@ -63,14 +63,25 @@ def _roster_signature(session: Any, teams: List[Any]) -> str:
     return h.hexdigest()
 
 
+_PLAY_ROWS_MEMO: Dict[int, Any] = {}
+
+
 def _play_rows(session: Any) -> Dict[str, Dict[str, Any]]:
     """Season team analytics (shots, CF, xG, hits, GF/GA) keyed by team id."""
     if len(getattr(session, "game_results", None) or []) < 32 * 5:
         return {}
+    n_games = len(getattr(session, "game_results", None) or [])
+    memo = _PLAY_ROWS_MEMO.get(id(session))
+    # Rebuilt from every box score (~1 s); only worth it once a full league day has been added.
+    if memo is not None and memo[0] is session and 0 <= n_games - memo[1] < 16:
+        return memo[2]
     try:
         from services.franchise_sim import _build_team_analytics_rows
 
-        return {str(r.get("team_id")): r for r in _build_team_analytics_rows(session) if isinstance(r, dict)}
+        rows = {str(r.get("team_id")): r for r in _build_team_analytics_rows(session) if isinstance(r, dict)}
+        _PLAY_ROWS_MEMO.clear()
+        _PLAY_ROWS_MEMO[id(session)] = (session, n_games, rows)
+        return rows
     except Exception:
         _swallowed_log.debug("suppressed exception", exc_info=True)
         return {}
@@ -96,9 +107,15 @@ def refresh_team_identities(session: Any, *, force: bool = False) -> Dict[str, D
     teams = _teams(session)
     if not teams:
         return {}
-    sig = _roster_signature(session, teams)
     cached = getattr(session, "_team_identity_cache", None)
+    day = int(getattr(session, "calendar_cursor", 0) or 0)
+    # Identities drift slowly; a call-up or two shouldn't rebuild all 32 (about 1 s each
+    # time, and it ran several times per sim day). Rebuild at most every 3 days.
+    if not force and isinstance(cached, dict) and cached.get("data") and 0 <= day - int(cached.get("day", -99)) < 3:
+        return cached.get("data") or {}
+    sig = _roster_signature(session, teams)
     if not force and isinstance(cached, dict) and cached.get("sig") == sig:
+        cached["day"] = day
         return cached.get("data") or {}
 
     state = getattr(session, "team_identity_state", None)
@@ -142,7 +159,7 @@ def refresh_team_identities(session: Any, *, force: bool = False) -> Dict[str, D
             _swallowed_log.debug("suppressed exception", exc_info=True)
     state["last"] = {tid: dict(v.get("scores") or {}) for tid, v in data.items()}
     session.team_identity_state = state
-    session._team_identity_cache = {"sig": sig, "data": data}
+    session._team_identity_cache = {"sig": sig, "data": data, "day": day}
     return data
 
 

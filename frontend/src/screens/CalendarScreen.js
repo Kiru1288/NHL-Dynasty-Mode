@@ -1,9 +1,11 @@
 // frontend/src/components/game/CalendarScreen.js
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CalendarStyles } from "./calendarScreenStyles";
+import { isFutureIso, selectionOutsideViewedMonth, simTargetLabel } from "./calendarDate";
 import { useGameUI } from "../game/GameUIContext";
 import { SCREENS } from "../game/constants";
 import { getTeamLogoSrc as getSharedTeamLogoSrc } from "../utils/teamLogos";
+import { customArenaForTeam, customJerseyForTeam } from "../utils/clubPresentation";
 import { formatFranchiseApiError } from "../services/api";
 import WorldJuniorsEvent from "../events/worldJuniors/WorldJuniorsEvent";
 import InternationalTournamentMenu from "../events/internationalTournament/InternationalTournamentMenu";
@@ -11,8 +13,12 @@ import { resolveWorldJuniorsPayload } from "../events/worldJuniors/wjcPayload";
 import { BoxScoreModal } from "../components/dossier/ProspectVisuals";
 import {
   getBoxScore,
+  getSeasonHub,
+  setCbaStance,
+  cbaAction,
   liveOpen,
   liveStart,
+  submitStorylineChoice,
 } from "../services/franchiseService";
 
 /**
@@ -124,6 +130,7 @@ function hasBackendScheduleData(rootState) {
 
 function filterVisibleQuickStats(stats, gp = 0) {
   return stats.filter((stat) => {
+    if (stat.key === "record" && gp <= 0) return false;
     if (stat.key === "home" || stat.key === "road") {
       const rec = String(stat.value || "");
       if (rec === "0-0-0" || rec === "—") return false;
@@ -162,7 +169,7 @@ const EVENT_TYPE_LABELS = {
   preseason_finale: "Preseason Finale",
   opening_night: "Opening Night",
   home_opener: "Home Opener",
-  thanksgiving_checkpoint: "Thanksgiving Checkpoint",
+  thanksgiving_checkpoint: "Thanksgiving break",
   wjc_start: "World Juniors Begin",
   wjc_semifinals: "World Juniors Semifinals",
   wjc_final: "World Juniors Final",
@@ -1035,6 +1042,25 @@ function normalizeInjuryRowForUi(inj, idx) {
 }
 
 
+/* f091: a tile has room for a few words — put the distinctive ones first
+   ("WJC Final", not "World Junior Championship…"). The full title stays in the tooltip/detail. */
+const EVENT_TITLE_SHORTHAND = [
+  [/world junior(s| championship)?/i, "WJC"],
+  [/iihf world championship/i, "Worlds"],
+  [/stanley cup (final|playoffs)/i, "Cup $1"],
+  [/nhl entry draft/i, "Draft"],
+  [/trade deadline/i, "Deadline"],
+  [/all-star (weekend|game|break)/i, "All-Star"],
+  [/4 nations face-off/i, "4 Nations"],
+  [/winter olympics?/i, "Olympics"],
+  [/^nhl\s+/i, ""],
+];
+function shortEventTitle(title) {
+  let t = String(title || "").trim();
+  EVENT_TITLE_SHORTHAND.forEach(([re, to]) => { t = t.replace(re, to); });
+  return t.replace(/\s{2,}/g, " ").replace(/^[\s:·-]+/, "").trim() || String(title || "");
+}
+
 function CalendarSpecialEventTile({ event, compact, onOpen }) {
   const priority = String(event?.priority || "MEDIUM").toLowerCase();
   const type = normalizeKey(event?.type || "league_event");
@@ -1071,7 +1097,7 @@ function CalendarSpecialEventTile({ event, compact, onOpen }) {
 
       <div className="nhlcal-special-event-copy">
         <strong title={event?.title || "League Event"}>
-          {event?.title || "League Event"}
+          {shortEventTitle(event?.title || "League Event")}
         </strong>
         {!compact && event?.description ? (
           <span title={event.description}>{event.description}</span>
@@ -2006,6 +2032,11 @@ function CalendarScreen(props = {}) {
           status &&
           !["ok", "complete", "postseason", "post_cup", "offseason", "preseason", "playoff_ready"].includes(status)
         ) {
+          // A late alert used to end the sim on a non-ok status and skip the
+          // bracket. If the season actually finished, open it anyway.
+          if (isPlayoffReady(nextState) || Boolean(findPendingPlayoffPopup(nextState))) {
+            gameUI?.openFranchiseEvent?.();
+          }
           return;
         }
 
@@ -2095,6 +2126,10 @@ function CalendarScreen(props = {}) {
     return handleAdvanceCalendar({ mode: "days", count: 15 });
   }, [handleAdvanceCalendar]);
 
+  const handleAdvanceToNextGame = useCallback(() => {
+    return handleAdvanceCalendar({ mode: "next_game", count: 1 });
+  }, [handleAdvanceCalendar]);
+
   // Sim to the day picked on the calendar grid. The picked date becomes "today"
   // with its games unplayed. Only offered in preseason / regular season, where
   // the calendar days are the simmed unit.
@@ -2102,14 +2137,19 @@ function CalendarScreen(props = {}) {
   const simPhaseKey = String(rootState?.phase || rootState?.season_phase || "").toLowerCase();
   const canSimToSelectedDate =
     (simPhaseKey === "regular" || simPhaseKey === "preseason") &&
-    Boolean(selectedDateISO) &&
-    Boolean(todayISO) &&
-    selectedDateISO > todayISO;
-  const simToDateLabel = useMemo(() => {
-    const d = toDateObject(selectedDateISO);
-    if (!d) return "Sim to Date";
-    return `Sim to ${d.toLocaleDateString(undefined, { month: "short", day: "numeric" })}`;
-  }, [selectedDateISO]);
+    isFutureIso(selectedDateISO, todayISO);
+  const simToDateLabel = useMemo(
+    () => (canSimToSelectedDate ? simTargetLabel(selectedDateISO, todayISO) : "Pick a future date"),
+    [canSimToSelectedDate, selectedDateISO, todayISO]
+  );
+  const selectionOutsideMonth = useMemo(
+    () => selectionOutsideViewedMonth(selectedDateISO, viewDate.getFullYear(), viewDate.getMonth()),
+    [selectedDateISO, viewDate]
+  );
+  const seasonHasGames = useMemo(
+    () => (standings || []).some((row) => Number(row?.gp || 0) > 0),
+    [standings]
+  );
 
   const handleSimToSelectedDate = useCallback(() => {
     if (!canSimToSelectedDate) return undefined;
@@ -2368,6 +2408,7 @@ function CalendarScreen(props = {}) {
             active={false}
             icon="▦"
             label="Office"
+            navId="office"
             onClick={() => handleNavigate(SCREEN_KEYS.office)}
           />
 
@@ -2375,13 +2416,24 @@ function CalendarScreen(props = {}) {
             active
             icon="◫"
             label="Calendar"
+            navId="calendar"
             onClick={() => handleNavigate(SCREEN_KEYS.calendar)}
+          />
+
+          <SideNavButton
+            active={false}
+            icon="⌛"
+            label="Season"
+            navId="season"
+            title="Season Timeline: what's next and what needs a decision"
+            onClick={() => setScreen?.(SCREENS.SEASON_HUB)}
           />
 
           <SideNavButton
             active={false}
             icon="≡"
             label="Storylines"
+            navId="storylines"
             onClick={() => handleNavigate(SCREEN_KEYS.storylines_report)}
           />
 
@@ -2389,6 +2441,7 @@ function CalendarScreen(props = {}) {
             active={false}
             icon="✚"
             label="Injury Report"
+            navId="injuries"
             onClick={openInjuryReport}
           />
 
@@ -2396,6 +2449,7 @@ function CalendarScreen(props = {}) {
             active={false}
             icon="✉"
             label="Inbox"
+            navId="inbox"
             badge={inboxCount > 99 ? "99+" : inboxCount > 0 ? inboxCount : null}
             onClick={() => handleNavigate(SCREEN_KEYS.inbox)}
             title={inboxCount ? `${inboxCount} unread messages` : "Inbox"}
@@ -2424,9 +2478,6 @@ function CalendarScreen(props = {}) {
           </section>
 
           <section className="nhlcal-month-control" aria-label="Calendar month controls">
-            {seasonPhaseLabel ? (
-              <p className="nhlcal-season-phase">{seasonPhaseLabel}</p>
-            ) : null}
             <div className="nhlcal-month-row">
               <button type="button" onClick={goPreviousMonth} aria-label="Previous month">
                 ‹
@@ -2492,11 +2543,11 @@ function CalendarScreen(props = {}) {
               </button>
 
 
-              <div className="nhlcal-date-chip compact">
+              <div className="nhlcal-date-chip compact" title="The franchise date. Browsing another month does not change it.">
                 <span className="nhlcal-date-icon">◫</span>
                 <div>
                   <strong>{formatShortDate(currentDate)}</strong>
-                  <span>{formatWeekday(currentDate)}</span>
+                  <span>{seasonPhaseLabel ? `${seasonPhaseLabel} · ${formatWeekday(currentDate)}` : formatWeekday(currentDate)}</span>
                 </div>
               </div>
             </div>
@@ -2512,17 +2563,18 @@ function CalendarScreen(props = {}) {
                     Next game · {formatWeekday(nextTeamGame.date)} {formatShortDate(nextTeamGame.date)}
                   </p>
                   <h2 className="nhlcal-hero-title">
-                    <span>{isHomeGame(nextTeamGame, activeTeam) ? "vs" : "@"}</span>{" "}
+                    {isHomeGame(nextTeamGame, activeTeam) ? "Home vs" : "Away at"}{" "}
                     {getTeamDisplayName(getOpponentFromGame(nextTeamGame, activeTeam, allTeams))}
                   </h2>
-                  <div className="nhlcal-hero-intel" aria-label="Schedule intelligence">
-                    <span title="Back-to-backs this season">
-                      <b>{scheduleDiagnostics?.backToBacks ?? "—"}</b> B2B
+                  <div className="nhlcal-hero-intel" aria-label="Full-season schedule shape, not this game">
+                    <span>Season</span>
+                    <span title="Back-to-backs on the full club schedule">
+                      <b>{scheduleDiagnostics?.backToBacks ?? "—"}</b> back-to-backs
                     </span>
-                    <span title="Three games in four nights">
-                      <b>{scheduleDiagnostics?.threeInFour ?? "—"}</b> 3-in-4
+                    <span title="Three games inside any four-day window, full schedule">
+                      <b>{scheduleDiagnostics?.threeInFour ?? "—"}</b> three-in-four
                     </span>
-                    <span title={scheduleDiagnostics?.longestRoadTripDates || "Longest road trip"}>
+                    <span title={scheduleDiagnostics?.longestRoadTripDates || "Longest road trip on the full schedule"}>
                       <b>{scheduleDiagnostics?.longestRoadTrip ?? "—"}</b> longest road trip
                     </span>
                     <span
@@ -2547,7 +2599,7 @@ function CalendarScreen(props = {}) {
                 className="nhlcal-wjc-hub-button nhlcal-intl-hub-button"
                 type="button"
                 onClick={() => { setIntlInitialId(""); setIntlMenuOpen(true); }}
-                title="World Juniors, youth events, 4 Nations, Olympics and Worlds: schedule, rosters and results by season"
+                title="World Juniors, youth events, 4 Nations, Olympics and Worlds"
               >
                 <span aria-hidden="true">◎</span>
                 International
@@ -2594,6 +2646,18 @@ function CalendarScreen(props = {}) {
                     Fast Sim
                   </button>
                 </>
+              ) : null}
+
+              {nextTeamGame && !canLiveSimToday ? (
+                <button
+                  className={`nhlcal-advance-button ${isAdvancing ? "is-busy" : ""}`}
+                  type="button"
+                  onClick={handleAdvanceToNextGame}
+                  disabled={isAdvancing || Boolean(liveOpenId)}
+                  title="Simulate through the next club game, using the same advance rules as a multi-day sim."
+                >
+                  Next game
+                </button>
               ) : null}
 
               <button
@@ -2667,9 +2731,19 @@ function CalendarScreen(props = {}) {
         <section className="nhlcal-content-grid">
           <section className="nhlcal-calendar-panel">
             <div className="nhlcal-calendar-toolbar">
+              {selectionOutsideMonth ? (
+                <p className="nhlcal-selection-outside">
+                  Selected day is {formatShortDate(selectedDateISO)}, outside {MONTH_NAMES[viewDate.getMonth()]}.
+                  <button type="button" onClick={goCurrentMonth}>Back to franchise date</button>
+                </p>
+              ) : null}
               <div className="nhlcal-calendar-toolbar-group">
-                <button type="button" onClick={() => setDenseMode((value) => !value)}>
-                  {denseMode ? "Comfort" : "Dense"}
+                <button
+                  type="button"
+                  title="Changes how much fits in a day cell. It does not hide games."
+                  onClick={() => setDenseMode((value) => !value)}
+                >
+                  {denseMode ? "Comfortable cells" : "Compact cells"}
                 </button>
                 <button
                   type="button"
@@ -2728,6 +2802,7 @@ function CalendarScreen(props = {}) {
                 const runInfo = teamGame ? teamSchedule.byIso.get(iso) : null;
                 const isSelected = iso === selectedDateISO;
                 const isToday = iso === toISODate(currentDate || new Date());
+                const isSimTarget = isSelected && isFutureIso(iso, toISODate(currentDate || new Date()));
                 const isOtherMonth = dayCell.outsideMonth;
                 const hasGames = visibleGames.length > 0;
                 const hasRawGames = dayGamesRaw.length > 0;
@@ -2783,6 +2858,7 @@ function CalendarScreen(props = {}) {
                     className={[
                       "nhlcal-day-cell",
                       isSelected ? "is-selected" : "",
+                      isSimTarget ? "is-sim-target" : "",
                       isToday ? "is-today" : "",
                       isOtherMonth ? "is-muted" : "",
                       hasGames ? "has-games" : "",
@@ -3013,8 +3089,9 @@ function CalendarScreen(props = {}) {
             <StandingsCard
               activeTeam={activeTeam}
               allTeams={allTeams}
-              rows={leagueStandingsSnapshot.rows}
+              rows={seasonHasGames ? leagueStandingsSnapshot.rows : []}
               groupLabel={leagueStandingsSnapshot.label}
+              seasonStarted={seasonHasGames}
               extended
               onOpenFull={() => handleNavigate(SCREEN_KEYS.standings)}
             />
@@ -3143,17 +3220,19 @@ function CalendarScreen(props = {}) {
 const DEPARTMENT_CODES = {
   Office: "OFF",
   Calendar: "SKD",
+  Season: "TML",
   Storylines: "WIRE",
   "Injury Report": "MED",
   Inbox: "MSG",
 };
 
-function SideNavButton({ active, icon, label, badge, onClick, title }) {
+function SideNavButton({ active, icon, label, badge, onClick, title, navId }) {
   const code = DEPARTMENT_CODES[label];
   return (
     <button
       type="button"
       className={`nhlcal-side-button ${active ? "is-active" : ""}`}
+      data-nav={navId || undefined}
       onClick={onClick}
       title={title || label}
       aria-label={title || label}
@@ -3210,6 +3289,7 @@ function CalendarGameTile({ game, activeTeam, allTeams, standings = [], compact,
   const result = getGameResultLabel(game, activeTeam);
   const opponentName = getTeamAbbreviation(opponent);
   const opponentColor =
+    customJerseyForTeam(opponent)?.body ||
     opponent?.primary_color || opponent?.primaryColor || opponent?.colors?.primary || opponent?.color || "";
   const relation = isHome ? "vs" : "@";
   const awayTeam = getAwayTeam(game, allTeams);
@@ -3228,7 +3308,7 @@ function CalendarGameTile({ game, activeTeam, allTeams, standings = [], compact,
   const detailsTime = normalizeGameTime(game.time || game.start_time || game.startTime);
   const venue = game.venue || game.arena || getArenaName(homeTeam);
   const finalLabel = completed ? "FINAL" : detailsTime;
-  const statusPillText = completed ? finalLabel : detailsTime || "TBD";
+  const statusPillText = completed ? finalLabel : detailsTime || "Scheduled";
   const resultToken = String(result || "").trim().toUpperCase();
 
   const resultClass =
@@ -3278,15 +3358,6 @@ function CalendarGameTile({ game, activeTeam, allTeams, standings = [], compact,
         }
         onToggle?.();
       }}
-      role="button"
-      tabIndex={0}
-      onKeyDown={(event) => {
-        if (event.key === "Enter" || event.key === " ") {
-          event.preventDefault();
-          event.stopPropagation();
-          onToggle?.();
-        }
-      }}
     >
       <div className="nhlcal-game-tile-accent" />
 
@@ -3297,7 +3368,7 @@ function CalendarGameTile({ game, activeTeam, allTeams, standings = [], compact,
       <div className="nhlcal-game-tile-main">
         <div className="nhlcal-game-match-line">
           <span className={`nhlcal-game-relation ${isHome ? "home" : "away"}`}>
-            {isUserGame ? relation : "NHL"}
+            {isUserGame ? (isHome ? "HOME" : "AWAY") : "NHL"}
           </span>
 
           <strong>
@@ -3312,7 +3383,7 @@ function CalendarGameTile({ game, activeTeam, allTeams, standings = [], compact,
         </div>
 
         <div className="nhlcal-game-meta-line">
-          <span>{completed ? result : detailsTime || "TBD"}</span>
+          <span>{completed ? result : detailsTime || "Scheduled"}</span>
           {venue ? <em>{venue}</em> : null}
         </div>
       </div>
@@ -3324,7 +3395,7 @@ function CalendarGameTile({ game, activeTeam, allTeams, standings = [], compact,
             <em>-</em>
             <span>{homeScore}</span>
           </div>
-        ) : statusPillText && statusPillText !== "TBD" ? (
+        ) : statusPillText && statusPillText !== "Scheduled" ? (
           <div className="nhlcal-game-status-pill">{statusPillText}</div>
         ) : null}
 
@@ -3531,7 +3602,7 @@ function GamePreviewCard({
               <span>
                 {completedPreview
                   ? getScoreLine(game)
-                  : normalizeGameTime(game.time || game.start_time || game.startTime) || "Time TBD"}
+                  : normalizeGameTime(game.time || game.start_time || game.startTime) || "Scheduled"}
               </span>
               {venue ? <small>{venue}</small> : null}
             </div>
@@ -3604,7 +3675,7 @@ function GamePreviewCard({
           <div className="nhlcal-empty-orb">
             {hasEvents ? "SKD · EVENTS FILED" : "SKD · NO FIXTURE"}
           </div>
-          <h4>{hasEvents ? "Special Events Scheduled" : "No Featured Team Game"}</h4>
+          <h4>{hasEvents ? "League events this day" : "No club game"}</h4>
           <p>
             {hasEvents
               ? `${eventCount} league calendar event${eventCount === 1 ? "" : "s"} on this date — open Events for details, deadlines, and actions.`
@@ -3834,7 +3905,7 @@ function SelectedDayEventsPanel({
   );
 }
 
-function StandingsCard({ activeTeam, allTeams = [], rows, groupLabel = "League Standings", extended = false, onOpenFull }) {
+function StandingsCard({ activeTeam, allTeams = [], rows, groupLabel = "League Standings", extended = false, seasonStarted = true, onOpenFull }) {
   return (
     <section className={`nhlcal-broadcast-strip nhlcal-standings-card ${extended ? "nhlcal-standings-card--extended" : ""}`}>
       <header className="nhlcal-card-header compact nhlcal-standings-header">
@@ -3846,7 +3917,7 @@ function StandingsCard({ activeTeam, allTeams = [], rows, groupLabel = "League S
         <div className="nhlcal-standings-header-actions">
           {rows.length ? <span className="nhlcal-standings-count">{rows.length} teams</span> : null}
           <button type="button" className="nhlcal-standings-full-link" onClick={onOpenFull}>
-            Full Standings
+            Full standings
           </button>
         </div>
       </header>
@@ -3891,16 +3962,15 @@ function StandingsCard({ activeTeam, allTeams = [], rows, groupLabel = "League S
               );
             })
           ) : (
-            <div className="nhlcal-table-empty">Standings will appear once the season begins.</div>
+            <div className="nhlcal-table-empty">
+              {seasonStarted
+                ? "Standings will appear once the season begins."
+                : "No games played. Division order starts on opening night."}
+            </div>
           )}
         </div>
       </div>
 
-      <footer className="nhlcal-standings-footer">
-        <button type="button" className="nhlcal-standings-full-button" onClick={onOpenFull}>
-          Open Full Standings
-        </button>
-      </footer>
     </section>
   );
 }
@@ -6792,6 +6862,8 @@ function getDivisionName(team) {
 
 function getArenaName(team) {
   if (!team || typeof team !== "object") return "";
+  const custom = customArenaForTeam(team);
+  if (custom) return custom;
   return team.arena || team.venue || team.home_arena || team.homeArena || "";
 }
 
@@ -7099,7 +7171,7 @@ function formatMonthYear(value) {
 
 function normalizeGameTime(value) {
   // Terminal fallback for scheduled games with no broadcast time in backend payload (see GAME TIME DIAGNOSIS above).
-  if (!value) return "TBD";
+  if (!value) return "";
 
   const raw = String(value).trim();
 
@@ -7144,6 +7216,381 @@ function formatTeamRecord(team, standings = []) {
   if (gp <= 0 && wins + losses + otl <= 0) return "—";
 
   return `${wins}-${losses}-${otl}`;
+}
+
+/* ======================================================================
+ * Season Timeline hub — where you are, what's next, what needs a decision.
+ * ==================================================================== */
+const HUB_TARGETS = {
+  storylines: SCREENS.STORYLINES,
+  tradehub: SCREENS.TRADE,
+  alerts: SCREENS.HUB,
+  calendar: SCREENS.CALENDAR,
+  standings: SCREENS.STATS,
+};
+
+function hubDays(n) {
+  if (n === null || n === undefined) return "";
+  if (n === 0) return "Today";
+  if (n === 1) return "Tomorrow";
+  if (n < 0) return `${-n}d ago`;
+  return `In ${n} days`;
+}
+
+function hubDate(iso) {
+  if (!iso) return "";
+  const [y, m, d] = String(iso).slice(0, 10).split("-").map(Number);
+  if (!y || !m || !d) return String(iso);
+  return `${MONTH_NAMES[m - 1].slice(0, 3)} ${d}`;
+}
+
+function hubMoney(m) {
+  const v = Number(m) || 0;
+  return `${v >= 0 ? "+" : "−"}$${Math.abs(v).toFixed(1)}M`;
+}
+
+function hubRaceLine(race) {
+  if (!race || !race.status) return "";
+  if (race.status === "clinched") return race.mark_label || "Clinched a playoff spot";
+  if (race.status === "eliminated") return "Eliminated from playoff contention";
+  const g = Number(race.gap) || 0;
+  const who = race.cut_team || (race.status === "in" ? "the first team out" : "the last spot");
+  if (race.status === "in") return g === 0 ? `In, level with ${who}` : `In, ${g} pt${g === 1 ? "" : "s"} clear of ${who}`;
+  return `Out, ${-g} pt${g === -1 ? "" : "s"} behind ${who}`;
+}
+
+const CBA_STANCES = [["owners", "Owners' line"], ["middle", "Meet halfway"], ["players", "Players' side"]];
+
+function fmtIssue(v, unit) {
+  if (v == null) return "—";
+  const n = Number(v);
+  if (unit === "$K") return `+$${Math.round(n)}K`;
+  if (unit === "yrs") return `${n.toFixed(1)} yrs`;
+  if (unit === "pts") return `${n > 0 ? "+" : ""}${n.toFixed(1)}`;
+  return `${n.toFixed(1)}%`;
+}
+
+/** CBA desk: where talks stand, your stance on every issue, and the big levers. */
+function CbaDesk({ cba, onChange }) {
+  const [busy, setBusy] = useState("");
+  const talks = cba?.talks;
+  const live = cba && (cba.status === "talks" || cba.status === "lockout");
+  const act = async (fn, key) => {
+    if (busy) return;
+    setBusy(key);
+    try { onChange(await fn()); } catch (e) { /* surfaced by the hub refresh */ } finally { setBusy(""); }
+  };
+  if (!cba) return null;
+  if (!live) {
+    return (
+      <section className="shub-card shub-cba is-quiet">
+        <span className="shub-kicker">Labour</span>
+        <h3>CBA in force through Sept 15 {cba.term?.[1]}</h3>
+        <ul className="shub-list shub-list--money">
+          {(cba.issues || []).map((i) => <li key={i.key}><span>{i.label}</span><b>{fmtIssue(i.current, i.unit)}</b></li>)}
+        </ul>
+        {cba.history?.length ? <small className="shub-note">Last deal: {cba.history[cba.history.length - 1].how.replace("_", " ")}{cba.history[cba.history.length - 1].games_cancelled ? ` after ${cba.history[cba.history.length - 1].games_cancelled} games were lost to a lockout` : ""}.</small> : null}
+      </section>
+    );
+  }
+  const mood = Number(talks?.union_mood || 0);
+  return (
+    <section className={`shub-cba-live${cba.status === "lockout" ? " is-lockout" : ""}`} id="shub-cba">
+      <header>
+        <div>
+          <span className="shub-kicker">{cba.status === "lockout" ? "Lockout" : "CBA talks"}</span>
+          <h2>{cba.status === "lockout" ? `LOCKOUT: day ${cba.lockout?.days || 0} · ${cba.lockout?.games_cancelled || 0} games cancelled` : `Agreement expires Sept 15 ${cba.term?.[1]}`}</h2>
+          <p>{talks?.headline}</p>
+        </div>
+        <div className="shub-cba-meters">
+          <label>Deal progress<span className="shub-meter"><i style={{ width: `${Math.round(talks?.progress || 0)}%` }} /></span><b>{Math.round(talks?.progress || 0)}%</b></label>
+          <label>Union anger<span className="shub-meter is-hot"><i style={{ width: `${Math.round(mood)}%` }} /></span><b>{Math.round(mood)}</b></label>
+        </div>
+      </header>
+      <div className="shub-cba-issues">
+        {(cba.issues || []).map((i) => (
+          <div key={i.key} className="shub-cba-issue">
+            <div className="shub-cba-issue__top"><b>{i.label}</b><small>{i.why}</small></div>
+            <div className="shub-cba-gap">
+              <span>Owners {fmtIssue(i.owner, i.unit)}</span>
+              <span>Now {fmtIssue(i.current, i.unit)}</span>
+              <span>Union {fmtIssue(i.union, i.unit)}</span>
+            </div>
+            <div className="shub-cba-stance" role="radiogroup" aria-label={`Your stance on ${i.label}`}>
+              {CBA_STANCES.map(([id, label]) => (
+                <button key={id} type="button" role="radio" aria-checked={i.stance === id} className={i.stance === id ? "is-on" : ""} disabled={Boolean(busy)} onClick={() => act(() => setCbaStance(i.key, id), `${i.key}:${id}`)}>{label}</button>
+              ))}
+            </div>
+          </div>
+        ))}
+      </div>
+      <footer>
+        <button type="button" className="shub-cba-btn" disabled={Boolean(busy) || talks?.final_offer_used} onClick={() => act(() => cbaAction("final_offer"), "final")}>Table the owners' final offer</button>
+        <button type="button" className="shub-cba-btn is-soft" disabled={Boolean(busy)} onClick={() => act(() => cbaAction("accept_union"), "cave")}>Accept the union's terms now</button>
+        <small>A hard line wins owner-friendly terms but talks move slower and the union gets angrier. No deal by the new season means a lockout: games are cancelled, revenue and fans suffer. A final offer can end it on your terms, or blow it up.</small>
+      </footer>
+      {talks?.log?.length ? <ol className="shub-cba-log">{talks.log.slice(-4).reverse().map((l) => <li key={l.round}>{l.text}</li>)}</ol> : null}
+    </section>
+  );
+}
+
+/** League scoring era: where the game is heading and how scoring has moved. */
+function EraCard({ era }) {
+  if (!era?.name) return null;
+  const pace = Number(era.current?.scoring_pace || 0);
+  return (
+    <section className="shub-card shub-era">
+      <span className="shub-kicker">League era</span>
+      <h3>{era.name}</h3>
+      <p className="shub-note">{era.blurb}</p>
+      <dl className="shub-stats">
+        <div><dt>Scoring vs norm</dt><dd>{pace > 0 ? "+" : ""}{pace.toFixed(0)}%</dd></div>
+        <div><dt>Goals / team game</dt><dd>{era.goals_per_team_game_now ?? "—"}</dd></div>
+        <div><dt>Power plays</dt><dd>{Number(era.current?.penalty_rate || 0) > 0 ? "+" : ""}{Number(era.current?.penalty_rate || 0).toFixed(0)}%</dd></div>
+        <div><dt>Since</dt><dd>{era.started || "—"}</dd></div>
+      </dl>
+      {(era.history || []).length > 1 ? (
+        <ol className="shub-era-line" aria-label="Scoring by season">
+          {era.history.slice(-10).map((h) => (
+            <li key={h.season} title={`${h.season}: ${h.name} (${h.scoring_pace > 0 ? "+" : ""}${h.scoring_pace}% scoring${h.goals_per_game ? `, ${h.goals_per_game} goals/team game` : ""})`}>
+              <i style={{ height: `${Math.max(6, Math.min(100, 50 + h.scoring_pace * 1.6))}%` }} className={h.scoring_pace >= 0 ? "is-up" : "is-down"} />
+              <small>{String(h.season).slice(-2)}</small>
+            </li>
+          ))}
+        </ol>
+      ) : null}
+    </section>
+  );
+}
+
+export function SeasonHubScreen() {
+  const { setScreen, mergeFranchiseState, franchiseState } = useGameUI();
+  const [hub, setHub] = useState(null);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState("");
+
+  const load = useCallback(async () => {
+    try {
+      const data = await getSeasonHub();
+      setHub(data);
+      setError("");
+    } catch (e) {
+      setError(formatFranchiseApiError ? formatFranchiseApiError(e) : "Couldn't load the season hub.");
+    }
+  }, []);
+
+  useEffect(() => {
+    load();
+  }, [load, franchiseState?.calendar_cursor]);
+
+  const decide = useCallback(
+    async (storylineId, choiceId) => {
+      if (busy) return;
+      setBusy(`${storylineId}:${choiceId}`);
+      try {
+        const res = await submitStorylineChoice(storylineId, choiceId);
+        if (res?.state && typeof mergeFranchiseState === "function") mergeFranchiseState(res.state);
+        await load();
+      } catch (e) {
+        setError(formatFranchiseApiError ? formatFranchiseApiError(e) : "That choice didn't go through.");
+      } finally {
+        setBusy("");
+      }
+    },
+    [busy, load, mergeFranchiseState]
+  );
+
+  const go = (target) => {
+    if (target === "cba") { document.getElementById("shub-cba")?.scrollIntoView({ block: "nearest" }); return; }
+    setScreen?.(HUB_TARGETS[target] || SCREENS.CALENDAR);
+  };
+
+  const milestones = Array.isArray(hub?.milestones) ? hub.milestones : EMPTY_ARRAY;
+  const calLen = Math.max(1, Number(hub?.progress?.calendar_len) || 1);
+  const here = Number(hub?.today?.index) || 0;
+  const upcoming = milestones.filter((m) => m.state !== "past").slice(0, 7);
+  const decisions = Array.isArray(hub?.decisions) ? hub.decisions : EMPTY_ARRAY;
+  const games = Array.isArray(hub?.next_games) ? hub.next_games : EMPTY_ARRAY;
+  const money = Array.isArray(hub?.money) ? hub.money : EMPTY_ARRAY;
+  const race = hub?.race || {};
+  const rec = hub?.record || {};
+  const thisSeason = money.filter((r) => r.season === hub?.season);
+  const later = money.filter((r) => r.season !== hub?.season);
+  const seasonNet = thisSeason.reduce((a, r) => a + (Number(r.m) || 0), 0);
+
+  return (
+    <div className="shub-root">
+      <header className="shub-head">
+        <button type="button" className="shub-back" onClick={() => setScreen?.(SCREENS.HUB)}>
+          ← Office
+        </button>
+        <div className="shub-title">
+          <span className="shub-kicker">{hub?.season_label ? `${hub.season_label} season` : "Season"}</span>
+          <h1>Season Timeline</h1>
+        </div>
+        <div className="shub-today">
+          <strong>{hub?.today?.iso ? `${hub.today.weekday || ""} ${hubDate(hub.today.iso)}` : "—"}</strong>
+          <span>{hub?.today?.ui_phase || hub?.phase || ""}</span>
+        </div>
+        <div className="shub-record">
+          <strong>{rec.gp ? `${rec.wins}-${rec.losses}-${rec.otl}` : "0-0-0"}</strong>
+          <span>
+            {rec.pts || 0} pts{rec.streak ? ` · ${rec.streak}` : ""}
+          </span>
+        </div>
+        <button type="button" className="shub-cal" onClick={() => setScreen?.(SCREENS.CALENDAR)}>
+          Calendar
+        </button>
+      </header>
+
+      {error ? <div className="shub-error">{error}</div> : null}
+
+      {hub?.cba && (hub.cba.status === "talks" || hub.cba.status === "lockout") ? <CbaDesk cba={hub.cba} onChange={(c) => setHub((h) => ({ ...h, cba: c }))} /> : null}
+
+      <section className="shub-track" aria-label="Season track">
+        <div className="shub-track__rail">
+          <div className="shub-track__fill" style={{ width: `${Math.min(100, (here / calLen) * 100)}%` }} />
+          {milestones
+            .filter((m) => m.index !== null && m.index !== undefined)
+            .map((m) => (
+              <span
+                key={m.key}
+                className={`shub-track__tick is-${m.state}`}
+                style={{ left: `${Math.min(100, (m.index / calLen) * 100)}%` }}
+                title={`${m.label} · ${hubDate(m.iso)}`}
+              />
+            ))}
+          <span className="shub-track__here" style={{ left: `${Math.min(100, (here / calLen) * 100)}%` }}>
+            You are here
+          </span>
+        </div>
+        <div className="shub-track__legend">
+          <span>{hubDate(milestones[0]?.iso)}</span>
+          <span>{hub?.today?.ui_note || ""}</span>
+          <span>{hubDate(milestones[milestones.length - 1]?.iso)}</span>
+        </div>
+      </section>
+
+      <div className="shub-grid">
+        <section className="shub-card shub-card--decide">
+          <span className="shub-kicker">Needs you</span>
+          <h2>Waiting on you {decisions.length ? `(${decisions.length})` : ""}</h2>
+          {decisions.length === 0 ? (
+            <p className="shub-empty">Nothing waiting. Sim away.</p>
+          ) : (
+            <ul className="shub-list">
+              {decisions.map((d, i) => (
+                <li key={`${d.kind}-${d.storyline_id || i}`} className={`shub-decision is-u${d.urgency || 1}`}>
+                  <div className="shub-decision__top">
+                    <b>{d.label}</b>
+                    <button type="button" className="shub-link" onClick={() => go(d.target)}>
+                      Open
+                    </button>
+                  </div>
+                  {d.detail ? <small>{d.detail}</small> : null}
+                  {Array.isArray(d.options) && d.options.length ? (
+                    <div className="shub-choices">
+                      {d.options.map((o) => (
+                        <button
+                          key={o.id}
+                          type="button"
+                          className="shub-choice"
+                          disabled={Boolean(busy)}
+                          title={o.effect_summary || ""}
+                          onClick={() => decide(d.storyline_id, o.id)}
+                        >
+                          <span>{o.label}</span>
+                          {o.effect_summary ? <em>{o.effect_summary}</em> : null}
+                        </button>
+                      ))}
+                    </div>
+                  ) : null}
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+
+        <section className="shub-card">
+          <span className="shub-kicker">Coming up</span>
+          <h2>Up next</h2>
+          <ul className="shub-list shub-list--dates">
+            {upcoming.map((m) => (
+              <li key={m.key} className={m.state === "today" ? "is-today" : ""}>
+                <b>{m.label}</b>
+                <span>{hubDate(m.iso)}</span>
+                <em>{hubDays(m.days_away)}</em>
+              </li>
+            ))}
+          </ul>
+          {games.length ? (
+            <>
+              <h3>Next games</h3>
+              <ul className="shub-list shub-list--games">
+                {games.map((g) => (
+                  <li key={g.index}>
+                    <span className="shub-ha">{g.home ? "vs" : "at"}</span>
+                    <b>{g.opp_abbr || g.opp_name}</b>
+                    <small>{g.record}</small>
+                    <em>{hubDays(g.days_away)}</em>
+                  </li>
+                ))}
+              </ul>
+            </>
+          ) : null}
+        </section>
+
+        <section className="shub-card">
+          <span className="shub-kicker">Playoff race</span>
+          <h2>{race.status ? hubRaceLine(race) : "No race yet"}</h2>
+          {race.status ? (
+            <dl className="shub-stats">
+              <div>
+                <dt>Conf rank</dt>
+                <dd>{race.conference_rank ?? "—"}</dd>
+              </div>
+              <div>
+                <dt>Games left</dt>
+                <dd>{race.games_left ?? "—"}</dd>
+              </div>
+              <div>
+                <dt>To the cut</dt>
+                <dd>{race.gap > 0 ? `+${race.gap}` : race.gap ?? "—"}</dd>
+              </div>
+              <div>
+                <dt>Magic #</dt>
+                <dd>{race.magic_number ?? "—"}</dd>
+              </div>
+            </dl>
+          ) : (
+            <p className="shub-empty">The race shows up once the regular season is underway.</p>
+          )}
+          <button type="button" className="shub-link" onClick={() => go("standings")}>
+            Standings
+          </button>
+
+          <EraCard era={hub?.era} />
+          {hub?.cba && hub.cba.status === "active" ? <CbaDesk cba={hub.cba} onChange={(c) => setHub((h) => ({ ...h, cba: c }))} /> : null}
+
+          <span className="shub-kicker shub-kicker--gap">Front office</span>
+          <h3>Money moves {thisSeason.length ? `· ${hubMoney(seasonNet)} this season` : ""}</h3>
+          {money.length === 0 ? (
+            <p className="shub-empty">No sponsor, TV or fan swings on the books.</p>
+          ) : (
+            <ul className="shub-list shub-list--money">
+              {[...thisSeason, ...later].slice(0, 8).map((r, i) => (
+                <li key={`${r.season}-${i}`}>
+                  <span>{r.label}</span>
+                  {r.season !== hub?.season ? <small>{r.season}-{String(r.season + 1).slice(-2)}</small> : null}
+                  <b className={(Number(r.m) || 0) >= 0 ? "is-up" : "is-down"}>{hubMoney(r.m)}</b>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      </div>
+    </div>
+  );
 }
 
 export default CalendarScreen;

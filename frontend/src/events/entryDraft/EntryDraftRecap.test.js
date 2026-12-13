@@ -147,11 +147,11 @@ describe("draft complete recap", () => {
   test("shows each fact once and keeps verdicts consistent", async () => {
     render(<EntryDraftMenu franchiseState={franchise(completedDraft)} onContinue={jest.fn()} onBack={jest.fn()} />);
 
-    expect(screen.getByRole("heading", { name: "Entry Draft" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: /Entry Draft/ })).toBeInTheDocument();
     expect(screen.getByText("Draft complete")).toBeInTheDocument();
     expect(document.querySelector(".drx-grade strong")).toHaveTextContent("D");
-    expect(screen.getByText(/59\/100/)).toBeInTheDocument();
-    expect(screen.getByLabelText(/Draft class rank 24 of 32/)).toBeInTheDocument();
+    expect(await screen.findByText(/59\/100/, {}, { timeout: 3000 })).toBeInTheDocument();
+    expect(screen.getByLabelText(/Class ranked 24th of 32/)).toBeInTheDocument();
     expect(screen.getAllByText("Avg value")).toHaveLength(1);
     expect(screen.getAllByText("-10.7")).toHaveLength(1);
     expect(screen.getAllByText("Steals")).toHaveLength(1);

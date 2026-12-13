@@ -902,7 +902,7 @@ function ottawaLine(club) {
 
 function isMajorMotion(p) {
   const cat = String(p?.category_label || p?.category || "").toLowerCase();
-  return cat.includes("expansion") || cat.includes("relocation") || p?.analysis?.scale === "major";
+  return cat.includes("expansion") || cat.includes("relocation") || cat.includes("groundbreaking") || p?.groundbreaking || p?.analysis?.scale === "major";
 }
 
 function Intro({ gov, proposals, allDone, error, onStart }) {

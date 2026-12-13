@@ -468,7 +468,7 @@ def build_training_camp(session: Any) -> Dict[str, Any]:
         "expectation": _expectation(last),
         "outlook": _safe_outlook(session, uid),
         "preview": _safe_preview(session, uid),
-        "outlook_version": 2,
+        "outlook_version": 3,
     }
 
 
@@ -497,7 +497,7 @@ def attach_training_camp(session: Any) -> Dict[str, Any]:
     if (
         not isinstance(camp, dict)
         or int(_f(camp.get("season_year"))) != int(_f(ns.get("season_year")))
-        or int(_f(camp.get("outlook_version"))) < 2
+        or int(_f(camp.get("outlook_version"))) < 3
     ):
         try:
             ns["training_camp"] = build_training_camp(session)
@@ -849,6 +849,25 @@ def _storylines(session: Any, uid: str, pre: Dict[str, Any]) -> List[Dict[str, A
                     "body": ", ".join(p["name"] for p in rebuild[:4]) + ": the kids get the ice time this year."})
     for r in ((pre.get("watch") or {}).get("breakout") or [])[:1]:
         out.append({"kind": "breakout", "tone": "gold", "title": f"Breakout watch: {r['name']}", "body": f"{r['ovr']} OVR at {r.get('age')}" + (f", up {r['delta']} this summer." if _f(r.get("delta")) > 0 else "."), "player": r})
+    for r in (pre.get("milestones") or [])[:2]:
+        out.append({"kind": "milestone", "tone": "gold", "title": f"{r['name']} closes in on {r.get('milestone')}",
+                    "body": f"{r.get('need')} to go, {r.get('when')} at last season's pace.", "player": r})
+    for r in ((pre.get("movers") or {}).get("fallers") or [])[:1]:
+        out.append({"kind": "decline", "tone": "red", "title": f"{r['name']} slipped this summer",
+                    "body": f"Down {abs(int(_f(r.get('delta'))))} to {r['ovr']} OVR. {(r.get('team') or {}).get('name', '')} will notice.", "player": r})
+    for r in ((pre.get("office") or {}).get("rules") or []):
+        if r.get("status") == "passed":
+            out.append({"kind": "rules", "tone": "blue", "title": f"New rule: {r.get('title')}",
+                        "body": (r.get("summary") or "") + (f" Passed {r.get('votes')}." if r.get("votes") else "")})
+    for c in ((pre.get("office") or {}).get("coaches") or []):
+        if c.get("hot_seat") and not c.get("is_user"):
+            out.append({"kind": "coach", "tone": "red", "title": f"{c.get('name')} on the hot seat",
+                        "body": f"{c.get('name', '')} starts the year in {c.get('abbr') or ''} with job security at {c.get('security')}."})
+            break
+    sched = pre.get("schedule") or {}
+    if sched.get("longest_road_trip", 0) >= 5:
+        out.append({"kind": "schedule", "tone": "neutral", "title": f"A {sched['longest_road_trip']}-game road trip awaits",
+                    "body": f"Your longest swing starts {sched.get('road_trip_starts') or 'mid-season'}; {sched.get('back_to_backs', 0)} back-to-backs on the schedule."})
     return out
 
 
@@ -946,5 +965,246 @@ def _season_preview(session: Any, uid: str) -> Dict[str, Any]:
     top = proj[:8]
     tot = sum(max(0.01, (r["strength"] - 0.40)) ** 2 for r in top) or 1.0
     pre["cup_odds"] = [{**_team_label(session, r["id"]), "pct": round(100.0 * max(0.01, (r["strength"] - 0.40)) ** 2 / tot * 0.55, 1)} for r in top[:6]]
+    # v3 sections: what the whole league looks like going in, not just your club.
+    for key, fn in (
+        ("units", lambda: _units(session, uid)),
+        ("movers", lambda: _summer_movers(session, uid)),
+        ("milestones", lambda: _milestones(session, uid)),
+        ("schedule", lambda: _schedule_preview(session, uid)),
+        ("office", lambda: _league_office(session, uid, proj)),
+    ):
+        try:
+            pre[key] = fn()
+        except Exception:
+            pre[key] = {}
     pre["storylines"] = _storylines(session, uid, pre)
     return pre
+
+
+
+# ---------------------------------------------------------------------------
+# Season preview v3: units, summer movers, milestones, schedule, league office
+# ---------------------------------------------------------------------------
+def _is_g(p: Any) -> bool:
+    return _group(str(_ce()._player_pos(p) or "")) == "G"
+
+
+def _avg(vals: List[float]) -> float:
+    vals = [v for v in vals if v]
+    return sum(vals) / len(vals) if vals else 0.0
+
+
+def _units(session: Any, uid: str) -> Dict[str, Any]:
+    """Each club's forward group, defence, crease and depth, ranked across the league."""
+    teams = getattr(session, "team_by_id", None) or {}
+    rows: List[Dict[str, Any]] = []
+    for tid, team in teams.items():
+        roster = [p for p in getattr(team, "roster", None) or [] if not getattr(p, "retired", False)]
+        fw = sorted((p for p in roster if _group(str(_ce()._player_pos(p) or "")) == "F"), key=_ovr, reverse=True)
+        de = sorted((p for p in roster if _group(str(_ce()._player_pos(p) or "")) == "D"), key=_ovr, reverse=True)
+        gs = sorted((p for p in roster if _is_g(p)), key=_ovr, reverse=True)
+        dressed = fw[:12] + de[:6] + gs[:2]
+        ages = [a for a in (_age(p) for p in dressed) if a]
+        g1 = _ovr(gs[0]) if gs else 0.0
+        g2 = _ovr(gs[1]) if len(gs) > 1 else 0.0
+        rows.append({
+            **_team_label(session, str(tid)),
+            "is_user": str(tid) == uid,
+            "top6": round(_avg([_ovr(p) for p in fw[:6]]), 1),
+            "bottom6": round(_avg([_ovr(p) for p in fw[6:12]]), 1),
+            "top4d": round(_avg([_ovr(p) for p in de[:4]]), 1),
+            "bottom_d": round(_avg([_ovr(p) for p in de[4:6]]), 1),
+            "g1": round(g1), "g2": round(g2),
+            "g1_name": _ce()._player_name(gs[0]) if gs else "",
+            "crease": "Tandem" if gs and g1 - g2 <= 2 else ("Clear No. 1" if g1 - g2 >= 6 else "Starter + backup"),
+            "avg_age": round(_avg([float(a) for a in ages]), 1),
+            "star": (_ce()._player_name(max(dressed, key=_ovr)) if dressed else ""),
+        })
+    keys = ("top6", "bottom6", "top4d", "bottom_d", "g1", "avg_age")
+    for k in keys:
+        order = sorted(rows, key=lambda r: -r[k] if k != "avg_age" else r[k])
+        for i, r in enumerate(order):
+            r.setdefault("ranks", {})[k] = i + 1
+    n = len(rows) or 32
+    me = next((r for r in rows if r["is_user"]), None)
+    read: List[str] = []
+    if me:
+        label = {"top6": "top-six forwards", "bottom6": "bottom-six depth", "top4d": "top-four defence",
+                 "bottom_d": "third pair", "g1": "starting goalie"}
+        for k, lab in label.items():
+            rk = me["ranks"][k]
+            if rk <= 5:
+                read.append(f"Your {lab} rank #{rk} in the league: a real strength.")
+            elif rk >= n - 4:
+                read.append(f"Your {lab} rank #{rk} of {n}: the spot opponents will attack.")
+    def top(k: str, m: int = 5) -> List[Dict[str, Any]]:
+        return sorted(rows, key=lambda r: -r[k])[:m]
+    return {
+        "teams": sorted(rows, key=lambda r: r["ranks"]["top6"]),
+        "best_forwards": top("top6"), "best_defence": top("top4d"), "best_goalies": top("g1"),
+        "thin_creases": sorted(rows, key=lambda r: r["g1"])[:5],
+        "oldest": sorted(rows, key=lambda r: -r["avg_age"])[:4],
+        "youngest": sorted(rows, key=lambda r: r["avg_age"])[:4],
+        "you": me, "your_read": read, "n_teams": n,
+    }
+
+
+def _summer_movers(session: Any, uid: str) -> Dict[str, Any]:
+    """Biggest OVR changes between last season's final rating and camp."""
+    season = int(_f(getattr(session, "season_calendar_year", 0)))
+    moves: List[Dict[str, Any]] = []
+    for tid, _team, p in _nhl_players(session):
+        hist = [h for h in (getattr(p, "rating_history", None) or []) if isinstance(h, dict)]
+        prev = [h for h in hist if int(_f(h.get("season"))) < season and h.get("ovr") is not None]
+        if not prev:
+            continue
+        before = _f(prev[-1].get("ovr"))
+        now = _ovr(p)
+        delta = round(now - before)
+        if delta == 0 or max(now, before) < 70:
+            continue
+        moves.append({"p": p, "tid": tid, "delta": delta, "before": round(before)})
+    def cards(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        return [_player_card(session, r["p"], r["tid"], delta=r["delta"], before=r["before"]) for r in rows]
+    risers = sorted((m for m in moves if m["delta"] > 0), key=lambda m: (-m["delta"], -_ovr(m["p"])))[:8]
+    fallers = sorted((m for m in moves if m["delta"] < 0), key=lambda m: (m["delta"], -_ovr(m["p"])))[:8]
+    yours = sorted((m for m in moves if m["tid"] == uid), key=lambda m: -abs(m["delta"]))[:10]
+    net: Dict[str, int] = {}
+    for m in moves:
+        net[m["tid"]] = net.get(m["tid"], 0) + int(m["delta"])
+    team_net = sorted(({**_team_label(session, t), "net": v, "is_user": t == uid} for t, v in net.items()), key=lambda r: -r["net"])
+    return {"risers": cards(risers), "fallers": cards(fallers), "yours": cards(yours),
+            "team_net_best": team_net[:4], "team_net_worst": list(reversed(team_net[-4:]))}
+
+
+_SKATER_MILESTONES = (("gp", 1000, "games"), ("gp", 1500, "games"), ("g", 300, "goals"), ("g", 400, "goals"), ("g", 500, "goals"),
+                      ("g", 600, "goals"), ("a", 500, "assists"), ("a", 750, "assists"), ("a", 1000, "assists"),
+                      ("pts", 500, "points"), ("pts", 750, "points"), ("pts", 1000, "points"), ("pts", 1250, "points"),
+                      ("pts", 1500, "points"))
+_GOALIE_MILESTONES = (("gp", 500, "games"), ("gp", 750, "games"), ("w", 250, "wins"), ("w", 300, "wins"), ("w", 400, "wins"),
+                      ("w", 500, "wins"), ("so", 50, "shutouts"))
+
+
+def _milestones(session: Any, uid: str) -> List[Dict[str, Any]]:
+    """Career milestones a player can reach this season at last season's pace."""
+    out: List[Dict[str, Any]] = []
+    for tid, _team, p in _nhl_players(session):
+        cs = getattr(p, "career_stats", None)
+        lines = [x for x in (cs.get("seasons") or []) if isinstance(x, dict) and str(x.get("league") or "NHL").upper() == "NHL"] if isinstance(cs, dict) else []
+        if len(lines) < 3:
+            continue
+        tot: Dict[str, float] = {}
+        for x in lines:
+            for k in ("gp", "g", "a", "pts", "w", "so"):
+                tot[k] = tot.get(k, 0.0) + _f(x.get(k) if k != "so" else (x.get("so") or x.get("shutouts")))
+        if not tot.get("pts"):
+            tot["pts"] = tot.get("g", 0.0) + tot.get("a", 0.0)
+        last = lines[-1]
+        pace = {k: _f(last.get(k)) for k in ("gp", "g", "a", "pts", "w", "so")}
+        if not pace.get("pts"):
+            pace["pts"] = pace.get("g", 0.0) + pace.get("a", 0.0)
+        pace["gp"] = max(pace.get("gp", 0.0), 60.0 if not _is_g(p) else 40.0)
+        table = _GOALIE_MILESTONES if _is_g(p) else _SKATER_MILESTONES
+        best = None
+        for stat, mark, label in table:
+            have = tot.get(stat, 0.0)
+            need = mark - have
+            if need <= 0:
+                continue
+            if need <= max(1.0, pace.get(stat, 0.0) * 1.05):
+                share = need / max(1.0, pace.get(stat, 1.0))
+                if best is None or mark > best[1] or (mark == best[1] and share < best[3]):
+                    best = (stat, mark, label, share, int(have), int(need))
+        if best:
+            stat, mark, label, share, have, need = best
+            when = "early in the season" if share < 0.35 else ("by midseason" if share < 0.7 else "late in the season")
+            out.append(_player_card(session, p, tid, milestone=f"{mark} {label}", have=have, need=need, when=when,
+                                    is_user=tid == uid))
+    out.sort(key=lambda r: (-int(str(r.get("milestone", "0")).split()[0]), r.get("need", 0)))
+    return out[:14]
+
+
+def _schedule_preview(session: Any, uid: str) -> Dict[str, Any]:
+    """Your opening stretch, back-to-backs, the longest road trip and opening night."""
+    sched = [g for g in (getattr(session, "schedule", None) or []) if not getattr(g, "is_playoff", False)]
+    cal = list(getattr(session, "nhl_calendar", None) or [])
+
+    def iso(day: int) -> str:
+        if 0 <= int(day) < len(cal) and isinstance(cal[int(day)], dict):
+            return str(cal[int(day)].get("iso") or "")
+        return ""
+
+    if not sched:
+        return {}
+    mine = sorted((g for g in sched if str(g.home_id) == uid or str(g.away_id) == uid), key=lambda g: int(g.day))
+    first10 = []
+    for g in mine[:10]:
+        home = str(g.home_id) == uid
+        opp = str(g.away_id if home else g.home_id)
+        first10.append({"date": iso(g.day), "home": home, "opp": _team_label(session, opp)})
+    b2b = sum(1 for a, b in zip(mine, mine[1:]) if int(b.day) - int(a.day) == 1)
+    trip = best_trip = 0
+    trip_start = best_start = None
+    for g in mine:
+        if str(g.away_id) == uid:
+            trip += 1
+            if trip == 1:
+                trip_start = g
+            if trip > best_trip:
+                best_trip, best_start = trip, trip_start
+        else:
+            trip = 0
+    home_n = sum(1 for g in mine if str(g.home_id) == uid)
+    first_day = min(int(g.day) for g in sched)
+    opening = [{"home": _team_label(session, str(g.home_id)), "away": _team_label(session, str(g.away_id))}
+               for g in sched if int(g.day) == first_day]
+    oct_games = [g for g in mine if iso(g.day)[5:7] == "10"]
+    oct_opp = [_f(getattr(session, "strength_map", {}).get(str(g.away_id if str(g.home_id) == uid else g.home_id), 0.56))
+               for g in oct_games] if getattr(session, "strength_map", None) else []
+    return {
+        "games": len(mine), "home": home_n, "away": len(mine) - home_n, "back_to_backs": b2b,
+        "longest_road_trip": best_trip, "road_trip_starts": iso(best_start.day) if best_start else "",
+        "first_ten": first10, "opening_night": {"date": iso(first_day), "games": opening},
+        "october_games": len(oct_games),
+        "october_difficulty": ("Tough" if oct_opp and _avg(oct_opp) >= 0.60 else ("Soft" if oct_opp and _avg(oct_opp) <= 0.53 else "Average")) if oct_opp else "",
+    }
+
+
+def _league_office(session: Any, uid: str, proj: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Cap room around the league, coaches under pressure and the rule book changes."""
+    cap_rows = [r for r in proj if r.get("cap_space") is not None]
+    cap_sorted = sorted(cap_rows, key=lambda r: -r["cap_space"])
+    you_cap = next((r for r in cap_sorted if r.get("is_user")), None)
+    cap = {
+        "most_room": [{**_team_label(session, r["id"]), "cap_space": r["cap_space"]} for r in cap_sorted[:5]],
+        "tightest": [{**_team_label(session, r["id"]), "cap_space": r["cap_space"]} for r in list(reversed(cap_sorted))[:5]],
+        "you": {"cap_space": you_cap["cap_space"], "rank": cap_sorted.index(you_cap) + 1} if you_cap else None,
+    }
+    coaches: List[Dict[str, Any]] = []
+    for tid, team in (getattr(session, "team_by_id", None) or {}).items():
+        c = getattr(team, "coach", None)
+        if c is None:
+            continue
+        sec = _f(getattr(c, "job_security", 0.6), 0.6)
+        hot = bool(getattr(c, "hot_seat", False)) or sec < 0.35
+        if hot or str(tid) == uid:
+            strat = str(getattr(getattr(c, "tactics", None), "pace_preference", "") or "")
+            coaches.append({**_team_label(session, str(tid)), "name": str(getattr(c, "name", "") or ""),
+                            "security": round(sec * 100), "hot_seat": hot, "is_user": str(tid) == uid,
+                            "years_left": getattr(c, "contract_years_remaining", None),
+                            "style": strat.split(".")[-1].replace("_", " ").lower() if strat else ""})
+    coaches.sort(key=lambda r: (not r["is_user"], r["security"]))
+    rules: List[Dict[str, Any]] = []
+    gov = getattr(session, "league_governance", None) or {}
+    season = int(_f(getattr(session, "season_calendar_year", 0)))
+    meeting = (gov.get("meetings") or {}).get(str(season - 1)) or (gov.get("meetings") or {}).get(str(season)) or {}
+    for pr in meeting.get("proposals") or []:
+        if not isinstance(pr, dict):
+            continue
+        tally = pr.get("tally") or {}
+        rules.append({"title": pr.get("title"), "category": pr.get("category_label"), "status": pr.get("status"),
+                      "summary": pr.get("summary"), "votes": f"{tally.get('yes', 0)}-{tally.get('no', 0)}",
+                      "your_vote": pr.get("user_vote"),
+                      "effects": [e.get("label", "") + " " + e.get("text", "") for e in (pr.get("effects") or [])][:3]})
+    rules.sort(key=lambda r: r.get("status") != "passed")
+    return {"cap": cap, "coaches": coaches[:8], "rules": rules[:8]}

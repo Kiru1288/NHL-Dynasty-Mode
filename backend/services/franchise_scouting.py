@@ -38,6 +38,18 @@ DRAFT_OVR_REVEAL_THRESHOLD = 72.0
 DRAFT_OVR_EXACT_THRESHOLD = 92.0
 # Auto-managed (staff) files stop here: OVR revealed, ceiling read solid, not a full file.
 AUTO_FILE_CAP = 86.0
+# Staff (auto) files stop sooner further down the board: an OVR range is what a team
+# needs on a third-rounder. Full staff files on everyone ran out of scout-days around
+# rank 110, so later-round picks were left blank.
+AUTO_FILE_CAP_MID = 78.0    # ranks 65-128
+AUTO_FILE_CAP_LATE = 72.0   # ranks 129+ (the OVR-range reveal)
+AUTO_ASSIGN_MAX_RANK = 224  # staff cover all seven rounds
+FIRST_READ_SPEED = 1.5      # first viewings come fast; the last details are the slow part
+
+
+def _auto_cap_for_rank(rank: int) -> float:
+    r = int(rank or 999)
+    return AUTO_FILE_CAP if r <= 64 else AUTO_FILE_CAP_MID if r <= 128 else AUTO_FILE_CAP_LATE
 PUBLIC_INTEL_CLEAR_THROUGH_RANK = 45
 
 DEFAULT_SCOUTING_BUDGET = 2_500_000
@@ -55,9 +67,9 @@ PASSIVE_TOP_RANK_CUTOFF = 120
 PASSIVE_MAX_WITHOUT_ACTION = 62.0
 #: League-wide word of mouth is a rumor, not a file. It stays under the 30% tier read.
 PASSIVE_BASELINE_DAILY_TOP = 0.04   # ranks 1-64
-PASSIVE_BASELINE_DAILY_MID = 0.02   # ranks 65-160
-PASSIVE_BASELINE_DAILY_REST = 0.01
-PASSIVE_BASELINE_CAP = 12.0
+PASSIVE_BASELINE_DAILY_MID = 0.06   # ranks 65-224: league chatter reaches a tier read by spring
+PASSIVE_BASELINE_DAILY_REST = 0.02
+PASSIVE_BASELINE_CAP = 30.0
 PASSIVE_TARGET_CAP = 78.0
 PASSIVE_ASSIGN_KICKSTART = 3.0
 PASSIVE_FULL_FILE_DAYS = 14
@@ -318,6 +330,52 @@ def redact_public_skills(entry: Dict[str, Any], scouted: float, seed: str) -> No
         entry["skill_bands"] = bands
     else:
         entry.pop("skill_bands", None)
+
+
+# --------------------------------------------------------------------------- disclosure
+# One information-disclosure policy for every public draft-board row (board, stats,
+# scouting screen). Thresholds are the club's OWN file (scouted_percentage):
+#   <40%  no tool grades, no character grades, no floor/ceiling grades, no chapter numbers
+#   40%+  tool bands (fog_skills), floor grade
+#   72%+  character grades, chapter scores as a band midpoint
+#   92%+  exact chapter scores and the attribute breakdown
+_CHAPTER_KEYS = ("offence", "defence", "transition", "mental", "physical", "character", "overall")
+_HIDDEN_ALWAYS = ("potential", "dev_potential", "true_potential", "true_potential_score", "scout_grade_true")
+_CHARACTER_FIELDS = ("work_ethic", "leadership", "mental_toughness", "defensive_buy_in", "confidence",
+                     "character_score", "coachability", "compete", "competitiveness", "poise", "consistency")
+
+
+def redact_board_entry(entry: Dict[str, Any]) -> Dict[str, Any]:
+    """Strip numbers the club hasn't earned from a public draft-board row (in place)."""
+    if not isinstance(entry, dict) or entry.get("is_transcendent"):
+        return entry
+    try:
+        pct = float(entry.get("scouted_percentage") or 0.0)
+    except (TypeError, ValueError):
+        pct = 0.0
+    for k in _HIDDEN_ALWAYS:
+        entry.pop(k, None)
+    if pct < DRAFT_OVR_EXACT_THRESHOLD:
+        for k in _CHAPTER_KEYS:
+            entry.pop(k, None)
+        # The visible ceiling grade is the fogged band's top, never the true score.
+        pr = entry.get("potential_range") if isinstance(entry.get("potential_range"), Mapping) else None
+        entry["ceiling_score"] = (round(float(pr.get("high")), 1) if pr and pr.get("high") is not None else None)
+        cp = entry.get("chapter_profile")
+        if isinstance(cp, dict):
+            cp = dict(cp)
+            cp.pop("breakdown", None)
+            if pct < 40.0:
+                cp.pop("chapters", None)
+            entry["chapter_profile"] = cp
+    if pct < DRAFT_OVR_REVEAL_THRESHOLD:
+        for k in _CHARACTER_FIELDS:
+            entry.pop(k, None)
+    if pct < 40.0:
+        entry["floor_score"] = None
+        entry.pop("outcome_band_width", None)
+        entry.pop("outcome_volatility", None)
+    return entry
 
 
 def _coerce_ovr_range(raw: Any) -> Optional[Dict[str, float]]:
@@ -1019,7 +1077,7 @@ def apply_passive_scouting_progress(session: FranchiseSession, *, days: int = 1)
     cur_cursor = int(getattr(session, "calendar_cursor", 0) or 0)
     expired = _expire_deployments(state, cur_cursor)
     if state.get("auto_manage"):
-        week = cur_cursor // 7
+        week = cur_cursor // 3  # rotate finished files out every few days, not weekly
         if int(state.get("auto_manage_week") if state.get("auto_manage_week") is not None else -1) != week:
             state["auto_manage_week"] = week
             try:
@@ -1100,11 +1158,13 @@ def apply_passive_scouting_progress(session: FranchiseSession, *, days: int = 1)
                 continue
             if rank <= 64:
                 gain = PASSIVE_BASELINE_DAILY_TOP
-            elif rank <= 160:
+            elif rank <= AUTO_ASSIGN_MAX_RANK:
                 gain = PASSIVE_BASELINE_DAILY_MID
             else:
                 gain = PASSIVE_BASELINE_DAILY_REST
 
+        if assigned and current < DRAFT_OVR_REVEAL_THRESHOLD:
+            gain *= FIRST_READ_SPEED
         gain *= float(step_days) * offseason_gain_mult
         gain *= director_speed  # scouting director (league_operations staff)
 
@@ -1117,7 +1177,7 @@ def apply_passive_scouting_progress(session: FranchiseSession, *, days: int = 1)
 
         if overlay.get("auto_assigned") and not is_target and not on_watchlist:
             # Staff-run files reveal OVR + a solid ceiling read; a hand-run file goes deeper.
-            cap = min(cap, AUTO_FILE_CAP)
+            cap = min(cap, _auto_cap_for_rank(rank))
         if baseline_only:
             cap = min(cap, PASSIVE_BASELINE_CAP)
         obj_cap, obj_mark = (OBJECTIVE_FILE_CAP, DRAFT_OVR_REVEAL_THRESHOLD)
@@ -2688,7 +2748,8 @@ def auto_assign_scouts(
         if not scout:
             continue
         pct_done = float(ov.get("scouted_percentage") or 0.0)
-        auto_done = bool(ov.get("auto_assigned")) and pct_done >= AUTO_FILE_CAP and not ov.get("target")
+        _rk = int((by_key.get(pid) or {}).get("rank") or 999)
+        auto_done = bool(ov.get("auto_assigned")) and pct_done >= _auto_cap_for_rank(_rk) and not ov.get("target") and not ov.get("watchlist")
         if pct_done >= 100.0 or auto_done or pid not in by_key:
             _set_prospect_overlay(state, pid, {"assigned_scout": "", "assigned_at_cursor": None})
             freed += 1
@@ -2707,6 +2768,9 @@ def auto_assign_scouts(
         k = str(e.get("key") or "")
         ov = _prospect_overlay(state, k)
         tier = 0 if (ov.get("target") or ov.get("watchlist") or k in watch) else 1 if k in in_range else 2
+        # Next: anyone in the seven rounds with no OVR read yet comes before deeper work.
+        if tier == 2 and float(ov.get("scouted_percentage") or 0.0) >= DRAFT_OVR_REVEAL_THRESHOLD:
+            tier = 3
         return (tier, int(e.get("rank") or 999))
 
     assigned = 0
@@ -2719,9 +2783,9 @@ def auto_assign_scouts(
             continue
         if float(ov.get("scouted_percentage") or 0.0) >= 100.0:
             continue
-        if ov.get("auto_assigned") is not False and float(ov.get("scouted_percentage") or 0.0) >= AUTO_FILE_CAP:
+        if ov.get("auto_assigned") is not False and float(ov.get("scouted_percentage") or 0.0) >= _auto_cap_for_rank(int(e.get("rank") or 999)):
             continue
-        if _prio(e)[0] == 2 and int(e.get("rank") or 999) > 160:
+        if _prio(e)[0] >= 2 and int(e.get("rank") or 999) > AUTO_ASSIGN_MAX_RANK:
             continue
         sc = _best_scout_for(session, e, load)
         sid = str(sc.get("id") or "")

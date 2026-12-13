@@ -3168,6 +3168,11 @@ def late_bloomer_check(
     return None
 
 
+def _aging_v3_prime_wear_chance(age: int) -> float:
+    """Ordinary-season wear from 31 to 35 (the 36+ curve below is unchanged)."""
+    return {31: 0.36, 32: 0.46, 33: 0.58, 34: 0.68, 35: 0.76}.get(int(age), 0.0)
+
+
 def _aging_v3_base_decline_chance(age: int) -> float:
     """Age decline starts at 36. A 30-year-old does not slow down for being 30.
 
@@ -3600,9 +3605,20 @@ def _career_aging_decline_try_v3(
     if _aging_v3_global_cap_reached(league):
         decline_chance = 0.0
     elif age < 36:
-        # Younger players drop for a truly bad year or a real off-ice problem,
-        # not because the calendar turned.
-        decline_chance = 0.70 if (_really_bad or _off_ice) else 0.0
+        # Younger players drop for a truly bad year or a real off-ice problem.
+        # From 31 an ordinary year also wears a little: "decline through production"
+        # never fired on its own, because players produce at their rating, so a
+        # 34-year-old held his peak until a cliff at 36 and rosters never turned over
+        # naturally. A strong year (surplus 12+) still cancels it above; a good one halves it.
+        if _really_bad or _off_ice:
+            decline_chance = 0.70
+        else:
+            decline_chance = _aging_v3_prime_wear_chance(age)
+            if _surplus_f is not None and _surplus_f >= 6.0:
+                decline_chance *= 0.5
+            if ovr >= 88.0:
+                decline_chance *= 0.75  # stars age better
+            decline_chance *= modifier
     else:
         decline_chance = _aging_v3_base_decline_chance(age)
         if elite:
@@ -6676,6 +6692,15 @@ def _assign_franchise_team_personality(team: Any, rng: random.Random) -> None:
 # =====================================================================
 # SIM ENGINE
 # =====================================================================
+
+#: Daily chance of a CPU minor-league (AHL-for-AHL) swap: ~15-20 a regular season.
+AHL_SWAP_DAILY = 0.10
+#: Physical edge on each side's goal rate per unit of edge (see _gm_physical_edge):
+#: own +2.0%, opponent -1.4%; x1.8 in the playoffs.
+PHYSICAL_EDGE_OWN = 0.020
+PHYSICAL_EDGE_OPP = 0.014
+PHYSICAL_EDGE_PLAYOFF_MULT = 1.8
+AHL_SWAP_DAILY_POST = 0.12
 
 class SimEngine:
     """
@@ -12376,20 +12401,26 @@ class SimEngine:
         if default is None:
             default = float(DEFAULT_NHL_RATING)
         r = getattr(p, "ratings", None) or {}
+        # Hidden upside plays: a young player with room under his hidden ceiling drives
+        # play a little better than his overall says. It shows in his analytics first
+        # (shot quality, possession, per-60) and becomes counting stats with minutes.
+        edge = getattr(p, "_hidden_edge", 0.0) or 0.0
         for key in keys:
             if key is None:
                 continue
             if key in r:
                 try:
-                    return float(r.get(key) or default)
+                    v = float(r.get(key) or default)
                 except (TypeError, ValueError):
                     continue
+                return min(99.0, v + edge) if edge and not str(key).startswith(("dev_", "per_", "psy_")) else v
             alias = ALIASES.get(str(key))
             if alias and alias in r:
                 try:
-                    return float(r.get(alias) or default)
+                    v = float(r.get(alias) or default)
                 except (TypeError, ValueError):
                     continue
+                return min(99.0, v + edge) if edge and not str(alias).startswith(("dev_", "per_", "psy_")) else v
         return float(default)
 
     def _gm_readiness_usage_mult(self, p: Any) -> float:
@@ -12638,6 +12669,12 @@ class SimEngine:
             w *= 1.15
         # GM shooting directive (shoot more / less, pass more / less) from player meetings.
         w *= self._gm_franchise_alloc_mult(p, "shot_selection", lo=0.6, hi=1.45)
+        try:
+            from app.sim_engine.progression.transcendent_gravity import shot_weight
+
+            w *= shot_weight(p)
+        except Exception:
+            _swallowed_log.debug("suppressed exception", exc_info=True)
         return max(0.02, w)
 
     def _gm_spread_unit_shot_weights(self, weights: Sequence[float], defense: Sequence[bool]) -> List[float]:
@@ -12930,6 +12967,12 @@ class SimEngine:
         elif "playmaker" in pt:
             fin *= 0.97
         val = max(0.90, min(1.14, 0.88 + 0.28 * fin))
+        try:
+            from app.sim_engine.progression.transcendent_gravity import finish_mult
+
+            val *= finish_mult(p)
+        except Exception:
+            _swallowed_log.debug("suppressed exception", exc_info=True)
         if isinstance(cache, dict):
             cache["finishing_adj"] = val
         return val
@@ -13058,9 +13101,16 @@ class SimEngine:
                 combined *= 1.22
             else:
                 combined *= 1.08
-        return max(0.05, combined ** 1.05 * self._gm_franchise_alloc_mult(
+        weight = max(0.05, combined ** 1.05 * self._gm_franchise_alloc_mult(
             p, "assist_involvement", "passing", "offensive_awareness", "puck_control"
         ))
+        try:
+            from app.sim_engine.progression.transcendent_gravity import assist_weight
+
+            weight *= assist_weight(p)
+        except Exception:
+            _swallowed_log.debug("suppressed exception", exc_info=True)
+        return weight
 
     def _gm_secondary_assist_weight(self, p: Any, strength: str = "EV") -> float:
         """Who started the sequence — possession and zone exits, equal in value to the primary."""
@@ -13677,6 +13727,21 @@ class SimEngine:
         mins = int(rng.randint(lo, hi))
         secs = int(rng.randint(0, 55))
         return mins * 60 + secs
+
+    def _gm_sample_integer_shares(
+        self, rng: random.Random, weights: List[float], total: int
+    ) -> List[int]:
+        """Weighted random draws (one per unit). Unlike the largest-remainder split, a
+        player whose weight rises 30% actually gets ~30% more over a season; the
+        rounding split handed everyone floor(expected) and froze small edges at zero."""
+        n = len(weights)
+        if n == 0 or total <= 0:
+            return [0] * n
+        ws = [max(1e-9, float(w)) for w in weights]
+        out = [0] * n
+        for i in rng.choices(range(n), weights=ws, k=int(total)):
+            out[i] += 1
+        return out
 
     def _gm_distribute_integer_shares(
         self, rng: random.Random, weights: List[float], total: int
@@ -15316,7 +15381,8 @@ class SimEngine:
         team_risk = sum(self._gm_penalty_risk_weight(p) for p in dressed_sk) / max(1, len(dressed_sk))
         _pen_mult = float(self._board_game_rules().get("penalty_mult", 1.0))
         target_events = max(0, int(round(rng.gauss(3.15, 1.05) * (0.92 + 0.16 * team_risk * intensity) * _pen_mult)))
-        n_events = min(6, max(0, target_events))
+        # Cap used to be 6 no matter the slider, so "every hook" looked like a normal night.
+        n_events = min(max(6, int(round(6 * _pen_mult))), max(0, target_events))
         pim_total = 0
         ppo = 0
         pp_seconds = 0.0
@@ -16318,15 +16384,15 @@ class SimEngine:
                 analytics_gp=1,
             )
 
-        hit_targets_h = int(18 + 8 * (1.0 - self._team_offense_skill(home)))
-        hit_targets_a = int(18 + 8 * (1.0 - self._team_offense_skill(away)))
+        hit_targets_h = int(round((18 + 8 * (1.0 - self._team_offense_skill(home))) * self._gm_team_hit_mult(home)))
+        hit_targets_a = int(round((18 + 8 * (1.0 - self._team_offense_skill(away))) * self._gm_team_hit_mult(away)))
         if home_dressed:
-            hit_shares = self._gm_distribute_integer_shares(rng, [self._gm_physical_weight(p) * (home_toi.get(_id_str(p, "id"), 600) / 600.0) for p in home_dressed], hit_targets_h)
+            hit_shares = self._gm_sample_integer_shares(rng, [self._gm_physical_weight(p) * (home_toi.get(_id_str(p, "id"), 600) / 600.0) for p in home_dressed], hit_targets_h)
             for p, h in zip(home_dressed, hit_shares):
                 if h:
                     self._gm_ledger_add(ledger, p, hid, hit=h)
         if away_dressed:
-            hit_shares = self._gm_distribute_integer_shares(rng, [self._gm_physical_weight(p) * (away_toi.get(_id_str(p, "id"), 600) / 600.0) for p in away_dressed], hit_targets_a)
+            hit_shares = self._gm_sample_integer_shares(rng, [self._gm_physical_weight(p) * (away_toi.get(_id_str(p, "id"), 600) / 600.0) for p in away_dressed], hit_targets_a)
             for p, h in zip(away_dressed, hit_shares):
                 if h:
                     self._gm_ledger_add(ledger, p, aid, hit=h)
@@ -17265,10 +17331,17 @@ class SimEngine:
             # forward goals against an NHL norm of 35-40%.
             gamma = (math.log(1.10) / 6.0) * (0.55 if defense else 1.0)
             rate = max(0.82, min(1.20, math.exp(gamma * (rating - baseline))))
-            return rate
-        rating = sum(self._gm_attempt_defense_99(p) for p in members) / len(members)
-        gamma_d = math.log(1.0 / 0.82) / 6.0
-        return max(0.84, min(1.20, math.exp(-gamma_d * (rating - baseline))))
+        else:
+            rating = sum(self._gm_attempt_defense_99(p) for p in members) / len(members)
+            gamma_d = math.log(1.0 / 0.82) / 6.0
+            rate = max(0.84, min(1.20, math.exp(-gamma_d * (rating - baseline))))
+        try:
+            from app.sim_engine.progression.transcendent_gravity import line_attempt
+
+            rate *= line_attempt(members)
+        except Exception:
+            _swallowed_log.debug("suppressed exception", exc_info=True)
+        return rate
 
     def _gm_track_unit_event(
         self,
@@ -17603,6 +17676,14 @@ class SimEngine:
                     _rv("iqm_clutch_factor", 60.0) + _rv("st_big_game_performance", 60.0) + _rv("st_pressure_handling", 60.0)
                 ) / 3.0
                 mult *= max(0.85, min(1.15, 1.0 + (clutch - 60.0) / 100.0 * 0.40))
+                try:
+                    from app.sim_engine.progression.transcendent_gravity import is_transcendent
+
+                    if is_transcendent(p):
+                        # A cold consistency roll is not allowed to mute him in the spring.
+                        mult = max(1.0, mult) * 1.22
+                except Exception:
+                    _swallowed_log.debug("suppressed exception", exc_info=True)
             _trait_memo[id(p)] = mult
             return mult
 
@@ -17661,6 +17742,14 @@ class SimEngine:
                 w *= self._gm_goal_assist_balance_mult(p, book, tid, role="assist")
             if self._gm_is_defense(p):
                 w *= 0.46 / 0.83
+            # GM directives from player meetings (pass more / less, shoot more ...).
+            w *= self._gm_franchise_alloc_mult(p, "assist_involvement", lo=0.6, hi=1.45)
+            try:
+                from app.sim_engine.progression.transcendent_gravity import assist_weight
+
+                w *= assist_weight(p)
+            except Exception:
+                _swallowed_log.debug("suppressed exception", exc_info=True)
             _aw_memo[id(p)] = w
             return w
 
@@ -18252,8 +18341,9 @@ class SimEngine:
                 except Exception:
                     _swallowed_log.debug("suppressed exception", exc_info=True)
             # Board of Governors penalty-rate rules (more power plays) — light path too.
-            base *= float(self._board_game_rules().get("penalty_mult", 1.0))
-            return max(0, min(8, int(round(rng.gauss(base, 1.05)))))
+            _pen_m = float(self._board_game_rules().get("penalty_mult", 1.0))
+            base *= _pen_m
+            return max(0, min(max(8, int(round(8 * _pen_m))), int(round(rng.gauss(base, 1.05)))))
 
         home_pen = _penalties_drawn(home, home_dressed)
         away_pen = _penalties_drawn(away, away_dressed)
@@ -18412,8 +18502,8 @@ class SimEngine:
 
 
         # Peripherals — without these, bulk seasons show nearly empty hit/block columns.
-        home_hits = int(max(10, round(rng.gauss(22.5, 4.0))))
-        away_hits = int(max(10, round(rng.gauss(22.5, 4.0))))
+        home_hits = int(max(8, round(rng.gauss(22.5, 4.0) * self._gm_team_hit_mult(home))))
+        away_hits = int(max(8, round(rng.gauss(22.5, 4.0) * self._gm_team_hit_mult(away))))
         try:
             # On-ice systems: a heavy forecheck / physical style finishes more checks.
             from app.sim_engine.economy.coaching_ai import team_tactic_profile as _ttp_hits
@@ -18428,7 +18518,7 @@ class SimEngine:
                 max(0.05, self._gm_physical_weight(p) * (home_toi.get(_id_str(p, "id"), 600) / 600.0))
                 for p in home_sk
             ]
-            for p, n in zip(home_sk, self._gm_distribute_integer_shares(rng, hit_w, home_hits)):
+            for p, n in zip(home_sk, self._gm_sample_integer_shares(rng, hit_w, home_hits)):
                 if n:
                     self._gm_ledger_add(ledger, p, hid, hit=int(n))
         if away_sk and away_hits > 0:
@@ -18436,7 +18526,7 @@ class SimEngine:
                 max(0.05, self._gm_physical_weight(p) * (away_toi.get(_id_str(p, "id"), 600) / 600.0))
                 for p in away_sk
             ]
-            for p, n in zip(away_sk, self._gm_distribute_integer_shares(rng, hit_w, away_hits)):
+            for p, n in zip(away_sk, self._gm_sample_integer_shares(rng, hit_w, away_hits)):
                 if n:
                     self._gm_ledger_add(ledger, p, aid, hit=int(n))
 
@@ -19299,7 +19389,14 @@ class SimEngine:
         )
 
     def _tactic_game_goal_mults(
-        self, home: Any, away: Any, *, home_b2b: bool = False, away_b2b: bool = False, event_path: bool = False
+        self,
+        home: Any,
+        away: Any,
+        *,
+        home_b2b: bool = False,
+        away_b2b: bool = False,
+        event_path: bool = False,
+        is_playoff: bool = False,
     ) -> Optional[Tuple[float, float]]:
         """Coach tactics + back-to-back multipliers on each side's goal rate (once per game).
 
@@ -19327,10 +19424,36 @@ class SimEngine:
                 else:
                     a_mu *= own
                     h_mu *= opp
+            # Physical edge: the heavier, harder-checking lineup wins more puck battles and
+            # wears the other side down. Small in the regular season, bigger in the
+            # playoffs. (Physical clubs pay for it in penalties: _gm_penalty_risk_weight.)
+            _pe = self._gm_physical_edge(home, away)
+            if _pe:
+                _pk = PHYSICAL_EDGE_PLAYOFF_MULT if is_playoff else 1.0
+                h_mu *= 1.0 + PHYSICAL_EDGE_OWN * _pe * _pk
+                a_mu *= 1.0 - PHYSICAL_EDGE_OPP * _pe * _pk
             return h_mu, a_mu
         except Exception:
             _swallowed_log.debug("suppressed exception", exc_info=True)
             return None
+
+    def _gm_physical_edge(self, home: Any, away: Any) -> float:
+        """-1..1: home lineup's physical presence over the away lineup's."""
+        try:
+            from app.sim_engine.trades.trade_value import team_physical_index
+
+            return max(-1.0, min(1.0, (team_physical_index(home) - team_physical_index(away)) / 0.5))
+        except Exception:
+            return 0.0
+
+    def _gm_team_hit_mult(self, team: Any) -> float:
+        """Hit volume follows the lineup: a heavy, hard-checking club finishes more checks."""
+        try:
+            from app.sim_engine.trades.trade_value import team_physical_index
+
+            return max(0.70, min(1.40, 1.0 + 0.45 * team_physical_index(team)))
+        except Exception:
+            return 1.0
 
     def _simulate_game_strength_ex(
         self,
@@ -19368,7 +19491,16 @@ class SimEngine:
             crowd = 1.0 + fan_home_ice_share(team_fan_confidence(home))
         except Exception:
             crowd = 1.0
-        home_mu = base + mk * diff + 0.16 * float(_rules.get("home_ice_mult", 1.0)) * crowd
+        # Default (mult 1) stays a small crowd bump. The high end is a fortress:
+        # 4x home ice is more than four times the bump, so a maxed slider is obvious.
+        _hi_m = max(0.0, float(_rules.get("home_ice_mult", 1.0)))
+        home_mu = base + mk * diff + 0.16 * (_hi_m ** 1.55) * crowd
+        try:
+            # Design Studio: the applied crest, jersey and barn move the home edge.
+            _look = getattr(home, "_club_look", None) or {}
+            home_mu += float(_look.get("home_edge") or 0.0)
+        except (TypeError, ValueError):
+            pass
         away_mu = base - mk * diff
         try:
             # A club's style sets the pace of ITS games (both nets), not a free goal edge:
@@ -19381,7 +19513,9 @@ class SimEngine:
 
         home_mu -= max(0.0, (0.52 - self._team_strength(home)) * 0.55)
         away_mu -= max(0.0, (0.52 - self._team_strength(away)) * 0.55)
-        _tac = self._tactic_game_goal_mults(home, away, home_b2b=home_b2b, away_b2b=away_b2b)
+        _tac = self._tactic_game_goal_mults(
+            home, away, home_b2b=home_b2b, away_b2b=away_b2b, is_playoff=bool(is_playoff)
+        )
         try:
             # Was 1.70 on top of the matchup term: a 0.20 strength gap became a
             # ~1.6 goal-per-game edge, so contenders won ~85% and standings split in two.
@@ -19442,6 +19576,14 @@ class SimEngine:
         away_mu *= _pace_m
 
         sg = max(0.72, min(1.62, float(noise_scale)))
+        # Franchise Command "Upset Factor". Applied after the 0.8–1.3 clamp below,
+        # which used to swallow the slider so games looked the same at 40% and 220%.
+        try:
+            from app.sim_engine.tuning.command_knobs import knob as _cmd_knob
+
+            _chaos = max(0.0, min(4.0, float(_cmd_knob("chaos", 1.0))))
+        except Exception:
+            _chaos = 1.0
         nh = self._narrative_team_goal_sigma_multiplier(home)
         na = self._narrative_team_goal_sigma_multiplier(away)
         # Process layer: how well each club actually played tonight. A shared tilt
@@ -19453,10 +19595,29 @@ class SimEngine:
         _logit = math.log(max(0.05, home_mu) / max(0.05, away_mu))
         # Nightly process noise 0.62 (x1.5 one night in five) -> 0.45 (x1.25). Poisson
         # finishing already supplies hockey's randomness; the extra layer was drowning talent.
-        _logit += rng.gauss(0.0, 0.45) * (1.25 if rng.random() < 0.20 else 1.0) * max(0.8, min(1.3, float(sg)))
+        _logit += rng.gauss(0.0, 0.45 * _chaos) * (1.25 if rng.random() < 0.20 else 1.0) * max(0.8, min(1.3, float(sg)))
         _hs = 1.0 / (1.0 + math.exp(-_logit))
-        home_mu = max(0.25, min(6.8, _total * _hs))
-        away_mu = max(0.25, min(6.8, _total * (1.0 - _hs)))
+        # Ceiling tracks Scoring Pace. A fixed 6.8 expected goals used to make
+        # a maxed slider look like a normal high-scoring night.
+        _mu_lo = max(0.04, 0.25 * min(1.0, _board_m))
+        _mu_hi = 6.8 * max(0.25, _board_m)
+        home_mu = max(_mu_lo, min(_mu_hi, _total * _hs))
+        away_mu = max(_mu_lo, min(_mu_hi, _total * (1.0 - _hs)))
+        # A 99 is already inside the caps above. A transcendent is the one player
+        # those caps are not allowed to flatten: his team scores more, the other
+        # team scores less, and the league pace anchor does not give it back.
+        try:
+            from app.sim_engine.progression.transcendent_gravity import game_goal_factors, roster_has_transcendent
+
+            _h_g, _a_g = game_goal_factors(
+                roster_has_transcendent(self._gm_skaters(home)),
+                roster_has_transcendent(self._gm_skaters(away)),
+                playoff=bool(is_playoff),
+            )
+            home_mu *= _h_g
+            away_mu *= _a_g
+        except Exception:
+            _swallowed_log.debug("suppressed exception", exc_info=True)
         # Finishing / goaltending layer: goals scatter around xG roughly like a
         # Poisson count. Mismatches no longer get *less* noise than coin flips.
         # Goals are a count of rare events: Poisson around tonight's xG. The old
@@ -19466,7 +19627,7 @@ class SimEngine:
             lam = max(0.05, float(lam))
             limit = math.exp(-lam)
             k, prod = 0, rng.random()
-            while prod > limit and k < 15:
+            while prod > limit and k < 28:
                 k += 1
                 prod *= rng.random()
             return k
@@ -19735,6 +19896,7 @@ class SimEngine:
         # Event path: tactics/B2B fold into the strength scales (one multiply, no per-event work).
         _tac = self._tactic_game_goal_mults(
             home, away, home_b2b=bool(home_b2b), away_b2b=bool(away_b2b), event_path=True,
+            is_playoff=bool(is_playoff),
         )
         if _tac is not None:
             home_strength_scale = float(home_strength_scale) * (1.0 + (_tac[0] - _tac[1]) * 0.5)
@@ -20033,14 +20195,23 @@ class SimEngine:
                         ),
                     }
                 )
-        elif post_deadline:
+        if post_deadline:
             counters["post_deadline_blocked"] = int(counters.get("post_deadline_blocked", 0)) + 1
-            # After the deadline only AHL-only minor-league swaps are legal.
-            if rng.random() < 0.05:
+        # Minor-league (AHL-for-AHL) swaps run all season on their own lane, outside the main
+        # market's budgets. After the deadline they are the only legal kind.
+        _ahl_p = AHL_SWAP_DAILY_POST if post_deadline else AHL_SWAP_DAILY
+        if bulk_comp > 1:
+            _ahl_p = 1.0 - (1.0 - _ahl_p) ** bulk_comp
+        if rng.random() < _ahl_p:
                 try:
                     from app.sim_engine.trades.cpu_trade_proposer import propose_ahl_depth_trades
 
-                    for t in propose_ahl_depth_trades(self.league, calendar_cursor=int(day), regular_season_last_index=int(max_day)):
+                    for t in propose_ahl_depth_trades(
+                        self.league,
+                        calendar_cursor=int(day),
+                        regular_season_last_index=int(max_day),
+                        post_deadline=bool(post_deadline),
+                    ):
                         counters["trade_executions"] = int(counters.get("trade_executions", 0)) + 1
                         news_out.append(
                             {

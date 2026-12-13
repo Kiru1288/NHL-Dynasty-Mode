@@ -516,10 +516,15 @@ const SP_TABS = [
   ["moves", "Summer moves"],
   ["drama", "Contracts & drama"],
   ["players", "Players to watch"],
+  ["units", "Team units"],
+  ["movers", "Movers & milestones"],
+  ["schedule", "Your schedule"],
+  ["office", "League office"],
   ["intl", "International"],
 ];
 const DIR_TONE = { all_in: "gold", contend: "good", push: "sky", crossroads: "warn", rebuild: "red" };
-const STORY_ICON = { contract: "$", unhappy: "!", holdout: "✍", tension: "⚡", intl: "◎", trade: "⇄", retire: "★", direction: "➜", breakout: "▲" };
+const STORY_ICON = { contract: "$", unhappy: "!", holdout: "✍", tension: "⚡", intl: "◎", trade: "⇄", retire: "★", direction: "➜", breakout: "▲", milestone: "◆", decline: "▼", rules: "§", coach: "☎", schedule: "✈" };
+const STORY_KIND = { unhappy: "Locker room", tension: "Political tension", intl: "International", milestone: "Milestone watch", decline: "Summer slide", rules: "Board of Governors", coach: "Behind the bench", schedule: "Schedule" };
 
 function TeamChip({ t, small = false }) {
   if (!t) return null;
@@ -559,7 +564,7 @@ function SpStories({ pre }) {
           <i className="tcmp-sp-story-ic" aria-hidden="true">{STORY_ICON[s.kind] || "•"}</i>
           {s.player ? <Face row={s.player} size={56} /> : null}
           <div>
-            <span className="tcmp-sp-kind">{s.kind === "unhappy" ? "Locker room" : s.kind === "tension" ? "Political tension" : s.kind === "intl" ? "International" : s.kind}</span>
+            <span className="tcmp-sp-kind">{STORY_KIND[s.kind] || s.kind}</span>
             <strong>{s.title}</strong>
             {s.body ? <p>{s.body}</p> : null}
           </div>
@@ -703,6 +708,199 @@ function SpPlayers({ pre }) {
   );
 }
 
+const UNIT_COLS = [
+  ["top6", "Top 6 F"],
+  ["bottom6", "Bottom 6"],
+  ["top4d", "Top 4 D"],
+  ["bottom_d", "3rd pair"],
+  ["g1", "Starter G"],
+  ["avg_age", "Age"],
+];
+
+function rankTone(rank, n) {
+  if (!rank) return "";
+  if (rank <= 5) return "is-top";
+  if (rank > (n || 32) - 5) return "is-low";
+  return "";
+}
+
+function SpUnits({ pre }) {
+  const u = pre.units || {};
+  const rows = u.teams || [];
+  const [sortKey, setSortKey] = useState("top6");
+  if (!rows.length) return <div className="tcmp-quiet">Unit rankings are not available for this save.</div>;
+  const sorted = [...rows].sort((a, b) => (a.ranks?.[sortKey] || 99) - (b.ranks?.[sortKey] || 99));
+  return (
+    <div className="tcmp-sp-two">
+      <div className="tcmp-sp-col tcmp-sp-wide">
+        <div className="tcmp-sec-hd">Every lineup, unit by unit · click a column to rank</div>
+        <table className="tcmp-sp-units">
+          <thead>
+            <tr>
+              <th>Team</th>
+              {UNIT_COLS.map(([k, label]) => (
+                <th key={k} className={sortKey === k ? "is-sort" : ""} onClick={() => setSortKey(k)}>{label}</th>
+              ))}
+              <th>Crease</th>
+            </tr>
+          </thead>
+          <tbody>
+            {sorted.map((t) => (
+              <tr key={t.id} className={t.is_user ? "is-me" : ""}>
+                <td><TeamChip t={t} small /></td>
+                {UNIT_COLS.map(([k]) => (
+                  <td key={k} className={rankTone(t.ranks?.[k], u.n_teams)}>
+                    <b>{k === "g1" ? t.g1 : t[k]}</b>
+                    <small>#{t.ranks?.[k]}</small>
+                  </td>
+                ))}
+                <td><small>{t.crease}</small></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <div className="tcmp-sp-col">
+        {u.you ? (
+          <div className="tcmp-lo-card is-me">
+            <h4>Your lineup read</h4>
+            {(u.your_read || []).length ? <ul>{u.your_read.map((line) => <li key={line}>{line}</li>)}</ul> : <p>Middle of the pack everywhere: no glaring hole, no standout unit.</p>}
+            <p className="tcmp-sp-note">Starter: {u.you.g1_name || "—"} ({u.you.g1}) · {u.you.crease}. Dressed lineup averages {u.you.avg_age} years.</p>
+          </div>
+        ) : null}
+        <div className="tcmp-lo-card">
+          <h4>Thinnest creases</h4>
+          <ol>{(u.thin_creases || []).map((t, i) => <li key={t.id}><i>{i + 1}</i><TeamChip t={t} small /><small>{t.g1_name} · {t.g1}</small></li>)}</ol>
+        </div>
+        <div className="tcmp-lo-card">
+          <h4>Oldest / youngest lineups</h4>
+          <ul>
+            {(u.oldest || []).map((t) => <li key={`o-${t.id}`}><TeamChip t={t} small /><small>{t.avg_age} avg · veteran</small></li>)}
+            {(u.youngest || []).map((t) => <li key={`y-${t.id}`}><TeamChip t={t} small /><small>{t.avg_age} avg · young</small></li>)}
+          </ul>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function SpMovers({ pre }) {
+  const m = pre.movers || {};
+  const ms = pre.milestones || [];
+  const delta = (p) => {
+    const d = Number(p.delta) || 0;
+    return d > 0 ? `▲${d} (${p.before}→${p.ovr})` : `▼${Math.abs(d)} (${p.before}→${p.ovr})`;
+  };
+  return (
+    <div className="tcmp-sp-three">
+      <div className="tcmp-sp-col">
+        <div className="tcmp-sec-hd">Biggest summer jumps</div>
+        {(m.risers || []).length ? <ul className="tcmp-sp-list">{m.risers.map((p) => <PlayerLine key={p.player_id} p={p} right={delta(p)} />)}</ul> : <div className="tcmp-quiet">No big jumps on file.</div>}
+        <div className="tcmp-sec-hd">Slipped this summer</div>
+        {(m.fallers || []).length ? <ul className="tcmp-sp-list">{m.fallers.map((p) => <PlayerLine key={p.player_id} p={p} right={delta(p)} />)}</ul> : <div className="tcmp-quiet">Nobody notable lost ground.</div>}
+      </div>
+      <div className="tcmp-sp-col">
+        <div className="tcmp-sec-hd">Your roster's summer</div>
+        {(m.yours || []).length ? <ul className="tcmp-sp-list">{m.yours.map((p) => <PlayerLine key={p.player_id} p={p} right={delta(p)} />)}</ul> : <div className="tcmp-quiet">Your roster held steady.</div>}
+        {(m.team_net_best || []).length ? (
+          <div className="tcmp-lo-card">
+            <h4>Whose roster grew the most</h4>
+            <ol>{m.team_net_best.map((t, i) => <li key={t.id}><i>{i + 1}</i><TeamChip t={t} small /><b>{t.net > 0 ? `+${t.net}` : t.net}</b></li>)}</ol>
+            <h4>…and shrank</h4>
+            <ol>{(m.team_net_worst || []).map((t, i) => <li key={t.id}><i>{i + 1}</i><TeamChip t={t} small /><b>{t.net}</b></li>)}</ol>
+          </div>
+        ) : null}
+      </div>
+      <div className="tcmp-sp-col">
+        <div className="tcmp-sec-hd">Milestone watch</div>
+        {ms.length ? (
+          <ul className="tcmp-sp-list">{ms.map((p) => <PlayerLine key={`${p.player_id}-${p.milestone}`} p={p} right={`${p.milestone} · ${p.need} to go`} />)}</ul>
+        ) : <div className="tcmp-quiet">No career milestones within reach this season.</div>}
+        <p className="tcmp-lo-note">Career NHL totals in this save, at last season's pace.</p>
+      </div>
+    </div>
+  );
+}
+
+function SpSchedule({ pre }) {
+  const sc = pre.schedule || {};
+  if (!sc.games) return <div className="tcmp-quiet">The schedule is not out yet.</div>;
+  return (
+    <div className="tcmp-sp-three">
+      <div className="tcmp-sp-col">
+        <div className="tcmp-sec-hd">Your first ten</div>
+        <ul className="tcmp-sp-cal">
+          {(sc.first_ten || []).map((g, i) => (
+            <li key={`${g.date}-${i}`}>
+              <b>{fmtDate(g.date)}</b>
+              <span><strong>{g.home ? "vs" : "@"} {g.opp?.name}</strong><small>{g.home ? "Home" : "Road"}{g.opp?.division ? ` · ${g.opp.division}` : ""}</small></span>
+            </li>
+          ))}
+        </ul>
+      </div>
+      <div className="tcmp-sp-col">
+        <div className="tcmp-sec-hd">The grind</div>
+        <div className="tcmp-sp-stats">
+          <div><b>{sc.games}</b><small>games</small></div>
+          <div><b>{sc.home}/{sc.away}</b><small>home / road</small></div>
+          <div><b>{sc.back_to_backs}</b><small>back-to-backs</small></div>
+          <div><b>{sc.longest_road_trip}</b><small>longest road trip{sc.road_trip_starts ? ` · from ${fmtDate(sc.road_trip_starts)}` : ""}</small></div>
+          <div><b>{sc.october_games}</b><small>October games{sc.october_difficulty ? ` · ${sc.october_difficulty.toLowerCase()} slate` : ""}</small></div>
+        </div>
+      </div>
+      <div className="tcmp-sp-col">
+        <div className="tcmp-sec-hd">Opening night · {fmtDate(sc.opening_night?.date)}</div>
+        {(sc.opening_night?.games || []).length ? (
+          <ul className="tcmp-sp-list">
+            {sc.opening_night.games.map((g, i) => (
+              <li key={i} className="tcmp-sp-pl is-text tcmp-sp-matchup"><TeamChip t={g.away} small /><em>@</em><TeamChip t={g.home} small /></li>
+            ))}
+          </ul>
+        ) : <div className="tcmp-quiet">No opening-night games on file.</div>}
+      </div>
+    </div>
+  );
+}
+
+function SpOffice({ pre }) {
+  const o = pre.office || {};
+  const cap = o.cap || {};
+  return (
+    <div className="tcmp-sp-three">
+      <div className="tcmp-sp-col">
+        <div className="tcmp-sec-hd">Cap room around the league</div>
+        {cap.you ? <p className="tcmp-sp-note">You have {money(cap.you.cap_space)} in room · #{cap.you.rank} in the league.</p> : null}
+        <div className="tcmp-lo-card">
+          <h4>Most room</h4>
+          <ol>{(cap.most_room || []).map((t, i) => <li key={t.id}><i>{i + 1}</i><TeamChip t={t} small /><b>{money(t.cap_space)}</b></li>)}</ol>
+          <h4>Tightest</h4>
+          <ol>{(cap.tightest || []).map((t, i) => <li key={t.id}><i>{i + 1}</i><TeamChip t={t} small /><b className={t.cap_space < 0 ? "is-neg" : ""}>{money(t.cap_space)}</b></li>)}</ol>
+        </div>
+      </div>
+      <div className="tcmp-sp-col">
+        <div className="tcmp-sec-hd">Behind the bench</div>
+        {(o.coaches || []).length ? (o.coaches || []).map((c) => (
+          <div key={c.id} className={`tcmp-lo-card${c.is_user ? " is-me" : ""}${c.hot_seat ? " is-hot" : ""}`}>
+            <h4><TeamChip t={c} small /> {c.name}</h4>
+            <p>{c.hot_seat ? "On the hot seat." : "Secure for now."} Job security {c.security}{c.years_left != null ? ` · ${c.years_left} yrs left` : ""}{c.style ? ` · ${c.style} pace` : ""}.</p>
+          </div>
+        )) : <div className="tcmp-quiet">No coach is under pressure going in.</div>}
+      </div>
+      <div className="tcmp-sp-col">
+        <div className="tcmp-sec-hd">Board of Governors</div>
+        {(o.rules || []).length ? (o.rules || []).map((r, i) => (
+          <div key={i} className={`tcmp-lo-card tcmp-sp-rule is-${r.status}`}>
+            <h4>{r.title} <span>{r.status === "passed" ? "Passed" : r.status === "failed" ? "Failed" : r.status} {r.votes}</span></h4>
+            {r.summary ? <p>{r.summary}</p> : null}
+            {(r.effects || []).length ? <small>{r.effects.join(" · ")}</small> : null}
+            {r.your_vote ? <small className="tcmp-sp-vote">You voted {r.your_vote}</small> : null}
+          </div>
+        )) : <div className="tcmp-quiet">No rule changes on the books this summer.</div>}
+      </div>
+    </div>
+  );
+}
+
 function SpIntl({ pre }) {
   const it = pre.international || {};
   return (
@@ -771,6 +969,10 @@ function SeasonPreview({ preview, seasonLabel }) {
         {tab === "moves" ? <SpMoves pre={pre} /> : null}
         {tab === "drama" ? <SpDrama pre={pre} /> : null}
         {tab === "players" ? <SpPlayers pre={pre} /> : null}
+        {tab === "units" ? <SpUnits pre={pre} /> : null}
+        {tab === "movers" ? <SpMovers pre={pre} /> : null}
+        {tab === "schedule" ? <SpSchedule pre={pre} /> : null}
+        {tab === "office" ? <SpOffice pre={pre} /> : null}
         {tab === "intl" ? <SpIntl pre={pre} /> : null}
       </section>
     </main>

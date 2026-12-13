@@ -1,6 +1,7 @@
 /**
  * Resolve NHL team logo assets from frontend/src/logos for any screen.
  */
+import { customLogoForTeam } from "./clubPresentation";
 
 const LOGO_CONTEXT = (() => {
   try {
@@ -222,6 +223,8 @@ function logoStemFromCanonicalName(value) {
 
 export function getTeamLogoSrc(team) {
   if (!team) return null;
+  const custom = customLogoForTeam(team);
+  if (custom) return custom;
 
   if (typeof team === "string") {
     const raw = String(team).trim();
@@ -301,6 +304,9 @@ export function resolveFranchiseTeamLogo(team, teamNameFallback = "") {
     team && typeof team === "object"
       ? team
       : { name: teamNameFallback || String(team || ""), team_name: teamNameFallback || String(team || "") };
+
+  const custom = customLogoForTeam(teamLike) || customLogoForTeam(teamNameFallback);
+  if (custom) return custom;
 
   const bundled = getTeamLogoSrc(teamLike);
   if (bundled) return toLogoUrl(bundled);

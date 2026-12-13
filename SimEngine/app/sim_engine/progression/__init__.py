@@ -53,6 +53,11 @@ def run_player_progression(
         _swallowed_log.debug("suppressed exception", exc_info=True)
 
     ledger = ensure_development_ledger(player, sid)
+    try:
+        # Every player carries a hidden ceiling (never shown); roll it if this one doesn't.
+        development.ensure_hidden_ceiling(player)
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
     # Ensure profile exists before growth math.
     try:
         resolve_development_profile(player)
@@ -66,6 +71,11 @@ def run_player_progression(
         from app.sim_engine.entities.player import persist_recomputed_ovr
 
         persist_recomputed_ovr(player)
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
+    try:
+        # The card never moves after the draft; anything that nudged it becomes a hidden-ceiling hint.
+        development.enforce_card_potential(player)
     except Exception:
         _swallowed_log.debug("suppressed exception", exc_info=True)
     role_changes.update_player_role(player)

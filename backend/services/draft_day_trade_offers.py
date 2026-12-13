@@ -246,9 +246,15 @@ def _build_intel_lines(
 # One currency: the ratio the club trading down receives. Hunger only raises the band.
 # STANDARD is the default. PAY_UP when the partner is desperate or their guy is still
 # first on the board. CANT_REFUSE is one card, and only for a short climb.
-_BAND_STANDARD = (1.00, 1.10)
-_BAND_PAY_UP = (1.08, 1.22)
-_BAND_CANT_REFUSE = (1.25, 1.50)
+# Real floor trades land close to even: a club climbing a few spots adds a mid-round
+# pick, not a basket. The old bands (up to 1.22 for "pay up", which nearly every
+# climber qualified for) graded most cards Plus or Steal.
+_BAND_STANDARD = (0.98, 1.09)
+_BAND_PAY_UP = (1.04, 1.16)
+_BAND_CANT_REFUSE = (1.18, 1.34)
+_SWEETENER_MAX_ROUND = 4  # 5th-7th round picks are not draft-floor currency
+_MAX_SWEETENERS = 2
+_CONSOLIDATED_FLOOR = 0.93
 _HARD_FLOOR = 0.98
 _SWEETENER_CAP = 1.6
 _COMBO_CAP = 200
@@ -257,11 +263,11 @@ _PLAYER_FLAVOUR = 0.20
 
 def _grade_from_ratio(ratio: float) -> Tuple[str, str, str]:
     """Grade, letter, offer_style from the ratio that was actually paid."""
-    if ratio >= 1.25:
+    if ratio >= 1.18:
         return "Steal", "A", "cant_refuse"
-    if ratio >= 1.10:
+    if ratio >= 1.08:
         return "Plus", "A-", "pay_up"
-    if ratio >= 1.04:
+    if ratio >= 1.03:
         return "Lean +", "B+", "standard"
     return "Fair", "B", "standard"
 
@@ -440,7 +446,7 @@ def _choose_trade_down_combo(
         seen = 0
         from itertools import combinations
 
-        for size in (1, 2, 3):
+        for size in range(1, _MAX_SWEETENERS + 1):
             for combo in combinations(pool, size):
                 seen += 1
                 if seen > _COMBO_CAP:
@@ -524,6 +530,11 @@ def _build_trade_down_package(
             yr = draft_year
         if yr > draft_year + 1:
             continue
+        try:
+            if int(row.get("round") or 9) > _SWEETENER_MAX_ROUND:
+                continue
+        except (TypeError, ValueError):
+            continue
         priced = dict(row)
         if not priced.get("year"):
             priced["year"] = yr
@@ -576,6 +587,10 @@ def _build_trade_down_package(
             players.append({"kind": "player", "id": pid, "value": val, "player": p})
     players.sort(key=lambda a: float(a["value"]))
 
+    # Draft-floor deals are picks for picks. Prospects only ride along on a top-10
+    # slot, where a club may not have the picks to cover the gap.
+    if int(send_row.get("overall_pick") or 99) > 10:
+        players = []
     chosen = _choose_trade_down_combo(send, partner_value, picks[:14], players[:8], band, rng)
     if chosen is None:
         return None
@@ -719,6 +734,7 @@ def generate_draft_day_trade_offers(
     state: Optional[Dict[str, Any]] = None,
     *,
     max_offers: int = 3,
+    allow_cpu_late: bool = False,
 ) -> List[Dict[str, Any]]:
     state = state or getattr(session, "draft_state", None) or {}
     if not state.get("draft_started") or state.get("draft_completed"):
@@ -734,7 +750,8 @@ def generate_draft_day_trade_offers(
     if not on_clock:
         return []
 
-    early = overall <= 32
+    # A CPU club on the clock can take calls through round 2 (the CPU swap path asks).
+    early = overall <= (64 if allow_cpu_late else 32)
     user_on_clock = on_clock == user_id
     if not early and not user_on_clock:
         return list(state.get("trade_offers") or [])[:max_offers]
@@ -903,9 +920,23 @@ def generate_draft_day_trade_offers(
         if not evaluation.get("can_execute"):
             continue
         vb = dict(evaluation.get("value_breakdown") or {})
-        send_v, recv_v, ratio = _ratio_from_breakdown(dict(vb.get(str(on_clock)) or {}))
+        # One currency: every asset priced from the side trading down (the builder's
+        # numbers). The breakdown priced the pick going out from the climber's chair
+        # (a contender's discount), so #11 for #19 + two 4ths read 1.16 instead of 1.05.
+        send_v, recv_v = float(built["send"]), float(built["recv"])
+        ratio = recv_v / send_v if send_v > 0 else 0.0
         lo, hi = band
         if ratio < _HARD_FLOOR or not (lo - 0.02 <= ratio <= hi + 0.02):
+            continue
+        # Quantity is not quality: the evaluator's consolidated view (extra pieces count
+        # for less) must not have the club trading down losing much.
+        mine = dict(vb.get(str(on_clock)) or {})
+        try:
+            cons_in = float(mine.get("incoming_total") or 0.0)
+            cons_out = float(mine.get("outgoing_total") or 0.0)
+        except (TypeError, ValueError):
+            cons_in = cons_out = 0.0
+        if cons_out > 0 and cons_in / cons_out < _CONSOLIDATED_FLOOR:
             continue
         validated_signature = package_signature(package)
         if tier_name == "cant_refuse":

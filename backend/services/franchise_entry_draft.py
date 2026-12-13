@@ -3361,229 +3361,191 @@ def _partner_willing_to_climb(
     return willing
 
 
+CPU_FLOOR_SWAP_CAP = 10  # CPU-CPU pick trades per draft (real drafts see about 6-12 in two days)
+CPU_FLOOR_SWAP_LAST = 64  # rounds 1-2 only; later picks are too cheap to bother
+
+
 def _maybe_cpu_draft_day_pick_swap(session: FranchiseSession) -> Optional[Dict[str, Any]]:
-    """Bounded CPU-CPU pick swap before a selection; routes through validated trade + popup."""
+    """A CPU club on the clock takes a trade-down offer from a club that wants to climb.
+
+    It used the same desk the user gets: a club behind them with a real target on its
+    board offers its pick plus picks, priced in band and checked by the evaluator.
+    The old path only tried every 4th pick, about 1 in 6 of those, and only swapped
+    with the next few slots (mostly straight swaps "the board grades the same"), so a
+    whole draft usually had zero or one CPU trade.
+    """
     state = getattr(session, "draft_state", None) or {}
     if not state.get("draft_started") or state.get("draft_completed"):
         return None
     overall = int(state.get("overall_pick") or 1)
     order = list(state.get("draft_order") or [])
-    if overall < 1 or overall > len(order):
+    if overall < 1 or overall > len(order) or overall > CPU_FLOOR_SWAP_LAST:
         return None
-    # Cap draft-day CPU swaps so draft flow stays bounded.
     swaps_done = int(state.get("cpu_draft_swaps_completed", 0) or 0)
-    if swaps_done >= 12:
+    if swaps_done >= CPU_FLOOR_SWAP_CAP:
         return None
-    if swaps_done >= 1 and overall % 7 != 0:
-        # Sparse attempts after the first few successful swaps.
-        if overall > 32 and overall % 11 != 0:
-            return None
+    tried = set(state.get("cpu_floor_swap_tried") or [])
+    if overall in tried:
+        return None  # each slot gets one look, so re-reading the payload never re-rolls
+    tried.add(overall)
+    state["cpu_floor_swap_tried"] = sorted(tried)
+    session.draft_state = state
 
     user_id = str(getattr(session, "user_team_id", "") or "")
     on_slot = order[overall - 1]
     on_clock = str(on_slot.get("team_id") or "")
     if not on_clock or on_clock == user_id:
         return None
+    try:
+        dy = int(state.get("draft_year") or 0)
+    except (TypeError, ValueError):
+        dy = 0
+    rng = random.Random(_stable_draft_seed(f"cpu_floor_swap|{getattr(session, 'session_id', '')}|{dy}|{overall}"))
 
+    # Does the club on the clock even listen? Clubs that like collecting picks, or whose
+    # board is flat here (no one they love), take calls; a club staring at its guy doesn't.
     profiles = dict(getattr(session, "cpu_franchise_profiles", None) or {})
     ideo = dict((profiles.get(on_clock) or {}).get("ideology") or {})
-    aggression = float(ideo.get("aggression", 0.5) or 0.5)
     pick_protect = float(ideo.get("draft_pick_protection", 0.5) or 0.5)
-    # Trade-up preference: aggressive / low pick-protection teams more often.
-    want_up = aggression >= 0.52 and pick_protect <= 0.62
-    rng = getattr(getattr(session, "sim", None), "rng", None)
-    roll = float(rng.random()) if rng is not None else 0.9
-    p = 0.11 + (0.12 if want_up else 0.0) + (0.05 if overall <= 20 else 0.0)
-    if roll > min(0.34, p):
+    try:
+        status = str(_team_status(session, on_clock) or "").lower()
+    except Exception:
+        status = ""
+    listen = 0.30 + 0.25 * max(0.0, pick_protect - 0.5) * 2.0
+    if status in ("rebuilder", "rebuilding", "seller", "tank", "rebuild", "lottery"):
+        listen += 0.08  # more swings at the board
+    if overall <= 5:
+        listen -= 0.12  # the top of the draft rarely moves
+    listen *= 1.0 if overall <= 32 else 0.7
+    if rng.random() >= max(0.05, min(0.6, listen)):
         return None
 
-    # Partner: prefer adjacent slots first (smaller value gap), then look ahead/back.
-    partner_idx = None
-    if want_up and overall > 1:
-        for delta in (1, 2, 3, 4):
-            if overall - 1 - delta < 0:
-                break
-            cand = order[overall - 1 - delta]
-            partner = str(cand.get("team_id") or "")
-            if partner and partner != on_clock and partner != user_id:
-                partner_idx = overall - 1 - delta
-                break
-    if partner_idx is None:
-        for delta in (1, 2, 3, 4, 5):
-            idx = overall - 1 + delta
-            if idx >= len(order):
-                break
-            cand = order[idx]
-            partner = str(cand.get("team_id") or "")
-            if partner and partner != on_clock and partner != user_id:
-                partner_idx = idx
-                break
-    if partner_idx is None:
+    try:
+        from services.draft_day_trade_offers import generate_draft_day_trade_offers
+    except Exception:
         return None
-
-    partner_slot = order[partner_idx]
-    partner_id = str(partner_slot.get("team_id") or "")
-    pick_a = str(on_slot.get("pick_id") or "")
-    pick_b = str(partner_slot.get("pick_id") or "")
-    if not pick_a or not pick_b:
+    try:
+        offers = generate_draft_day_trade_offers(session, state, max_offers=4, allow_cpu_late=True)
+    except Exception:
+        _swallowed_log.debug("cpu floor offers failed", exc_info=True)
         return None
+    offers = [o for o in offers or [] if float(o.get("value_ratio") or 0) >= 1.0]
+    if not offers:
+        return None
+    best = max(offers, key=lambda o: float(o.get("value_ratio") or 0) - 0.01 * int(o.get("slots_moved") or 0))
+    ratio = float(best.get("value_ratio") or 0)
+    # Fair-ish deals get taken some of the time, rich ones most of the time.
+    take = 0.45 + min(0.4, (ratio - 1.0) * 3.0)
+    if rng.random() >= take:
+        return None
+    return _execute_cpu_floor_offer(session, best, overall=overall, on_slot=on_slot, swaps_done=swaps_done)
 
-    moving_up = partner_idx < (overall - 1)
-    # Trade-ups require a real board priority who might not fall to the climber.
-    if moving_up:
-        try:
-            from services.franchise_sim import get_cached_draft_class_rankings
 
-            board = get_cached_draft_class_rankings(session, session.sim)
-            cache = _ensure_draft_cache(session, board)
-            available = _draft_live_eligible(session, state, board)
-            climber_board = build_team_draft_board(session, on_clock, available[:40], cache=cache)
-            top = climber_board[0] if climber_board else None
-            if top is None:
-                return None
-            pub_rank = int(top.get("rank") or top.get("public_rank") or 999)
-            if pub_rank > overall + 1:
-                return None
-        except Exception:
-            return None
+def _stable_draft_seed(text: str) -> int:
+    return int(hashlib.sha1(text.encode("utf-8")).hexdigest()[:12], 16)
 
+
+def _execute_cpu_floor_offer(
+    session: FranchiseSession,
+    offer: Dict[str, Any],
+    *,
+    overall: int,
+    on_slot: Dict[str, Any],
+    swaps_done: int,
+) -> Optional[Dict[str, Any]]:
+    on_clock = str(on_slot.get("team_id") or "")
+    partner_id = str(offer.get("from_team_id") or "")
+    partner_overall = int(offer.get("partner_overall_pick") or 0)
+    pick_a = str(offer.get("on_clock_pick_id") or on_slot.get("pick_id") or "")
+    pick_b = str(offer.get("partner_pick_id") or "")
+    if not partner_id or not pick_a or not pick_b:
+        return None
     league = getattr(getattr(session, "sim", None), "league", None)
     if league is None:
         return None
-    try:
-        setattr(league, "_franchise_user_team_id", user_id)
-    except Exception:
-        _swallowed_log.debug("suppressed exception", exc_info=True)
-
     team_by_id = dict(getattr(session, "team_by_id", None) or {})
     package = {
         on_clock: [{"type": "pick", "id": pick_b, "team": partner_id}],
         partner_id: [{"type": "pick", "id": pick_a, "team": on_clock}],
     }
+    for sid in list(offer.get("sweetener_pick_ids") or []):
+        if sid and sid not in (pick_a, pick_b):
+            package[on_clock].append({"type": "pick", "id": str(sid), "team": partner_id})
+    for plid in list(offer.get("sweetener_player_ids") or []):
+        if plid:
+            package[on_clock].append({"type": "player", "id": str(plid), "team": partner_id})
     try:
         from app.sim_engine.trades.trade_evaluator import evaluate_trade_package
         from app.sim_engine.trades.trade_executor import execute_validated_trade
-        from app.sim_engine.trades.cpu_trade_proposer import build_league_trade_context
         from services.draft_pick_ownership import sync_draft_clock_after_trade
         from services.franchise_sim import _enqueue_cpu_trade_popup
-    except Exception:
-        return None
 
-    try:
-        ctx = build_league_trade_context(
-            league,
-            calendar_cursor=int(getattr(session, "calendar_cursor", 0) or 0),
-            regular_season_last_index=int(getattr(session, "nhl_regular_season_last_index", 192) or 192),
-            season_year=int(getattr(session, "season_calendar_year", 2025) or 2025),
-        )
+        ctx = _draft_trade_ctx(session, league)
         ctx["cpu_ambient_trade"] = True
-        ctx["draft_day_trade"] = True
-        ctx["known_pick_slots"] = build_known_pick_slots(session)
-        try:
-            dy = int(state.get("draft_year") or 0)
-        except (TypeError, ValueError):
-            dy = 0
-        if dy > 0:
-            ctx["draft_year"] = dy
-            ctx["tradeable_draft_year"] = dy
-
-        # The club giving up the better slot has to be paid on the same floor
-        # as a user trade-down. A climb that cannot reach it does not happen.
-        climber = on_clock if moving_up else partner_id
-        counterparty = partner_id if moving_up else on_clock
-        if moving_up:
-            send_slot, recv_slot = partner_slot, on_slot
-        else:
-            send_slot, recv_slot = on_slot, partner_slot
-        sweeteners = _draft_swap_sweeteners(
-            league,
-            team_by_id.get(climber),
-            ctx=ctx,
-            exclude={pick_a, pick_b},
-            receiving_team=team_by_id.get(counterparty),
-            send_pick=send_slot,
-            recv_pick=recv_slot,
-            draft_year=dy,
-            slots_moved=abs((partner_idx + 1) - overall),
-        )
-        if sweeteners is None:
+        # The offer was priced in band and validated when the desk was built.
+        ctx["user_accepted_draft_floor_offer"] = True
+        evaluation = evaluate_trade_package(package, league=league, team_by_id=team_by_id, context=ctx, user_team_id=None)
+        if not evaluation.get("can_execute"):
             return None
-        for asset in sweeteners:
-            kind = str(asset.get("kind") or "pick")
-            package[counterparty].append(
-                {"type": "player" if kind == "player" else "pick", "id": str(asset.get("id") or ""), "team": climber}
-            )
-
-        evaluation = evaluate_trade_package(
-            package,
-            league=league,
-            team_by_id=team_by_id,
-            context=ctx,
-            user_team_id=None,
-        )
-        if not evaluation.get("can_execute") or not evaluation.get("accepted"):
-            return None
-        result = execute_validated_trade(
-            evaluation,
-            league=league,
-            team_by_id=team_by_id,
-            context=ctx,
-            user_team_id=None,
-        )
+        result = execute_validated_trade(evaluation, league=league, team_by_id=team_by_id, context=ctx, user_team_id=None)
     except Exception:
+        _swallowed_log.debug("cpu floor swap failed", exc_info=True)
         return None
-
     sync_draft_clock_after_trade(session)
-    partner_overall = partner_idx + 1
-    reason_codes = ["DRAFT_TRADE_UP" if moving_up else "DRAFT_TRADE_DOWN", "PICK_VALUE_REALLOCATION"]
-    climb_from, climb_to = (overall, partner_overall) if moving_up else (partner_overall, overall)
-    if sweeteners:
-        cost = " and ".join(str(r.get("id") or "a pick") for r in sweeteners)
-        reason_text = (
-            f"Moved up from #{climb_from} to #{climb_to} to secure a priority target, paying {cost}."
-            if moving_up
-            else f"Slid back from #{climb_to} to #{climb_from} and collected {cost} for the drop."
-        )
-    else:
-        reason_text = (
-            f"Swapped into #{climb_to} from #{climb_from}; the board grades both slots the same."
-        )
-    headline = (
-        f"Draft floor: {on_clock} moves {'up' if moving_up else 'down'} with {partner_id}"
+
+    climber_abbr = _team_abbr(session, partner_id)
+    seller_abbr = _team_abbr(session, on_clock)
+    extras = list(offer.get("sweetener_labels") or [])
+    got = [f"#{partner_overall}"] + extras
+    reason_text = (
+        f"{climber_abbr} jump from #{partner_overall} to #{overall} "
+        f"({str(offer.get('motive_label') or 'board priority').lower()}). "
+        f"{seller_abbr} slide back and collect {', '.join(got)}."
     )
     ev = {
         "trade_id": result.get("trade_id"),
-        "from_team_id": on_clock if moving_up else partner_id,
-        "to_team_id": partner_id if moving_up else on_clock,
-        "team": partner_id if moving_up else on_clock,
-        "headline": headline,
+        "from_team_id": on_clock,
+        "to_team_id": partner_id,
+        "team": partner_id,
+        "headline": f"Draft floor: {climber_abbr} trade up to #{overall}",
         "execution": result,
         "trade_category": "draft_trade",
         "importance": "standard",
-        "reason_codes": reason_codes,
+        "reason_codes": ["DRAFT_TRADE_UP", "DRAFT_TRADE_DOWN"],
         "reason_text": reason_text,
         "draft_context": True,
         "outgoing": [f"Pick #{overall}"],
-        "incoming": [f"Pick #{partner_overall}"],
+        "incoming": got,
     }
     cal_idx = int(getattr(session, "calendar_cursor", 0) or 0)
-    iso = ""
     cal = getattr(session, "nhl_calendar", None) or []
-    if 0 <= cal_idx < len(cal):
-        iso = str(cal[cal_idx].get("iso") or "")
-    _enqueue_cpu_trade_popup(session, ev, calendar_idx=cal_idx, iso=iso)
+    iso = str(cal[cal_idx].get("iso") or "") if 0 <= cal_idx < len(cal) else ""
+    try:
+        _enqueue_cpu_trade_popup(session, ev, calendar_idx=cal_idx, iso=iso)
+    except Exception:
+        _swallowed_log.debug("cpu floor popup failed", exc_info=True)
     state = getattr(session, "draft_state", None) or {}
     state["cpu_draft_swaps_completed"] = swaps_done + 1
+    for k in ("trade_offers", "draft_day_trade_offers", "pick_trade_offers"):
+        state[k] = []
+    state.pop("trade_offers_key", None)
+    true_target = str(offer.get("true_target_prospect_id") or "").strip()
+    if true_target:
+        intent = dict(state.get("cpu_draft_target_by_team") or {})
+        intent[partner_id] = true_target
+        state["cpu_draft_target_by_team"] = intent
     log = list(state.get("draft_trade_log") or [])
-    log.append(
-        {
-            "trade_id": result.get("trade_id"),
-            "overall_pick": overall,
-            "from_team_id": on_clock,
-            "to_team_id": partner_id,
-            "reason_codes": reason_codes,
-        }
-    )
+    log.append({
+        "trade_id": result.get("trade_id"),
+        "overall_pick": overall,
+        "from_team_id": on_clock,
+        "to_team_id": partner_id,
+        "partner_overall_pick": partner_overall,
+        "sweetener_pick_ids": list(offer.get("sweetener_pick_ids") or []),
+        "value_ratio": offer.get("value_ratio"),
+        "reason_codes": ["CPU_FLOOR_TRADE_UP"],
+        "summary": reason_text,
+    })
     state["draft_trade_log"] = log[-40:]
     session.draft_state = state
     return ev
@@ -3761,7 +3723,7 @@ def _batch_cpu_picks(
         if overall > len(order):
             break
         # Attempt a draft-day swap occasionally in early rounds only — not every pick.
-        if overall <= 64 and (overall == 1 or overall % 4 == 1):
+        if overall <= CPU_FLOOR_SWAP_LAST:
             try:
                 swapped = _maybe_cpu_draft_day_pick_swap(session)
                 if swapped:

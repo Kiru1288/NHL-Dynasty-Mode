@@ -46,12 +46,12 @@ NAT_CODE = {"Canada": "CAN", "USA": "USA", "Sweden": "SWE", "Finland": "FIN", "C
 # stay in the same neighbourhood so a 16-year-old isn't already an 85.
 TIER_BAND: Dict[str, Tuple[Tuple[float, float], Tuple[int, int]]] = {
     "transcendent": ((0.88, 0.94), (99, 99)),
-    "franchise": ((0.74, 0.81), (91, 97)),
-    "elite": ((0.70, 0.77), (86, 92)),
-    "top": ((0.66, 0.73), (82, 88)),
-    "round1_tail": ((0.62, 0.69), (76, 83)),
-    "nhl_floor": ((0.56, 0.64), (72, 78)),
-    "pool": ((0.46, 0.58), (58, 72)),
+    "franchise": ((0.78, 0.86), (94, 99)),
+    "elite": ((0.74, 0.82), (88, 95)),
+    "top": ((0.70, 0.78), (84, 91)),
+    "round1_tail": ((0.66, 0.74), (80, 87)),
+    "nhl_floor": ((0.60, 0.68), (74, 82)),
+    "pool": ((0.50, 0.62), (62, 76)),
 }
 TIER_ORDER = ["transcendent", "franchise", "elite", "top", "round1_tail", "nhl_floor", "pool"]
 TAG_FOR_TIER = {"transcendent": "Transcendent", "franchise": "Franchise", "elite": "Elite", "top": "Good",
@@ -384,22 +384,76 @@ def _tag_move(p: Any) -> int:
     return 1 if ci < pi else -1
 
 
+PUBLIC_READ_ERROR = {1: 0.020, 2: 0.030, 3: 0.040}  # OVR-fraction error in the public read
+PUBLIC_TIER_ERROR = {1: 0.55, 2: 0.85, 3: 1.15}    # tiers of error in how good the world thinks he is
+
+
+def _public_score(p: Any, years_out: int, season_year: int, *, ovr: Optional[float] = None,
+                  stock: Optional[float] = None, ppg: Optional[float] = None) -> float:
+    """What the hockey world believes about a kid: present ability, junior production,
+    summer-tournament stock, and a *perception* of his tier that is wrong by a tier or
+    more years out and sharpens as the draft nears. The true tier is only ever seen
+    through that error, so the board can't be read as hidden potential."""
+    cur = _ovr_frac(p) if ovr is None else float(ovr)
+    st = float(getattr(p, "_youth_stock", 0.0) or 0.0) if stock is None else float(stock)
+    form = 0.0 if ppg is None or _pos(p) == "G" else max(-0.04, min(0.06, (ppg - 0.75) * 0.05))
+    tag = str(getattr(p, "_youth_tag", "") or "")
+    idx = TAG_ORDER.index(tag) if tag in TAG_ORDER else len(TAG_ORDER) - 1
+    r = random.Random(f"pubread|{getattr(p, 'id', id(p))}|{season_year}")
+    perceived = idx + r.gauss(0.0, PUBLIC_TIER_ERROR.get(int(years_out), 1.15))
+    err = r.gauss(0.0, PUBLIC_READ_ERROR.get(int(years_out), 0.04))
+    return (len(TAG_ORDER) - perceived) * 0.1 + cur + st * 0.01 + form + err
+
+
 def future_board(league: Any, dy: int, n: int = 30) -> List[Dict[str, Any]]:
-    """Public top-N for a future class: tier tag (with years-out fog), not ratings."""
+    """Public top-N for a future class: an early public projection, not ratings.
+
+    Ranks and tags come from the public read (``_public_score``), so they can be wrong
+    and they move year to year. The class keeps its number of each tag (the class's
+    depth is a known scouting story), but who wears which tag is the public's guess.
+    Only a Transcendent kid is a certainty everyone shares."""
     d0 = _upcoming(league)
     years_out = max(1, int(dy) - d0)
     sy = d0 - 1
-    rows = []
-    for p in cohort(league, dy):
-        tag = _fogged_tag(p, years_out, sy) if getattr(p, "_youth_tag", None) is not None else ""
-        ident = _ident(p)
-        stock = float(getattr(p, "_youth_stock", 0.0) or 0.0)
-        noise = random.Random(f"fboard|{getattr(p, 'id', id(p))}|{sy}").uniform(-0.03, 0.03)
-        # The board moves during the season too: this year's production for his league.
+    players = cohort(league, dy)
+    if not players:
+        return []
+    scored = []
+    for p in players:
         ppg = _season_ppg(p)
-        form = 0.0 if ppg is None or _pos(p) == "G" else max(-0.04, min(0.06, (ppg - 0.75) * 0.05))
-        score = (len(TAG_ORDER) - (TAG_ORDER.index(tag) if tag in TAG_ORDER else len(TAG_ORDER))) * 0.1 + _ovr_frac(p) + stock * 0.01 + form + noise
+        now = _public_score(p, years_out, sy, ppg=ppg)
+        last_ovr = getattr(p, "_youth_last_ovr", None)
+        prev = None
+        if last_ovr is not None:
+            prev = _public_score(p, years_out + 1, sy - 1, ovr=float(last_ovr),
+                                 stock=float(getattr(p, "_youth_stock_seen", 0.0) or 0.0), ppg=None)
+        scored.append((p, now, prev, ppg))
+    scored.sort(key=lambda t: -t[1])
+    prev_rank: Dict[int, int] = {}
+    with_prev = sorted((t for t in scored if t[2] is not None), key=lambda t: -t[2])
+    for i, t in enumerate(with_prev):
+        prev_rank[id(t[0])] = i + 1
+
+    # Tag supply: the class's real tag counts, handed out in public-read order.
+    true_tags = [str(getattr(p, "_youth_tag", "") or "") for p in players]
+    trans = [t[0] for t in scored if str(getattr(t[0], "_youth_tag", "") or "") == "Transcendent"]
+    supply = sorted((t for t in true_tags if t and t != "Transcendent"),
+                    key=lambda t: TAG_ORDER.index(t) if t in TAG_ORDER else 99)
+    if years_out > 1:
+        supply = ["Franchise" if t == "Generational" else t for t in supply]
+    order = trans + [t[0] for t in scored if t[0] not in trans]
+    by_id = {id(t[0]): t for t in scored}
+    rows = []
+    for i, p in enumerate(order[:n]):
+        _p, now, _prev, ppg = by_id[id(p)]
+        if p in trans:
+            tag = "Transcendent"
+        else:
+            k = i - len(trans)
+            tag = supply[k] if k < len(supply) else ""
+        ident = _ident(p)
         fa = getattr(p, "_franchise_assignment", None) or {}
+        pr = prev_rank.get(id(p))
         rows.append({
             "player_id": str(getattr(p, "id", "") or ""),
             "name": str(getattr(ident, "name", "") or ""),
@@ -410,16 +464,15 @@ def future_board(league: Any, dy: int, n: int = 30) -> List[Dict[str, Any]]:
             "league": str(fa.get("league_code") or getattr(p, "_youth_home_league", "") or ""),
             "height_cm": getattr(ident, "height_cm", None),
             "tag": tag,
-            "move": _tag_move(p),
+            "rank": i + 1,
+            "prev_rank": pr,
+            # Places climbed (+) or slipped (-) in the public read since last summer.
+            "move": (pr - (i + 1)) if pr is not None else 0,
             "ppg": round(ppg, 2) if ppg is not None else None,
-            "stock": round(stock, 1),
-            "_score": score,
+            "gp": int(((getattr(p, "_prospect_season_stats", None) or {}).get("gp") or 0)) if isinstance(getattr(p, "_prospect_season_stats", None), dict) else 0,
+            "stock": round(float(getattr(p, "_youth_stock", 0.0) or 0.0), 1),
         })
-    rows.sort(key=lambda r: -r["_score"])
-    for i, r in enumerate(rows[:n]):
-        r["rank"] = i + 1
-        r.pop("_score", None)
-    return rows[:n]
+    return rows
 
 
 # --------------------------------------------------------------------------- yearly movement

@@ -12,6 +12,7 @@ import {
   getFranchiseState,
   getFranchiseStateHeavy,
   prefetchStatsCentral,
+  prefetchTradeAssets,
   listTeams,
   reopenOffseasonStage,
   resetFranchiseStateCache,
@@ -21,6 +22,7 @@ import {
   submitStorylineChoice,
   enterPlayoffs,
 } from "../services/franchiseService";
+import { syncClubPresentation, syncLeagueIdentities } from "../utils/clubPresentation";
 import {
   clearFranchiseSession,
   formatFranchiseApiError,
@@ -673,6 +675,14 @@ export function GameUIProvider({ children }) {
     const snap = readFranchiseHubSnapshot();
     return snap && typeof snap === "object" ? snap : null;
   });
+  const [, setClubLook] = useState(0);
+  useEffect(() => {
+    syncClubPresentation(franchiseState?.franchise_identity);
+    syncLeagueIdentities(franchiseState?.league_identities);
+    const bump = () => setClubLook((n) => n + 1);
+    window.addEventListener("club-presentation", bump);
+    return () => window.removeEventListener("club-presentation", bump);
+  }, [franchiseState?.franchise_identity, franchiseState?.league_identities]);
   const [error, setError] = useState(null);
   const [loading, setLoading] = useState(false);
   const [sessionBootstrapping, setSessionBootstrapping] = useState(() =>
@@ -995,6 +1005,66 @@ export function GameUIProvider({ children }) {
     },
     [handleFranchiseApiError]
   );
+
+  /*
+    After a sim the backend rebuilds the Rosters / Lines / Trade Hub payloads in the
+    background. Pull them once the calendar has settled, so those screens open on
+    today's data instead of showing yesterday's and catching up a few seconds later.
+  */
+  /*
+    Training camp must always be seen. Whatever got the save to the camp stage (Generate
+    Next Season, sim to season start, a stage continue, a reload), open the camp event
+    once per season, even if an earlier offseason screen was dismissed.
+  */
+  const campShownRef = useRef("");
+  useEffect(() => {
+    const stage = String(franchiseState?.offseason_stage || "").toLowerCase();
+    if (stage !== "next_season_reveal") return;
+    const key = `${franchiseState?.session_id || ""}|${franchiseState?.season_calendar_year ?? ""}`;
+    let seen = campShownRef.current === key;
+    try {
+      seen = seen || window.sessionStorage.getItem(`camp-shown:${key}`) === "1";
+    } catch (e) {
+      /* storage unavailable: the ref still guards this tab */
+    }
+    if (seen) return;
+    campShownRef.current = key;
+    try {
+      window.sessionStorage.setItem(`camp-shown:${key}`, "1");
+    } catch (e) {
+      /* ignore */
+    }
+    setFranchiseEventForceOpen(true);
+  }, [franchiseState?.offseason_stage, franchiseState?.session_id, franchiseState?.season_calendar_year, setFranchiseEventForceOpen]);
+
+  const screenPrefetchKeyRef = useRef("");
+  useEffect(() => {
+    const sid = franchiseState?.session_id;
+    if (!sid) return undefined;
+    const key = `${sid}|${franchiseState?.calendar_cursor ?? ""}|${franchiseState?.offseason_stage ?? ""}|${franchiseState?.season_calendar_year ?? ""}`;
+    const prior = screenPrefetchKeyRef.current;
+    if (prior === key) return undefined;
+    const timer = window.setTimeout(() => {
+      screenPrefetchKeyRef.current = key;
+      prefetchTradeAssets(key).catch(() => null);
+      // First load already hydrates the roster browser; only a day change makes it stale.
+      if (prior && prior.split("|")[0] === sid) {
+        hydrateFranchiseHeavyState({
+          includeRosterBrowser: true,
+          forceRosterBrowser: true,
+          includeDraftClassRankings: false,
+          includeDraftClassHud: false,
+        });
+      }
+    }, 1500);
+    return () => window.clearTimeout(timer);
+  }, [
+    franchiseState?.session_id,
+    franchiseState?.calendar_cursor,
+    franchiseState?.offseason_stage,
+    franchiseState?.season_calendar_year,
+    hydrateFranchiseHeavyState,
+  ]);
 
   useEffect(() => {
     let cancelled = false;
@@ -1364,10 +1434,14 @@ export function GameUIProvider({ children }) {
         const stopped = String(step?.stopped_reason || lastStep?.reason || "").toLowerCase();
         const completed = step?.bulk ? Number(step?.steps_completed || 0) : status === "ok" ? 1 : 0;
         const pending = (step?.pending_decisions || lastStep?.pending_decisions || [])[0];
-        const pausedForDesk = step?.bulk && (stopped === "user_action" || stopped === "trade_demand");
+        // Something that has to be answered today (an injury that needs a replacement, a request
+        // on the desk) stops the sim the same way an alert does, and resumes once it's answered.
+        const decisionStop = ["pending_decisions", "injury_decision", "daily_tick_decision"].includes(stopped);
+        const pausedForDesk = step?.bulk && (stopped === "user_action" || stopped === "trade_demand" || decisionStop);
         // Remember what is left of the sim so Continue on the interrupting popup resumes it.
+        // Deadline Day uses the same resume path once the war room (or staff handoff) finishes.
         let resumable = false;
-        if (step?.bulk && stopped === "user_action") {
+        if (step?.bulk && (stopped === "user_action" || stopped === "trade_deadline_day" || decisionStop)) {
           let resume = null;
           if (m === "to_date") resume = { mode: "to_date", count: 1, target_iso: String(targetIso) };
           else if (seasonBlock) resume = { mode: "season", count: 1 };
@@ -1387,9 +1461,14 @@ export function GameUIProvider({ children }) {
         }
         const stalled =
           status === "blocked"
-          || (step?.bulk && completed <= 0 && Boolean(stopped) && stopped !== "count" && stopped !== "user_stop");
+          || (step?.bulk && completed <= 0 && Boolean(stopped) && stopped !== "count" && stopped !== "user_stop" && !decisionStop);
         const stopMessage = step?.bulk ? String(step?.stop_message || "").trim() : "";
-        if (stopMessage && !stalled && !pausedForDesk) {
+        const landedPhase = String(res?.state?.season_phase || res?.state?.phase || "").toLowerCase();
+        if (landedPhase === "playoff_ready" || landedPhase === "playoffs") {
+          // The bracket is the screen. Don't cover it with "sim paused for an alert".
+        } else if (stopped === "trade_deadline_day" || (status === "blocked" && String(lastStep?.reason || "") === "trade_deadline_day")) {
+          // The Deadline Day invite takes over; no error banner on top of it.
+        } else if (stopMessage && !stalled && !pausedForDesk) {
           // Any other early stop (decision, injury call, storyline, safety limit) used
           // to end the sim silently partway through.
           setError(stopMessage);
@@ -1666,7 +1745,7 @@ export function GameUIProvider({ children }) {
     const rawIds = ids || [];
     const dropFirst = rawIds.some((x) => String(x || "").startsWith("__drop_first__:"));
     const cleanIds = rawIds.map((x) => String(x || "").trim()).filter((x) => x && !x.startsWith("__drop_first__:"));
-    if (!getFranchiseSessionId() || (!cleanIds.length && !dropFirst)) return;
+    if (!cleanIds.length && !dropFirst) return;
     setError(null);
     const drop = new Set(cleanIds);
     setFranchiseState((prev) => {
@@ -1681,7 +1760,7 @@ export function GameUIProvider({ children }) {
       writeFranchiseHubSnapshot(merged);
       return merged;
     });
-    if (!cleanIds.length) return;
+    if (!cleanIds.length || !getFranchiseSessionId()) return;
     try {
       await dismissFranchisePopups(cleanIds);
     } catch (e) {

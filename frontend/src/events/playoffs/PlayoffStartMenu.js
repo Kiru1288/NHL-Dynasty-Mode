@@ -23,12 +23,16 @@ const FF_PAINT_MS = 60; // let React paint the bracket between days
 const STALL_LIMIT = 3; // consecutive responses with no day change → stop
 // Sim speeds: slow/medium play one night per request with a pause so every round
 // (Round 1 included) visibly plays out; fast batches many nights per request.
+// Nights per request. The backend stops a batch early at your next game, the end of a
+// round or your elimination, so batching never skips anything you'd want to see.
+// (One night per request plus a pause made a full postseason ~60 round trips.)
 const SIM_SPEEDS = {
-  slow: { label: "Slow", daysPerCall: 1, pauseMs: 1100, popupMs: 6500 },
-  medium: { label: "Medium", daysPerCall: 1, pauseMs: 380, popupMs: 4500 },
-  // Fast still plays one night per request (every series, one game at a time); it only shortens the pause.
-  fast: { label: "Fast", daysPerCall: 1, pauseMs: 140, popupMs: 2600 },
+  slow: { label: "Slow", daysPerCall: 1, pauseMs: 700, popupMs: 6500 },
+  medium: { label: "Medium", daysPerCall: 3, pauseMs: 120, popupMs: 4500 },
+  fast: { label: "Fast", daysPerCall: 7, pauseMs: 0, popupMs: 2600 },
 };
+// Simming to the Cup after your club is out: nobody to watch, so go in bigger steps.
+const CUP_BATCH_MULT = 3;
 const SPEED_KEY = "po_sim_speed";
 const MAX_POPUPS = 3;
 
@@ -1550,7 +1554,7 @@ export default function PlayoffStartMenu({
             }
             const cfg = SIM_SPEEDS[speedRef.current] || SIM_SPEEDS.medium;
             const res = await playoffAction("advance_days", {
-              count: cfg.daysPerCall,
+              count: Math.min(60, cfg.daysPerCall * (stopAt === "cup" ? CUP_BATCH_MULT : 1)),
               stop_at: stopAt === "cup" ? "" : stopAt,
             });
             applyState(res);
@@ -1578,7 +1582,7 @@ export default function PlayoffStartMenu({
               stalls = 0;
             }
             lastDay = day;
-            await sleep(cfg.pauseMs || FF_PAINT_MS);
+            await sleep(cfg.pauseMs > 0 ? cfg.pauseMs : FF_PAINT_MS);
           }
           setNotice({ tone: "error", text: `Stopped after ${MAX_FF_DAYS} sim steps.` });
           return null;
@@ -1712,7 +1716,9 @@ export default function PlayoffStartMenu({
       const wh = Number(s.wins_high || 0);
       const wl = Number(s.wins_low || 0);
       if (Math.min(wh, wl) === 0) sweeps += 1;
-      if (!hiWon) upsets += 1;
+      const seedGap = Math.abs(Number(s.seed_low || 0) - Number(s.seed_high || 0));
+      const upset = !hiWon && seedGap >= 3;
+      if (upset) upsets += 1;
       const win = teamFor(w);
       const lose = teamFor(hiWon ? s.team_low_id : s.team_high_id);
       results.push({
@@ -1720,7 +1726,7 @@ export default function PlayoffStartMenu({
         round: Number(s.round_index) || 1,
         text: `${win?.abbrev || "TBD"} def. ${lose?.abbrev || "TBD"}`,
         score: `${Math.max(wh, wl)}–${Math.min(wh, wl)}`,
-        upset: !hiWon,
+        upset,
       });
     }
     results.sort((a, b) => b.round - a.round);

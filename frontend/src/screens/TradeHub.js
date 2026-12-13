@@ -7,15 +7,26 @@ import {
   getInboundTradeOffers,
   declineInboundTradeOffer,
   getTradeAssets,
+  peekTradeAssets,
   getTradeHistory,
   getTradeMarket,
   requestNtcWaive,
   submitTradePackage,
+  getDeadlineDay,
+  startDeadlineDay,
+  tickDeadlineDay,
+  deadlineDayAction,
+  getDeadlineDesk,
+  proposeDeadlineDeal,
+  getTradeTalk,
+  tradeTalk,
+  skipDeadlineDay,
 } from "../services/franchiseService";
 import { resolveFranchiseTeamLogo } from "../utils/teamLogos";
 import { ensurePlayerHeadshotFields, nationalityCode } from "../utils/playerHeadshots";
 import { nearestFlagApiSize } from "../utils/countryFlags";
 import PlayerHeadshot from "../components/PlayerHeadshot";
+import { EventMediaBar } from "../components/franchise/social/PlayerSocial";
 import BackRoom from "../components/game/BackRoom";
 import { TeamIdentityTag } from "../components/teamIdentity/TeamIdentity";
 import PS1PlayerPortrait from "../components/portraits/PS1PlayerPortrait";
@@ -127,7 +138,47 @@ function resolveContractType(row, contract = {}) {
   return capHit > 0 ? "standard" : "unsigned";
 }
 
+/** Rights-only assets: no contract (RFA rights) or a summer pending FA. */
+function rightsInfo(item) {
+  const rs = String(item?.rightsStatus || "");
+  const isRfa = rs === "rfa_rights" || item?.isRfaRights || item?.is_rfa_rights || item?.noContract;
+  const pct = item?.rightsMult != null ? Math.round((1 - Number(item.rightsMult)) * 100) : null;
+  const cut = pct ? ` · value −${pct}%` : "";
+  const hist = safeArray(item?.rightsHistory);
+  const via = hist.length ? hist[hist.length - 1]?.from_team_id : null;
+  if (isRfa) {
+    return {
+      kind: "rfa_rights",
+      pill: "NO CONTRACT",
+      term: "RFA RIGHTS",
+      title: `Unsigned RFA — you'd be trading his rights, not a contract. He still has to be signed${
+        item?.rfaQualified === true ? " (qualified)" : item?.rfaQualified === false ? " (not qualified yet)" : ""
+      }${cut}.${hist.length ? ` Rights have moved ${hist.length}× by trade.` : ""}`,
+      via,
+    };
+  }
+  if (rs === "pending_ufa") {
+    return {
+      kind: "pending_ufa",
+      pill: "UFA RIGHTS",
+      term: "UFA JUL 1",
+      title: `Pending UFA — the season is over, so this only buys his negotiating rights until July 1${cut}.`,
+    };
+  }
+  if (rs === "pending_rfa") {
+    return {
+      kind: "pending_rfa",
+      pill: "PENDING RFA",
+      term: "RFA JUL 1",
+      title: `Contract ends July 1; the new club must qualify and re-sign him${cut}.`,
+    };
+  }
+  return null;
+}
+
 function formatPlayerCapLabel(item) {
+  const ri = rightsInfo(item);
+  if (ri?.kind === "rfa_rights") return "UNSIGNED";
   const capHit = Number(item?.capHit) || 0;
   if (capHit > 0) return formatMoneyShort(capHit);
   const contractType = String(item?.contractType || "").toLowerCase();
@@ -136,10 +187,12 @@ function formatPlayerCapLabel(item) {
 }
 
 function formatPlayerTermLabel(item) {
+  const ri = rightsInfo(item);
+  if (ri) return ri.term;
   const years = Number(item?.years) || 0;
   if (years > 0) return `${years}Y`;
   const contractType = String(item?.contractType || "").toLowerCase();
-  if (contractType.includes("unsigned")) return "UNSIGNED";
+  if (contractType.includes("unsigned") || item?.isDraftRights) return "UNSIGNED";
   const age = Number(item?.age);
   if (age > 0 && age < 27) return "RFA";
   return "UFA";
@@ -357,6 +410,11 @@ function resolveBackendTradeValue(row, tradeAssets, teamId) {
       requiresNtcWaive: Boolean(apiTrade.requires_ntc_waive),
       ntcWaived: Boolean(apiTrade.ntc_waived),
       ntcWaiverReason: String(apiTrade.ntc_waiver_reason || ""),
+      rightsStatus: String(apiTrade.rights_status || ""),
+      rightsMult: apiTrade.rights_mult != null ? Number(apiTrade.rights_mult) : null,
+      noContract: Boolean(apiTrade.no_contract),
+      rightsHistory: safeArray(apiTrade.rights_history),
+      rfaQualified: apiTrade.rfa_qualified,
       source: "backend",
     };
   }
@@ -817,6 +875,11 @@ function normalizePlayerFromRow(row, teamId, franchiseState, isUserTeam = false,
     requiresNtcWaive,
     ntcWaived,
     ntcWaiverReason: tradeMeta.ntcWaiverReason || row?.ntc_waiver_reason || "",
+    rightsStatus: tradeMeta.rightsStatus || "",
+    rightsMult: tradeMeta.rightsMult ?? null,
+    noContract: Boolean(tradeMeta.noContract),
+    rightsHistory: tradeMeta.rightsHistory || [],
+    rfaQualified: tradeMeta.rfaQualified,
     gp: season.gp,
     g: season.g,
     a: season.a,
@@ -1565,7 +1628,12 @@ function potShown(item) {
 function showPotFor(item) {
   const pot = Number(item?.potentialScore);
   if (!pot) return false;
-  return item?.type === "prospect" || item?.isDraftRights || (Number(item?.age) || 99) <= 24;
+  return (
+    item?.type === "prospect" ||
+    item?.isDraftRights ||
+    item?.isRfaRights ||
+    (Number(item?.age) || 99) <= 24
+  );
 }
 
 function potentialGradeFromPlayer(row, ovr, age) {
@@ -1645,8 +1713,10 @@ function buildProspectsForTeam(org, teamId, franchiseState, isUser, tradeAssets)
   const seen = new Set();
   const out = [];
   const add = (row, source, index) => {
+    const isRfaRights = source === "rfa_rights" || row?.is_rfa_rights === true;
     const age = Number(row?.age) || 99;
-    if (age > PROSPECT_MAX_AGE) return;
+    // RFA rights holders are often 25+ — still show them; draft prospects keep the age gate.
+    if (!isRfaRights && age > PROSPECT_MAX_AGE) return;
     const pid = String(row?.player_id || row?.id || "");
     if (pid && seen.has(pid)) return;
     if (pid) seen.add(pid);
@@ -1654,37 +1724,41 @@ function buildProspectsForTeam(org, teamId, franchiseState, isUser, tradeAssets)
     const base = normalizePlayerFromRow(row, teamId, franchiseState, isUser, index, tradeAssets);
     const apiBlock = tradeAssets?.teams?.[String(teamId)]?.players?.[pid] || {};
     const hasNhlSpc = rowHasNhlSpc(row, apiBlock);
-    // Unsigned draft rights are their own tradeable asset class.
-    const isDraftRights = source === "prospect" || apiBlock.is_draft_rights === true;
+    // Unsigned draft rights / owned RFA rights are their own tradeable asset class.
+    const isDraftRights = !isRfaRights && (source === "prospect" || apiBlock.is_draft_rights === true);
     // Youth tab: true prospects. Tradeable NHL-SPC affiliates still appear under MINORS.
     let tradeable;
     if (isNhl) {
       tradeable = base.tradeable !== false;
-    } else if (isDraftRights) {
+    } else if (isDraftRights || isRfaRights) {
       tradeable = apiBlock.tradeable !== false && base.tradeable !== false;
     } else {
       tradeable = hasNhlSpc && apiBlock.tradeable !== false && base.tradeable !== false;
     }
     out.push({
       ...base,
-      type: isNhl || (tradeable && !isDraftRights) ? "player" : "prospect",
+      type: isNhl || (tradeable && !isDraftRights && !isRfaRights) ? "player" : "prospect",
       tradeable,
       tradeBlockReason: tradeable
         ? undefined
         : apiBlock.trade_block_reason ||
-          (source !== "nhl" ? "Affiliate-only contract — NHL SPC required" : base.tradeBlockReason),
-      league: isNhl
-        ? "NHL"
-        : String(row?.league || row?.development_path || source.toUpperCase()),
+          (source !== "nhl" && !isRfaRights ? "Affiliate-only contract — NHL SPC required" : base.tradeBlockReason),
+      league: isRfaRights
+        ? "RFA Rights"
+        : isNhl
+          ? "NHL"
+          : String(row?.league || row?.development_path || source.toUpperCase()),
       orgLevel: source,
       assignment_level: apiBlock.assignment_level || source,
       isDraftRights,
+      isRfaRights,
     });
   };
   safeArray(org.nhl).forEach((row, i) => add(row, "nhl", i));
   safeArray(org.ahl).forEach((row, i) => add(row, "ahl", i + 100));
   safeArray(org.echl).forEach((row, i) => add(row, "echl", i + 200));
   safeArray(org.prospects).forEach((row, i) => add(row, "prospect", i + 300));
+  safeArray(org.rfa_rights).forEach((row, i) => add(row, "rfa_rights", i + 400));
   return out.sort(compareAssetsByTradeValue);
 }
 
@@ -2051,6 +2125,14 @@ function AssetCard({
   if (!asset) return null;
 
   const valueRaw = asset.type === "pick" ? poolPickValueScore(asset) : poolPlayerValueScore(asset);
+  const poolTv = Number(asset?.poolTradeValue);
+  const valueTitle = asset?.quotedFor
+    ? `Trade value to the club receiving him${
+        Number.isFinite(poolTv) && Math.abs(poolTv - Number(asset.tradeValue)) >= 0.5
+          ? ` (your board: ${poolTv.toFixed(1)})`
+          : ""
+      }`
+    : "Trade value";
   const valueTxt = Number.isFinite(Number(asset?.tradeValue))
     ? Number(asset.tradeValue).toFixed(1)
     : Number.isFinite(Number(valueRaw))
@@ -2074,11 +2156,11 @@ function AssetCard({
           <b className="kd-card-name">{asset.year} {roundLabel(asset.round)} round</b>
           <span className="kd-card-meta">
             <span>{orig ? `Orig. ${orig}` : "Draft pick"}</span>
-            <span className="kd-term tone-free" title="Trade value">VAL {valueTxt}</span>
+            <span className="kd-term tone-free" title={valueTitle}>VAL {valueTxt}</span>
             {asset.protection ? <span className="kd-term tone-mid">{asset.protection}</span> : null}
           </span>
         </span>
-        <span className="kd-card-value"><em>TRADE VALUE</em><b>{valueTxt}</b></span>
+        <span className="kd-card-value" title={valueTitle}><em>{asset?.quotedFor ? "THEIR VALUE" : "TRADE VALUE"}</em><b>{valueTxt}</b></span>
         {removeBtn}
       </div>
     );
@@ -2118,7 +2200,7 @@ function AssetCard({
           <span>Age {asset.age || "—"}</span>
           <span className="kd-cap">{capDisplay > 0 ? formatMoneyShort(capDisplay) : formatPlayerCapLabel(asset)}</span>
           <span className="kd-term tone-mid">{assetCardTermLabel(asset)}</span>
-          <span className="kd-term tone-free" title="Trade value">VAL {valueTxt}</span>
+          <span className="kd-term tone-free" title={valueTitle}>VAL {valueTxt}</span>
           {retained > 0 ? <span className="kd-term tone-long">{retained}% retained</span> : null}
         </span>
         {protectedWarning ? <span className="kd-card-warn">{protectedWarning}</span> : null}
@@ -2139,7 +2221,7 @@ function AssetCard({
           <b>{potShown(asset).text}</b>
         </span>
       ) : null}
-      <span className="kd-card-value"><em>TRADE VALUE</em><b>{valueTxt}</b></span>
+      <span className="kd-card-value" title={valueTitle}><em>{asset?.quotedFor ? "THEIR VALUE" : "TRADE VALUE"}</em><b>{valueTxt}</b></span>
       {removeBtn}
     </div>
   );
@@ -2769,6 +2851,14 @@ function AssetPoolRow({
     <span className="trade-pool-status-pill" title="NHL SPC — tradeable from affiliate">
       {affiliateLevel.toUpperCase()}
     </span>
+  ) : rightsInfo(item) ? (
+    <span className={`trade-pool-status-pill rights rights--${rightsInfo(item).kind}`} title={rightsInfo(item).title}>
+      {rightsInfo(item).pill}
+    </span>
+  ) : item.isDraftRights ? (
+    <span className="trade-pool-status-pill" title="Unsigned draft rights — tradeable">
+      DRAFT RIGHTS
+    </span>
   ) : null;
 
   const seasonLine =
@@ -2791,7 +2881,9 @@ function AssetPoolRow({
   const termRaw = formatPlayerTermLabel(item);
   const termYears = /^(\d+)Y$/.exec(termRaw);
   const termText = termYears ? `${termYears[1]} YR${termYears[1] === "1" ? "" : "S"}` : termRaw;
-  const termTone = termYears ? (Number(termYears[1]) <= 1 ? "expiring" : Number(termYears[1]) >= 5 ? "long" : "mid") : "free";
+  const termTone = rightsInfo(item)
+    ? "rights"
+    : termYears ? (Number(termYears[1]) <= 1 ? "expiring" : Number(termYears[1]) >= 5 ? "long" : "mid") : "free";
 
   return (
     <div
@@ -2856,7 +2948,12 @@ function AssetPoolRow({
               <i className="kd-pos">{item.pos || "—"}</i>
               <span>{Number(item.age) ? `Age ${item.age}` : "—"}</span>
               <span className="kd-cap">{formatPlayerCapLabel(item)}</span>
-              <span className={`kd-term tone-${termTone}`} title="Contract years remaining">{termText}</span>
+              <span className={`kd-term tone-${termTone}`} title={rightsInfo(item)?.title || "Contract years remaining"}>{termText}</span>
+              {rightsInfo(item)?.via ? (
+                <span className="kd-via" title="Rights acquired by trade">
+                  via {normalizeNhlAbbr(rightsInfo(item).via) || normalizeNhlAbbr(teamLookup?.[String(rightsInfo(item).via)]?.abbr) || "trade"}
+                </span>
+              ) : null}
               {statusPill ? <span className="kd-row-tag">{statusPill}</span> : null}
             </span>
             {seasonLine ? <span className="kd-row-season">{seasonLine}</span> : null}
@@ -2878,6 +2975,56 @@ function AssetPoolRow({
           </span>
         </>
       )}
+    </div>
+  );
+}
+
+// ---------- shared player filters (roster pools + league search)
+const POOL_FILTER_DEFAULT = { ovrMin: "", ovrMax: "", ageMin: "", ageMax: "", capMin: "", capMax: "", term: "any", hideBlocked: false, hideInjured: false };
+
+function poolFilterCount(f) {
+  return ["ovrMin", "ovrMax", "ageMin", "ageMax", "capMin", "capMax"].filter((k) => String(f[k] ?? "") !== "").length
+    + (f.term !== "any" ? 1 : 0) + (f.hideBlocked ? 1 : 0) + (f.hideInjured ? 1 : 0);
+}
+
+function poolFilterPass(r, f) {
+  const n = (v) => (String(v ?? "") === "" ? null : Number(v));
+  const ovr = parseInt(displayOvr(r), 10) || Number(r.ovr) || 0;
+  const age = Number(r.age) || 0;
+  const cap = Number(r.capHit) || 0;
+  const yrs = Number(r.years) || 0;
+  if (n(f.ovrMin) != null && ovr < n(f.ovrMin)) return false;
+  if (n(f.ovrMax) != null && ovr > n(f.ovrMax)) return false;
+  if (n(f.ageMin) != null && age < n(f.ageMin)) return false;
+  if (n(f.ageMax) != null && age > n(f.ageMax)) return false;
+  if (n(f.capMin) != null && cap < n(f.capMin)) return false;
+  if (n(f.capMax) != null && cap > n(f.capMax)) return false;
+  if (f.term === "expiring" && !(yrs <= 1)) return false;
+  if (f.term === "short" && !(yrs >= 2 && yrs <= 3)) return false;
+  if (f.term === "long" && !(yrs >= 4)) return false;
+  if (f.term === "elc" && !/entry|elc/i.test(String(r.contractType || ""))) return false;
+  if (f.hideBlocked && r.tradeable === false) return false;
+  if (f.hideInjured && r.is_injured) return false;
+  return true;
+}
+
+function PoolFilterBar({ value, onChange, compact = false }) {
+  const set = (k) => (e) => onChange({ ...value, [k]: e.target.type === "checkbox" ? e.target.checked : e.target.value });
+  const num = (k, ph, step = 1) => <input type="number" inputMode="decimal" step={step} min="0" placeholder={ph} value={value[k]} onChange={set(k)} aria-label={ph} />;
+  return (
+    <div className={`kd-pf${compact ? " is-compact" : ""}`}>
+      <label><em>OVR</em>{num("ovrMin", "min")}<i>–</i>{num("ovrMax", "max")}</label>
+      <label><em>Age</em>{num("ageMin", "min")}<i>–</i>{num("ageMax", "max")}</label>
+      <label><em>Cap $M</em>{num("capMin", "min", 0.25)}<i>–</i>{num("capMax", "max", 0.25)}</label>
+      <label><em>Contract</em>
+        <select value={value.term} onChange={set("term")}>
+          <option value="any">Any</option><option value="expiring">Expiring / rental</option>
+          <option value="short">2–3 years</option><option value="long">4+ years</option><option value="elc">Entry-level</option>
+        </select>
+      </label>
+      <label className="kd-pf-check"><input type="checkbox" checked={value.hideBlocked} onChange={set("hideBlocked")} />Tradeable only</label>
+      <label className="kd-pf-check"><input type="checkbox" checked={value.hideInjured} onChange={set("hideInjured")} />Healthy only</label>
+      {poolFilterCount(value) ? <button type="button" className="kd-pf-clear" onClick={() => onChange(POOL_FILTER_DEFAULT)}>Clear</button> : null}
     </div>
   );
 }
@@ -2966,7 +3113,11 @@ function AssetPool({
 
   const [filter, setFilter] = useState("ALL");
   const [sortKey, setSortKey] = useState("value");
+  const [sortAsc, setSortAsc] = useState(false);
   const [query, setQuery] = useState("");
+  const [showFilters, setShowFilters] = useState(false);
+  const [pf, setPf] = useState(POOL_FILTER_DEFAULT);
+  const activeFilters = poolFilterCount(pf);
   const shownRows = useMemo(() => {
     const q = query.trim().toLowerCase();
     let rows = rosterRows.filter((r) => {
@@ -2976,19 +3127,20 @@ function AssetPool({
       if (filter === "G" && pos !== "G") return false;
       if (filter === "PROS" && !(r.type === "prospect" || String(r.orgLevel || "").toLowerCase() !== "nhl")) return false;
       if (q && !String(r.name || "").toLowerCase().includes(q)) return false;
-      return true;
+      return poolFilterPass(r, pf);
     });
     const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : -1);
     const by = {
       value: (r) => num(poolPlayerValueScore(r)),
       ovr: (r) => num(parseInt(displayOvr(r), 10)),
+      pts: (r) => num(r.pts),
       cap: (r) => num(r.capHit),
       term: (r) => num(r.years),
       age: (r) => -num(r.age),
     }[sortKey];
-    if (by && sortKey !== "value") rows = [...rows].sort((a, b) => by(b) - by(a));
+    if (by && (sortKey !== "value" || sortAsc)) rows = [...rows].sort((a, b) => (sortAsc ? by(a) - by(b) : by(b) - by(a)));
     return rows;
-  }, [rosterRows, filter, sortKey, query]);
+  }, [rosterRows, filter, sortKey, sortAsc, query, pf]);
 
   const chips = [
     ["ALL", "All", rosterRows.length],
@@ -3029,12 +3181,18 @@ function AssetPool({
             <select value={sortKey} onChange={(e) => setSortKey(e.target.value)} aria-label="Sort roster">
               <option value="value">Sort: Value</option>
               <option value="ovr">Sort: OVR</option>
+              <option value="pts">Sort: Points</option>
               <option value="cap">Sort: Cap hit</option>
               <option value="term">Sort: Term</option>
               <option value="age">Sort: Youngest</option>
             </select>
+            <button type="button" className="kd-pool-dir" onClick={() => setSortAsc((v) => !v)} title={sortAsc ? "Lowest first" : "Highest first"} aria-label="Flip sort order">{sortAsc ? "▲" : "▼"}</button>
+            <button type="button" className={`kd-pool-ftoggle${showFilters || activeFilters ? " is-on" : ""}`} onClick={() => setShowFilters((v) => !v)} aria-expanded={showFilters}>
+              Filters{activeFilters ? <small>{activeFilters}</small> : null}
+            </button>
           </div>
         ) : null}
+        {!showingPicks && showFilters ? <PoolFilterBar value={pf} onChange={setPf} /> : null}
       </div>
       <div className="kd-pool-list">
         {showingPicks ? (
@@ -3267,13 +3425,16 @@ function DynamicTradeAnalysis({
   blockDetail = null,
   userTeamId = "",
   partnerId = "",
+  quote = null,
 }) {
   const { userGive, partnerGive } = hasProposed && evaluation
     ? packageValuesFromEvaluation(evaluation, userOutgoing, partnerOutgoing)
-    : {
-      userGive: Math.round(packageDisplayValue(userOutgoing) * 10) / 10,
-      partnerGive: Math.round(packageDisplayValue(partnerOutgoing) * 10) / 10,
-    };
+    : quote
+      ? packageValuesFromEvaluation(quote, userOutgoing, partnerOutgoing)
+      : {
+        userGive: Math.round(packageDisplayValue(userOutgoing) * 10) / 10,
+        partnerGive: Math.round(packageDisplayValue(partnerOutgoing) * 10) / 10,
+      };
   const peak = Math.max(userGive, partnerGive, 1);
   const userGivePct = packageVisualPct(userGive, peak);
   const partnerGivePct = packageVisualPct(partnerGive, peak);
@@ -4957,7 +5118,7 @@ function TradeReviewAnchorAsset({
             <span>{asset.age}Y</span>
             <span>{role}</span>
             <span>{formatPlayerCapLabel(asset)}</span>
-            <span>{term}</span>
+            <span className={rightsInfo(asset) ? "trade-review-rights" : undefined} title={rightsInfo(asset)?.title}>{term}</span>
           </div>
           <TradeReviewValueBar
             asset={asset}
@@ -5504,6 +5665,117 @@ function PlayerJump({ meta, onPick }) {
   );
 }
 
+/** League-wide player search with real filters; "Trade for him" opens talks with him on the table. */
+function LeagueSearch({ meta, onPick, onClose }) {
+  const userTid = String(meta?.userTeamId || "");
+  const teams = safeArray(meta?.teams);
+  const teamById = useMemo(() => Object.fromEntries(teams.map((t) => [String(t.id), t])), [teams]);
+  const [q, setQ] = useState("");
+  const [pos, setPos] = useState("ALL");
+  const [club, setClub] = useState("ALL");
+  const [minors, setMinors] = useState(false);
+  const [f, setF] = useState({ ...POOL_FILTER_DEFAULT, hideBlocked: true });
+  const [sortKey, setSortKey] = useState("value");
+  const [asc, setAsc] = useState(false);
+  const [limit, setLimit] = useState(60);
+  const dirOf = (t) => {
+    const d = String(t?.tradeDirectionLabel || t?.direction || "").toLowerCase();
+    if (/rebuild|sell|retool|tank/.test(d)) return "sell";
+    if (/contend|buy|cup|win/.test(d)) return "buy";
+    return "mid";
+  };
+  const all = useMemo(() => {
+    const out = [];
+    const add = (src) => Object.entries(src || {}).forEach(([tid, rows]) => {
+      if (String(tid) === userTid) return;
+      safeArray(rows).forEach((p) => out.push({ tid: String(tid), p }));
+    });
+    add(meta?.players);
+    if (minors) { add(meta?.affiliates); add(meta?.prospects); }
+    const seen = new Set();
+    return out.filter(({ p }) => { const k = String(p.id); if (seen.has(k)) return false; seen.add(k); return true; });
+  }, [meta?.players, meta?.affiliates, meta?.prospects, minors, userTid]);
+  const rows = useMemo(() => {
+    const needle = q.trim().toLowerCase();
+    const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : -1);
+    const by = {
+      value: (r) => num(poolPlayerValueScore(r.p)), ovr: (r) => num(parseInt(displayOvr(r.p), 10)), pts: (r) => num(r.p.pts),
+      age: (r) => -num(r.p.age), cap: (r) => num(r.p.capHit), term: (r) => num(r.p.years),
+    }[sortKey];
+    return all
+      .filter(({ tid, p }) => {
+        const ps = String(p.pos || p.position || "").toUpperCase();
+        if (pos === "C" && ps !== "C") return false;
+        if (pos === "W" && !/^(LW|RW|W)$/.test(ps)) return false;
+        if (pos === "D" && ps !== "D") return false;
+        if (pos === "G" && ps !== "G") return false;
+        if (club === "sell" || club === "buy" || club === "mid") { if (dirOf(teamById[tid]) !== club) return false; }
+        else if (club !== "ALL" && tid !== club) return false;
+        if (needle && !String(p.name || "").toLowerCase().includes(needle)) return false;
+        return poolFilterPass(p, f);
+      })
+      .sort((a, b) => (asc ? by(a) - by(b) : by(b) - by(a)));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [all, q, pos, club, f, sortKey, asc, teamById]);
+  const peak = useMemo(() => Math.max(1, ...rows.slice(0, 200).map((r) => poolPlayerValueScore(r.p) || 0)), [rows]);
+  const head = (key, label) => (
+    <button type="button" className={sortKey === key ? "is-on" : ""} onClick={() => (sortKey === key ? setAsc((v) => !v) : (setSortKey(key), setAsc(key === "age")))}>
+      {label}{sortKey === key ? (asc ? " ▲" : " ▼") : ""}
+    </button>
+  );
+  return (
+    <div className="kd-ls-backdrop" role="dialog" aria-modal="true" aria-label="League player search" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      <section className="kd-ls">
+        <header className="kd-ls-head">
+          <h2>League player search <small>{rows.length} match{rows.length === 1 ? "" : "es"}</small></h2>
+          <button type="button" className="kd-ls-x" onClick={onClose} aria-label="Close">✕</button>
+        </header>
+        <div className="kd-ls-tools">
+          <input type="search" autoFocus placeholder="Name…" value={q} onChange={(e) => setQ(e.target.value)} />
+          <div className="kd-chips">
+            {["ALL", "C", "W", "D", "G"].map((k) => <button key={k} type="button" className={`kd-chip${pos === k ? " is-on" : ""}`} onClick={() => setPos(k)}>{k === "ALL" ? "All" : k}</button>)}
+          </div>
+          <select value={club} onChange={(e) => setClub(e.target.value)} aria-label="Team">
+            <option value="ALL">All clubs</option>
+            <option value="sell">Sellers / rebuilding</option>
+            <option value="mid">Bubble clubs</option>
+            <option value="buy">Contenders</option>
+            {teams.filter((t) => String(t.id) !== userTid).map((t) => <option key={t.id} value={String(t.id)}>{t.name || t.abbr}</option>)}
+          </select>
+          <label className="kd-pf-check"><input type="checkbox" checked={minors} onChange={(e) => setMinors(e.target.checked)} />AHL & prospects</label>
+        </div>
+        <PoolFilterBar value={f} onChange={setF} compact />
+        <div className="kd-ls-table">
+          <div className="kd-ls-row is-head">
+            {head("ovr", "OVR")}<span>Player</span>{head("age", "Age")}<span>Club</span>{head("pts", "Season")}{head("cap", "Cap")}{head("term", "Yrs")}{head("value", "Value")}<span />
+          </div>
+          {rows.slice(0, limit).map(({ tid, p }) => {
+            const t = teamById[tid];
+            const v = poolPlayerValueScore(p) || 0;
+            const ps = String(p.pos || p.position || "");
+            const line = ps === "G" ? (p.gp ? `${p.gp} GP` : "—") : (p.gp != null ? `${p.gp}GP ${p.g ?? 0}-${p.a ?? 0}-${p.pts ?? 0}` : "—");
+            return (
+              <div key={`${tid}-${p.id}`} className={`kd-ls-row${p.tradeable === false ? " is-blocked" : ""}`}>
+                <b className="kd-ls-ovr">{parseInt(displayOvr(p), 10) || "—"}</b>
+                <span className="kd-ls-who"><strong>{p.name}</strong><small>{ps}{p.is_injured ? " · INJ" : ""}{p.protection && p.protection !== "None" ? ` · ${p.protection}` : ""}{p.type === "prospect" || String(p.orgLevel || "nhl").toLowerCase() !== "nhl" ? " · minors" : ""}</small></span>
+                <span>{p.age || "—"}</span>
+                <span className="kd-ls-club">{t ? renderTradeLogo(t, 22) : null}<small>{t?.abbr || tid}</small></span>
+                <span className="kd-ls-line">{line}</span>
+                <span>{formatMoneyM(p.capHit)}</span>
+                <span>{p.years || "—"}</span>
+                <span className="kd-ls-val"><s style={{ width: `${Math.max(3, Math.min(100, (v / peak) * 100))}%` }} /><small>{Math.round(v)}</small></span>
+                <button type="button" className="kd-ls-go" disabled={p.tradeable === false} title={p.tradeBlockReason || "Open talks with him on the table"} onClick={() => { onPick(tid, p); onClose(); }}>Trade for ›</button>
+              </div>
+            );
+          })}
+          {rows.length > limit ? <button type="button" className="kd-ls-more" onClick={() => setLimit((n) => n + 60)}>Show more ({rows.length - limit} left)</button> : null}
+          {!rows.length ? <p className="kd-empty">Nobody fits those filters.</p> : null}
+        </div>
+      </section>
+    </div>
+  );
+}
+
 /** Cap at a glance while you build: before/after for both clubs, roster count, and one-click fixes. */
 function CapPlanner({ meta, userTeam, partnerTeam, leftAssets, rightAssets, onRetain, onAddUser, onAddPartner }) {
   if (!userTeam || !partnerTeam) return null;
@@ -5641,6 +5913,122 @@ const GM_OPENERS = {
   buyer: "We're going for it this year. Show me players who help right now.",
   neutral: "I'll do a hockey trade if it fills a hole. Don't try to fleece me.",
 };
+
+/** GM-to-GM talk before you propose: feel them out, sell a player, get a showcase request. */
+function TradeTalkPanel({ meta, partnerId, partnerTeam }) {
+  const [talk, setTalk] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const [open, setOpen] = useState(false);
+  const [picking, setPicking] = useState(null);
+  const [pick, setPick] = useState("");
+  const logRef = useRef(null);
+  const userTid = String(meta?.userTeamId || "");
+
+  useEffect(() => {
+    if (!partnerId || !open) return undefined;
+    let alive = true;
+    setErr("");
+    getTradeTalk(partnerId).then((t) => { if (alive) setTalk(t); }).catch(() => { if (alive) setTalk(null); });
+    return () => { alive = false; };
+  }, [partnerId, open]);
+  useEffect(() => {
+    const el = logRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [talk?.log?.length]);
+
+  const rosterFor = (tid) => safeArray(meta?.players?.[tid])
+    .slice()
+    .sort((a, b) => (Number(b.ovr) || 0) - (Number(a.ovr) || 0));
+  const run = async (tac, playerId = "") => {
+    setBusy(true);
+    setErr("");
+    try {
+      const res = await tradeTalk(partnerId, tac, playerId);
+      setTalk(res?.talk || null);
+      setPicking(null);
+      setPick("");
+    } catch (e) {
+      setErr(e?.response?.data?.detail || "The line went dead.");
+    } finally {
+      setBusy(false);
+    }
+  };
+  if (!partnerId || !partnerTeam) return null;
+  const tactics = safeArray(talk?.tactics);
+  const pickList = picking ? rosterFor(picking.pick === "mine" ? userTid : String(partnerId)) : [];
+  return (
+    <section className={`kd-talk${open ? " is-open" : ""}`} aria-label="Talk to their GM">
+      <button type="button" className="kd-talk__head" onClick={() => setOpen((v) => !v)} aria-expanded={open}>
+        <span className="kd-talk__phone" aria-hidden="true">☎</span>
+        <span className="kd-talk__title">
+          <b>Talk to {talk?.gm || `${partnerTeam.abbr || partnerTeam.name} GM`}</b>
+          <small>{open ? "Work them before you put an offer down" : "Feel them out, sell a player, earn a better price"}</small>
+        </span>
+        {talk ? (
+          <span className="kd-talk__meta">
+            <em className={`kd-talk__rel tier-${String(talk.relation?.tier || "").toLowerCase().replace(/\s+/g, "-")}`}>{talk.relation?.tier}</em>
+            <i>{talk.moves_left}/{talk.moves_max} moves</i>
+          </span>
+        ) : null}
+        <span className="kd-talk__chev" aria-hidden="true">{open ? "▴" : "▾"}</span>
+      </button>
+      {open ? (
+        <div className="kd-talk__body">
+          <div className="kd-talk__log" ref={logRef} aria-live="polite">
+            {safeArray(talk?.log).length ? safeArray(talk.log).map((l, i) => (
+              <p key={i} className={`kd-talk__line is-${l.who}`}>{l.text}</p>
+            )) : <p className="kd-talk__line is-note">Pick an approach. You get {talk?.moves_max ?? 3} moves with each GM every {talk?.window_days ?? 14} days.</p>}
+          </div>
+          {safeArray(talk?.effects).length || safeArray(talk?.showcases).length ? (
+            <div className="kd-talk__effects">
+              {safeArray(talk.effects).map((e, i) => <span key={i} className={e.good ? "is-good" : "is-bad"}>{e.text}</span>)}
+              {safeArray(talk.showcases).map((sc) => (
+                <span key={sc.player_id} className={`is-show is-${sc.result || "live"}`} title="Play him in a bigger role; it's checked against his real games">
+                  Showcase {sc.name}: {sc.result ? sc.result : `${sc.played || 0}/${sc.games} games${sc.points ? ` · ${sc.got || 0}/${sc.points} pts` : ""}`}
+                </span>
+              ))}
+            </div>
+          ) : null}
+          {err ? <p className="kd-talk__err">{err}</p> : null}
+          {picking ? (
+            <div className="kd-talk__pick">
+              <span>{picking.label}:</span>
+              <select value={pick} onChange={(e) => setPick(e.target.value)} aria-label="Choose a player">
+                <option value="">Choose a player…</option>
+                {pickList.map((p) => <option key={p.id} value={p.id}>{Math.round(Number(p.ovr) || 0)} · {p.name} ({p.pos || p.position})</option>)}
+              </select>
+              <button type="button" disabled={busy || !pick} onClick={() => run(picking.id, pick)}>Go</button>
+              <button type="button" className="is-ghost" onClick={() => { setPicking(null); setPick(""); }}>Cancel</button>
+            </div>
+          ) : (
+            <div className="kd-talk__tactics">
+              {tactics.map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  disabled={busy || Boolean(t.locked)}
+                  title={t.locked || t.hint}
+                  onClick={() => (t.pick ? setPicking(t) : run(t.id))}
+                >
+                  <b>{t.label}</b>
+                  <small>{t.locked || t.hint}</small>
+                </button>
+              ))}
+            </div>
+          )}
+          {talk?.revealed?.needs ? (
+            <p className="kd-talk__note">
+              Their read: {talk.revealed.direction === "contend" ? "buying" : talk.revealed.direction === "rebuild" ? "selling" : "on the fence"}
+              {talk.revealed.needs.length ? ` · short at ${talk.revealed.needs.join(", ")}` : ""}
+              {safeArray(talk.revealed.movable).length ? ` · would move ${talk.revealed.movable.map((m) => m.name).join(", ")}` : ""}
+            </p>
+          ) : null}
+        </div>
+      ) : null}
+    </section>
+  );
+}
 
 function PartnerReadCard({ team, interest, info }) {
   if (!team) return null;
@@ -6198,11 +6586,13 @@ function orgAssetsFor(meta, teamId) {
   const players = [
     ...safeArray(meta?.players?.[tid]),
     ...safeArray(meta?.affiliates?.[tid]),
-    // Unsigned draft rights are tradeable too (the finder now builds deals with them).
-    ...safeArray(meta?.prospects?.[tid]).filter((p) => p && p.isDraftRights && p.tradeable !== false),
+    // Unsigned draft rights and owned RFA rights are tradeable too.
+    ...safeArray(meta?.prospects?.[tid]).filter(
+      (p) => p && (p.isDraftRights || p.isRfaRights) && p.tradeable !== false,
+    ),
   ]
     .filter((p) => {
-      if (!p || (p.type === "prospect" && !p.isDraftRights)) return false;
+      if (!p || (p.type === "prospect" && !p.isDraftRights && !p.isRfaRights)) return false;
       const id = String(p.id || "");
       if (seen.has(id)) return false;
       seen.add(id);
@@ -6242,17 +6632,29 @@ function enrichOfferAsset(a, lookup) {
     war: pick(a.war, m.war),
     sv_pct: pick(a.sv_pct, m.sv_pct, m.svPct),
     gaa: pick(a.gaa, m.gaa),
-    isDraftRights: a.level === "Prospect" || m.isDraftRights || m.type === "prospect",
+    isDraftRights: a.isRfaRights
+      ? false
+      : a.level === "Prospect" || m.isDraftRights || m.type === "prospect",
+    isRfaRights: Boolean(a.isRfaRights || m.isRfaRights || m.is_rfa_rights),
     league: pick(m.league, a.level),
   };
 }
 
 function OfferStatStrip({ a }) {
   const isG = String(a.pos || "").toUpperCase() === "G";
-  if (a.isDraftRights && !(Number(a.gp) > 0)) {
+  if ((a.isDraftRights || a.isRfaRights) && !(Number(a.gp) > 0)) {
     return (
       <div className="kd-ostat is-rights">
-        <span><em>RIGHTS</em><b>{a.league && a.league !== "Prospect" ? a.league : "Unsigned"}</b></span>
+        <span>
+          <em>RIGHTS</em>
+          <b>
+            {a.isRfaRights
+              ? "RFA"
+              : a.league && a.league !== "Prospect"
+                ? a.league
+                : "Unsigned"}
+          </b>
+        </span>
         {a.pot != null ? <span><em>POT</em><b>{a.pot}</b></span> : null}
       </div>
     );
@@ -6318,7 +6720,7 @@ function OfferAssetRow({ a, maxValue }) {
     );
   }
   return (
-    <li className={`kd-oasset${a.isDraftRights ? " is-rights" : ""}`}>
+    <li className={`kd-oasset${a.isDraftRights || a.isRfaRights ? " is-rights" : ""}`}>
       <div className="kd-oasset-top">
         <span className="kd-row-face is-sm">
           <PlayerHeadshot
@@ -6334,7 +6736,9 @@ function OfferAssetRow({ a, maxValue }) {
           <span className="kd-oasset-chips">
             <i className="kd-pos">{a.pos || "—"}</i>
             {a.age ? <i className="kd-chip">Age {a.age}</i> : null}
-            {a.level && a.level !== "NHL" ? (
+            {a.isRfaRights ? (
+              <i className="kd-chip is-free">RFA rights</i>
+            ) : a.level && a.level !== "NHL" ? (
               <i className="kd-chip is-free">{a.level === "Prospect" ? "Draft rights" : a.level}</i>
             ) : null}
           </span>
@@ -6360,7 +6764,7 @@ function OfferAssetRow({ a, maxValue }) {
           <b title="Entry-level and league-minimum deals don't count against the cap in this league">
             $0.00M <small className="kd-ocap-note">(${Number(a.aav_m).toFixed(2)}M salary, cap-exempt)</small>
           </b>
-        ) : <b className="is-dim">{a.isDraftRights ? "Unsigned" : "—"}</b>}
+        ) : <b className="is-dim">{a.isRfaRights ? "RFA rights" : a.isDraftRights ? "Unsigned" : "—"}</b>}
         {term ? <span className="kd-term tone-mid">{term}</span> : null}
         {Number(a.retained) > 0 ? <span className="kd-term tone-long">{a.retained}% retained</span> : null}
         {a.clause_display && a.clause_display !== "None" ? <span className="kd-term tone-expiring">{a.clause_display}</span> : null}
@@ -6425,6 +6829,7 @@ export function FinderOfferCard({ offer, team, onLoad, onDecline = null, lookup 
         <span className="kd-offer-who">
           <strong>{offer.partner_name}</strong>
           <em>{[team?.tradeDirectionLabel || team?.direction, offer.archetype].filter(Boolean).join(" · ")}</em>
+          {offer.fills_need ? <i className="kd-need-tag" title="Brings back an NHL player at a position where your top end is below league average">Fills your {offer.fills_need} need</i> : null}
         </span>
         <span className="kd-offer-yes" title="Their GM accepts this as-is">
           <em>GM says</em>
@@ -7021,7 +7426,8 @@ function TradeImpactPreview({ userTeam, userOutgoing, partnerOutgoing, userAfter
     const p = String(a?.pos || a?.position || "").toUpperCase();
     return p === "G" ? "g" : /D/.test(p) ? "d" : "f";
   };
-  const isRosterPlayer = (a) => a?.type !== "pick" && !a?.isDraftRights && a?.type !== "prospect";
+  const isRosterPlayer = (a) =>
+    a?.type !== "pick" && !a?.isDraftRights && !a?.isRfaRights && a?.type !== "prospect";
   const rc = userTeam?.rosterCapacity || {};
   const base = { f: Number(rc.forwards), d: Number(rc.defense), g: Number(rc.goalies) };
   const delta = { f: 0, d: 0, g: 0 };
@@ -7479,6 +7885,509 @@ function buildTradeDecisionToast({
   };
 }
 
+/* ===================================================================================
+   DEADLINE DAY war room. One screen, no scroll: clock + coffee up top, phone lines on
+   the left, the insider panel in the middle, your block and shopping list on the right,
+   a ticker along the bottom. Backed by /api/franchise/deadline-day.
+   =================================================================================== */
+const DDW_PAGE = 3;
+
+function ddwAssetLabel(a) {
+  if (!a) return "";
+  if (a.type === "pick") return `${a.year || ""} R${a.round || "?"} pick`.trim();
+  return a.name || "Player";
+}
+
+function DdwAssets({ list, empty }) {
+  const rows = safeArray(list);
+  if (!rows.length) return <p className="ddw-none">{empty}</p>;
+  return (
+    <ul className="ddw-assets">
+      {rows.slice(0, 3).map((a) => (
+        <li key={`${a.type}-${a.id}`} className={`is-${a.type || "player"}`}>
+          {a.type === "pick" ? <i className="ddw-pickchip">PICK</i> : <i className="ddw-ovr">{Math.round(Number(a.ovr ?? a.overall) || 0) || "—"}</i>}
+          <span>{ddwAssetLabel(a)}</span>
+          {a.type !== "pick" && (a.pos || a.position) ? <em>{a.pos || a.position}{a.age ? ` · ${a.age}` : ""}</em> : null}
+        </li>
+      ))}
+      {rows.length > 3 ? <li className="ddw-more">+{rows.length - 3} more</li> : null}
+    </ul>
+  );
+}
+
+function DdwCall({ call, busy, coffee, onAct, fresh }) {
+  const o = call.offer || {};
+  const lev = call.kind === "leverage";
+  return (
+    <article className={`ddw-call is-${call.kind}${fresh ? " is-new" : ""}${o.desperate ? " is-desperate" : ""}${o.lowball ? " is-lowball" : ""}`}>
+      <header className="ddw-call__head">
+        <span className="ddw-call__logo"><TradeLogo team={call.team} size={40} /></span>
+        <span className="ddw-call__who">
+          <strong>{call.team?.gm}</strong>
+          <em>{call.team?.abbr} · {call.label}</em>
+        </span>
+        <span className="ddw-call__timer" title="The offer expires at this time">⏱ {call.expires_label}</span>
+      </header>
+      <p className="ddw-call__quote">“{call.quote}”</p>
+      <div className="ddw-call__deal">
+        <div className="is-give"><em>You give</em><DdwAssets list={o.user_gives} empty="Nothing" /></div>
+        <b className="ddw-call__swap" aria-hidden="true">⇄</b>
+        <div className="is-get"><em>You get</em><DdwAssets list={o.user_gets} empty="Cap space" /></div>
+      </div>
+      {lev ? (
+        <div className="ddw-bluff" title="Your read on whether this GM is bluffing. It can be wrong.">
+          <em>Bluff-o-meter</em>
+          <i><s style={{ width: `${Math.max(0, Math.min(100, Number(call.bluff_meter) || 0))}%` }} /></i>
+          <b>{call.verified ? "LEGIT" : `${call.bluff_meter}%`}</b>
+        </div>
+      ) : null}
+      {call.reply ? <p className="ddw-call__reply">{call.reply}</p> : null}
+      <div className="ddw-call__acts">
+        <button type="button" className="ddw-btn is-go" disabled={busy} onClick={() => onAct("accept", { callId: call.id })}>Accept</button>
+        {lev && !call.verified ? (
+          <button type="button" className="ddw-btn is-bluff" disabled={busy || coffee <= 0} onClick={() => onAct("call_bluff", { callId: call.id })}>☕ Call his bluff</button>
+        ) : null}
+        <button type="button" className="ddw-btn is-hang" disabled={busy} onClick={() => onAct("decline", { callId: call.id })}>Hang up</button>
+      </div>
+    </article>
+  );
+}
+
+const DDW_RESULT = {
+  accepted: ["DEAL!", "is-good"],
+  declined: ["Hung up", "is-dim"],
+  expired: ["Missed", "is-dim"],
+  vanished: ["Bluffed you", "is-bad"],
+  busted: ["Busted!", "is-good"],
+  failed: ["League said no", "is-bad"],
+};
+
+const DDD_DIR = { rebuild: "Seller", middle: "Bubble", contend: "Buyer", contender: "Buyer", retool: "Retool" };
+
+function dddLine(r) {
+  if (r.type === "pick") return r.original ? `via ${r.original}` : "draft pick";
+  if (r.pos === "G") return r.gp ? `${r.gp} GP${r.sv_pct ? ` · ${Number(r.sv_pct).toFixed(3).replace(/^0/, "")}` : ""}${r.gaa ? ` · ${Number(r.gaa).toFixed(2)} GAA` : ""}` : "no starts";
+  return r.gp != null ? `${r.gp} GP · ${r.g ?? 0}G ${r.a ?? 0}A ${r.pts ?? 0}P · ${Number(r.plusMinus) > 0 ? "+" : ""}${r.plusMinus ?? 0}` : "no games";
+}
+
+function DddTable({ title, rows, picks, picked, onToggle, maxValue, tone }) {
+  const [tab, setTab] = useState("players");
+  const [sort, setSort] = useState("value");
+  const list = tab === "players" ? [...safeArray(rows)] : safeArray(picks);
+  if (tab === "players") {
+    list.sort((a, b) => {
+      if (sort === "age") return (a.age ?? 99) - (b.age ?? 99);
+      if (sort === "cap") return (b.cap_m || 0) - (a.cap_m || 0);
+      if (sort === "pts") return (b.pts ?? -1) - (a.pts ?? -1);
+      if (sort === "ovr") return (b.ovr || 0) - (a.ovr || 0);
+      return (b.value || 0) - (a.value || 0);
+    });
+  }
+  return (
+    <div className={`ddd-side is-${tone}`}>
+      <header className="ddd-side__head">
+        <h3>{title}</h3>
+        <span className="ddd-tabs">
+          <button type="button" className={tab === "players" ? "is-on" : ""} onClick={() => setTab("players")}>Players</button>
+          <button type="button" className={tab === "picks" ? "is-on" : ""} onClick={() => setTab("picks")}>Picks</button>
+        </span>
+        {tab === "players" ? (
+          <select className="ddd-sort" value={sort} onChange={(e) => setSort(e.target.value)} aria-label="Sort roster">
+            <option value="value">Trade value</option><option value="ovr">OVR</option><option value="pts">Points</option>
+            <option value="age">Youngest</option><option value="cap">Cap hit</option>
+          </select>
+        ) : null}
+      </header>
+      <div className="ddd-rows">
+        {tab === "players" ? <div className="ddd-row is-head"><span /><span>Player</span><span>Age</span><span>This season</span><span>Contract</span><span>Value</span></div> : null}
+        {list.map((r) => {
+          const on = picked.some((x) => x.id === r.id && x.type === r.type);
+          const vw = Math.max(3, Math.min(100, Math.sqrt(Math.max(0, r.value || 0) / Math.max(1, maxValue)) * 100));
+          return (
+            <button type="button" key={`${r.type}-${r.id}`} className={`ddd-row${on ? " is-on" : ""}${r.injured ? " is-hurt" : ""}`} onClick={() => onToggle(r)} aria-pressed={on}>
+              {r.type === "pick" ? <i className="ddw-pickchip">R{r.round}</i> : <i className="ddw-ovr">{r.ovr}</i>}
+              <span className="ddd-who"><b>{r.type === "pick" ? `${r.year} round ${r.round}` : r.name}{r.rental ? <i className="ddw-rental">RENTAL</i> : null}{r.injured ? <i className="ddd-hurt">INJ</i> : null}</b>
+                <em>{r.type === "pick" ? dddLine(r) : `${r.pos}${r.tier ? ` · ${r.tier}` : ""}`}</em></span>
+              {r.type === "pick" ? null : <span className="ddd-age">{r.age ?? "—"}</span>}
+              {r.type === "pick" ? null : <span className="ddd-line">{dddLine(r)}</span>}
+              {r.type === "pick" ? null : <span className="ddd-cap">${Number(r.cap_m || 0).toFixed(2)}M<small>{r.years != null ? `${r.years} yr${r.years === 1 ? "" : "s"}` : "—"}</small></span>}
+              <span className="ddd-val" title={`Trade value ${r.value ?? "—"}`}><s style={{ width: `${vw}%` }} /><small>{r.value != null ? Math.round(r.value) : "—"}</small></span>
+            </button>
+          );
+        })}
+        {!list.length ? <p className="ddw-none">Nothing here.</p> : null}
+      </div>
+    </div>
+  );
+}
+
+function DeadlineDesk({ live, busy, onClose, onDeal }) {
+  const [desk, setDesk] = useState(null);
+  const [partner, setPartner] = useState("");
+  const [give, setGive] = useState([]);
+  const [get, setGet] = useState([]);
+  const [ev, setEv] = useState(null);
+  const [working, setWorking] = useState(false);
+  const [err, setErr] = useState("");
+
+  const load = useCallback(async (tid) => {
+    setWorking(true); setErr("");
+    try { setDesk(await getDeadlineDesk(tid)); } catch (e) { setErr(e?.response?.data?.detail || "Couldn't load the rosters."); }
+    finally { setWorking(false); }
+  }, []);
+  useEffect(() => { load(""); }, [load]);
+
+  const pickPartner = (tid) => { setPartner(tid); setGive([]); setGet([]); setEv(null); load(tid); };
+  const toggle = (setter) => (r) => { setEv(null); setter((xs) => (xs.some((x) => x.id === r.id && x.type === r.type) ? xs.filter((x) => !(x.id === r.id && x.type === r.type)) : [...xs, r])); };
+
+  const sum = (xs) => xs.reduce((t, x) => t + (Number(x.value) || 0), 0);
+  const capOf = (xs) => xs.reduce((t, x) => t + (x.type === "player" ? Number(x.cap_m) || 0 : 0), 0);
+  const gv = sum(give); const tv = sum(get);
+  const capNet = capOf(get) - capOf(give);
+  const lean = gv + tv > 0 ? tv / (gv + tv) : 0.5;
+  const maxValue = Math.max(1, ...safeArray(desk?.mine).map((r) => r.value || 0), ...safeArray(desk?.theirs).map((r) => r.value || 0));
+  const pt = desk?.partner;
+
+  const send = async (execute) => {
+    if (!partner || (!give.length && !get.length)) return;
+    setWorking(true); setErr("");
+    try {
+      const res = await proposeDeadlineDeal(partner, give, get, execute);
+      setEv(res?.evaluation || null);
+      if (execute) {
+        onDeal?.(res);
+        if (res?.traded) { setGive([]); setGet([]); load(partner); }
+      }
+    } catch (e) { setErr(e?.response?.data?.detail || "The league office bounced it."); }
+    finally { setWorking(false); }
+  };
+
+  const verdict = ev ? (ev.accepted ? ["They'd take it", "is-good"] : ev.verdict === "blocked" ? ["League office blocks it", "is-bad"] : ["They'd pass", "is-bad"]) : null;
+  return (
+    <section className="ddd" aria-label="Trade desk">
+      <header className="ddd-head">
+        <h2>🛠 Trade desk <small>Build your own deal: pick any club, choose what you give and what you get.</small></h2>
+        <button type="button" className="ddw-btn is-mini" onClick={onClose}>✕ Close</button>
+      </header>
+      <div className="ddd-partners" role="radiogroup" aria-label="Trade partner">
+        {safeArray(desk?.partners).map((t) => (
+          <button type="button" key={t.id} role="radio" aria-checked={partner === t.id} className={`ddd-partner is-${t.direction || "middle"}${partner === t.id ? " is-on" : ""}`} onClick={() => pickPartner(t.id)} title={`${t.name || t.abbr} · ${DDD_DIR[t.direction] || "Bubble"}`}>
+            <TradeLogo team={t} size={30} /><b>{t.abbr}</b><em>{DDD_DIR[t.direction] || "Bubble"}</em>
+          </button>
+        ))}
+      </div>
+      {err ? <p className="ddd-err">{err}</p> : null}
+      <div className="ddd-board">
+        <DddTable title="You give" rows={desk?.mine} picks={desk?.my_picks} picked={give} onToggle={toggle(setGive)} maxValue={maxValue} tone="give" />
+        <div className="ddd-mid">
+          <div className="ddd-scale" title="Trade value of what you get vs. what you give">
+            <span>Give <b>{Math.round(gv)}</b></span>
+            <i><s style={{ left: `${Math.round(lean * 100)}%` }} /></i>
+            <span>Get <b>{Math.round(tv)}</b></span>
+          </div>
+          <p className={`ddd-capnet${capNet > 0 ? " is-up" : ""}`}>Cap {capNet >= 0 ? "+" : "−"}${Math.abs(capNet).toFixed(2)}M on your books</p>
+          <ul className="ddd-basket">
+            {give.map((a) => <li key={`g-${a.id}`} className="is-give">− {ddwAssetLabel(a)}</li>)}
+            {get.map((a) => <li key={`t-${a.id}`} className="is-get">+ {ddwAssetLabel(a)}</li>)}
+            {!give.length && !get.length ? <li className="ddw-none">{partner ? "Click rows on both sides to build it." : "Pick a club above."}</li> : null}
+          </ul>
+          <div className="ddd-acts">
+            <button type="button" className="ddw-btn" disabled={working || !partner || (!give.length && !get.length)} onClick={() => send(false)}>Ask their read</button>
+            <button type="button" className="ddw-btn is-go" disabled={working || busy || !live || !partner || (!give.length && !get.length)} onClick={() => send(true)}>☎ Send offer</button>
+          </div>
+          {verdict ? (
+            <div className={`ddd-verdict ${verdict[1]}`}>
+              <b>{verdict[0]}</b>
+              {safeArray(ev.rejection_reasons).slice(0, 3).map((r) => <span key={r}>{r}</span>)}
+            </div>
+          ) : null}
+          <small className="ddd-note">Sending costs 10 minutes on the clock. "Ask their read" is free.</small>
+        </div>
+        {pt ? (
+          <DddTable title={`${pt.abbr} give`} rows={desk?.theirs} picks={desk?.their_picks} picked={get} onToggle={toggle(setGet)} maxValue={maxValue} tone="get" />
+        ) : <div className="ddd-side is-empty"><p>{working ? "Pulling their roster…" : "Choose a trade partner to see their roster."}</p></div>}
+      </div>
+    </section>
+  );
+}
+
+export function DeadlineDayScreen() {
+  const { setScreen, refreshFranchise, resumeInterruptedSim } = useGameUI();
+  const [dd, setDd] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [toast, setToast] = useState(null);
+  const [page, setPage] = useState(0);
+  const [deskOpen, setDeskOpen] = useState(false);
+  const seenCalls = useRef(new Set());
+  const [freshIds, setFreshIds] = useState([]);
+
+  const absorb = useCallback((payload) => {
+    if (!payload) return;
+    const ids = safeArray(payload.calls).map((c) => c.id);
+    const fresh = ids.filter((id) => !seenCalls.current.has(id));
+    ids.forEach((id) => seenCalls.current.add(id));
+    setFreshIds(fresh);
+    setDd(payload);
+  }, []);
+
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      try {
+        let p = await getDeadlineDay();
+        if (p && (p.status === "invite" || (p.status === "none" && p.pending))) p = await startDeadlineDay();
+        if (alive) absorb(p);
+      } catch (e) {
+        if (alive) setToast({ tone: "bad", text: e?.response?.data?.detail || "Couldn't reach the war room." });
+      }
+    })();
+    return () => { alive = false; };
+  }, [absorb]);
+
+  useEffect(() => {
+    if (!toast) return undefined;
+    const t = setTimeout(() => setToast(null), 4200);
+    return () => clearTimeout(t);
+  }, [toast]);
+
+  const run = useCallback(async (fn, okTone = "info") => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const res = await fn();
+      const payload = res?.payload || res?.deadline_day || res;
+      absorb(payload);
+      if (res?.message) setToast({ tone: res.traded ? "good" : okTone, text: res.message });
+      if (res?.traded) refreshFranchise?.();
+    } catch (e) {
+      setToast({ tone: "bad", text: e?.response?.data?.detail || "That didn't go through." });
+    } finally {
+      setBusy(false);
+    }
+  }, [busy, absorb, refreshFranchise]);
+
+  const act = (action, args) => run(() => deadlineDayAction(action, args));
+  const tick = (n) => run(() => tickDeadlineDay(n));
+  const skip = () => run(async () => {
+    const r = await skipDeadlineDay();
+    refreshFranchise?.();
+    return r;
+  });
+  const leave = () => {
+    const done = dd?.status === "final" || dd?.status === "skipped";
+    refreshFranchise?.();
+    setScreen(SCREENS.HUB);
+    // Season / multi-day bulk that paused for Deadline Day picks up again once the desk closes.
+    if (done) resumeInterruptedSim?.();
+  };
+
+  if (!dd || !dd.status || dd.status === "none" || dd.status === "invite") {
+    return (
+      <div className="ddw is-loading">
+        <div className="ddw-loading"><b>☎</b><strong>Patching you into the war room…</strong>{toast ? <em>{toast.text}</em> : null}
+          <button type="button" className="ddw-btn" onClick={leave}>◀ Back to the hub</button></div>
+      </div>
+    );
+  }
+
+  const calls = safeArray(dd.calls);
+  const pages = Math.max(1, Math.ceil(calls.length / DDW_PAGE));
+  const pg = Math.min(page, pages - 1);
+  const shownCalls = calls.slice(pg * DDW_PAGE, pg * DDW_PAGE + DDW_PAGE);
+  const feed = safeArray(dd.feed);
+  const breaking = feed.find((f) => f.big) || feed[0];
+  const rest = feed.filter((f) => f !== breaking).slice(0, 12);
+  const insiders = Object.fromEntries(safeArray(dd.insiders).map((i) => [i.key, i]));
+  const team = dd.team || {};
+  const live = dd.status === "live";
+  const minutes = Number(dd.minutes_left) || 0;
+  const coffee = Number(dd.coffee) || 0;
+  const tickerItems = feed.slice(0, 14);
+  const dirLabel = { contend: "Buyer", rebuild: "Seller", middle: "Bubble team" }[team.direction] || "Bubble team";
+
+  return (
+    <div className={`ddw${dd.frenzy ? " is-frenzy" : ""}${live ? "" : " is-over"}`}>
+      <header className="ddw-top">
+        <button type="button" className="ddw-back" onClick={leave}>◀ Hub</button>
+        <div className="ddw-logo" aria-label="Deadline Day">
+          <span>DEADLINE</span><b>DAY</b><i className={live ? "is-live" : ""}>{live ? "● LIVE" : "FINAL"}</i>
+        </div>
+        <div className="ddw-clock">
+          <em>{dd.frenzy ? "🔥 FINAL HOUR 🔥" : "Time to the buzzer"}</em>
+          <strong>{dd.clock_label}</strong>
+          <i className="ddw-clockbar"><s style={{ width: `${Math.round((Number(dd.progress) || 0) * 100)}%` }} /></i>
+          <small>{live ? `${Math.floor(minutes / 60)}h ${String(minutes % 60).padStart(2, "0")}m left · buzzer ${dd.close_label}` : `Closed at ${dd.close_label}`}</small>
+        </div>
+        <div className="ddw-stats">
+          <span><em>Cap space</em><b>{team.cap_space_m != null ? `$${Number(team.cap_space_m).toFixed(2)}M` : "—"}</b></span>
+          <span><em>Roster</em><b>{team.roster_n ?? "—"}/23</b></span>
+          <span><em>League deals</em><b>{dd.league_trades}</b></span>
+          <span><em>Your deals</em><b>{safeArray(dd.your_trades).length}</b></span>
+        </div>
+        <div className="ddw-coffee" title="Coffee: each shop, leak, call or bluff-call costs a cup">
+          <em>Coffee</em>
+          <span>{Array.from({ length: Number(dd.coffee_max) || 6 }).map((_, i) => <i key={i} className={i < coffee ? "is-full" : ""}>☕</i>)}</span>
+        </div>
+        <div className="ddw-go">
+          <button type="button" className="ddw-btn is-go is-big" disabled={busy || !live} onClick={() => tick(1)}>{busy ? "Working the phones…" : "⏩ Next 30 min"}</button>
+          <button type="button" className={`ddw-btn is-desk${deskOpen ? " is-on" : ""}`} onClick={() => setDeskOpen((v) => !v)}>🛠 Build a trade</button>
+          <button type="button" className="ddw-btn is-red" disabled={busy || !live} onClick={() => tick(12)}>⏭ To the buzzer</button>
+        </div>
+      </header>
+
+      {deskOpen ? (
+        <DeadlineDesk live={live} busy={busy} onClose={() => setDeskOpen(false)} onDeal={(res) => {
+          absorb(res?.payload);
+          if (res?.message) setToast({ tone: res.traded ? "good" : "info", text: res.message });
+          if (res?.traded) refreshFranchise?.();
+        }} />
+      ) : null}
+      <main className="ddw-grid">
+        <section className="ddw-col ddw-phones">
+          <header className="ddw-col__head">
+            <h2><span className={`ddw-ring${calls.length ? " is-ringing" : ""}`}>☎</span> Phone lines</h2>
+            <span className="ddw-chip">{calls.length} on hold</span>
+            {pages > 1 ? (
+              <span className="ddw-pager">
+                <button type="button" onClick={() => setPage(Math.max(0, pg - 1))} disabled={pg === 0}>◀</button>
+                <b>{pg + 1}/{pages}</b>
+                <button type="button" onClick={() => setPage(Math.min(pages - 1, pg + 1))} disabled={pg >= pages - 1}>▶</button>
+              </span>
+            ) : null}
+          </header>
+          <div className="ddw-calls">
+            {shownCalls.length ? shownCalls.map((c) => (
+              <DdwCall key={c.id} call={c} busy={busy || !live} coffee={coffee} onAct={act} fresh={freshIds.includes(c.id)} />
+            )) : (
+              <div className="ddw-quiet"><b>📵</b><strong>The phone's quiet.</strong><span>Shop a player, call about a target, or leak something to the panel.</span></div>
+            )}
+          </div>
+          {safeArray(dd.recent_calls).length ? (
+            <ul className="ddw-recent">
+              {safeArray(dd.recent_calls).slice(0, 3).map((c) => {
+                const [label, tone] = DDW_RESULT[c.status] || [c.status, "is-dim"];
+                return <li key={c.id} className={tone}><b>{label}</b><span>{c.team?.abbr} · {c.reply || c.headline}</span></li>;
+              })}
+            </ul>
+          ) : null}
+        </section>
+
+        <section className="ddw-col ddw-panel">
+          <header className="ddw-col__head">
+            <h2>📺 The Panel</h2>
+            <span className="ddw-insiders">
+              {safeArray(dd.insiders).map((i) => (
+                <i key={i.key} title={`${i.name} · ${i.role}`} style={{ "--ih": i.hue }}>{i.tag}</i>
+              ))}
+            </span>
+          </header>
+          {breaking ? (
+            <article className={`ddw-breaking is-${breaking.kind}`}>
+              <span className="ddw-stamp">{breaking.kind === "trade" || breaking.kind === "you" ? "TRADE!" : breaking.kind === "leverage" ? "BLUFF!" : breaking.kind === "rumour" ? "RUMOUR" : "BREAKING"}</span>
+              <div className="ddw-breaking__who">
+                <i style={{ "--ih": insiders[breaking.insider]?.hue ?? 210 }}>{insiders[breaking.insider]?.tag || "TV"}</i>
+                <span><b>{insiders[breaking.insider]?.name || "Deadline Desk"}</b><em>{breaking.time}</em></span>
+              </div>
+              <p>{breaking.text}</p>
+              <div className="ddw-breaking__teams">
+                {safeArray(breaking.teams).slice(0, 2).map((t) => <span key={t.id || t}><TradeLogo team={typeof t === "object" ? t : { id: t }} size={46} /></span>)}
+              </div>
+            </article>
+          ) : null}
+          <ul className="ddw-feed">
+            {rest.map((f) => (
+              <li key={f.n} className={`is-${f.kind}`}>
+                <i style={{ "--ih": insiders[f.insider]?.hue ?? 210 }}>{insiders[f.insider]?.tag || "TV"}</i>
+                <time>{f.time}</time>
+                <span>{f.text}</span>
+              </li>
+            ))}
+          </ul>
+          {/* Puckr reaction to the deadline (same posts as the Social tab's Deadline pill). */}
+          <EventMediaBar event="deadline" rev={`${feed.length}:${dd.clock || dd.progress || ""}`} userTeamId={String(team?.id || team?.team_id || "")}
+            defaultOpen={false} title="Deadline media · fans & insiders" className="evmb--ddw" />
+        </section>
+
+        <section className="ddw-col ddw-room">
+          <header className="ddw-col__head">
+            <h2>🧠 War room</h2>
+            <span className={`ddw-chip is-${team.direction || "middle"}`}>{dirLabel}</span>
+          </header>
+          <div className="ddw-needs">
+            <em>Needs</em>
+            {safeArray(team.needs).map((n) => <span key={n}>{n}</span>)}
+          </div>
+          <div className="ddw-sub">
+            <h3>On the block <small>heat = how hot the phones are</small></h3>
+            <ul className="ddw-block">
+              {safeArray(dd.block).slice(0, 5).map((p) => (
+                <li key={p.id}>
+                  <i className="ddw-ovr">{p.ovr}</i>
+                  <span className="ddw-block__who"><b>{p.name}</b><em>{p.pos}{p.age ? ` · ${p.age}y` : ""} · {p.years != null ? `${p.years} yr${p.years === 1 ? "" : "s"}` : "—"} · ${Number(p.cap_m || 0).toFixed(1)}M</em></span>
+                  <span className="ddw-heat" title={`Heat ${p.heat}`}><s style={{ width: `${Math.max(4, p.heat)}%` }} /></span>
+                  <button type="button" className="ddw-btn is-mini" disabled={busy || !live || coffee <= 0} onClick={() => act("shop", { playerId: p.id })} title="Shop him around the league (1 coffee)">Shop</button>
+                  <button type="button" className="ddw-btn is-mini is-leak" disabled={busy || !live || coffee <= 0} onClick={() => act("leak", { playerId: p.id })} title="Leak to an insider: the phones heat up next half-hour (1 coffee)">Leak</button>
+                </li>
+              ))}
+            </ul>
+          </div>
+          <div className="ddw-sub">
+            <h3>Shopping list <small>sellers' best, rentals first</small></h3>
+            <ul className="ddw-block is-targets">
+              {safeArray(dd.targets).slice(0, 5).map((p) => (
+                <li key={p.id}>
+                  <span className="ddw-tlogo"><TradeLogo team={p.team} size={28} /></span>
+                  <span className="ddw-block__who"><b>{p.name}{p.rental ? <i className="ddw-rental">RENTAL</i> : null}</b><em>{p.team?.abbr} · {p.pos} · {p.ovr} OVR{p.age ? ` · ${p.age}y` : ""} · ${Number(p.cap_m || 0).toFixed(1)}M</em></span>
+                  <button type="button" className="ddw-btn is-mini is-call" disabled={busy || !live || coffee <= 0} onClick={() => act("call_target", { playerId: p.id, teamId: p.team?.id })} title="Call their GM (1 coffee)">☎ Call</button>
+                </li>
+              ))}
+              {!safeArray(dd.targets).length ? <li className="ddw-none">No sellers are taking calls.</li> : null}
+            </ul>
+          </div>
+        </section>
+      </main>
+
+      <footer className="ddw-ticker">
+        <b>DEADLINE TICKER</b>
+        <div className="ddw-ticker__win">
+          <div className="ddw-ticker__track">
+            {[...tickerItems, ...tickerItems].map((f, i) => <span key={`${f.n}-${i}`} className={`is-${f.kind}`}>{f.time} · {f.text}</span>)}
+          </div>
+        </div>
+      </footer>
+
+      {toast ? <div className={`ddw-toast is-${toast.tone}`} role="status">{toast.text}</div> : null}
+
+      {live && dd.clock === 540 && !safeArray(dd.your_trades).length && feed.length <= 3 ? (
+        <button type="button" className="ddw-skip" disabled={busy} onClick={skip} title="Your staff takes the calls. CPU clubs still trade.">Let my staff handle it</button>
+      ) : null}
+
+      {!live ? (
+        <div className="ddw-final" role="dialog" aria-label="Deadline Day report">
+          <div className="ddw-final__card">
+            <span className="ddw-final__kicker">{dd.status === "skipped" ? "Your staff handled it" : "Deadline Day report card"}</span>
+            <h2>{dd.summary?.headline || "THAT'S THE BUZZER!"}</h2>
+            {dd.summary ? <div className={`ddw-grade is-${String(dd.summary.grade || "C").charAt(0)}`}>{dd.summary.grade}</div> : null}
+            <p>{dd.summary?.verdict || `${dd.league_trades} trades around the league. Your staff kept the phones quiet.`}</p>
+            <div className="ddw-final__stats">
+              <span><b>{safeArray(dd.your_trades).length}</b><em>Your deals</em></span>
+              <span><b>{dd.league_trades}</b><em>League deals</em></span>
+              <span><b>{dd.poker || 0}</b><em>Bluffs busted</em></span>
+              <span><b>{coffee}</b><em>Coffee left</em></span>
+            </div>
+            {safeArray(dd.your_trades).length ? (
+              <ul className="ddw-final__deals">
+                {safeArray(dd.your_trades).map((t, i) => <li key={i}><time>{t.time}</time><span>From {t.team?.abbr}: <b>{t.gets || "futures"}</b> for {t.gives || "cap space"}</span></li>)}
+              </ul>
+            ) : null}
+            <button type="button" className="ddw-btn is-go is-big" onClick={leave}>Back to the season ▶</button>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 export default function TradeHub() {
   const { setScreen, franchiseState, setFranchiseState, setPendingSocialNav, hydrateFranchiseNarrative, pendingPromiseNav, setPendingPromiseNav, pendingTradeSeed, setPendingTradeSeed } = useGameUI();
   const [backRoomOpen, setBackRoomOpen] = useState(false);
@@ -7504,13 +8413,15 @@ export default function TradeHub() {
     [setPendingSocialNav, setScreen]
   );
 
-  const [tradeAssets, setTradeAssets] = useState(null);
+  // Open on the desk prefetched after the last sim (GameUIContext); refresh behind it.
+  const [tradeAssets, setTradeAssets] = useState(() => peekTradeAssets());
   const [tradeMarket, setTradeMarket] = useState(null);
   const [tradeHistory, setTradeHistory] = useState([]);
-  const [assetsLoading, setAssetsLoading] = useState(true);
+  const [assetsLoading, setAssetsLoading] = useState(() => !peekTradeAssets());
   const [assetsError, setAssetsError] = useState(false);
 
   const [partnerId, setPartnerId] = useState("");
+  const [leagueSearch, setLeagueSearch] = useState(false);
   const [assetsReloadTick, setAssetsReloadTick] = useState(0);
   const [hubView, setHubView] = useState("negotiate");
   const [leftAssets, setLeftAssets] = useState(emptySlots());
@@ -7584,24 +8495,20 @@ export default function TradeHub() {
       return;
     }
     let cancelled = false;
-    setAssetsLoading(true);
+    // Keep showing a cached desk while the fresh one loads; only a cold open shows the card.
+    setAssetsLoading(!peekTradeAssets() || assetsReloadTick > 0);
     setAssetsError(false);
-    Promise.all([
-      getTradeAssets()
-        .catch(() => new Promise((res) => setTimeout(res, 1200)).then(() => getTradeAssets()))
-        .catch(() => franchiseState?.trade_assets || null),
-      getTradeMarket().catch(() => null),
-      getTradeHistory({ limit: 20 }).catch(() => ({ history: [] })),
-    ])
-      .then(([assets, market, historyRes]) => {
+    // The desk can render from assets alone. Market temperature and the wire
+    // fill in afterwards so a slow history query cannot hold the screen.
+    getTradeAssets()
+      .catch(() => getTradeAssets())
+      .then((assets) => {
         if (cancelled) return;
         if (assets) setTradeAssets(assets);
         else {
           setAssetsError(true);
           if (franchiseState?.trade_assets) setTradeAssets(franchiseState.trade_assets);
         }
-        if (market) setTradeMarket(market);
-        setTradeHistory(safeArray(historyRes?.history));
       })
       .catch(() => {
         if (!cancelled) {
@@ -7612,6 +8519,16 @@ export default function TradeHub() {
       .finally(() => {
         if (!cancelled) setAssetsLoading(false);
       });
+    getTradeMarket()
+      .then((market) => {
+        if (!cancelled && market) setTradeMarket(market);
+      })
+      .catch(() => null);
+    getTradeHistory({ limit: 20 })
+      .then((historyRes) => {
+        if (!cancelled) setTradeHistory(safeArray(historyRes?.history));
+      })
+      .catch(() => null);
     return () => {
       cancelled = true;
     };
@@ -7708,8 +8625,61 @@ export default function TradeHub() {
     setHasProposed(false);
   }, [packageSignature]);
 
-  const userOutgoing = useMemo(() => leftAssets.filter(Boolean), [leftAssets]);
-  const partnerOutgoing = useMemo(() => rightAssets.filter(Boolean), [rightAssets]);
+  // Live quote: what each asset is worth to the club that would RECEIVE it (the
+  // pool prices everyone from your own club's view, so values used to "drop" on Propose).
+  const [quote, setQuote] = useState(null);
+  const quoteSeq = useRef(0);
+  useEffect(() => {
+    const uid = String(meta?.userTeamId || "");
+    const anyAssets = leftAssets.some(Boolean) || rightAssets.some(Boolean);
+    if (!uid || !partnerId || !anyAssets) {
+      setQuote(null);
+      return undefined;
+    }
+    const seq = ++quoteSeq.current;
+    const timer = setTimeout(async () => {
+      try {
+        const res = await evaluateTradePackage({
+          assets_by_team: buildAssetsByTeam(uid, partnerId, leftAssets.filter(Boolean), rightAssets.filter(Boolean)),
+          quote: true,
+        });
+        if (seq === quoteSeq.current) setQuote({ ...(res?.evaluation || res || {}), signature: packageSignature, partnerId });
+      } catch {
+        if (seq === quoteSeq.current) setQuote(null);
+      }
+    }, 280);
+    return () => clearTimeout(timer);
+  }, [packageSignature, partnerId, meta?.userTeamId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const liveQuote = quote && quote.signature === packageSignature && quote.partnerId === partnerId ? quote : null;
+  const quotedAsset = useCallback(
+    (asset, acquirerId) => {
+      if (!asset || !liveQuote) return asset;
+      const rows = safeArray(liveQuote.value_breakdown?.[String(acquirerId)]?.incoming);
+      const aid = String(asset.id || asset.pick_id || asset.player_id || "");
+      const row = rows.find((r) => String(r.asset_id || r.player_id || r.id || "") === aid);
+      const tv = Number(row?.trade_value ?? row?.total);
+      if (!row || !Number.isFinite(tv)) return asset;
+      return {
+        ...asset,
+        tradeValue: Math.round(tv * 10) / 10,
+        valueTier: row.value_tier || asset.valueTier,
+        poolTradeValue: asset.tradeValue,
+        quotedFor: String(acquirerId),
+      };
+    },
+    [liveQuote],
+  );
+  const leftShown = useMemo(
+    () => leftAssets.map((a) => (a ? quotedAsset(a, partnerId) : a)),
+    [leftAssets, quotedAsset, partnerId],
+  );
+  const rightShown = useMemo(
+    () => rightAssets.map((a) => (a ? quotedAsset(a, meta?.userTeamId) : a)),
+    [rightAssets, quotedAsset, meta?.userTeamId],
+  );
+  const userOutgoing = useMemo(() => leftShown.filter(Boolean), [leftShown]);
+  const partnerOutgoing = useMemo(() => rightShown.filter(Boolean), [rightShown]);
   const bothSidesHaveAssets = userOutgoing.length > 0 && partnerOutgoing.length > 0;
 
   const fanMeter = useMemo(
@@ -8534,13 +9504,15 @@ export default function TradeHub() {
 
   loadOfferRef.current = loadFinderOffer;
 
-  const leftPadded = padSlots(leftAssets);
+  const leftPadded = padSlots(leftShown);
   const deskValues = hasProposed && evaluation
     ? packageValuesFromEvaluation(evaluation, userOutgoing, partnerOutgoing)
-    : {
-      userGive: Math.round(packageDisplayValue(userOutgoing) * 10) / 10,
-      partnerGive: Math.round(packageDisplayValue(partnerOutgoing) * 10) / 10,
-    };
+    : liveQuote
+      ? packageValuesFromEvaluation(liveQuote, userOutgoing, partnerOutgoing)
+      : {
+        userGive: Math.round(packageDisplayValue(userOutgoing) * 10) / 10,
+        partnerGive: Math.round(packageDisplayValue(partnerOutgoing) * 10) / 10,
+      };
   const deskFocusAsset =
     selectedAsset || partnerOutgoing[partnerOutgoing.length - 1] || userOutgoing[userOutgoing.length - 1] || null;
   const deskFocusTeamId = selectedAsset
@@ -8593,7 +9565,7 @@ export default function TradeHub() {
     setToast(adds.length || drops.length ? "COUNTER APPLIED — PROPOSE AGAIN" : "ASSET NO LONGER AVAILABLE");
     setTimeout(() => setToast(""), 1800);
   };
-  const rightPadded = padSlots(rightAssets);
+  const rightPadded = padSlots(rightShown);
 
   const slotDragProps = (side, slotIndex, teamId) => ({
     isDropTarget: dropTarget === `${side}-${slotIndex}`,
@@ -8662,6 +9634,8 @@ export default function TradeHub() {
           ))}
         </nav>
         <PlayerJump meta={meta} onPick={jumpToPlayer} />
+        <button type="button" className="kd-ls-open" onClick={() => setLeagueSearch(true)} title="Search every player in the league by OVR, age, cap hit, contract and more">🔎 Search league</button>
+        {leagueSearch ? <LeagueSearch meta={meta} onPick={jumpToPlayer} onClose={() => setLeagueSearch(false)} /> : null}
         <label className="kd-partner">
           <span>Talking to</span>
           {partnerTeam ? <span className="kd-partner-logo">{renderTradeLogo(partnerTeam, 28)}</span> : null}
@@ -8762,6 +9736,7 @@ export default function TradeHub() {
               info={needsIndex[partnerId]}
               interest={hasProposed && evaluation ? evaluation.interest_level?.[partnerId] ?? null : null}
             />
+            <TradeTalkPanel meta={meta} partnerId={partnerId} partnerTeam={partnerTeam} />
             <CapPlanner
               meta={meta}
               userTeam={userTeam}

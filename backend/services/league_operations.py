@@ -108,61 +108,19 @@ def _revenue_yoy_delta(
     team_id: str,
     season_year: int,
     revenue: float,
-    win_pct: float,
     *,
     summer: bool = False,
 ) -> Dict[str, Any]:
-    """Prefer persisted prior-season revenue; seed history when missing.
-
-    Only full-season figures are stored and compared. The old history mixed summer
-    season-ticket books (~1/3 of a year) into the prior season, so every club showed a
-    huge revenue jump and the whole league read as "growing"."""
-    history = getattr(session, "market_revenue_history_v2", None)
-    if not isinstance(history, dict):
-        history = {}
-        try:
-            session.market_revenue_history_v2 = history
-        except Exception:
-            _swallowed_log.debug("suppressed exception", exc_info=True)
-    if summer:
-        prior_full = (history.get(str(team_id)) or {}).get(str(int(season_year) - 1))
-        return {"revenue_yoy_delta": 0.0, "revenue_yoy_direction": "flat",
-                "revenue_prior_m": round(float(prior_full), 1) if prior_full is not None else None}
-
-    tid = str(team_id)
-    team_hist = history.get(tid)
-    if not isinstance(team_hist, dict):
-        team_hist = {}
-        history[tid] = team_hist
-
-    prior_key = str(int(season_year) - 1)
-    cur_key = str(int(season_year))
-    prior = team_hist.get(prior_key)
+    """Compare annual numbers against the last Board's recorded season."""
+    governance = getattr(session, "league_governance", None) or {}
+    history = governance.get("annual_revenue_history") or {}
+    prior = None if summer else (history.get(str(season_year - 1)) or {}).get(str(team_id))
     if prior is None:
-        # First observation: invent a soft prior once, then persist both years so
-        # subsequent reads are stable (no MD5 churn every request).
-        import hashlib
-
-        h = int(hashlib.md5(f"{tid}:{prior_key}".encode()).hexdigest()[:8], 16)
-        drift = (h % 120) / 1000.0 - 0.04
-        perf_shift = (win_pct - 0.5) * 0.14
-        prior = revenue * (0.93 + drift - perf_shift * 0.35)
-        prior = max(revenue * 0.78, prior)
-        team_hist[prior_key] = round(float(prior), 1)
-    else:
-        prior = float(prior)
-
-    team_hist[cur_key] = round(float(revenue), 1)
+        return {"revenue_yoy_delta": None, "revenue_yoy_direction": None, "revenue_prior_m": None}
     delta = round(float(revenue) - float(prior), 1)
-    if delta >= 4:
-        direction = "up"
-    elif delta <= -4:
-        direction = "down"
-    else:
-        direction = "flat"
     return {
         "revenue_yoy_delta": delta,
-        "revenue_yoy_direction": direction,
+        "revenue_yoy_direction": "up" if delta > 0 else "down" if delta < 0 else "flat",
         "revenue_prior_m": round(float(prior), 1),
     }
 
@@ -188,7 +146,7 @@ def _market_pressure_reason(team_row: Dict[str, Any], team: Any) -> str:
         return "Owner"
     if fan < 42:
         return "Attendance"
-    return "Lease"
+    return "Stable"
 
 
 def _relocation_reason_tag(team_row: Dict[str, Any], team: Any) -> str:
@@ -943,7 +901,7 @@ def calculate_team_revenue(
         relocation_risk = calculate_relocation_risk(team, revenue, profit, fan_sent, win_pct, tier_key)
         revenue_status = _revenue_status_label(profit, revenue, win_pct, relocation_risk)
         sy = int(getattr(session, "season_calendar_year", 2025) or 2025)
-        yoy = _revenue_yoy_delta(session, team_id, sy, revenue, win_pct, summer=True)
+        yoy = _revenue_yoy_delta(session, team_id, sy, revenue, summer=True)
         abbr = _franchise_team_abbrev(team) if team is not None else ""
         name = _display_team(team) if team is not None else team_id
         row = {
@@ -1026,6 +984,15 @@ def calculate_team_revenue(
     revenue += global_draw_m
     revenue += playoff_m
     revenue += spike_m + honey_m + fee_m
+    # Sponsor disputes, TV deals, fan protests, arena fights (drama_events market ledger).
+    market_ev_m, market_ev_tag = 0.0, ""
+    try:
+        from services.drama_events import market_event_revenue_m  # noqa: WPS433
+
+        market_ev_m, market_ev_tag = market_event_revenue_m(session, str(team_id), sy_rev)
+        revenue += market_ev_m
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
 
     conduct_rev_mult = 1.0
     try:
@@ -1035,6 +1002,24 @@ def calculate_team_revenue(
         revenue *= conduct_rev_mult
     except Exception:
         conduct_rev_mult = 1.0
+
+    club_gate = 1.0
+    try:
+        look = getattr(team, "_club_look", None) or {}
+        club_gate = float(look.get("gate_mult") or 1.0)
+        if club_gate != 1.0:
+            revenue *= club_gate
+    except (TypeError, ValueError):
+        club_gate = 1.0
+    transcendent_draw = False
+    try:
+        from app.sim_engine.progression.transcendent_gravity import GATE_MULT, roster_has_transcendent
+
+        if roster_has_transcendent(getattr(team, "roster", None)):
+            revenue *= GATE_MULT
+            transcendent_draw = True
+    except Exception:
+        transcendent_draw = False
 
     if is_user and trade_heat >= 55:
         revenue *= 1.0 - _clamp((trade_heat - 50) / 120.0, 0.0, 0.22)
@@ -1091,6 +1076,10 @@ def calculate_team_revenue(
         0.35,
         0.99,
     )
+    if club_gate != 1.0:
+        attendance_rate = _clamp(attendance_rate + (club_gate - 1.0) * 0.45, 0.35, 0.99)
+    if transcendent_draw:
+        attendance_rate = _clamp(attendance_rate + 0.06, 0.35, 0.99)
 
     superstar_tags = list(star_boost.get("superstar_tags") or [])
     reason_tags: List[str] = list(global_draw.get("global_draw_tags") or []) + list(superstar_tags)
@@ -1108,6 +1097,12 @@ def calculate_team_revenue(
         reason_tags.append("Weak Gate")
     if fan_sent < 40:
         reason_tags.append("Fan Freeze")
+    if transcendent_draw:
+        reason_tags.append("The league shows up")
+    if club_gate >= 1.02:
+        reason_tags.append("Jersey sales")
+    elif club_gate <= 0.97:
+        reason_tags.append("Cold merch")
     if is_user and trade_heat >= 60:
         reason_tags.append("Boycott Risk")
     if profit < 0:
@@ -1120,6 +1115,8 @@ def calculate_team_revenue(
         reason_tags.append("Conduct Fallout")
     if league_fines_m > 0:
         reason_tags.append("League Fine")
+    if market_ev_tag and abs(market_ev_m) >= 0.5:
+        reason_tags.insert(0, market_ev_tag)
 
     # Max 2 chips — superstar tags first, then strongest other signals
     deduped: List[str] = []
@@ -1130,16 +1127,21 @@ def calculate_team_revenue(
             deduped.append(tag)
     reason_tags = deduped[:2]
 
+    market_reloc = 0.0
+    try:
+        from services.drama_events import market_event_relocation  # noqa: WPS433
+
+        market_reloc = market_event_relocation(session, str(team_id), sy_rev)
+    except Exception:
+        market_reloc = 0.0
     relocation_risk = _clamp(
-        calculate_relocation_risk(team, revenue, profit, fan_sent, win_pct, tier_key) + _gov(session, "relocation_ease"),
+        calculate_relocation_risk(team, revenue, profit, fan_sent, win_pct, tier_key) + _gov(session, "relocation_ease") + market_reloc,
         0.05,
         0.95,
     )
     revenue_status = _revenue_status_label(profit, revenue, win_pct, relocation_risk)
     sy = int(getattr(session, "season_calendar_year", 2025) or 2025)
-    yoy = _revenue_yoy_delta(session, team_id, sy, revenue, win_pct) if not annual else {
-        "revenue_yoy_delta": 0.0, "revenue_yoy_direction": "flat", "revenue_prior_m": None,
-    }
+    yoy = _revenue_yoy_delta(session, team_id, sy, revenue)
 
     abbr = _franchise_team_abbrev(team)
     name = _display_team(team)
@@ -1262,6 +1264,14 @@ def _apply_revenue_sharing(session: FranchiseSession, team_rows: List[Dict[str, 
         r["revenue_m"] = r["revenue"]
         r["profit"] = round(_safe_float(r.get("profit")) + delta, 1)
         r["revenue_sharing_m"] = round(delta, 1)
+        team = session.team_by_id.get(str(r["id"]))
+        risk = _clamp(calculate_relocation_risk(
+            team, r["revenue"], r["profit"], r["fan_sentiment"], r["win_pct"], r["market_tier_key"],
+        ) + _gov(session, "relocation_ease"), 0.05, 0.95)
+        r["relocation_risk"] = round(risk, 3)
+        r["relocation_risk_label"] = _relocation_label(risk)
+        r["revenue_status"] = _revenue_status_label(r["profit"], r["revenue"], r["win_pct"], risk)
+        r["market_pressure"] = _market_pressure_reason(r, team)
         if delta > 0 and "Revenue Sharing" not in (r.get("reason_tags") or []):
             r["reason_tags"] = (["Revenue Sharing"] + list(r.get("reason_tags") or []))[:2]
 
@@ -1414,7 +1424,9 @@ def calculate_salary_cap_projection(
         league_obj = getattr(getattr(session, "sim", None), "league", None)
         sched = getattr(league_obj, "cap_schedule_m", None) if league_obj is not None else None
         already_set = isinstance(sched, dict) and any(str(k) == str(sy + 1) for k in sched)
-        if (sy + 1) in NHL_UPPER_LIMIT_BY_SEASON_START:
+        if already_set:
+            source = "set"
+        elif (sy + 1) in NHL_UPPER_LIMIT_BY_SEASON_START:
             source = "announced" if (sy + 1) <= 2027 else "league_estimate"
         else:
             source = "set"
@@ -1429,6 +1441,8 @@ def calculate_salary_cap_projection(
         source = "model"
     if board_adjust:
         projected = round(round((projected + board_adjust) * 2.0) / 2.0, 2)
+    if source in ("set", "announced") and projected != known:
+        source = "board_adjusted"
     cap_change = round(projected - current_cap, 2)
     pct = cap_change / current_cap if current_cap > 0 else 0.0
     cap_change_type = _cap_type_for_pct(pct)
@@ -1449,44 +1463,40 @@ def calculate_salary_cap_projection(
 
 
 def build_cap_forecast_series(session: FranchiseSession, cap: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """Five seasons: announced/set caps where known, then the revenue model compounding
-    from the last known season. (Was a blend with a fixed 8%-per-year table.)"""
+    """Use the same next-season cap as the headline, then extend the model."""
     sy = int(getattr(session, "season_calendar_year", 2025) or 2025)
-    current = _safe_float(cap.get("salary_cap"), 0.0)
     growth = _safe_float(cap.get("model_growth_pct"), 4.5) / 100.0
+    league = getattr(getattr(session, "sim", None), "league", None)
+    schedule = getattr(league, "cap_schedule_m", None) or {}
+    set_years = {str(year) for year in schedule}
     series: List[Dict[str, Any]] = []
-    prev = current
-    est_steps = 0
+    value = cap["salary_cap"]
     for i in range(5):
         year = sy + i
-        known = current if i == 0 else _known_cap(session, year)
-        if i == 1 and known is None:
-            known = _safe_float(cap.get("projected_salary_cap"), 0.0) or None
-            src_next = "projected_next"
+        if i == 0:
+            source = "current"
+        elif i == 1:
+            value = cap["projected_salary_cap"]
+            source = cap.get("cap_projection_source") or "model"
         else:
-            src_next = None
-        if known is not None:
-            value = known
-            source = "current" if i == 0 else (src_next or ("announced" if year <= 2027 else "estimate"))
-            band = 0.0 if source in ("current", "announced") else 2.0
-        else:
-            est_steps += 1
-            value = round(prev * (1.0 + growth) * 2.0) / 2.0
-            source = "extrapolated"
-            band = 2.5 + est_steps * 2.0
-        prev = value
-        series.append(
-            {
-                "year": year,
-                "season": f"{year}-{year + 1}",
-                "label": str(year),
-                "cap": round(float(value), 1),
-                "salary_cap": round(float(value), 1),
-                "low": round(float(value) - band, 1),
-                "high": round(float(value) + band, 1),
-                "source": source,
-            }
-        )
+            known = _known_cap(session, year)
+            if known is None:
+                value = round(value * (1.0 + growth) * 2.0) / 2.0
+                source = "extrapolated"
+            else:
+                value = known
+                if str(year) in set_years:
+                    source = "set"
+                else:
+                    source = "announced" if year <= 2027 else "league_estimate"
+        series.append({
+            "year": year,
+            "season": f"{year}-{year + 1}",
+            "label": f"{year}–{str(year + 1)[-2:]}",
+            "cap": round(float(value), 2),
+            "salary_cap": round(float(value), 2),
+            "source": source,
+        })
     return series
 
 
@@ -1536,6 +1546,7 @@ def _build_cba_block(session: FranchiseSession, pressure: float) -> Dict[str, An
         "start_year": start_year,
         "end_year": end_year,
         "bargaining_deadline": bargaining_deadline,
+        "expiry_date": bargaining_deadline,
         "years_remaining": years_remaining,
         "pressure_level": pressure_level,
         "pressure": round(pressure, 3),
@@ -1699,6 +1710,7 @@ def build_league_operations_payload(session: FranchiseSession) -> Dict[str, Any]
 
 
 def _build_league_operations_payload_impl(session: FranchiseSession) -> Dict[str, Any]:
+    from services.league_governance import RELOCATION_MIN_RISK
     from services.franchise_sim import (  # noqa: WPS433
         _sync_session_phase_from_calendar,
         ensure_session_nhl_salary_cap,
@@ -1728,11 +1740,13 @@ def _build_league_operations_payload_impl(session: FranchiseSession) -> Dict[str
     max_rev = max((_safe_float(t.get("revenue", 0)) for t in team_rows), default=1.0)
     max_profit = max((abs(_safe_float(t.get("profit", 0))) for t in team_rows), default=1.0)
     for i, row in enumerate(team_rows):
+        row.update(_revenue_yoy_delta(session, row["id"], sy, row["revenue"]))
         row["rank"] = i + 1
         row["revenue_bar_pct"] = round(_safe_float(row.get("revenue", 0)) / max(max_rev, 1.0) * 100, 1)
         prof = _safe_float(row.get("profit", 0))
         row["profit_bar_pct"] = round(abs(prof) / max(max_profit, 1.0) * 100, 1)
         row["profit_positive"] = prof >= 0
+        row["losing_money"] = prof < 0
         row["fan_heat_pct"] = round(_safe_float(row.get("fan_sentiment", 55)), 1)
         row["relocation_bar_pct"] = round(_safe_float(row.get("relocation_risk", 0)) * 100, 1)
     # Fan rating (0-100 fan sentiment) and where it sits league-wide (1 = hottest base).
@@ -1751,6 +1765,7 @@ def _build_league_operations_payload_impl(session: FranchiseSession) -> Dict[str
     small_teams = [t for t in team_rows if t.get("market_tier") == "Small"]
     small_profitable = sum(1 for t in small_teams if _safe_float(t.get("profit", 0)) >= 0)
     small_market_break_even = small_profitable / max(len(small_teams), 1)
+    # Keep the cap and CBA models calibrated against material losses.
     losing_teams = sum(1 for t in team_rows if _safe_float(t.get("profit", 0)) < -2)
     avg_fan = sum(_safe_float(t.get("fan_sentiment", 55)) for t in team_rows) / max(len(team_rows), 1)
     revenue_health = _clamp(
@@ -1788,6 +1803,7 @@ def _build_league_operations_payload_impl(session: FranchiseSession) -> Dict[str
 
     watchlist = sorted(team_rows, key=lambda r: -_safe_float(r.get("relocation_risk", 0)))[:5]
     relocation = {
+        "review_threshold": RELOCATION_MIN_RISK,
         "watchlist": [
             {
                 "id": _team_id(t),
@@ -1811,9 +1827,9 @@ def _build_league_operations_payload_impl(session: FranchiseSession) -> Dict[str
     league_pulse = _build_league_pulse(league_state, cap, relocation)
     health_label = _league_health_label(revenue_health, losing_teams)
 
-    user_row = next((t for t in team_rows if str(t.get("id")) == uid or str(t.get("team_id")) == uid), team_rows[0] if team_rows else {})
+    user_row = next((t for t in team_rows if str(t.get("id")) == uid), {})
     user_impact = _build_user_impact(user_row, _safe_float(cap.get("cap_change", 0)), league_revenue)
-    user_team = {**user_row, **user_impact}
+    user_team = {**user_row, **user_impact} if user_row else {}
 
     rule_changes = cba.get("potential_changes") or []
 
@@ -1834,8 +1850,12 @@ def _build_league_operations_payload_impl(session: FranchiseSession) -> Dict[str
         "cap_change_type": cap["cap_change_type"],
         "cap_tags": cap.get("cap_tags", []),
         "cap_forecast": cap_forecast,
-        "cap_forecast_note": "Projection sketch from current ceiling + next-year model (not full HRR accounting).",
+        "cap_forecast_note": "Estimates are point values based on the league schedule or simulated revenue growth.",
         "league_revenue": league_revenue,
+        "league_average_revenue": round(league_revenue / len(team_rows), 1) if team_rows else None,
+        "league_profit": round(sum(t["profit"] for t in team_rows), 1),
+        "teams_count": len(team_rows),
+        "financial_period": "Season-wide estimates after revenue sharing",
         "escrow_target": escrow["escrow_target"],
         "escrow_collected": escrow["escrow_collected"],
         "escrow_progress": escrow["escrow_progress"],
@@ -1843,7 +1863,7 @@ def _build_league_operations_payload_impl(session: FranchiseSession) -> Dict[str
         "large_market_revenue": round(large_rev, 1),
         "small_market_break_even": round(small_market_break_even, 3),
         "small_market_gap": round(max(0.0, 0.75 - small_market_break_even), 3),
-        "losing_teams_count": losing_teams,
+        "losing_teams_count": sum(t["losing_money"] for t in team_rows),
         "revenue_health": round(revenue_health, 3),
         "cba": cba,
         "relocation": relocation,

@@ -46,7 +46,9 @@ export function FranchiseEventLayer() {
     screen,
   } = useGameUI();
 
-  const [dismissed, setDismissed] = useState(false);
+  // Dismissing hides THAT event only. A sticky flag meant that leaving free agency for the
+  // hub also hid training camp when the stage later turned over, so camp never showed.
+  const [dismissedIdentity, setDismissedIdentity] = useState(null);
   const [pinnedOpen, setPinnedOpen] = useState(false);
   const [motion, setMotion] = useState("hidden");
   const [renderState, setRenderState] = useState(franchiseState);
@@ -71,6 +73,7 @@ export function FranchiseEventLayer() {
     (phase === "complete" && playoffsAreComplete(franchiseState));
   const inSeasonCinematic = ["opening_night", "trade_deadline"].includes(eventKey);
 
+  const dismissed = dismissedIdentity != null && dismissedIdentity === identity;
   const shouldShow =
     Boolean(event || stickyEventRef.current) &&
     !dismissed &&
@@ -118,7 +121,7 @@ export function FranchiseEventLayer() {
 
   useEffect(() => {
     if (!franchiseEventForceOpen) return;
-    setDismissed(false);
+    setDismissedIdentity(null);
     setPinnedOpen(true);
     setFranchiseEventForceOpen(false);
   }, [franchiseEventForceOpen, setFranchiseEventForceOpen]);
@@ -132,7 +135,9 @@ export function FranchiseEventLayer() {
       return undefined;
     }
 
-    if (motion === "hidden" || motion === "exiting") {
+    // "exiting" is the leave-to-hub animation. Treating it like "hidden" reopened
+    // the menu on top of the office, so the room looked frozen until a refresh.
+    if (motion === "hidden") {
       setRenderState(franchiseState);
       setMotion("entering");
       const delay = transitionDelay(FRANCHISE_EVENT_TRANSITION_MS);
@@ -187,7 +192,7 @@ export function FranchiseEventLayer() {
     clearExitTimer();
     const delay = transitionDelay(FRANCHISE_EVENT_TRANSITION_MS);
     if (!delay) {
-      setDismissed(true);
+      setDismissedIdentity(identity);
       setPinnedOpen(false);
       stickyEventRef.current = null;
       setMotion("hidden");
@@ -197,7 +202,7 @@ export function FranchiseEventLayer() {
     }
     setMotion("exiting");
     exitTimerRef.current = window.setTimeout(() => {
-      setDismissed(true);
+      setDismissedIdentity(identity);
       setPinnedOpen(false);
       stickyEventRef.current = null;
       setMotion("hidden");
@@ -205,7 +210,7 @@ export function FranchiseEventLayer() {
       exitTimerRef.current = null;
       if (typeof setScreen === "function") setScreen(SCREENS.HUB);
     }, delay);
-  }, [clearExitTimer, setScreen]);
+  }, [clearExitTimer, setScreen, identity]);
 
   if (!shouldShow || !shownEvent) return null;
   // Screens opened from inside an event (a pick's "find a trade" in the draft room) sit on

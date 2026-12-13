@@ -201,11 +201,14 @@ def player_career_history(session: Any, pid: str, *, fetch: bool = True) -> Dict
             nhl_awards_status = "no_nhl_record"
         elif fetch:
             nhl_awards_status = "unavailable"
+    from services.ahl_league import player_ahl_dossier_seasons
+
     return {
         "found": True,
         "player_id": str(pid),
         "name": getattr(getattr(p, "identity", None), "name", None) or getattr(p, "name", None),
         "career_seasons": seasons,
+        "ahl_seasons": player_ahl_dossier_seasons(session, p),
         "career_totals": totals,
         "status": status,
         "franchise_season_year": franchise_sy or None,

@@ -39,6 +39,24 @@ function money(value) {
   return formatCapMoney(value);
 }
 
+function CapSeasonGrowth({ change, percent, compact = false }) {
+  const delta = m(change);
+  if (delta == null || Math.abs(delta) < 0.05) return null;
+  const up = delta > 0;
+  const amount = formatCapChange(delta);
+  return (
+    <span
+      className={`cx-cap-grow${up ? " is-up" : " is-down"}${compact ? " is-compact" : ""}`}
+      title={`The salary cap ${up ? "rose" : "fell"} ${amount} (${formatCapPercent(percent)}) from last season.`}
+    >
+      <svg viewBox="0 0 12 12" aria-hidden="true">
+        {up ? <path d="M6 1.2 10.6 7H8.2V10.8H3.8V7H1.4Z" /> : <path d="M6 10.8 1.4 5H3.8V1.2H8.2V5H10.6Z" />}
+      </svg>
+      <b>{compact ? amount : `${amount} cap`}</b>
+    </span>
+  );
+}
+
 /** Contract-level precision: $0.85M, $10.13M. */
 function money2(value) {
   const v = m(value);
@@ -528,7 +546,7 @@ function Decisions({ expiringNow, expiringNext, capSpace }) {
   );
 }
 
-function LeagueTable({ rows, cap, rank, teamCount }) {
+function LeagueTable({ rows, cap, rank, teamCount, capChange, capChangePercent }) {
   if (!rows?.length) return null;
   const capV = m(cap) || 0;
   const maxSpace = Math.max(...rows.map((r) => Math.abs(m(r.cap_space) || 0)), 1);
@@ -561,7 +579,10 @@ function LeagueTable({ rows, cap, rank, teamCount }) {
                   </span>
                 </td>
                 <td className="is-num">{money(r.payroll)}</td>
-                <td className={`is-num is-money${space < 0 ? " is-neg" : ""}`}>{money(space)}</td>
+                <td className={`is-num is-money${space < 0 ? " is-neg" : ""}`}>
+                  {money(space)}
+                  <CapSeasonGrowth change={capChange} percent={capChangePercent} compact />
+                </td>
                 <td className="is-bar">
                   <span className="capr2-hbar capr2-hbar--thin">
                     <i className={space < 0 ? "is-neg" : r.is_user ? "is-user" : "is-team"} style={{ width: `${(Math.abs(space) / maxSpace) * 100}%` }} />
@@ -761,7 +782,7 @@ function CapGrowth({ history, contracts, commitments }) {
 }
 
 /** Try signings and departures against the real books before committing to anything. */
-function CapSandbox({ contracts, commitments, cap, capSpace, rosterCount, rosterMax, minSalary }) {
+function CapSandbox({ contracts, commitments, cap, capSpace, rosterCount, rosterMax, minSalary, capChange, capChangePercent }) {
   const [adds, setAdds] = useState([{ id: 1, label: "", aav: "", years: "3" }]);
   const [cuts, setCuts] = useState([]);
   const onBooks = (contracts || []).filter((r) => (r.level || "NHL") === "NHL" && !r.pending_july1 && (num(r.years_remaining) || 0) > 0);
@@ -819,7 +840,11 @@ function CapSandbox({ contracts, commitments, cap, capSpace, rosterCount, roster
         <div className="cx-sb-col cx-sb-out">
           <h4>Result</h4>
           <dl>
-            <dt>Cap space now</dt><dd className={spaceNow != null && spaceNow < 0 ? "is-bad" : ""}>{spaceNow != null ? money(spaceNow) : "—"}</dd>
+            <dt>Cap space now</dt>
+            <dd className={spaceNow != null && spaceNow < 0 ? "is-bad" : ""}>
+              {spaceNow != null ? money(spaceNow) : "—"}
+              <CapSeasonGrowth change={capChange} percent={capChangePercent} compact />
+            </dd>
             <dt>Roster</dt><dd>{rosterAfter != null ? `${rosterAfter} / ${rosterMax || 23}` : "—"}</dd>
             <dt>Per open spot</dt><dd>{perSpot != null ? money2(perSpot) : openAfter === 0 ? "Roster full" : "—"}</dd>
           </dl>
@@ -1031,6 +1056,7 @@ export default function CapReportBoard({ franchiseState = {}, eventData = {}, on
               <div className={`cx-fig is-main${capSpace != null && capSpace < 0 ? " is-bad" : ""}`}>
                 <span>Cap space</span>
                 <b>{money(capSpace)}</b>
+                <CapSeasonGrowth change={change} percent={report.capChangePercent} />
               </div>
               <div className="cx-fig">
                 <span>Committed</span>
@@ -1048,6 +1074,7 @@ export default function CapReportBoard({ franchiseState = {}, eventData = {}, on
                 <div className={`cx-fig${realRoom < 0 ? " is-bad" : ""}`} title="Cap space minus estimated RFA re-signings and filling the rest of the roster at the league minimum">
                   <span>Realistic room</span>
                   <b>{money(realRoom)}</b>
+                  <CapSeasonGrowth change={change} percent={report.capChangePercent} />
                 </div>
               ) : null}
             </div>
@@ -1115,12 +1142,23 @@ export default function CapReportBoard({ franchiseState = {}, eventData = {}, on
               commitments={d.commitments || fallback?.commitments}
               cap={currentCap}
               capSpace={capSpace}
+              capChange={change}
+              capChangePercent={report.capChangePercent}
               rosterCount={rosterCount}
               rosterMax={rosterMax}
               minSalary={minSalary}
             />
           ) : null}
-          {tab === "league" ? <LeagueTable rows={d.league_table} cap={currentCap} rank={rank} teamCount={teamCount} /> : null}
+          {tab === "league" ? (
+            <LeagueTable
+              rows={d.league_table}
+              cap={currentCap}
+              rank={rank}
+              teamCount={teamCount}
+              capChange={change}
+              capChangePercent={report.capChangePercent}
+            />
+          ) : null}
         </div>
       </main>
 

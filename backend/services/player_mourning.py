@@ -376,6 +376,12 @@ def on_player_death(session: Any, player: Any, team: Any, cause: str, *, suspici
     if any(r.get("player_id") == pid for r in st["records"]):
         return next(r["obituary"] for r in st["records"] if r.get("player_id") == pid)
     obit = build_obituary(session, player, team, cause, suspicious=suspicious)
+    try:
+        from services.legacy_hall import record_death  # noqa: WPS433
+
+        record_death(session, player, team, obit)
+    except Exception:
+        _log.debug("legacy hall death record failed", exc_info=True)
     tid = _tid(team)
     user = str(getattr(session, "user_team_id", "") or "") == tid
     friend = _best_friend(team, player)

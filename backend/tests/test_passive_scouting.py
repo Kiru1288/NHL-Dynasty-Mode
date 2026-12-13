@@ -70,7 +70,10 @@ class PassiveScoutingTests(unittest.TestCase):
         self.assertTrue(changed)
         pct = session.scouting_state["prospects"]["P1"]["scouted_percentage"]
         self.assertGreater(pct, 5.0)
-        self.assertAlmostEqual(pct, 5.0 + PASSIVE_ASSIGNED_DAILY, places=1)
+        from services.franchise_scouting import FIRST_READ_SPEED
+
+        # Below the OVR-range reveal the first viewings run faster.
+        self.assertAlmostEqual(pct, 5.0 + PASSIVE_ASSIGNED_DAILY * FIRST_READ_SPEED, places=1)
 
     def test_assign_meta_kickstarts_dedicated_file(self):
         session = _minimal_session()

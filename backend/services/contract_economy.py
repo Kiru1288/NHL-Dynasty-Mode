@@ -316,8 +316,38 @@ def _player_id(player: Any) -> str:
     return str(_get(player, "id", "") or _get(player, "player_id", "") or "")
 
 
+_ACTIVE_ROSTER_SCOPE: Optional[Dict[Any, List[Any]]] = None
+
+
+@contextlib.contextmanager
+def active_roster_scope():
+    """READ-ONLY blocks (desk builds): each club's active roster is computed once."""
+    global _ACTIVE_ROSTER_SCOPE
+    outer = _ACTIVE_ROSTER_SCOPE
+    if outer is None:
+        _ACTIVE_ROSTER_SCOPE = {}
+    try:
+        yield
+    finally:
+        if outer is None:
+            _ACTIVE_ROSTER_SCOPE = None
+
+
 def _active_roster(team: Any) -> List[Any]:
     """Active NHL roster — excludes retired, buried/minors, IR, and LTIR."""
+    scope = _ACTIVE_ROSTER_SCOPE
+    if scope is not None:
+        roster = _get(team, "roster", None) or []
+        key = (id(team), id(roster), len(roster))
+        hit = scope.get(key)
+        if hit is None:
+            hit = _active_roster_uncached(team)
+            scope[key] = hit
+        return list(hit)
+    return _active_roster_uncached(team)
+
+
+def _active_roster_uncached(team: Any) -> List[Any]:
     try:
         from services.roster_compliance import iter_active_nhl_roster
 
@@ -2086,6 +2116,22 @@ _SNAP_SCOPE: Optional[Dict[Any, Dict[str, Any]]] = None
 _SNAP_SCOPE_DEPTH = 0
 
 
+@contextlib.contextmanager
+def cap_snapshot_scope():
+    """Share team cap snapshots inside a READ-ONLY block (no signings, trades or releases)."""
+    global _SNAP_SCOPE, _SNAP_SCOPE_DEPTH
+    _SNAP_SCOPE_DEPTH += 1
+    if _SNAP_SCOPE is None:
+        _SNAP_SCOPE = {}
+    try:
+        yield
+    finally:
+        _SNAP_SCOPE_DEPTH -= 1
+        if _SNAP_SCOPE_DEPTH <= 0:
+            _SNAP_SCOPE_DEPTH = 0
+            _SNAP_SCOPE = None
+
+
 def get_team_cap_snapshot_full(
     team: Any,
     league: Any = None,
@@ -2511,9 +2557,16 @@ def compute_market_value(player: Any, league: Any = None) -> float:
     elif age >= 32:
         base *= 0.84
     elif age <= 22:
-        exp = _player_experience_factor(player)
-        youth_ceiling = 3.2 + max(0.0, ovr - 80.0) * 0.55
-        base = min(base, youth_ceiling) * (0.80 + 0.20 * exp)
+        try:
+            from app.sim_engine.progression.transcendent_gravity import is_transcendent
+
+            _myth = is_transcendent(player)
+        except Exception:
+            _myth = False
+        if not _myth:
+            exp = _player_experience_factor(player)
+            youth_ceiling = 3.2 + max(0.0, ovr - 80.0) * 0.55
+            base = min(base, youth_ceiling) * (0.80 + 0.20 * exp)
     # True depth / AHL call-ups accept near-min money (CHEAP board, veterans, etc.).
     if ovr < 75:
         base = min(base, LEAGUE_MINIMUM_AAV_M + 0.85 + max(0.0, ovr - 65.0) * 0.10)
@@ -2526,7 +2579,23 @@ def compute_market_value(player: Any, league: Any = None) -> float:
     # schedule, and scaling it put replacement players at ~$930K, not the minimum.
     _floor = league_minimum_aav(league)
     base = _floor + max(0.0, base - _floor) * (cap / MARKET_VALUE_CAP_ANCHOR_M) if base > _floor else base
-    base = min(base, max_salary_share_of_cap(league) * cap)  # CBA: max salary = 20% of the upper limit
+    ceiling = max_salary_share_of_cap(league) * cap
+    try:
+        from app.sim_engine.progression.transcendent_gravity import (
+            AGENT_INFLATION,
+            AGENT_INFLATION_ELITE,
+            is_transcendent,
+            league_has_transcendent,
+        )
+
+        if is_transcendent(player):
+            base = ceiling
+        elif ovr >= 88 and league_has_transcendent(league):
+            # His deal is the comp every agent walks into the room with.
+            base *= AGENT_INFLATION_ELITE if ovr >= 92 else AGENT_INFLATION
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
+    base = min(base, ceiling)  # CBA: max salary = 20% of the upper limit
     return round(max(league_minimum_aav(league), base), 3)
 
 
@@ -4572,26 +4641,99 @@ def score_waiver_claim_fit(
     needs_ctx: Dict[str, Any],
     league: Any,
 ) -> float:
+    """Would this club claim him? 0.42+ = claim (``waivers`` uses that bar).
+
+    Built like a real front office decides a claim:
+    * Does he make our lineup better? Overall against the last player who dresses at his
+      position group (12th F / 6th D / 2nd G), plus positional need.
+    * What is he worth as an asset? Youth with upside, a cheap deal.
+    * Can we carry the contract? Overpay x years, weighed by our cap room (a club with $20M
+      of space shrugs at an extra $2M; a capped-out contender can't), our window (contenders
+      hate term, rebuilders hate aging money) and the salary floor (clubs under it want salary).
+    """
     pos = _position_bucket(player)
+    grp = _group_of(pos)
     ovr = _player_ovr(player)
+    age = _player_age(player)
     need = float(needs_ctx["need_score"].get(pos, 0))
     cap = float(needs_ctx.get("cap_space_m", 0))
     hit = player_cap_hit_millions(player)
-
+    window = str(needs_ctx.get("window") or "bubble")
     if cap < hit:
-        return 0.0
-    if needs_ctx["overload"].get(pos) and ovr < needs_ctx["best_ovr"].get(pos, 0) + 3:
-        return 0.0
-    if ovr < 68 and need < 0.45:
-        return 0.0
+        return 0.0  # the claim is illegal without the room
 
-    score = 0.10 + (ovr / 99.0) * 0.35 + need * 0.40
-    if pos == "G" and needs_ctx["counts"].get("G", 0) <= 1:
-        score += 0.20
-    if ovr >= needs_ctx["best_ovr"].get(pos, 0) + 2:
-        score += 0.10
+    try:
+        pot = float(_player_potential(player) or 0.0)
+    except Exception:
+        pot = 0.0
+    pot = pot * 99.0 if 0.0 < pot <= 1.5 else pot
+    upside = max(0.0, pot - ovr) if age <= 23 else 0.0
+
+    repl = float((needs_ctx.get("repl_ovr") or {}).get(grp) or 0.0)
+    if not repl:
+        try:
+            repl = float(_replacement_levels(team).get(grp) or 60.0)
+        except Exception:
+            repl = 60.0
+    upgrade = ovr - repl
+    # Already stacked at his exact position: only a real upgrade on what's there gets a claim.
+    if needs_ctx["overload"].get(pos) and (upgrade < 2 or ovr < float(needs_ctx["avg_ovr"].get(pos, 0) or 0) + 2) and upside < 8:
+        return 0.0
+    if upgrade < -4 and need < 0.45 and upside < 8:
+        return 0.0  # wouldn't dress and isn't a prospect
+
+    lineup = min(0.55, upgrade * 0.055) if upgrade > 0 else max(-0.25, upgrade * 0.04)
+    if grp == "G" and needs_ctx["counts"].get("G", 0) <= 1:
+        lineup += 0.30
+    up = min(0.20, upside * 0.016) if upside >= 4 else 0.0
+    if window == "contender":
+        lineup *= 1.3
+        up *= 0.6
+    elif window == "rebuilder":
+        lineup *= 0.65 if age >= 28 else 1.0
+        up *= 1.4
+
+    score = 0.15 + lineup + need * 0.25 + up
+    score += waiver_contract_adjustment(player, league, cap_space_m=cap, window=window, hit=hit)
+    floor_gap = float(needs_ctx.get("floor_gap_m") or 0.0)
+    if floor_gap > 0.5:
+        score += min(0.22, min(hit, floor_gap) * 0.05)  # salary they have to spend anyway
     return max(0.0, min(1.2, score))
 
+
+def waiver_contract_adjustment(player: Any, league: Any = None, *, cap_space_m: float = 10.0,
+                               window: str = "bubble", hit: Optional[float] = None) -> float:
+    """Contract side of a claim: overpay x years left, priced by how much the club's cap can
+    absorb, plus aging money for rebuilders / term for contenders. Bargains help."""
+    try:
+        hit = float(player_cap_hit_millions(player) if hit is None else hit) or 0.0
+        fair = float(compute_market_value(player, league) or 0.0)
+    except Exception:
+        return 0.0
+    c = _get(player, "contract", None)
+    try:
+        years = int((c.get("years_remaining") if isinstance(c, dict) else _get(c, "years_remaining", 1)) or 1)
+    except (TypeError, ValueError):
+        years = 1
+    years = max(1, years)
+    age = _player_age(player)
+    hit = max(hit, LEAGUE_MINIMUM_AAV_M)  # a $0 line (ELC slide, missing deal) still costs the minimum
+    over = hit - fair
+    room_after = float(cap_space_m) - hit
+    # Cap elasticity: what an overpaid dollar costs this club.
+    elastic = 1.5 if room_after < 2.0 else 1.0 if room_after < 6.0 else 0.6 if room_after < 12.0 else 0.4
+    adj = 0.0
+    if over > 0.35:
+        term = years ** 0.75
+        if window == "contender" and years >= 3:
+            term *= 1.25
+        adj -= over * 0.07 * term * elastic
+    elif over < -0.5:
+        adj += min(0.14, -over * 0.03 * min(years, 3) / 1.5)
+    if age >= 32 and years >= 2:
+        aging = 0.04 * (years - 1) * (1.0 + (age - 32) * 0.25)
+        adj -= aging * (1.4 if window == "rebuilder" else 1.0)
+    return round(adj, 3)
 
 def _waiver_claim_priority(team: Any) -> float:
     for key in ("points", "pts", "wins", "w"):
@@ -5320,6 +5462,24 @@ def compute_player_demand(
     except Exception:
         _swallowed_log.debug("suppressed exception", exc_info=True)
 
+    try:
+        from app.sim_engine.progression.transcendent_gravity import is_transcendent
+
+        if is_transcendent(player):
+            # No hometown discount, no cold market, no "steal." The max, for the max term.
+            try:
+                cap_ul = float(_league_salary_cap_upper_limit(league) or MARKET_VALUE_CAP_ANCHOR_M)
+            except Exception:
+                cap_ul = MARKET_VALUE_CAP_ANCHOR_M
+            ceiling = round(max_salary_share_of_cap(league) * max(MARKET_VALUE_CAP_ANCHOR_M, cap_ul), 3)
+            market = ceiling
+            want = ceiling
+            min_acceptable = ceiling
+            want_years = cba_max_term(league, own_team=str(context or "").lower() not in ("ufa", "free_agent", "fa"))
+            market_steal = False
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
+
     return {
         "market_value_m": market,
         "want_aav_m": want,
@@ -5374,6 +5534,13 @@ def fa_board_terms(
     years = max(1, min(int(demand.get("want_years") or 1), cba_max_term(league, own_team=False)))
     security = float((demand.get("profile") or {}).get("security_pref") or 0.5)
     clause = fa_preferred_clause(_player_ovr(player), years, security, int(days_on_market or 0))
+    try:
+        from app.sim_engine.progression.transcendent_gravity import is_transcendent
+
+        if is_transcendent(player):
+            clause = "NMC"
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
     return {"ask_aav_m": aav, "ask_years": years, "wants_clause": clause}
 
 
@@ -5927,6 +6094,10 @@ def evaluate_contract_offer(
         # $22.7M against a $9.8M ask was refused with "not coming off the ask".
         fit_premium = max(fit_premium, 0.30 if _hard_no else 0.15)
     fit_ask = want_aav * (1.0 + fit_premium)
+    # Does the city premium actually bind for this club? (Same tests as the rejections below.)
+    _premium_binds = (not destination.get("own_club")) and (
+        _hard_no or ((destination.get("dealbreaker") or dest_score <= -6.0) and ovr >= 74)
+    )
     if _hard_no and aav_m >= fit_ask - 1e-6:
         _hard_no = False
     if _hard_no:
@@ -6021,11 +6192,11 @@ def evaluate_contract_offer(
     elif accepted and instant_accept:
         reason = "Accepted immediately"
     elif accepted and str(context or "").lower() in ("re_sign", "extension", "rfa"):
-        reason = "He'll take it home and talk to his family. Answer in a day or two."
+        reason = "He'll take it home and talk to his family. No promises: answer in a day or two."
     elif accepted and market_rival is not None:
-        reason = "Considering — weighing your offer against other clubs"
+        reason = "Considering — weighing your offer against other clubs (not a sure thing)"
     elif accepted:
-        reason = "Considering — will decide after reviewing the market"
+        reason = "Considering — he could still say no after thinking it over"
     elif bonus_short:
         reason = "Wants cash up front (signing bonus)"
     elif (
@@ -6261,6 +6432,13 @@ def evaluate_contract_offer(
         "destination_fit": destination,
         "interest_factors": list(destination.get("factors") or []),
         "fit_premium_pct": round(fit_premium * 100.0, 1),
+        # His price for THIS club: the ask plus a city premium when it binds. The
+        # negotiation room opens on this number so meeting it really is a yes.
+        "team_ask_aav_m": round(fit_ask if _premium_binds else want_aav, 3),
+        "team_premium_reason": (
+            next((str(f.get("label")) for f in destination.get("factors") or [] if float(f.get("effect") or 0) < 0), "Not sold on the fit")
+            if _premium_binds else ""
+        ),
     }
 
 
@@ -6507,7 +6685,28 @@ def _evaluate_team_position_needs_impl(
         "spendable_cap_space_m": spendable,
         "slots_remaining": max(0, slots_limit - slots_used),
         "roster_count": len(_active_roster(team)),
+        "repl_ovr": _replacement_levels(team),
+        "floor_gap_m": max(0.0, float(snap.get("lower_limit_m") or 0.0) - float(snap.get("total_cap_hit_m") or 0.0)),
     }
+
+
+_DRESSED = {"F": 12, "D": 6, "G": 2}
+
+
+def _group_of(bucket: str) -> str:
+    return "G" if bucket == "G" else "D" if bucket in ("LD", "RD") else "F"
+
+
+def _replacement_levels(team: Any) -> Dict[str, float]:
+    """Overall of the last player who dresses at each group (12th F, 6th D, 2nd G)."""
+    groups: Dict[str, List[float]] = {"F": [], "D": [], "G": []}
+    for p in _active_roster(team):
+        groups[_group_of(_position_bucket(p))].append(_player_ovr(p))
+    out = {}
+    for g, n in _DRESSED.items():
+        vals = sorted(groups[g], reverse=True)
+        out[g] = vals[n - 1] if len(vals) >= n else 60.0
+    return out
 
 
 def compute_team_needs(team: Any) -> Dict[str, str]:
@@ -7390,6 +7589,7 @@ def sign_player_to_team(
                 "interest": evaluation.get("interest"),
                 "accept_cut": evaluation.get("accept_cut"),
                 "want_aav_m": evaluation.get("want_aav_m"),
+                "team_ask_aav_m": evaluation.get("team_ask_aav_m"),
                 "want_years": evaluation.get("want_years"),
                 "feedback": f"{_offer_feedback_label(evaluation, aav_m, years)} · Can't submit: {reason}" if reason else _offer_feedback_label(evaluation, aav_m, years),
             },
@@ -7735,6 +7935,7 @@ def sign_player_to_team(
                 "stay_interest": evaluation.get("stay_interest"),
                 "stay_label": evaluation.get("stay_label"),
                 "want_aav_m": evaluation.get("want_aav_m"),
+                "team_ask_aav_m": evaluation.get("team_ask_aav_m"),
                 "want_years": evaluation.get("want_years"),
                 "preferred_clause": evaluation.get("preferred_clause"),
                 "clause_note": evaluation.get("clause_note"),
@@ -8385,6 +8586,13 @@ QO_ACCEPT_SHARE = 0.92
 
 def _sign_rfa_one_year(team: Any, player: Any, entry: Dict[str, Any], league: Any, season_year: int,
                        aav_m: float, years: int, source: str) -> Dict[str, Any]:
+    # RFA rights only exist in the summer (re-sign desk -> free agency -> pre-season
+    # settle), so every RFA deal covers the season AHEAD, like any July signing
+    # (effective season_year+1). It used to expire at season_year+years: a one-year
+    # QO, bridge or holdout settlement was read as "ends this July", the pre-season
+    # roster sweep expired it, and the player fell back into unqualified rights with
+    # no roster spot — a qualified RFA the user held simply vanished.
+    start = int(season_year) + 1
     contract = normalize_contract_dict({
         "type": "STANDARD",
         "years": int(years),
@@ -8392,17 +8600,54 @@ def _sign_rfa_one_year(team: Any, player: Any, entry: Dict[str, Any], league: An
         "aav_m": round(float(aav_m), 3),
         "cap_hit_m": round(float(aav_m), 3),
         "rights_status": "RFA",
-        "expiry_year": int(season_year) + int(years),
+        "effective_season": start,
+        "expiry_year": start + int(years),
         "source": source,
     })
-    apply_contract_to_player(player, contract, season_year)
+    apply_contract_to_player(player, contract, start)
     entry["qualified"] = True
     entry.pop("qualified_unsigned", None)
     remove_rfa_rights(team, _player_id(player))
     roster = list(_get(team, "roster", None) or [])
-    if player not in roster:
-        roster.append(player)
-        team.roster = roster
+    ahl = list(_get(team, "ahl_roster", None) or [])
+    if player not in roster and player not in ahl:
+        # NHL only when there's an open spot or he beats the weakest regular at his
+        # position group; otherwise the farm (a pile of depth RFAs settling on the
+        # NHL list blew the user's roster to 26+).
+        def _o(p: Any) -> float:
+            try:
+                v = p.ovr() if callable(getattr(p, "ovr", None)) else float(getattr(p, "ovr", 0) or 0)
+                v = float(v)
+                return v * 99.0 if v <= 1.5 else v
+            except Exception:
+                return 0.0
+        def _is_goalie(p: Any) -> bool:
+            pos = _get(p, "position", "")
+            return str(getattr(pos, "value", pos) or "").upper().startswith("G")
+        active = [p for p in roster if not getattr(p, "retired", False) and not getattr(p, "in_minors", False)]
+        goalie = _is_goalie(player)
+        same = [p for p in active if _is_goalie(p) == goalie]
+        to_nhl = len(active) < 23 and (not same or _o(player) >= min(_o(p) for p in same) - 1.0)
+        try:
+            exempt = bool(is_waiver_exempt(player, team, league))
+        except Exception:
+            exempt = True
+        if to_nhl or not exempt:
+            roster.append(player)
+            team.roster = roster
+            for k, v in (("in_minors", False), ("roster_location", "nhl")):
+                try:
+                    setattr(player, k, v)
+                except Exception:
+                    pass
+        else:
+            ahl.append(player)
+            team.ahl_roster = ahl
+            for k, v in (("in_minors", True), ("roster_location", "ahl")):
+                try:
+                    setattr(player, k, v)
+                except Exception:
+                    pass
     sync_team_cap_fields(team, league)
     return contract
 
@@ -8443,7 +8688,7 @@ def qualify_rfa(team: Any, player_id: str, league: Any, season_year: int, force:
         want = float(compute_player_demand(player, team, league, context="rfa").get("want_aav_m") or 0.0)
     except Exception:
         want = 0.0
-    if want <= 0 or qo >= want * QO_ACCEPT_SHARE:
+    if not user and (want <= 0 or qo >= want * QO_ACCEPT_SHARE):
         contract = _sign_rfa_one_year(team, player, entry, league, season_year, qo, 1, "qualifying_offer")
         return {"ok": True, "status": "signed", "player_id": player_id, "contract": contract,
                 "message": f"{_player_name(player)} accepted his qualifying offer: 1 year at ${qo:.2f}M."}
@@ -8454,8 +8699,8 @@ def qualify_rfa(team: Any, player_id: str, league: Any, season_year: int, force:
         entry["status"] = "QUALIFIED"
         return {"ok": True, "status": "tendered", "player_id": player_id, "qualifying_offer_aav_m": round(qo, 3),
                 "want_aav_m": round(want, 3),
-                "message": (f"Qualifying offer tendered (${qo:.2f}M). {_player_name(player)} won't sign it: he wants about "
-                            f"${want:.2f}M. You keep his rights; negotiate, or he may file for arbitration.")}
+                "message": (f"Qualifying offer tendered (${qo:.2f}M). You hold {_player_name(player)}'s rights. "
+                            f"He's asking about ${want:.2f}M: negotiate, take him to arbitration, or match any offer sheet.")}
     # CPU club: re-signs him at his ask (a bridge), not the QO number.
     aav = round(max(qo, want * 0.97), 3)
     years = 2 if _player_age(player) <= 23 else 1
@@ -11035,15 +11280,22 @@ def run_cpu_rfa_decisions(
         # few market days; a pending sheet is the rights team's match decision.
         if not final:
             due: List[Dict[str, Any]] = []
+            # One cap read per club: nothing is signed in this pre-check, so the books don't
+            # move (a snapshot per RFA was ~650 full cap rebuilds per market day).
+            try:
+                _team_space_now = float(
+                    get_team_cap_snapshot_full(team, league, sim, season_year=season_year).get("usable_cap_space_m") or 0
+                )
+            except Exception:
+                _team_space_now = None
             for entry in rights:
                 if _rfa_entry_has_live_sheet(entry):
                     continue
                 player = entry.get("player_ref")
                 ovr_now = _player_ovr(player) if player is not None else 0.0
-                space_now = 99.0
-                try:
-                    space_now = float(get_team_cap_snapshot_full(team, league, sim, season_year=season_year).get("usable_cap_space_m") or 0)
-                except Exception:
+                if _team_space_now is not None:
+                    space_now = _team_space_now
+                else:
                     # No readable cap book: don't assume a star fits.
                     space_now = 0.0 if ovr_now >= RFA_OFFER_SHEET_WINDOW_MIN_OVR else 99.0
                 # Only a real offer-sheet target waits. Everyone else is signed or qualified now.
@@ -11075,12 +11327,14 @@ def run_cpu_rfa_decisions(
         # Best RFAs first so scarce cap/slots go to the players worth keeping.
         rights.sort(key=lambda r: -float(r.get("overall") or 0))
 
+        _snap_cached: Optional[Dict[str, Any]] = None
         for entry in rights:
             player = entry.get("player_ref")
             pid = str(entry.get("player_id", "") or "")
             if player is None:
                 # Orphaned rights row (player object lost) — drop it so it can't
                 # accumulate forever.
+                _snap_cached = None
                 remove_rfa_rights(team, pid)
                 continue
 
@@ -11090,7 +11344,11 @@ def run_cpu_rfa_decisions(
             demand = compute_player_demand(player, team, league, context="rfa")
             market = float(demand["market_value_m"])
 
-            snap = get_team_cap_snapshot_full(team, league, sim, season_year=season_year)
+            # Re-read the books only after something changed them (a signing or a QO);
+            # the hard cap/slot gate inside sign_player_to_team stays authoritative.
+            if _snap_cached is None:
+                _snap_cached = get_team_cap_snapshot_full(team, league, sim, season_year=season_year)
+            snap = _snap_cached
             cap_space = float(snap.get("usable_cap_space_m", 0) or 0)
             slots_left = int(snap.get("contract_slots_limit", CONTRACT_SLOTS_LIMIT)) - int(
                 snap.get("contract_slots_used", 0)
@@ -11129,6 +11387,7 @@ def run_cpu_rfa_decisions(
             # Walk away from cheap depth pieces the team has no room/need for; keep
             # anyone with real value if it can be afforded.
             if slots_left <= 0 or (overload and ovr < 78) or (unaffordable and ovr < 80):
+                _snap_cached = None
                 outcome = _rfa_release_or_qualify(
                     team, pid, league, season_year, ovr=ovr, qo=qo, market=market,
                     fa_day=fa_day, final=final, reason="no_room" if unaffordable else "surplus",
@@ -11150,6 +11409,7 @@ def run_cpu_rfa_decisions(
 
             # Depth RFAs: 1-year qualifying offer instead of a multi-year chase.
             if ovr < 80 or (ovr < 82 and two_year_cost > spendable * 0.85):
+                _snap_cached = None
                 qo_result = qualify_rfa(team, pid, league, season_year)
                 if qo_result.get("ok"):
                     re_signed.append({
@@ -11157,6 +11417,7 @@ def run_cpu_rfa_decisions(
                         "position": pos, "aav_m": qo, "years": 1, "method": "qualifying_offer",
                     })
                 else:
+                    _snap_cached = None
                     outcome = _rfa_release_or_qualify(
                         team, pid, league, season_year, ovr=ovr, qo=qo, market=market,
                         fa_day=fa_day, final=final, reason=str(qo_result.get("reason") or "qo_failed"),
@@ -11179,6 +11440,7 @@ def run_cpu_rfa_decisions(
                 ceiling=retain_ceiling, max_rounds=neg_rounds, session=session,
             )
             if agreed:
+                _snap_cached = None
                 result = sign_player_to_team(
                     player, team, league, season_year,
                     {
@@ -11190,6 +11452,7 @@ def run_cpu_rfa_decisions(
                     },
                 )
                 if result.get("ok"):
+                    _snap_cached = None
                     remove_rfa_rights(team, pid)
                     re_signed.append({
                         "team_id": tid, "player_id": pid, "overall": round(ovr),
@@ -11197,6 +11460,7 @@ def run_cpu_rfa_decisions(
                         "method": "negotiated",
                     })
                 else:
+                    _snap_cached = None
                     outcome = _rfa_release_or_qualify(
                         team, pid, league, season_year, ovr=ovr, qo=qo, market=market,
                         fa_day=fa_day, final=final, reason="sign_failed",
@@ -11223,6 +11487,7 @@ def run_cpu_rfa_decisions(
                     player_ask_m=player_ask,
                     season_year=season_year,
                 )
+                _snap_cached = None
                 result = sign_player_to_team(
                     player, team, league, season_year,
                     {
@@ -11234,6 +11499,7 @@ def run_cpu_rfa_decisions(
                     },
                 )
                 if result.get("ok"):
+                    _snap_cached = None
                     remove_rfa_rights(team, pid)
                     re_signed.append({
                         "team_id": tid, "player_id": pid, "overall": round(ovr),
@@ -13264,6 +13530,19 @@ def build_contract_row(player: Any, team: Any, season_year: int, league: Any = N
 
     ext_aav = round(fair * 1.02, 3)
     ext_years = max(3, min(cba_max_term(league, own_team=True), 34 - int(age or 27)))
+    # What he actually wants on an extension: the same demand the negotiation judges
+    # every offer against. The room opens on this number. Opening on the fair-value
+    # estimate (often $1M under) read as a lowball the moment the room loaded.
+    player_ask = None
+    player_ask_years = None
+    if yrs <= 1 and league is not None:
+        try:
+            _dem = compute_player_demand(player, team, league, context="re_sign")
+            if float(_dem.get("want_aav_m") or 0) > 0:
+                player_ask = round(max(LEAGUE_MINIMUM_AAV_M, float(_dem["want_aav_m"])), 3)
+                player_ask_years = max(1, int(_dem.get("want_years") or ext_years))
+        except Exception:
+            _swallowed_log.debug("suppressed exception", exc_info=True)
 
     pending_july1 = bool(
         c.get("pending_july1_expiry") or getattr(player, "pending_july1_expiry", False)
@@ -13362,6 +13641,7 @@ def build_contract_row(player: Any, team: Any, season_year: int, league: Any = N
         "bad_contract_score": bad_score,
         "trade_value_impact": round(-bad_score * 2.0, 2),
         "extension_estimate": {"likelyAav": ext_aav, "likelyTerm": ext_years, "risk": "Medium" if bad_score > 0.3 else "Low"},
+        **({"player_ask_aav_m": player_ask, "requested_cap_hit": player_ask, "requested_term": player_ask_years} if player_ask else {}),
         "buyout_estimate": {
             "totalCost": buyout["total_cost_m"],
             "years": buyout["years"],
@@ -13633,6 +13913,13 @@ def reclaim_mislabeled_rfas(league: Any, season_year: int, session: Any = None) 
 
 
 def build_contract_office(session: Any) -> Dict[str, Any]:
+    """Contract office payload. Read-only: team cap snapshots are shared for the build
+    (each club's books were recomputed per expiring player, ~2 s a re-sign day)."""
+    with cap_snapshot_scope():
+        return _build_contract_office_impl(session)
+
+
+def _build_contract_office_impl(session: Any) -> Dict[str, Any]:
     """Read-only contract ledger + live cap snapshot for Cap Ledger / FA / Re-Sign.
 
     Does NOT rewrite roster AAVs. Bootstrap headroom healing belongs only in

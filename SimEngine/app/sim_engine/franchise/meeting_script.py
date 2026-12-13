@@ -618,6 +618,7 @@ HABIT_TASK = {
 }
 ROLE_NAME = {
     "rolepact_bottom_six": "the bottom six",
+    "rolepact_fourth_line": "the fourth line",
     "rolepact_third_pair": "the third pair",
     "rolepact_shutdown": "the shutdown job",
     "rolepact_pp_specialist": "the power-play job",
@@ -650,6 +651,9 @@ GM_SAY_EXTRA: Dict[str, Lines] = {
     "rolepact_bottom_six:path": ("For now you're in the bottom six. Play it well and you'll work your way back up.",),
     "rolepact_bottom_six:honest": ("I'll be straight with you: right now you're a bottom-six forward for us.",),
     "rolepact_bottom_six:value": ("Our bottom six wins us games. I need someone I trust there.",),
+    "rolepact_fourth_line:path": ("You're good enough for more, and everyone knows it. Own the fourth line for me now and the bigger minutes come back.",),
+    "rolepact_fourth_line:honest": ("I'll be straight: you're better than a fourth-liner. I need that talent on the energy line anyway.",),
+    "rolepact_fourth_line:value": ("A fourth line with your skill changes games. That's why I'm asking you, not someone else.",),
     "rolepact_third_pair:path": ("For now you're on the third pair. Play it well and you'll move up.",),
     "rolepact_third_pair:honest": ("I'll be straight with you: right now you're a third-pair defenceman for us.",),
     "rolepact_third_pair:value": ("The third pair has to be steady or we lose games. I need you there.",),
@@ -691,6 +695,7 @@ HABIT_OPENERS = {
     "habit_focus_defense": ("I want you thinking defence first for a while.",),
     "habit_develop_playmaking": ("I want you working on your playmaking this season.",),
     "rolepact_bottom_six": ("I need you to accept a bottom-six role for now.",),
+    "rolepact_fourth_line": ("I want you to embrace a fourth-line role. I know you're good enough for more.",),
     "rolepact_third_pair": ("I need you on the third pair for now.",),
     "rolepact_shutdown": ("I want you to be our shutdown guy.",),
     "rolepact_pp_specialist": ("I want you to be our power-play specialist.",),

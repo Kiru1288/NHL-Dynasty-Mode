@@ -75,7 +75,10 @@ def _org_list_attrs() -> Tuple[str, ...]:
 
 
 def _snapshot_team_org_lists(team: Any) -> Dict[str, List[Any]]:
-    return {attr: list(getattr(team, attr, None) or []) for attr in _org_list_attrs()}
+    snap = {attr: list(getattr(team, attr, None) or []) for attr in _org_list_attrs()}
+    # RFA rights are dict entries (not Player objects) but must roll back with the deal.
+    snap["rfa_rights"] = [dict(r) if isinstance(r, dict) else r for r in (getattr(team, "rfa_rights", None) or [])]
+    return snap
 
 
 def _restore_team_org_lists(team: Any, snap: Dict[str, List[Any]]) -> None:
@@ -84,7 +87,7 @@ def _restore_team_org_lists(team: Any, snap: Dict[str, List[Any]]) -> None:
 
 
 def _purge_player_id_from_team_lists(team: Any, player_id: str) -> int:
-    """Remove every roster/affiliate/scratch reference to player_id on one club."""
+    """Remove every roster/affiliate/scratch/RFA-rights reference to player_id on one club."""
     pid = str(player_id or "")
     if not pid or team is None:
         return 0
@@ -95,6 +98,15 @@ def _purge_player_id_from_team_lists(team: Any, player_id: str) -> int:
         if len(keep) != len(rows):
             removed += len(rows) - len(keep)
             setattr(team, attr, keep)
+    rights = list(getattr(team, "rfa_rights", None) or [])
+    if rights:
+        keep_r = [r for r in rights if not (isinstance(r, dict) and str(r.get("player_id") or "") == pid)]
+        if len(keep_r) != len(rights):
+            removed += len(rights) - len(keep_r)
+            try:
+                setattr(team, "rfa_rights", keep_r)
+            except Exception:
+                _swallowed_log.debug("suppressed exception", exc_info=True)
     scratches = list(getattr(team, "scratches", None) or [])
     if scratches:
         keep_sc = []
@@ -140,12 +152,15 @@ def _resolve_trade_destination_attr(loc: str, player: Any) -> str:
     - NHL roster source → NHL roster
     - AHL / ECHL / prospect with an NHL SPC → receiving AHL (preserve affiliate level)
     - Unsigned prospect (draft rights) → receiving prospect pool
+    - RFA rights → receiving rfa_rights list (handled separately in _apply_player_move)
     - Otherwise → NHL roster
     """
     from app.sim_engine.trades.trade_asset import player_holds_nhl_spc
 
     if loc == "nhl":
         return "roster"
+    if loc == "rfa_rights":
+        return "rfa_rights"
     if loc in ("ahl", "echl", "prospect") and player_holds_nhl_spc(player):
         return "ahl_roster"
     if loc == "prospect":
@@ -167,6 +182,35 @@ def _sync_assignment_flags(player: Any, dest_attr: str) -> None:
     elif dest_attr == "prospect_pool":
         player.in_minors = True
         player.roster_location = "prospect"
+
+
+def _freeze_by_team_slice(row: Dict[str, Any], old_team: str) -> None:
+    """Park what the player did for ``old_team`` in ``row["by_team"]``.
+
+    Same shape the franchise ledger uses: the row stays the season total and
+    each previous club holds its own counting slice.
+    """
+    if not old_team:
+        return
+    by = row.setdefault("by_team", {})
+    prior: Dict[str, int] = {}
+    for sl in by.values():
+        if isinstance(sl, dict):
+            for k, v in sl.items():
+                if isinstance(v, (int, float)) and not isinstance(v, bool):
+                    prior[k] = prior.get(k, 0) + int(v)
+    snap: Dict[str, int] = {}
+    for k, v in row.items():
+        if isinstance(v, int) and not isinstance(v, bool):
+            snap[k] = int(v) - int(prior.get(k, 0))
+    if not any(snap.values()):
+        return
+    existing = by.get(old_team)
+    if isinstance(existing, dict):
+        for k, v in snap.items():
+            existing[k] = int(existing.get(k, 0) or 0) + v
+    else:
+        by[str(old_team)] = snap
 
 
 def _move_reserve_list_entry(source: Any, acq: Any, player_id: str, acquiring_team_id: Any) -> None:
@@ -204,6 +248,75 @@ def _apply_player_move(
     if player is None or idx < 0:
         raise ValueError(f"Player {asset.player_id} not in source organization during execution")
 
+    # Owned RFA rights live off-roster on team.rfa_rights — move the rights row,
+    # not a roster slot. The player object stays attached via player_ref.
+    if loc == "rfa_rights":
+        src_rights = list(getattr(source, "rfa_rights", None) or [])
+        if idx >= len(src_rights) or not isinstance(src_rights[idx], dict):
+            raise ValueError(f"RFA rights for {asset.player_id} missing during execution")
+        if str(src_rights[idx].get("player_id") or "") != str(asset.player_id):
+            raise ValueError(f"RFA rights index mismatch for {asset.player_id}")
+        entry = dict(src_rights.pop(idx))
+        setattr(source, "rfa_rights", src_rights)
+        entry["rights_team_id"] = asset.acquiring_team_id
+        # RFA movement trail: every club that has held (and traded) these rights.
+        hist = [h for h in list(entry.get("rights_history") or []) if isinstance(h, dict)]
+        hist.append({
+            "kind": "trade",
+            "from_team_id": str(asset.source_team_id),
+            "to_team_id": str(asset.acquiring_team_id),
+            "season": getattr(acq, "_season_year_hint", None) or entry.get("season_year"),
+            "qualified": bool(entry.get("qualified")),
+        })
+        entry["rights_history"] = hist[-12:]
+        entry["acquired_by_trade"] = True
+        if entry.get("player_ref") is None:
+            entry["player_ref"] = player
+        acq_rights = [
+            r for r in list(getattr(acq, "rfa_rights", None) or [])
+            if not (isinstance(r, dict) and str(r.get("player_id") or "") == str(asset.player_id))
+        ]
+        acq_rights.append(entry)
+        setattr(acq, "rfa_rights", acq_rights)
+        for field in ("nhl_rights_team_id", "rights_team_id", "team_id", "current_team_id"):
+            try:
+                if field == "team_id" or field == "current_team_id":
+                    # Keep off-roster: rights holder is not on the NHL roster.
+                    continue
+                setattr(player, field, asset.acquiring_team_id)
+            except Exception:
+                _swallowed_log.debug("suppressed exception", exc_info=True)
+        try:
+            setattr(player, "last_team_id", asset.source_team_id)
+        except Exception:
+            _swallowed_log.debug("suppressed exception", exc_info=True)
+        _purge_player_from_other_organizations(
+            team_by_id,
+            str(asset.player_id),
+            keep_team_id=str(asset.acquiring_team_id),
+        )
+        # Re-attach rights on acquirer after purge cleared other clubs (and possibly acquirer duplicates).
+        keep_rights = [
+            r for r in list(getattr(acq, "rfa_rights", None) or [])
+            if not (isinstance(r, dict) and str(r.get("player_id") or "") == str(asset.player_id))
+        ]
+        keep_rights.append(entry)
+        setattr(acq, "rfa_rights", keep_rights)
+        moved_players.append(
+            {
+                "asset_type": "player",
+                "asset_id": asset.player_id,
+                "player_name": str(getattr(player, "name", "") or entry.get("name") or asset.player_id),
+                "source_team_id": asset.source_team_id,
+                "acquiring_team_id": asset.acquiring_team_id,
+                "applied": True,
+                "retained_pct": 0.0,
+                "location": "rfa_rights",
+                "is_rfa_rights": True,
+            }
+        )
+        return
+
     list_attr = {
         "nhl": "roster",
         "ahl": "ahl_roster",
@@ -213,6 +326,8 @@ def _apply_player_move(
     src_list = list(getattr(source, list_attr, None) or [])
     if idx >= len(src_list) or str(getattr(src_list[idx], "id", "")) != str(asset.player_id):
         player, loc, idx = find_player_in_organization(source, asset.player_id)
+        if loc == "rfa_rights":
+            raise ValueError(f"Player {asset.player_id} resolved as RFA rights mid-move")
         list_attr = {
             "nhl": "roster",
             "ahl": "ahl_roster",
@@ -309,6 +424,9 @@ def _apply_player_move(
                 if int(piece.get("gp", 0) or 0) > 0:
                     splits.append(piece)
                     row["team_splits"] = splits
+                # Team totals read previous clubs from by_team. Without this slice every
+                # game he played for the old club (a goalie's GA and SA) moved to the new one.
+                _freeze_by_team_slice(row, old_tid)
             except Exception:
                 _swallowed_log.debug("suppressed exception", exc_info=True)
             row["team_id"] = str(asset.acquiring_team_id)
@@ -470,6 +588,15 @@ def execute_validated_trade(
         for _attr in _org_list_attrs():
             for _p in list(getattr(_src, _attr, None) or []) if _src is not None else []:
                 if str(getattr(_p, "id", "")) == str(_a.player_id):
+                    player_snaps.append((_p, _snapshot_player_fields(_p)))
+        if _src is not None:
+            for _entry in list(getattr(_src, "rfa_rights", None) or []):
+                if not isinstance(_entry, dict):
+                    continue
+                if str(_entry.get("player_id") or "") != str(_a.player_id):
+                    continue
+                _p = _entry.get("player_ref")
+                if _p is not None:
                     player_snaps.append((_p, _snapshot_player_fields(_p)))
         if _stats_ref is not None and isinstance(_stats_ref.get(str(_a.player_id)), dict):
             stat_snaps[str(_a.player_id)] = copy.deepcopy(_stats_ref[str(_a.player_id)])

@@ -27,8 +27,12 @@ DESPERATE_COOLDOWN_DAYS = 25
 # Spread the calls around the league: a club that just called waits, and repeat callers fade.
 CALLER_COOLDOWN_DAYS = 10
 CALLER_SEASON_SOFT_CAP = 4
-LOWBALL_CALL_CHANCE = 0.55  # share of the rest where they ask you to give up far more
-FAIR_CALL_CHANCE = 0.35  # normal calls where the club pays full value, not a lowball
+LOWBALL_CALL_CHANCE = 0.22  # share of the rest where they ask you to give up far more (was 0.55: most calls were lowballs)
+LOWBALL_FLOOR_RATIO = 2.0  # never worse than 50 cents on the dollar
+LOWBALL_UNTOUCHABLE_VALUE = 280.0  # "Franchise" tier: nobody lowballs for these
+FAIR_CALL_CHANCE = 0.35
+WANTS_PLAYER_MAX_BUILDS = 3
+SHOP_MAX_VALUE = 280.0  # clubs don't phone around shopping franchise-tier players  # finder calls per "wants your player" attempt  # normal calls where the club pays full value, not a lowball
 
 
 def _cursor(session: Any) -> int:
@@ -67,6 +71,20 @@ def active_inbound_offers(session: Any) -> List[Dict[str, Any]]:
     keep: List[Dict[str, Any]] = []
     user_tid = str(getattr(session, "user_team_id", "") or "")
     season = int(getattr(session, "season_calendar_year", 0) or 0)
+    pick_cache: Dict[str, set] = {}
+
+    def _owns_pick(tid: str, pick_id: str) -> bool:
+        # A pick the user (or the caller) has since traded away left the call open, and
+        # accepting it failed on the desk. Picks were never checked, only players.
+        if tid not in pick_cache:
+            try:
+                from app.sim_engine.trades.trade_pick_registry import serialize_team_picks
+
+                pick_cache[tid] = {str(r.get("pick_id")) for r in serialize_team_picks(league, tid) or []}
+            except Exception:
+                pick_cache[tid] = set()
+        return not pick_cache[tid] or str(pick_id) in pick_cache[tid]
+
     for o in rows:
         if int(o.get("expires_day", -1)) < now or o.get("status") in ("declined", "accepted"):
             continue
@@ -81,6 +99,11 @@ def active_inbound_offers(session: Any) -> List[Dict[str, Any]]:
         for a in list(o.get("user_gets") or []):
             if a.get("type") == "player" and owners.get(str(a.get("id"))) != str(o.get("partner_team_id")):
                 ok = False
+        if ok and league is not None:
+            for side, tid in (("user_gives", user_tid), ("user_gets", str(o.get("partner_team_id")))):
+                for a in list(o.get(side) or []):
+                    if a.get("type") == "pick" and not _owns_pick(tid, str(a.get("pick_id") or a.get("id") or "")):
+                        ok = False
         if ok:
             keep.append(o)
     session.cpu_inbound_trade_offers = keep
@@ -265,19 +288,85 @@ def decline_inbound_offer(session: Any, offer_id: str) -> Dict[str, Any]:
     for o in rows:
         if str(o.get("offer_id")) == str(offer_id):
             o["status"] = "declined"
+    for row in _call_log(session):
+        if str(row.get("offer_id")) == str(offer_id):
+            row["declined"] = True
     session.cpu_inbound_trade_offers = rows
     return {"ok": True, "offers": inbound_offers_for_ui(session)}
 
 
+CALL_LOG_KEEP = 400
+SAME_SUBJECT_DAYS = 30  # the same club calling about the same name again
+ANY_CLUB_SUBJECT_DAYS = 7  # any club calling about a name another club just called about
+DECLINED_SUBJECT_DAYS = 60  # you said no: that club doesn't call about him again for two months
+
+
+def _call_log(session: Any) -> List[Dict[str, Any]]:
+    """Every call this save has taken. The open-offer list is pruned when calls expire,
+    so the cooldowns that read it (caller cooldown, season cap, repeat-caller fade,
+    desperate cooldown) forgot each call the day it lapsed."""
+    log = getattr(session, "cpu_inbound_call_log", None)
+    if not isinstance(log, list):
+        log = []
+        try:
+            session.cpu_inbound_call_log = log
+        except Exception:
+            pass
+    return log
+
+
+def _log_call(session: Any, offer: Dict[str, Any], subject_id: str) -> None:
+    log = _call_log(session)
+    log.append({
+        "offer_id": offer.get("offer_id"),
+        "season_year": offer.get("season_year"),
+        "day": int(offer.get("created_day") or 0),
+        "partner": str(offer.get("partner_team_id") or ""),
+        "subject": str(subject_id or ""),
+        "package": [list(_loose_side_key(offer.get("user_gives"))), list(_loose_side_key(offer.get("user_gets")))],
+        "desperate": bool(offer.get("desperate")),
+        "lowball": bool(offer.get("lowball")),
+    })
+    if len(log) > CALL_LOG_KEEP:
+        del log[: len(log) - CALL_LOG_KEEP]
+
+
+def _season_log(session: Any) -> List[Dict[str, Any]]:
+    sy = int(getattr(session, "season_calendar_year", 0) or 0)
+    return [r for r in _call_log(session) if isinstance(r, dict) and int(r.get("season_year") or sy) == sy]
+
+
 def _caller_history(session: Any) -> Dict[str, List[int]]:
     """Days each club called the user this season (open, expired, accepted or declined)."""
-    sy = int(getattr(session, "season_calendar_year", 0) or 0)
     out: Dict[str, List[int]] = {}
+    for r in _season_log(session):
+        out.setdefault(str(r.get("partner") or ""), []).append(int(r.get("day") or 0))
+    sy = int(getattr(session, "season_calendar_year", 0) or 0)
+    logged = {str(r.get("offer_id")) for r in _season_log(session)}
     for o in list(getattr(session, "cpu_inbound_trade_offers", None) or []):
-        if not isinstance(o, dict) or int(o.get("season_year") or sy) != sy:
+        if not isinstance(o, dict) or int(o.get("season_year") or sy) != sy or str(o.get("offer_id")) in logged:
             continue
         out.setdefault(str(o.get("partner_team_id") or ""), []).append(int(o.get("created_day") or 0))
     return out
+
+
+def _recent_subject_ids(session: Any, today: int) -> set:
+    """Names any club called about in the last week: the phone doesn't ring twice about one guy."""
+    return {str(r.get("subject")) for r in _season_log(session) if today - int(r.get("day") or 0) < ANY_CLUB_SUBJECT_DAYS}
+
+
+def _is_repeat_call(session: Any, offer: Dict[str, Any], partner: str, subject: str, today: int) -> bool:
+    """Same club, same name inside a month (two months if you declined), or the exact
+    same package again this season: that's a rerun, not a new call."""
+    pkg = [list(_loose_side_key(offer.get("user_gives"))), list(_loose_side_key(offer.get("user_gets")))]
+    for r in _season_log(session):
+        age = today - int(r.get("day") or 0)
+        if r.get("package") == pkg:
+            return True
+        if str(r.get("partner")) == partner and str(r.get("subject")) == subject:
+            if age < (DECLINED_SUBJECT_DAYS if r.get("declined") else SAME_SUBJECT_DAYS):
+                return True
+    return False
 
 
 def _blocked_callers(session: Any) -> set:
@@ -363,6 +452,13 @@ def _stamp_lowball(offer: Dict[str, Any]) -> bool:
         return False
     if gets <= 0 or gives <= gets * 1.45:
         return False
+    # A lowball is a GM kicking tires at 50-70 cents on the dollar. Calls at 13-25 cents
+    # (McKenna for Kreider) read as broken, not cheeky, and no club phones in a lowball
+    # for a franchise piece: it just burns the relationship.
+    if gives > gets * LOWBALL_FLOOR_RATIO:
+        return False
+    if any(float(x.get("value") or 0) >= LOWBALL_UNTOUCHABLE_VALUE for x in list(offer.get("user_gives") or []) if isinstance(x, dict)):
+        return False
     offer["lowball"] = True
     offer["lopsided"] = True
     offer["call_label"] = "Lowball — you'd give up more than you get"
@@ -375,7 +471,7 @@ def _stamp_lowball(offer: Dict[str, Any]) -> bool:
 def _call_from_need(session, league, teams, user_tid, user_team, active, rng, dphase):
     """Phone only a club whose need this asset actually fills. The roll already happened."""
     from services.desperation import cached_team_needs, dump_fits_need, player_fits_need
-    from services.trade_finder import _cap_budget, find_trade_offers
+    from services.trade_finder import _cap_budget
     from services.trade_service import _ensure_trade_infrastructure
 
     already = {str(o.get("partner_team_id")) for o in active} | _blocked_callers(session)
@@ -436,7 +532,7 @@ def _call_from_need(session, league, teams, user_tid, user_team, active, rng, dp
     for i in order[:4]:
         _w, mode, asset_type, aid, tid, player = sheet[i]
         try:
-            res = find_trade_offers(
+            res = _budgeted_find(
                 session, asset_type=asset_type, asset_id=aid, mode=mode,
                 target_team_id=tid, limit=1, lead=rng.randrange(100000),
                 desperate_only=True, desperate_ttl=OFFER_LIFETIME_DAYS + 1,
@@ -478,18 +574,31 @@ def _call_wants_player(session, league, teams, user_tid, user_team, active, rng,
     if desperate:
         return None
     from app.sim_engine.trades.trade_value import _pos_group  # noqa: WPS433
-    from services.trade_finder import find_trade_offers
+    from services.trade_finder import _clause_blocked
 
     already = {str(o.get("partner_team_id")) for o in active} | _blocked_callers(session)
     busy = _targeted_ids(active)
-    target = None
-    scored: List[Any] = []
-    for _ in range(5):  # a few names come up on the call sheet before one sticks
+    tried: set = set()
+    builds = 0
+    # Up to three names come up on the call sheet. Before, the first name with any
+    # interested club was the only try: a no-trade clause or a contract nobody could fit
+    # under the cap killed the whole call (about half of them), and the eager build was
+    # then repeated word for word as a "fallback".
+    for _ in range(8):
+        if builds >= WANTS_PLAYER_MAX_BUILDS:
+            break
         cand = _pick_target(session, user_team, rng, dphase)
         if cand is None:
             return None
-        if str(getattr(cand, "id", "")) in busy:
+        pid = str(getattr(cand, "id", ""))
+        if pid in busy or pid in tried:
             continue
+        tried.add(pid)
+        try:
+            if _clause_blocked(cand):
+                continue  # he'd have to waive first; GMs call about players they can get
+        except Exception:
+            pass
         grp = _pos_group(_pos(cand))
         scored = []
         for tid, t in teams.items():
@@ -500,49 +609,48 @@ def _call_wants_player(session, league, teams, user_tid, user_team, active, rng,
             worst = same[slots - 1] if len(same) >= slots else 0.0
             gap = _ovr(cand) - worst
             if gap > 0:
-                scored.append(((gap + rng.random() * 3.0) * _caller_weight(session, tid), tid))
-        if scored:
-            target = cand
-            break
-    if target is None or not scored:
-        return None
-    scored.sort(reverse=True)
-    # Don't always take the single best fit — shuffle the top of the list.
-    head = scored[:4]
-    rng.shuffle(head)
-    scored = head + scored[4:]
-    pid = str(getattr(target, "id", ""))
-    for gap, tid in scored[:4]:
-        found: List[Dict[str, Any]] = []
-        try:
-            want_him = (not lowball) and (gap >= 5.0 or rng.random() < FAIR_CALL_CHANCE)
-            res = find_trade_offers(session, asset_type="player", asset_id=pid, mode="sell",
-                                    target_team_id=tid, limit=1, eager=want_him, lowball=lowball,
-                                    lead=rng.randrange(10))
-            found = list((res or {}).get("offers") or [])
-            if not found and not lowball:
-                res = find_trade_offers(session, asset_type="player", asset_id=pid, mode="sell",
-                                        target_team_id=tid, limit=1, eager=True, lead=0)
+                scored.append(((gap + rng.random() * 3.0) * _caller_weight(session, tid), tid, gap))
+        if not scored:
+            continue
+        scored.sort(reverse=True)
+        # Don't always take the single best fit: shuffle the top of the list.
+        head = scored[:4]
+        rng.shuffle(head)
+        for _w, tid, gap in head[:3]:
+            if builds >= WANTS_PLAYER_MAX_BUILDS:
+                break
+            found: List[Dict[str, Any]] = []
+            try:
+                want_him = (not lowball) and (gap >= 5.0 or rng.random() < FAIR_CALL_CHANCE)
+                builds += 1
+                res = _budgeted_find(session, asset_type="player", asset_id=pid, mode="sell",
+                                        target_team_id=tid, limit=1, eager=want_him, lowball=lowball,
+                                        lead=rng.randrange(10))
                 found = list((res or {}).get("offers") or [])
-        except Exception:
-            _log.debug("inbound offer build failed", exc_info=True)
-            continue
-        if not found:
-            continue
-        offer = dict(found[0])
-        if not list(offer.get("user_gets") or []):
-            continue  # a call that hands the user nothing is a cap dump, not a proposal
-        if lowball and not _stamp_lowball(offer):
-            continue
-        if gap >= 8.0 and float(offer.get("user_gets_value") or 0) > float(offer.get("user_gives_value") or 0):
-            offer["lopsided"] = True
-            offer["archetype"] = str(offer.get("archetype") or "Package") + " · they want him"
-        ident = getattr(target, "identity", None)
-        pname = str(getattr(target, "name", None) or getattr(ident, "name", None) or "one of your players")
-        offer["call_type"] = "wants_player"
-        offer["call_label"] = "Desperate — overpaying" if offer.get("desperate") else "They want your player"
-        offer["_subject"] = (tid, pid, f"{offer.get('partner_name') or tid} called about {pname}")
-        return offer
+                if not found and not lowball and not want_him and builds < WANTS_PLAYER_MAX_BUILDS:
+                    builds += 1
+                    res = _budgeted_find(session, asset_type="player", asset_id=pid, mode="sell",
+                                            target_team_id=tid, limit=1, eager=True, lead=0)
+                    found = list((res or {}).get("offers") or [])
+            except Exception:
+                _log.debug("inbound offer build failed", exc_info=True)
+                continue
+            if not found:
+                continue
+            offer = dict(found[0])
+            if not list(offer.get("user_gets") or []):
+                continue  # a call that hands the user nothing is a cap dump, not a proposal
+            if lowball and not _stamp_lowball(offer):
+                continue
+            if gap >= 8.0 and float(offer.get("user_gets_value") or 0) > float(offer.get("user_gives_value") or 0):
+                offer["lopsided"] = True
+                offer["archetype"] = str(offer.get("archetype") or "Package") + " · they want him"
+            ident = getattr(cand, "identity", None)
+            pname = str(getattr(cand, "name", None) or getattr(ident, "name", None) or "one of your players")
+            offer["call_type"] = "wants_player"
+            offer["call_label"] = "Desperate — overpaying" if offer.get("desperate") else "They want your player"
+            offer["_subject"] = (tid, pid, f"{offer.get('partner_name') or tid} called about {pname}")
+            return offer
     return None
 
 
@@ -550,7 +658,7 @@ def _call_wants_youth(session, league, teams, user_tid, user_team, active, rng, 
     """A club (usually a rebuilder) asks about one of your prospects, AHL kids or picks."""
     if desperate:
         return None
-    from services.trade_finder import find_trade_offers, _team_picks, _player_label
+    from services.trade_finder import _team_picks, _player_label
     from services.trade_service import _ensure_trade_infrastructure
 
     busy = _targeted_ids(active)
@@ -582,7 +690,7 @@ def _call_wants_youth(session, league, teams, user_tid, user_team, active, rng, 
                                    * _caller_weight(session, kv[0]) * (0.35 + rng.random())))
     for tid, _t in partners[:3]:
         try:
-            res = find_trade_offers(session, asset_type=asset_type, asset_id=aid, mode="sell",
+            res = _budgeted_find(session, asset_type=asset_type, asset_id=aid, mode="sell",
                                     target_team_id=tid, limit=1, lowball=lowball,
                                     eager=(not lowball) and rng.random() < FAIR_CALL_CHANCE + 0.1, lead=rng.randrange(10))
         except Exception:
@@ -606,7 +714,8 @@ def _call_shopping(session, league, teams, user_tid, user_team, active, rng, dph
     if desperate:
         return None
     from app.sim_engine.trades.trade_value import _pos_group  # noqa: WPS433
-    from services.trade_finder import find_trade_offers
+    from services.trade_finder import _clause_blocked, _value_player
+    from services.trade_service import _ensure_trade_infrastructure
 
     busy = _targeted_ids(active)
     already = {str(o.get("partner_team_id")) for o in active} | _blocked_callers(session)
@@ -614,7 +723,10 @@ def _call_shopping(session, league, teams, user_tid, user_team, active, rng, dph
     mine: Dict[str, List[float]] = {}
     for p in list(getattr(user_team, "roster", None) or []):
         mine.setdefault(_pos_group(_pos(p)), []).append(_ovr(p))
-    slot_n = {"G": 1, "D": 4, "C": 2, "W": 4}
+    # The weakest DRESSED slot (2 G, 6 D, 4 C, 8 W). Using the top slots only meant that
+    # for a deep roster just the league's stars counted as upgrades, nobody could afford
+    # them at a fair price, and every shopping call that got through was a lowball.
+    slot_n = {"G": 2, "D": 6, "C": 4, "W": 8}
     floor: Dict[str, float] = {}
     for grp, n in slot_n.items():
         vals = sorted(mine.get(grp, []), reverse=True)
@@ -632,9 +744,16 @@ def _call_shopping(session, league, teams, user_tid, user_team, active, rng, dph
             upgrade = _ovr(p) - floor.get(grp, 0.0)
             if upgrade <= 0:
                 continue
+            try:
+                if _clause_blocked(p):
+                    continue  # a club can't shop a player who can veto the move
+            except Exception:
+                pass
             ident = getattr(p, "identity", None)
             age = int(getattr(ident, "age", None) or getattr(p, "age", 0) or 0)
-            w = upgrade
+            # A real upgrade is enough. Weighting by the raw gap put the league's stars at
+            # the top of every call sheet, and no fair package for them ever came together.
+            w = min(upgrade, 8.0)
             if direction == "rebuild" and age >= 28:
                 w *= 1.8  # sellers move veterans
             c = getattr(p, "contract", None)
@@ -645,12 +764,27 @@ def _call_shopping(session, league, teams, user_tid, user_team, active, rng, dph
     if not cands:
         return None
     cands.sort(key=lambda c: c[0], reverse=True)
-    head = cands[:8]
+    # Clubs shop players you can actually pay for: skip franchise-tier names.
+    head = []
+    try:
+        ctx = _ensure_trade_infrastructure(session)
+    except Exception:
+        ctx = None
+    for row in cands:
+        if len(head) >= 8:
+            break
+        if ctx is not None:
+            try:
+                if _value_player(row[2], teams.get(row[1]), user_team, league, ctx) >= SHOP_MAX_VALUE:
+                    continue
+            except Exception:
+                pass
+        head.append(row)
     rng.shuffle(head)
-    for _w, tid, p in head[:3]:
+    for _w, tid, p in head[:2]:
         pid = str(getattr(p, "id", ""))
         try:
-            res = find_trade_offers(session, asset_type="player", asset_id=pid, mode="buy",
+            res = _budgeted_find(session, asset_type="player", asset_id=pid, mode="buy",
                                     target_team_id=tid, limit=1, lowball=lowball,
                                     lead=rng.randrange(100000))
         except Exception:
@@ -671,11 +805,59 @@ def _call_shopping(session, league, teams, user_tid, user_team, active, rng, dph
     return None
 
 
+def _md_at(session: Any, idx: int) -> tuple:
+    cal = getattr(session, "nhl_calendar", None) or []
+    try:
+        iso = str((cal[int(idx)] or {}).get("iso") or "") if 0 <= int(idx) < len(cal) else ""
+        return int(iso[5:7]), int(iso[8:10])
+    except (TypeError, ValueError, IndexError):
+        return 0, 0
+
+
+def _in_freeze(session: Any, idx: int) -> bool:
+    try:
+        from services.gm_powers import FREEZE_END, FREEZE_START
+    except Exception:
+        FREEZE_START, FREEZE_END = (12, 19), (12, 27)
+    m, d = _md_at(session, idx)
+    return m == FREEZE_START[0] and FREEZE_START[1] <= d <= FREEZE_END[1]
+
+
+def _call_window(session: Any, idx: int, days_left: int) -> int:
+    """Days the call stays open past today, or -1 when no deal can be made today.
+
+    Calls used to come in through the holiday freeze and lapse inside it, and calls in
+    deadline week stayed "open" after the deadline: either way they could never be
+    accepted. The window now ends the day before the freeze and on deadline day."""
+    if _in_freeze(session, idx):
+        return -1
+    window = min(OFFER_LIFETIME_DAYS, max(0, int(days_left)))
+    for k in range(1, window + 1):
+        if _in_freeze(session, idx + k):
+            return k - 1
+    return window
+
+
 CALL_TYPES = (
-    ("wants_player", _call_wants_player, 0.45),
-    ("shopping", _call_shopping, 0.33),
+    ("wants_player", _call_wants_player, 0.50),
+    ("shopping", _call_shopping, 0.28),
     ("wants_youth", _call_wants_youth, 0.22),
 )
+
+
+# The trade finder is the costliest thing a sim day does (~0.25 s a build). One call
+# gets a fixed number of builds across all its attempts; past that, no call today.
+INBOUND_BUILD_BUDGET = 5
+_BUILD_LEFT = [INBOUND_BUILD_BUDGET]
+
+
+def _budgeted_find(session: Any, **kw: Any) -> Dict[str, Any]:
+    if _BUILD_LEFT[0] <= 0:
+        return {}
+    _BUILD_LEFT[0] -= 1
+    from services.trade_finder import find_trade_offers  # noqa: WPS433
+
+    return find_trade_offers(session, **kw)
 
 
 def maybe_generate_inbound_offer(session: Any, calendar_idx: int, *, _pass: int = 0) -> Optional[Dict[str, Any]]:
@@ -699,12 +881,16 @@ def maybe_generate_inbound_offer(session: Any, calendar_idx: int, *, _pass: int 
         days_left, dphase = 99, 0.0
     if days_left < 0:
         return None
+    window = _call_window(session, int(calendar_idx), days_left)
+    if window < 0:
+        return None  # holiday roster freeze: nobody can make a deal, so nobody calls
     chance = DEADLINE_DAILY_CHANCE if 0 <= days_left <= 7 else BASE_DAILY_CHANCE + 0.10 * dphase
     _sy = int(getattr(session, "season_calendar_year", 0) or 0)
     seed = zlib.crc32(f"inbound|{getattr(session, 'session_id', '')}|{_sy}|{int(calendar_idx)}|{int(_pass)}".encode("utf-8"))
     rng = random.Random(seed)
     if _pass == 0 and rng.random() >= chance:
         return None
+    _BUILD_LEFT[0] = INBOUND_BUILD_BUDGET if _pass == 0 else 3
 
     user_tid = str(getattr(session, "user_team_id", "") or "")
     teams = {str(getattr(t, "team_id", "")): t for t in list(getattr(league, "teams", None) or [])}
@@ -722,13 +908,17 @@ def maybe_generate_inbound_offer(session: Any, calendar_idx: int, *, _pass: int 
     # player, or dump theirs at a discount). Never more than one open at once.
     has_desperate = any(o.get("desperate") for o in active)
     last_desp = max([int(o.get("created_day") or -999) for o in list(getattr(session, "cpu_inbound_trade_offers", None) or [])
-                     if isinstance(o, dict) and o.get("desperate") and int(o.get("season_year") or _sy) == _sy] or [-999])
+                     if isinstance(o, dict) and o.get("desperate") and int(o.get("season_year") or _sy) == _sy]
+                    + [int(r.get("day") or -999) for r in _season_log(session) if r.get("desperate")] or [-999])
     if int(calendar_idx) - last_desp < DESPERATE_COOLDOWN_DAYS:
         has_desperate = True
     d_chance = DESPERATE_CALL_CHANCE_DEADLINE if 0 <= days_left <= 7 else DESPERATE_CALL_CHANCE
     want_desperate = (not has_desperate) and rng.random() < d_chance
     want_lowball = (not want_desperate) and rng.random() < LOWBALL_CALL_CHANCE
     offer = None
+    # Names just called about count as busy for every club this week.
+    seen = [{"user_gives": [{"id": sid}]} for sid in _recent_subject_ids(session, int(calendar_idx))]
+    active = list(active) + seen
     # The roll only decides whether to look. No club with a real need means no desperate call.
     if want_desperate:
         try:
@@ -741,13 +931,19 @@ def maybe_generate_inbound_offer(session: Any, calendar_idx: int, *, _pass: int 
         attempts += [(k, f, False, True) for k, f, _w in ordered]
     if not offer:
         attempts += [(k, f, False, False) for k, f, _w in ordered]
-    for _kind, fn, desp, low in attempts:
+    # Each attempt runs the trade finder (the priciest thing in a sim day). Four tries is
+    # plenty: a call that can't be built in four just doesn't happen today.
+    for _kind, fn, desp, low in attempts[:4]:
         try:
             offer = fn(session, league, teams, user_tid, user_team, active, rng, dphase, desperate=desp, lowball=low)
         except Exception:
             _log.debug("inbound call %s failed", _kind, exc_info=True)
             offer = None
         if offer:
+            p_tid, s_id, _h = offer.get("_subject") or ("", "", "")
+            if _is_repeat_call(session, offer, str(p_tid), str(s_id), int(calendar_idx)):
+                offer = None
+                continue
             break
     if not offer:
         return None
@@ -759,7 +955,7 @@ def maybe_generate_inbound_offer(session: Any, calendar_idx: int, *, _pass: int 
             "season_year": _sy,
             "inbound": True,
             "created_day": int(calendar_idx),
-            "expires_day": int(calendar_idx) + OFFER_LIFETIME_DAYS,
+            "expires_day": int(calendar_idx) + window,
             "status": "open",
             "headline": headline,
         }
@@ -767,6 +963,7 @@ def maybe_generate_inbound_offer(session: Any, calendar_idx: int, *, _pass: int 
     rows = list(getattr(session, "cpu_inbound_trade_offers", None) or [])
     rows.append(offer)
     session.cpu_inbound_trade_offers = rows
+    _log_call(session, offer, str(subject_id))
     try:
         from services.franchise_sim import _append_showcase_popup
 
@@ -779,7 +976,14 @@ def maybe_generate_inbound_offer(session: Any, calendar_idx: int, *, _pass: int 
         gets = _join([_asset_phrase(a) for a in list(offer.get("user_gets") or [])[:3]]) or "a package"
         gives = _join([_asset_phrase(a) for a in list(offer.get("user_gives") or [])[:3]]) or "nothing"
         why = str((offer.get("desperation") or {}).get("reason") or "")
-        summary = f"You'd send {gives}. You'd get {gets}. The offer is open for {OFFER_LIFETIME_DAYS} days — review the full breakdown in the Trade Hub."
+        if window <= 0:
+            open_for = "today only"
+        else:
+            open_for = f"for {window + 1} days" if window < OFFER_LIFETIME_DAYS else f"for {OFFER_LIFETIME_DAYS} days"
+        why_short = ""
+        if window < OFFER_LIFETIME_DAYS:
+            why_short = " (the deadline is close)" if days_left <= OFFER_LIFETIME_DAYS else " (the holiday freeze starts soon)"
+        summary = f"You'd send {gives}. You'd get {gets}. The offer is open {open_for}{why_short}. Review the full breakdown in the Trade Hub."
         if why:
             summary = f"Why they're desperate: {why} {summary}"
         _append_showcase_popup(

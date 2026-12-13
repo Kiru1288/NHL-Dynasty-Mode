@@ -21,6 +21,7 @@ const StatsCentralScreen = React.lazy(() =>
   import("./screens/StatsCentralScreen").then((m) => ({ default: m.StatsCentralScreen }))
 );
 const CalendarScreen = React.lazy(() => import("./screens/CalendarScreen"));
+const SeasonHubScreen = React.lazy(() => import("./screens/CalendarScreen").then((m) => ({ default: m.SeasonHubScreen })));
 const SettingsScreen = React.lazy(() =>
   import("./screens/SettingsScreen").then((m) => ({ default: m.SettingsScreen }))
 );
@@ -28,6 +29,7 @@ const OfficeScreen = React.lazy(() =>
   import("./screens/OfficeScreen").then((m) => ({ default: m.OfficeScreen }))
 );
 const TradeHub = React.lazy(() => import("./screens/TradeHub"));
+const DeadlineDayScreen = React.lazy(() => import("./screens/TradeHub").then((m) => ({ default: m.DeadlineDayScreen })));
 const DraftClass = React.lazy(() => import("./screens/DraftClass"));
 const DraftLottery = React.lazy(() => import("./screens/DraftLottery"));
 const TeamNeeds = React.lazy(() => import("./screens/TeamNeeds"));
@@ -252,29 +254,33 @@ function GameRoot() {
 
   return (
     <GameCanvas>
-      <Suspense fallback={<ScreenLoadingFallback label="Loading screen…" />}>
-        {screen === SCREENS.SETUP && (
-          <Suspense fallback={<SetupScreenFallback />}>
-            <SetupScreen />
-          </Suspense>
-        )}
-        {(screen === SCREENS.HUB || hubKept) && (
-          // The hub stays mounted (hidden) once visited: coming back used to rebuild the
-          // WebGL context, scene, shaders and textures (~0.8 s of main-thread work).
+      {screen === SCREENS.SETUP && (
+        <Suspense fallback={<SetupScreenFallback />}>
+          <SetupScreen />
+        </Suspense>
+      )}
+      {(screen === SCREENS.HUB || hubKept) && (
+        // Own Suspense boundary: a menu that is still loading must not unmount the
+        // office. display:none also drops the WebGL context, so a parked hub stays
+        // in layout (invisible, no pointer) and wakes when you come back.
+        <Suspense fallback={null}>
           <div
-            className="hub-keepalive"
+            className={`hub-keepalive${screen === SCREENS.HUB ? "" : " is-parked"}`}
             data-keepalive-hidden={screen === SCREENS.HUB ? undefined : "true"}
-            style={{ display: screen === SCREENS.HUB ? "contents" : "none" }}
+            inert={screen === SCREENS.HUB ? undefined : true}
           >
             <ScreenErrorBoundary name="hub">
               <HubScreen active={screen === SCREENS.HUB} />
             </ScreenErrorBoundary>
           </div>
-        )}
-        {screen !== SCREENS.HUB ? (
+        </Suspense>
+      )}
+      {screen !== SCREENS.HUB ? (
+      <Suspense fallback={<ScreenLoadingFallback label="Loading screen…" />}>
         <ScreenErrorBoundary key={screen} name={screen} onHub={() => setScreen(SCREENS.HUB)}>
         {screen === SCREENS.ROSTER && <RosterScreen />}
         {screen === SCREENS.CALENDAR && <CalendarScreen />}
+        {screen === SCREENS.SEASON_HUB && <SeasonHubScreen />}
         {screen === SCREENS.SIM_TRACKER && (
           <SimTracker onExit={() => setScreen(SCREENS.CALENDAR)} />
         )}
@@ -289,6 +295,7 @@ function GameRoot() {
         {screen === SCREENS.PENALTY_KILL && <EditLines />}
         {screen === SCREENS.STATS && <StatsCentralScreen />}
         {screen === SCREENS.TRADE && <TradeHub />}
+        {screen === SCREENS.DEADLINE_DAY && <DeadlineDayScreen />}
         {screen === SCREENS.DRAFT_CLASS && <DraftClass />}
         {screen === SCREENS.DRAFT_LOTTERY && <DraftLottery />}
         {screen === SCREENS.TEAM_NEEDS && <TeamNeeds />}
@@ -305,12 +312,57 @@ function GameRoot() {
         {screen === SCREENS.SETTINGS && <SettingsScreen />}
         {screen === SCREENS.PLACEHOLDER && <CommandPlaceholderScreen />}
         </ScreenErrorBoundary>
-        ) : null}
       </Suspense>
+      ) : null}
       <Suspense fallback={null}>
         <PuckBuddy />
       </Suspense>
+      <DeadlineInvite screen={screen} />
     </GameCanvas>
+  );
+}
+
+/** The sim stopped on trade deadline day: join the war room or hand it to the staff. */
+function DeadlineInvite({ screen }) {
+  const { franchiseState, setScreen, mergeFranchiseState, resumeInterruptedSim } = useGameUI();
+  const [hiddenAt, setHiddenAt] = React.useState(null);
+  const [busy, setBusy] = React.useState(false);
+  const pending = Boolean(franchiseState?.flags?.deadline_day_pending);
+  // "Not yet" hides it until the next state refresh (a blocked sim brings it back).
+  if (!pending || screen === SCREENS.DEADLINE_DAY || screen === SCREENS.SETUP || (hiddenAt !== null && hiddenAt === franchiseState)) return null;
+  const skip = async () => {
+    setBusy(true);
+    try {
+      const { skipDeadlineDay } = await import("./services/franchiseService");
+      const r = await skipDeadlineDay();
+      if (r?.state) mergeFranchiseState?.(r.state);
+      // Staff handoff clears the block — pick up any paused bulk (season / week) sim.
+      resumeInterruptedSim?.();
+    } catch (e) {
+      // Leave the invite up; the sim stays blocked until the day is handled.
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="ddi" role="dialog" aria-label="Deadline Day">
+      <div className="ddi-card">
+        <div className="ddi-phones" aria-hidden="true"><i>☎</i><i>☎</i><i>☎</i></div>
+        <span className="ddi-kicker">Breaking · trade deadline</span>
+        <h2><span>IT'S</span> DEADLINE DAY!</h2>
+        <p>Thirty-one GMs are dialling. The panel is caffeinated. The fax machine is warming up. The buzzer goes at 3:00 PM.</p>
+        <ul className="ddi-bullets">
+          <li>☎ Live calls: accept, hang up, or call a GM's bluff</li>
+          <li>📺 Watch the league trade in real time</li>
+          <li>☕ Six coffees: shop players, leak rumours, chase targets</li>
+        </ul>
+        <div className="ddi-acts">
+          <button type="button" className="ddw-btn is-go is-big" onClick={() => setScreen(SCREENS.DEADLINE_DAY)}>Join the frenzy ▶</button>
+          <button type="button" className="ddw-btn" disabled={busy} onClick={skip}>{busy ? "Staff on the phones…" : "Let my staff handle it"}</button>
+          <button type="button" className="ddi-later" onClick={() => setHiddenAt(franchiseState)}>Not yet</button>
+        </div>
+      </div>
+    </div>
   );
 }
 

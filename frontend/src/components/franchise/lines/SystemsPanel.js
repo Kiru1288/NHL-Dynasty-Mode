@@ -24,9 +24,16 @@ function FitPill({ v, grade }) {
   return <b className={`sys-fit ${tone(v)}`} title={v != null ? `Fit ${v}` : ""}>{grade || v || "—"}</b>;
 }
 
-function Chip({ c }) {
+/** Effects read as hockey, not coefficients; the exact number is on hover and in "Exact numbers". */
+function effectWord(pct) {
+  const a = Math.abs(Number(pct) || 0);
+  return a >= 12 ? "a lot" : a >= 5 ? "noticeably" : "slightly";
+}
+function Chip({ c, exact = false }) {
   const sign = c.pct > 0 ? "+" : "";
-  return <span className={`syh-chip is-${c.tone}`}>{sign}{c.pct}% {c.label}</span>;
+  if (exact) return <span className={`syh-chip is-${c.tone}`}>{sign}{c.pct}% {c.label}</span>;
+  const dir = c.pct > 0 ? "▲" : c.pct < 0 ? "▼" : "•";
+  return <span className={`syh-chip is-${c.tone}`} title={`${sign}${c.pct}% vs a league-average club`}>{dir} {c.label} <i>{effectWord(c.pct)}</i></span>;
 }
 
 function LearnBar({ v, max }) {
@@ -36,6 +43,38 @@ function LearnBar({ v, max }) {
       <i style={{ width: `${pct}%` }} />
     </span>
   );
+}
+
+const sgn = (v, d = 1) => (v == null ? "—" : `${v > 0 ? "+" : ""}${Number(v).toFixed(d)}`);
+const pct3 = (v) => (v == null ? "—" : `.${String(Math.round(v * 1000)).padStart(3, "0")}`);
+function verdict(p) {
+  if (!p) return "";
+  const pts = p.season_points || 0;
+  if (pts >= 3) return "A real edge for this roster";
+  if (pts >= 1) return "A small edge";
+  if (pts > -1) return "Close to a wash";
+  if (pts > -3) return "Costs you a little";
+  return "Works against this roster";
+}
+
+/** Scoresheet terms for one option: goals, attempts, PIM per game and points over a season. */
+function Scoresheet({ p, compact = false }) {
+  if (!p) return null;
+  const tone = (v, good) => (v == null || Math.abs(v) < 0.005 ? "" : (v > 0) === good ? "is-up" : "is-down");
+  if (compact) {
+    return <div className="syh-score syh-score--compact">
+      <span className={tone(p.diff_pg, true)}><b>{sgn(p.diff_pg, 2)}</b> goal diff / gm</span>
+      <span className={tone(p.season_points, true)}><b>{sgn(p.season_points, 1)}</b> pts / season</span>
+    </div>;
+  }
+  return <div className="syh-score">
+    <span className={tone(p.gf_pg, true)}><b>{sgn(p.gf_pg, 2)}</b>Goals for / gm</span>
+    <span className={tone(p.ga_pg, false)}><b>{sgn(p.ga_pg, 2)}</b>Goals against / gm</span>
+    <span className={tone(p.attempts_for, true)}><b>{sgn(p.attempts_for, 1)}</b>Attempts for / gm</span>
+    <span className={tone(p.attempts_against, false)}><b>{sgn(p.attempts_against, 1)}</b>Attempts against / gm</span>
+    <span className={tone(p.pim_pg, false)}><b>{sgn(p.pim_pg, 1)}</b>PIM / gm</span>
+    <span className={`is-big ${tone(p.season_points, true)}`}><b>{sgn(p.season_points, 1)}</b>Points over 82 ({sgn(p.season_goal_diff, 0)} GD)</span>
+  </div>;
 }
 
 const STAT_ROWS = [
@@ -177,8 +216,11 @@ export default function SystemsPanel({ lineState, playerMap }) {
                   <article
                     key={o.key}
                     className={`syh-opt ${cls}${o.key === c.selected ? " is-run" : ""}`}
-                    style={{ transform: `translateX(${d * 58}%) scale(${d === 0 ? 1 : 0.82}) rotateY(${d * -18}deg)`, zIndex: 10 - Math.abs(d) }}
+                    role="button"
+                    tabIndex={0}
+                    aria-pressed={d === 0}
                     onClick={() => setOptIdx(i)}
+                    onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setOptIdx(i); } }}
                   >
                     {o.key === c.selected ? <em className="syh-opt__run">Running</em> : null}
                     <div className="syh-opt__top">
@@ -190,6 +232,8 @@ export default function SystemsPanel({ lineState, playerMap }) {
                       <span>Team fit <FitPill v={o.team_fit} grade={o.grade} /></span>
                       <span>Learned <LearnBar v={o.learned} max={data.learn_max} /></span>
                     </div>
+                    <small className="syh-opt__clubs">{o.clubs_running ? `${o.clubs_running} club${o.clubs_running === 1 ? "" : "s"} run it` : "No club runs it"}</small>
+                    {o.projection ? <Scoresheet p={o.projection} compact /> : null}
                     {d === 0 ? (
                       <>
                         <div className="syh-chips">{(o.chips || []).map((ch, k) => <Chip key={k} c={ch} />)}</div>
@@ -216,11 +260,59 @@ export default function SystemsPanel({ lineState, playerMap }) {
 
       {/* ------------------------------------------------ overall impact */}
       <section className="sys-card syh-profile">
-        <h4>What your 12 systems do to your numbers (vs. a league-average club)</h4>
+        <h4>How your systems change your game</h4>
         <div className="syh-chips">
           {(data.profile_chips || []).length ? data.profile_chips.map((ch) => <Chip key={ch.stat} c={ch} />) : <span className="sys-empty">Right on the league norm.</span>}
         </div>
+        {(data.profile_chips || []).length ? <details className="syh-exact">
+          <summary>Exact numbers</summary>
+          <div className="syh-chips">{data.profile_chips.map((ch) => <Chip key={ch.stat} c={ch} exact />)}</div>
+        </details> : null}
       </section>
+
+      <div className="syh-intel">
+        <section className="sys-card syh-intel__impact">
+          <h3>What {focus?.label} would do for you</h3>
+          {detail?.projection ? <>
+            <p className="syh-verdict">{verdict(detail.projection)} <small>(match {detail.projection.match})</small></p>
+            <Scoresheet p={detail.projection} />
+            <small className="syh-sub">{detail.projection.note}</small>
+          </> : <p className="sys-empty">Working it out…</p>}
+        </section>
+        <section className="sys-card syh-intel__usage">
+          <h3>Who runs it this season</h3>
+          {detail?.usage ? <>
+            <div className="syh-vs">
+              <span><b>{detail.usage.summary.teams}</b>clubs</span>
+              <span><b>{pct3(detail.usage.summary.pts_pct)}</b>pts% <i>vs {pct3(detail.usage.rest.pts_pct)} rest</i></span>
+              <span><b>{detail.usage.summary.gf_pg ?? "—"}</b>GF/gm <i>vs {detail.usage.rest.gf_pg ?? "—"}</i></span>
+              <span><b>{detail.usage.summary.ga_pg ?? "—"}</b>GA/gm <i>vs {detail.usage.rest.ga_pg ?? "—"}</i></span>
+            </div>
+            <ol className="sys-list syh-clubs">
+              {detail.usage.clubs.map((cl) => (
+                <li key={cl.team_id} className={cl.user ? "is-you" : ""}>
+                  <span><strong>{cl.abbr || cl.name}{cl.user ? " (you)" : ""}</strong><small>{cl.gp} GP</small></span>
+                  <em>{pct3(cl.pts_pct)} · {cl.gf_pg ?? "—"} GF · {cl.ga_pg ?? "—"} GA</em>
+                </li>
+              ))}
+              {!detail.usage.clubs.length ? <li className="sys-empty">Nobody runs it right now. Be the first.</li> : null}
+            </ol>
+          </> : <p className="sys-empty">Checking the league…</p>}
+        </section>
+        <section className="sys-card syh-intel__history">
+          <h3>League history</h3>
+          {detail?.history && detail.history.seasons_tracked ? <>
+            <div className="syh-vs">
+              <span><b>{detail.history.teams}</b>team-seasons</span>
+              <span><b>{pct3(detail.history.pts_pct)}</b>pts%</span>
+              <span><b>{detail.history.playoff_trips}</b>playoff trips</span>
+              <span><b>{detail.history.cups}</b>Cups <i>{detail.history.finals} Finals</i></span>
+            </div>
+            {detail.history.best ? <p className="syh-best">Best season with it: <strong>{detail.history.best.name}</strong> {detail.history.best.season} · {detail.history.best.record}{detail.history.best.champion ? " · won the Cup" : ""}</p> : null}
+            <small className="syh-sub">Across {detail.history.seasons_tracked} archived season{detail.history.seasons_tracked === 1 ? "" : "s"} of this save.</small>
+          </> : <p className="sys-empty">History starts when this season is archived. Every club's systems are recorded from then on, with records, playoff runs and Cups.</p>}
+        </section>
+      </div>
 
       <div className="sys-grid">
         <section className="sys-card">
@@ -228,7 +320,7 @@ export default function SystemsPanel({ lineState, playerMap }) {
           <ol className="sys-list syh-yours">
             {(yours || []).map((r) => (
               <li key={r.id} className={openRow === r.id ? "is-open" : ""} onClick={() => setOpenRow(openRow === r.id ? "" : r.id)}>
-                <span><strong>{r.name}</strong><small>{r.pos} · {r.ovr} OVR{r.learned ? ` · learned +${r.learned}` : ""}</small></span>
+                <span><strong>{r.name}</strong><small>{r.pos} · {Math.round(Number(r.ovr) || 0)} OVR{r.learned ? ` · learned +${r.learned}` : ""}</small></span>
                 <LearnBar v={r.learned} max={data.learn_max} />
                 <FitPill v={r.fit} grade={r.grade} />
                 {openRow === r.id && r.skills ? (
@@ -238,7 +330,7 @@ export default function SystemsPanel({ lineState, playerMap }) {
                         <span>{s.label}</span><b>{s.rating}</b><i>{s.pull >= 0 ? "+" : ""}{s.pull}</i>
                       </div>
                     ))}
-                    <small>Base {r.base} + learned {r.learned} = {r.fit}</small>
+                    <small>{r.learned ? "Includes what he has already learned of it." : "He hasn't learned it yet."}</small>
                   </div>
                 ) : null}
               </li>
@@ -252,7 +344,7 @@ export default function SystemsPanel({ lineState, playerMap }) {
           <ol className="sys-list">
             {(league || []).map((r) => (
               <li key={r.id}>
-                <span><strong>{r.name}</strong><small>{r.team_abbr} · {r.pos} · {r.ovr} OVR{r.cap_m != null ? ` · $${r.cap_m.toFixed(2)}M` : ""}</small></span>
+                <span><strong>{r.name}</strong><small>{r.team_abbr} · {r.pos} · {Math.round(Number(r.ovr) || 0)} OVR{r.cap_m != null ? ` · $${r.cap_m.toFixed(2)}M` : ""}</small></span>
                 <button type="button" className="sys-trade" onClick={() => tradeFor(r)}>Trade ›</button>
                 <FitPill v={r.fit} grade={r.grade} />
               </li>
@@ -300,13 +392,15 @@ export default function SystemsPanel({ lineState, playerMap }) {
       <section className="sys-card sys-linefit">
         <div className="sys-linefit__head">
           <h3>Line fit finder</h3>
-          <p>Pick a unit, then fill its open spot or replace someone. Ranked by chemistry with the others (55%), fit with your systems (25%) and overall (20%).</p>
+          <p>Pick a unit, then fill its open spot or replace someone. Ranked mostly by how he'd click with the others, then system fit and overall.</p>
         </div>
-        <div className="sys-linefit__units">
-          {units.map((u) => (
-            <button key={u.key} type="button" className={u.key === unitKey ? "is-on" : ""} onClick={() => findFits(u.key)}>{u.label}</button>
-          ))}
-        </div>
+        <label className="sys-linefit__pick">
+          <span>Unit</span>
+          <select value={unitKey} onChange={(e) => e.target.value && findFits(e.target.value)}>
+            <option value="">Choose a line or pair…</option>
+            {units.map((u) => <option key={u.key} value={u.key}>{u.label}</option>)}
+          </select>
+        </label>
         {unit ? (
           <div className="sys-linefit__replace">
             <span>Replace:</span>
@@ -324,8 +418,8 @@ export default function SystemsPanel({ lineState, playerMap }) {
               <ol className="sys-list">
                 {(fit.league || []).map((r) => (
                   <li key={r.id}>
-                    <span><strong>{r.name}</strong><small>{r.team_abbr} · {r.pos} · {r.ovr} OVR{r.cap_m != null ? ` · $${r.cap_m.toFixed(2)}M` : ""}</small></span>
-                    <em>Chem {r.chemistry} · Sys {r.grade}</em>
+                    <span><strong>{r.name}</strong><small>{r.team_abbr} · {r.pos} · {Math.round(Number(r.ovr) || 0)} OVR{r.cap_m != null ? ` · $${r.cap_m.toFixed(2)}M` : ""}</small></span>
+                    <em>Chemistry {r.chemistry} · system {r.grade}</em>
                     <button type="button" className="sys-trade" onClick={() => tradeFor(r)}>Trade ›</button>
                     <FitPill v={Math.round(r.score)} />
                   </li>
@@ -337,8 +431,8 @@ export default function SystemsPanel({ lineState, playerMap }) {
               <ol className="sys-list">
                 {(fit.yours || []).map((r) => (
                   <li key={r.id}>
-                    <span><strong>{r.name}</strong><small>{r.pos} · {r.ovr} OVR</small></span>
-                    <em>Chem {r.chemistry} · Sys {r.grade}</em>
+                    <span><strong>{r.name}</strong><small>{r.pos} · {Math.round(Number(r.ovr) || 0)} OVR</small></span>
+                    <em>Chemistry {r.chemistry} · system {r.grade}</em>
                     <FitPill v={Math.round(r.score)} />
                   </li>
                 ))}

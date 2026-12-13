@@ -6,8 +6,9 @@ import React, {
   useRef,
   useState,
 } from "react";
-import { getAhlLedger, getEchlLedger, getEuropeLedger, getInternationalHub, getPlayoffStats, getProspectLedger, getStatsCentral, peekStatsCentral } from "../services/franchiseService";
+import { getAhlLedger, getEchlLedger, getEuropeLedger, getInternationalHub, getPlayoffStats, getProspectLedger, getStatsCentral, getSummerTourneys, peekStatsCentral } from "../services/franchiseService";
 import InternationalTournamentMenu from "../events/internationalTournament/InternationalTournamentMenu";
+import { flagApiUrl } from "../utils/countryFlags";
 import { formatFranchiseApiError, isExpiredFranchiseSessionError } from "../services/api";
 import { useGameUI, useFranchiseState } from "../game/GameUIContext";
 import { AnyPlayerDossier, UniversalPlayerSearch } from "./RosterScreen";
@@ -1697,18 +1698,12 @@ function normalizeStatsCentral(franchiseState) {
 ========================================================= */
 
 const TABS = [
-  { id: "team_stats", label: "Teams", section: "Team Stats" },
-  { id: "player_stats", label: "Players", section: "Player Stats" },
-  { id: "league_leaders", label: "Leaders", section: "League Leaders" },
-  { id: "playoffs", label: "Playoffs", section: "Playoffs" },
-  { id: "prospects", label: "Prospects", section: "Prospects" },
-];
-
-const SC_LEAGUES = [
-  { id: "nhl", label: "NHL", name: "NHL" },
-  { id: "ahl", label: "AHL", name: "AHL" },
-  { id: "echl", label: "ECHL", name: "ECHL" },
-  { id: "europe", label: "Europe", name: "European leagues" },
+  { id: "team_stats", label: "TEAM STATS" },
+  { id: "player_stats", label: "PLAYER STATS" },
+  { id: "league_leaders", label: "LEAGUE LEADERS" },
+  { id: "playoffs", label: "PLAYOFFS" },
+  { id: "prospects", label: "PROSPECTS" },
+  { id: "summer", label: "SUMMER TOURNEYS" },
 ];
 
 const AHL_TABS = ["team_stats", "player_stats", "league_leaders"];
@@ -1718,6 +1713,7 @@ function normalizeStatsMenu(tabId) {
   if (["players", "goalies", "advanced", "compare"].includes(tabId)) return "player_stats";
   if (["leaders", "awards"].includes(tabId)) return "league_leaders";
   if (tabId === "playoff") return "playoffs";
+  if (["summer", "worlds", "international"].includes(tabId)) return "summer";
   return ["team_stats", "player_stats", "league_leaders", "playoffs", "prospects"].includes(tabId) ? tabId : "team_stats";
 }
 
@@ -1734,111 +1730,9 @@ const PLAYER_SUBMENUS = [
 ];
 
 const LEAGUE_LEADER_VIEWS = [
-  { id: "leaders", label: "Category Leaders" },
-  { id: "awards", label: "Award Races" },
+  { id: "leaders", label: "Leaders" },
+  { id: "awards", label: "Awards" },
 ];
-
-/* =========================================================
-   SHARED PAGE CHROME
-   Every Stats Central page uses the same tiers, top to bottom:
-     1. hero        back · title · league switch (NHL / AHL / ECHL / Europe)
-     2. sections    Teams · Players · Leaders · Playoffs · Prospects
-     3. page bar    what you are looking at: heading + view tabs
-     4. filter row  how it is filtered: show · groups · search · reset
-   Pages never build their own header; they pass content to ScPageBar.
-========================================================= */
-function ScSegmented({ label, value, onChange, options, className = "" }) {
-  return (
-    <div className={`scn-seg ${className}`.trim()} role="group" aria-label={label || undefined}>
-      {label ? <span className="scn-label">{label}</span> : null}
-      <div className="scn-seg__opts">
-        {options.map(([id, text]) => (
-          <button
-            key={id}
-            type="button"
-            className={value === id ? "is-active" : ""}
-            aria-pressed={value === id}
-            onClick={() => onChange(id)}
-          >
-            {text}
-          </button>
-        ))}
-      </div>
-    </div>
-  );
-}
-
-function ScSelect({ label, value, onChange, children }) {
-  return (
-    <label className="scn-field">
-      <span className="scn-label">{label}</span>
-      <select value={value} onChange={(event) => onChange(event.target.value)} aria-label={label}>
-        {children}
-      </select>
-    </label>
-  );
-}
-
-function ScSearch({ value, onChange, placeholder }) {
-  return (
-    <label className="scn-search">
-      <span aria-hidden="true">⌕</span>
-      <input
-        type="search"
-        value={value}
-        onChange={(event) => onChange(event.target.value)}
-        placeholder={placeholder}
-        aria-label={placeholder}
-      />
-    </label>
-  );
-}
-
-function ScPageBar({ eyebrow, title, meta, tabs, activeTab, onTabChange, tabsLabel = "Views", filters, onReset }) {
-  let lastGroup;
-  return (
-    <section className="scn-pagebar">
-      <div className="scn-pagebar__top">
-        <div className="scn-pagebar__heading">
-          {eyebrow ? <span>{eyebrow}</span> : null}
-          <strong>{title}</strong>
-          {meta ? <em>{meta}</em> : null}
-        </div>
-        {tabs && tabs.length ? (
-          <nav className="scn-viewtabs" aria-label={tabsLabel}>
-            {tabs.map((item) => {
-              const sep = lastGroup !== undefined && item.group !== lastGroup;
-              lastGroup = item.group;
-              return (
-                <React.Fragment key={item.id}>
-                  {sep ? <i className="scn-viewtabs__sep" aria-hidden="true" /> : null}
-                  <button
-                    type="button"
-                    className={activeTab === item.id ? "is-active" : ""}
-                    aria-pressed={activeTab === item.id}
-                    onClick={() => onTabChange(item.id, item)}
-                  >
-                    {item.label}
-                  </button>
-                </React.Fragment>
-              );
-            })}
-          </nav>
-        ) : null}
-      </div>
-      {filters ? (
-        <div className="scn-filterbar">
-          {filters}
-          {onReset ? (
-            <button type="button" className="scn-reset" onClick={onReset}>
-              Reset
-            </button>
-          ) : null}
-        </div>
-      ) : null}
-    </section>
-  );
-}
 
 const PLAYER_PAGE_SIZE = {
   team: 22,
@@ -2287,9 +2181,6 @@ export function StatsCentralScreen() {
   const handleBack = useCallback(() => {
     setScreen(SCREENS.HUB);
   }, [setScreen]);
-  const leagueRef = useRef(league);
-  leagueRef.current = league;
-  const leagueMeta = SC_LEAGUES.find((item) => item.id === league) || SC_LEAGUES[0];
 
   useEffect(() => {
     if (statsCentralTab) {
@@ -2314,8 +2205,6 @@ export function StatsCentralScreen() {
       if (event.key === "1") setTab("team_stats");
       if (event.key === "2") setTab("player_stats");
       if (event.key === "3") setTab("league_leaders");
-      if (event.key === "4" && leagueRef.current === "nhl") setTab("playoffs");
-      if (event.key === "5" && leagueRef.current === "nhl") setTab("prospects");
     }
 
     window.addEventListener("keydown", onKeyDown);
@@ -2332,39 +2221,48 @@ export function StatsCentralScreen() {
       <StatsCentralStretchStyles />
 
       <main className="statscentral-shell register-ops">
-        <header className="scn-hero">
-          <div className="scn-hero__brand">
-            <button type="button" className="scn-back" onClick={handleBack} aria-label="Back to Hub">
+        <header className="sc-terminal-header sc-hdr-v2">
+          {null}
+          <div className="sc-hdr-v2__brand">
+            <button
+              type="button"
+              className="sc-back-link"
+              onClick={handleBack}
+              aria-label="Back to Hub"
+            >
               <span aria-hidden="true">‹</span> Hub
             </button>
-            <div className="scn-hero__title">
-              <span>{leagueMeta.name} · League Intelligence</span>
+            <span className="sc-hdr-v2__divider" aria-hidden="true" />
+            <div className="sc-terminal-title">
+              <span className="sc-terminal-kicker">NHL League Intelligence</span>
               <strong>Stats Central</strong>
             </div>
           </div>
-          <ScSegmented
-            className="scn-seg--league"
-            label="League"
-            value={league}
-            onChange={chooseLeague}
-            options={SC_LEAGUES.map((item) => [item.id, item.label])}
-          />
-        </header>
 
-        <nav className="scn-sections" aria-label="Stats Central sections">
-          {TABS.filter((item) => league === "nhl" || AHL_TABS.includes(item.id)).map((item, index) => (
-            <button
-              key={item.id}
-              type="button"
-              className={tab === item.id ? "is-active" : ""}
-              aria-pressed={tab === item.id}
-              onClick={() => setTab(item.id)}
-              title={`${item.section} (${index + 1})`}
-            >
-              {item.label}
-            </button>
-          ))}
-        </nav>
+          <div className="sc-hdr-v2__controls">
+            <nav className="sc-mode-rail sc-league-rail" aria-label="League">
+              {[["nhl", "NHL"], ["ahl", "AHL"], ["echl", "ECHL"], ["europe", "Europe"]].map(([id, label]) => (
+                <button key={id} type="button" className={league === id ? "is-active" : ""} onClick={() => chooseLeague(id)}>
+                  {label}
+                </button>
+              ))}
+            </nav>
+
+            <nav className="sc-mode-rail sc-tabs-rail" aria-label="Stats Central modes">
+              {TABS.filter((item) => league === "nhl" || AHL_TABS.includes(item.id)).map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  className={tab === item.id ? "is-active" : ""}
+                  onClick={() => setTab(item.id)}
+                  title={item.label}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </nav>
+          </div>
+        </header>
 
         <section
           className={[
@@ -2401,6 +2299,7 @@ export function StatsCentralScreen() {
           ) : null}
           {league === "nhl" && tab === "playoffs" ? <PlayoffStatsPage /> : null}
           {league === "nhl" && tab === "prospects" ? <ProspectLedgerPage /> : null}
+          {league === "nhl" && tab === "summer" ? <SummerTourneysPage /> : null}
         </section>
       </main>
     </div>
@@ -2531,20 +2430,21 @@ function AhlStatsPage({ tab, franchiseState, euro = false, echl = false }) {
   const mine = (d.teams || []).find((t) => t.user);
   const through = d.last_game_date ? `Through ${d.last_game_date}` : euro ? "Season starts Sept 15" : echl ? "Season starts Oct 17" : "Season starts Oct 10";
   const euroPicker = euro ? (
-    <ScSegmented label="League" value={euroLeague} onChange={setEuroLeague} options={(d.leagues || []).map((x) => [x.code, x.name])} />
+    <StatsChipGroup label="League" value={euroLeague} onChange={setEuroLeague} options={(d.leagues || []).map((x) => [x.code, x.name])} />
   ) : null;
-  const scopeLabel = scope === "mine" ? "My affiliate" : scope === "signable" ? "NHL-signable" : `All ${lgName}`;
 
   if (tab === "team_stats") {
     return (
-      <div className="sc-tab-page scn-page">
-        <ScPageBar
-          eyebrow={`${lgName} · Team Stats`}
-          title={euro ? `${d.league_full || lgName} Standings` : `${lgName} Standings`}
-          meta={`${mine ? `${mine.name} ${mine.w}-${mine.l}-${mine.otl}, ${mine.pts} pts · ` : ""}${(d.teams || []).length} clubs · ${euro && d.points_system === "3pt" ? "3 pts a regulation win · " : ""}${through}`}
-          filters={euroPicker}
-        />
+      <div className="sc-tab-page">
         <section className="sc-overview-module">
+          <header className="sc-player-table-header">
+            <div>
+              <span>{lgName} TEAM STATS</span>
+              <strong>{mine ? `${mine.name}: ${mine.w}-${mine.l}-${mine.otl}, ${mine.pts} pts` : euro ? `${d.league_full || lgName} Standings` : `${lgName} Standings`}</strong>
+              <em>{(d.teams || []).length} clubs · {euro && d.points_system === "3pt" ? "3 pts a regulation win · " : ""}{through}</em>
+            </div>
+            {euroPicker ? <div className="sc-overview-board-controls">{euroPicker}</div> : null}
+          </header>
           <div className="sc-overview-table-fill">
             <DataTable
               columns={teamCols}
@@ -2566,33 +2466,37 @@ function AhlStatsPage({ tab, franchiseState, euro = false, echl = false }) {
   const skaters = scoped(sortBy(d.skaters || [], sortKey, sortDir));
   const goalies = scoped(sortBy(d.goalies || [], view === "goalies" ? sortKey : "w", view === "goalies" ? sortDir : "desc"));
   return (
-    <div className="sc-tab-page scn-page">
-      <ScPageBar
-        eyebrow={`${lgName} · ${tab === "league_leaders" ? "League Leaders" : "Player Stats"}`}
-        title={scopeLabel}
-        meta={`${tab === "league_leaders"
-          ? `Top ${Math.min(25, (view === "skaters" ? skaters : goalies).length)}`
-          : `${(view === "skaters" ? skaters : goalies).length} ${view}`} · ${through}`}
-        tabs={[{ id: "skaters", label: "Skaters" }, { id: "goalies", label: "Goalies" }]}
-        activeTab={view}
-        onTabChange={(v) => { setView(v); setSortKey(v === "goalies" ? "w" : "p"); setSortDir("desc"); }}
-        tabsLabel="Player group"
-        filters={
-          <>
+    <div className="sc-tab-page">
+      <section className="sc-overview-module sc-overview-scoring-leaders">
+        <header className="sc-player-table-header">
+          <div>
+            <span>{tab === "league_leaders" ? `${lgName} LEADERS` : `${lgName} PLAYER STATS`}</span>
+            <strong>{scope === "mine" ? `Our ${lgName} affiliate` : scope === "signable" ? "Signable by NHL clubs" : `All ${lgName}`}</strong>
+            <em>
+              {tab === "league_leaders"
+                ? `Top ${Math.min(25, (view === "skaters" ? skaters : goalies).length)}`
+                : `${(view === "skaters" ? skaters : goalies).length} players`} · {through}
+            </em>
+          </div>
+          <div className="sc-overview-board-controls">
             {euroPicker}
-            <ScSegmented
-              label="Show"
+            <StatsChipGroup
+              label="Scope"
               value={scope}
               onChange={setScope}
-              options={euro ? [["all", `All ${lgName}`], ["signable", "NHL-signable"]] : [["all", `All ${lgName}`], ["mine", "My affiliate"]]}
+              options={euro ? [["all", `All ${lgName}`], ["signable", "Signable by NHL"]] : [["mine", "Our affiliate"], ["all", `All ${lgName}`]]}
+            />
+            <StatsChipGroup
+              label="Group"
+              value={view}
+              onChange={(v) => { setView(v); setSortKey(v === "goalies" ? "w" : "p"); setSortDir("desc"); }}
+              options={[["skaters", "Skaters"], ["goalies", "Goalies"]]}
             />
             {view === "skaters" ? (
-              <ScSegmented label="Position" value={pos} onChange={setPos} options={[["all", "All"], ["f", "Forwards"], ["d", "Defence"]]} />
+              <StatsChipGroup label="Position" value={pos} onChange={setPos} options={[["all", "All"], ["f", "Forwards"], ["d", "Defence"]]} />
             ) : null}
-          </>
-        }
-      />
-      <section className="sc-overview-module sc-overview-scoring-leaders">
+          </div>
+        </header>
         <div className="sc-overview-table-fill">
           <DataTable
             columns={view === "skaters" ? skaterCols : goalieCols}
@@ -2888,7 +2792,7 @@ function PlayerStatsPage({
   return (
     <div
       className={[
-        "sc-player-workspace scn-page",
+        "sc-player-workspace",
         showFilters ? "has-filter-bar" : "",
       ]
         .filter(Boolean)
@@ -2909,8 +2813,8 @@ function PlayerStatsPage({
         skaterCount={filteredSkaters.length}
         goalieCount={filteredGoalies.length}
         pinnedCount={pinnedIds.length}
-        onReset={showFilters ? resetFilters : undefined}
-      >
+      />
+
       {showFilters ? (
         <PlayerFilterBar
           hidePositions={submenu === "goalies"}
@@ -2927,9 +2831,9 @@ function PlayerStatsPage({
           availableSeasonScopes={availableSeasonScopes}
           density={density}
           onDensityChange={setDensity}
+          onReset={resetFilters}
         />
       ) : null}
-      </PlayerStatsWorkspaceHeader>
 
       <div className="sc-player-panel" data-sc-fill-panel>
         {submenu === "overview" ? (
@@ -3102,33 +3006,86 @@ function PlayerStatsWorkspaceHeader({
   skaterCount,
   goalieCount,
   pinnedCount,
-  onReset,
-  children,
 }) {
-  const active = PLAYER_SUBMENUS.find((item) => item.id === submenu);
   return (
-    <ScPageBar
-      eyebrow={`NHL · Player Stats · ${scope === "team" ? "My Team" : "League"}`}
-      title={active?.label || "Player Stats"}
-      meta={`${skaterCount} skaters · ${goalieCount} goalies${pinnedCount ? ` · ${pinnedCount} pinned` : ""}`}
-      tabs={PLAYER_SUBMENUS}
-      activeTab={submenu}
-      onTabChange={(id) => onSubmenuChange(id)}
-      tabsLabel="Player statistics views"
-      filters={
-        <>
-          <ScSegmented
-            label="Show"
-            value={scope}
-            onChange={onScopeChange}
-            options={[["league", "League"], ["team", "My Team"]]}
+    <header className="sc-player-header">
+      <div className="sc-player-heading">
+        <span>PLAYER STATS</span>
+        <strong>
+          {scope === "team"
+            ? "My Team"
+            : "League"}
+        </strong>
+        <em>
+          {skaterCount} skaters · {goalieCount} goalies
+          {pinnedCount ? ` · ${pinnedCount} pinned` : ""}
+        </em>
+      </div>
+
+      <nav
+        className="sc-player-subnav"
+        aria-label="Player statistics submenu"
+      >
+        {PLAYER_SUBMENUS.map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            className={
+              submenu === item.id ? "is-active" : ""
+            }
+            onClick={() =>
+              onSubmenuChange(item.id)
+            }
+          >
+            {item.label}
+          </button>
+        ))}
+      </nav>
+
+      <div className="sc-player-header-actions">
+        <div
+          className="sc-player-scope"
+          aria-label="Player statistics scope"
+        >
+          <button
+            type="button"
+            className={
+              scope === "team" ? "is-active" : ""
+            }
+            onClick={() =>
+              onScopeChange("team")
+            }
+          >
+            My Team
+          </button>
+
+          <button
+            type="button"
+            className={
+              scope === "league" ? "is-active" : ""
+            }
+            onClick={() =>
+              onScopeChange("league")
+            }
+          >
+            League
+          </button>
+        </div>
+
+        <label className="sc-player-search">
+          <span aria-hidden="true">⌕</span>
+          <input
+            type="search"
+            value={search}
+            onChange={(event) =>
+              onSearchChange(event.target.value)
+            }
+            placeholder="Search players"
+            aria-label="Search players"
           />
-          {children}
-          <ScSearch value={search} onChange={onSearchChange} placeholder="Search players" />
-        </>
-      }
-      onReset={onReset}
-    />
+        </label>
+      </div>
+    </header>
   );
 }
 
@@ -3147,58 +3104,135 @@ function PlayerFilterBar({
   availableSeasonScopes,
   density,
   onDensityChange,
+  onReset,
 }) {
   return (
-    <>
-      {hidePositions ? null : (
-        <ScSegmented
-          label="Position"
-          value={position}
-          onChange={onPositionChange}
-          options={[["all", "All"], ["F", "F"], ["C", "C"], ["LW", "LW"], ["RW", "RW"], ["D", "D"]]}
-        />
-      )}
+    <section className="sc-player-filter-bar">
+      <div className="sc-player-filter-group is-positions" hidden={hidePositions}>
+        {[
+          ["all", "All"],
+          ["F", "F"],
+          ["C", "C"],
+          ["LW", "LW"],
+          ["RW", "RW"],
+          ["D", "D"],
+        ].map(([value, label]) => (
+          <button
+            key={value}
+            type="button"
+            className={
+              position === value ? "is-active" : ""
+            }
+            onClick={() =>
+              onPositionChange(value)
+            }
+          >
+            {label}
+          </button>
+        ))}
+      </div>
 
       {scope === "league" ? (
-        <ScSelect label="Team" value={teamFilter} onChange={onTeamFilterChange}>
-          <option value="all">All teams</option>
+        <select
+          value={teamFilter}
+          onChange={(event) =>
+            onTeamFilterChange(
+              event.target.value
+            )
+          }
+          aria-label="Filter by team"
+        >
+          <option value="all">All Teams</option>
           {availableTeams.map((team) => (
-            <option key={team.value} value={team.value}>
+            <option
+              key={team.value}
+              value={team.value}
+            >
               {team.label}
             </option>
           ))}
-        </ScSelect>
+        </select>
       ) : null}
 
-      <label className="scn-field scn-field--num">
-        <span className="scn-label">Min GP</span>
+      <label className="sc-player-min-gp">
+        <span>Min GP</span>
         <input
           type="number"
           min="0"
           max="82"
           value={minGp}
-          onChange={(event) => onMinGpChange(Math.max(0, Number(event.target.value) || 0))}
+          onChange={(event) =>
+            onMinGpChange(
+              Math.max(
+                0,
+                Number(event.target.value) || 0
+              )
+            )
+          }
         />
       </label>
 
       {availableSeasonScopes.length ? (
-        <ScSelect label="Games" value={seasonScope} onChange={onSeasonScopeChange}>
-          <option value="all">All games</option>
+        <select
+          value={seasonScope}
+          onChange={(event) =>
+            onSeasonScopeChange(
+              event.target.value
+            )
+          }
+          aria-label="Filter by season scope"
+        >
+          <option value="all">All Games</option>
           {availableSeasonScopes.map((item) => (
             <option key={item} value={item}>
-              {item.replace(/_/g, " ").replace(/\b\w/g, (letter) => letter.toUpperCase())}
+              {item
+                .replace(/_/g, " ")
+                .replace(/\b\w/g, (letter) =>
+                  letter.toUpperCase()
+                )}
             </option>
           ))}
-        </ScSelect>
+        </select>
       ) : null}
 
-      <ScSegmented
-        label="Rows"
-        value={density}
-        onChange={onDensityChange}
-        options={[["compact", "Compact"], ["comfortable", "Detailed"]]}
-      />
-    </>
+      <div className="sc-player-density">
+        <button
+          type="button"
+          className={
+            density === "compact"
+              ? "is-active"
+              : ""
+          }
+          onClick={() =>
+            onDensityChange("compact")
+          }
+        >
+          Compact
+        </button>
+
+        <button
+          type="button"
+          className={
+            density === "comfortable"
+              ? "is-active"
+              : ""
+          }
+          onClick={() =>
+            onDensityChange("comfortable")
+          }
+        >
+          Detailed
+        </button>
+      </div>
+
+      <button
+        type="button"
+        className="sc-player-filter-reset"
+        onClick={onReset}
+      >
+        Reset
+      </button>
+    </section>
   );
 }
 
@@ -3291,24 +3325,32 @@ function PlayerRowActions({
   onCompare,
 }) {
   return (
-    <div className="scn-rowbtns">
+    <div className="sc-player-row-actions">
       <button
         type="button"
-        className={`scn-rowbtn${isPinned ? " is-on" : ""}`}
-        title={isPinned ? "Unpin player" : "Pin player"}
-        aria-label={isPinned ? "Unpin player" : "Pin player"}
-        onClick={(event) => stopRowAction(event, onTogglePin)}
+        className={isPinned ? "is-active" : ""}
+        title={
+          isPinned ? "Unpin player" : "Pin player"
+        }
+        aria-label={
+          isPinned ? "Unpin player" : "Pin player"
+        }
+        onClick={(event) =>
+          stopRowAction(event, onTogglePin)
+        }
       >
-        {isPinned ? "★" : "☆"}
+        {isPinned ? "Pinned" : "Pin"}
       </button>
+
       <button
         type="button"
-        className="scn-rowbtn is-compare"
         title="Compare player"
         aria-label="Compare player"
-        onClick={(event) => stopRowAction(event, onCompare)}
+        onClick={(event) =>
+          stopRowAction(event, onCompare)
+        }
       >
-        ⇄ Compare
+        Compare
       </button>
     </div>
   );
@@ -3539,7 +3581,6 @@ function PlayerOverviewTab({
           player={row}
           teams={teams}
           franchiseState={franchiseState}
-          showOvr={false}
         />
       ),
       onClick: () => changeSort("name", "asc"),
@@ -3646,7 +3687,10 @@ function PlayerOverviewTab({
       label: "OVR",
       sortKey: "overall",
       align: "right",
-      render: (row) => <OvrBadge value={getUniversalOverall(row)} label={false} />,
+      render: (row) => {
+        const ovr = getUniversalOverall(row);
+        return <SkaterStatCell value={ovr > 0 ? fmtZero(ovr) : "—"} />;
+      },
       onClick: () => changeSort("overall"),
     },
   ];
@@ -3662,7 +3706,7 @@ function PlayerOverviewTab({
           scope={scope}
         />
 
-        <section className="scn-leadrow">
+        <section className="sc-goalie-summary-row sc-overview-featured-row">
           <OverviewFeaturedLeaderCard
             eyebrow="Scoring"
             player={topPoints}
@@ -3791,24 +3835,26 @@ function OverviewTeamSnapshotHeader({
   ].filter(Boolean);
 
   return (
-    <header className="scn-snap">
-      <div className="scn-snap__id">
-        <span className="scn-snap__logo">
-          <TeamLogoMark team={team} size="large" />
+    <header className="sc-player-table-header sc-overview-team-header">
+      <div>
+        <span>
+          {scope === "team" ? "TEAM SNAPSHOT" : "FRANCHISE CONTEXT"}
         </span>
-        <div>
-          <small>{scope === "team" ? "Team snapshot" : "Your franchise"}</small>
-          <strong>{teamDisplayLabel(team)}</strong>
-          <em>
-            {skaterCount} skaters · {goalieCount} goalies
-            {team.division ? ` · ${team.division}` : ""}
-          </em>
-        </div>
+        <strong className="sc-overview-team-title">
+          <TeamLogoMark team={team} />
+          {teamDisplayLabel(team)}
+        </strong>
+        <em>
+          {skaterCount} skaters · {goalieCount} goalies
+          {team.division ? ` · ${team.division}` : ""}
+          {team.conference ? ` · ${team.conference}` : ""}
+        </em>
       </div>
+
       {chips.length ? (
-        <div className="scn-snap__tiles">
-          {chips.slice(0, 6).map((chip) => (
-            <div key={`${chip.label}-${chip.value}`} className={chip.label === "Diff" ? (String(chip.value).startsWith("-") ? "is-bad" : "is-good") : ""}>
+        <div className="sc-overview-team-header-chips">
+          {chips.slice(0, 5).map((chip) => (
+            <div key={`${chip.label}-${chip.value}`}>
               <span>{chip.label}</span>
               <strong>{chip.value}</strong>
             </div>
@@ -3826,33 +3872,23 @@ function OverviewFeaturedLeaderCard({
   primaryValue,
   onSelectPlayer,
 }) {
-  const ovr = player ? getUniversalOverall(player) : 0;
   return (
     <button
       type="button"
       disabled={!player}
       onClick={() => player && onSelectPlayer(player)}
-      className="scn-leadcard"
+      className="sc-leader-card-face"
     >
-      <span className="scn-leadcard__face">
-        {player ? (
-          <PlayerHeadshot player={player} size="lg" className="scn-leadcard__shot" style={{ "--size": "var(--scn-lead-face, 76px)" }} showFlag={false} preferPhoto />
-        ) : null}
-      </span>
-      <span className="scn-leadcard__copy">
-        <small>{eyebrow}</small>
-        <span className="scn-pcell__line">
-          <strong>{player?.name || "—"}</strong>
-          {ovr > 0 ? <OvrBadge value={ovr} /> : null}
-        </span>
-        <em>
-          <b>{player ? primaryValue : "—"}</b>
-          {player ? <i>{primaryLabel}</i> : null}
-        </em>
-      </span>
+      {player ? (
+        <PlayerHeadshot player={player} size="md" className="sc-leader-card-face__shot" style={{ "--size": "var(--scx-leader-face, 56px)" }} showFlag={false} preferPhoto />
+      ) : null}
+      <span>{eyebrow}</span>
+      <strong>{player?.name || "—"}</strong>
+      <em>{player ? `${primaryValue} ${primaryLabel}` : "—"}</em>
     </button>
   );
 }
+
 
 function StatsChipGroup({ label, value, onChange, options }) {
   return (
@@ -3954,13 +3990,13 @@ function PlayerDetailDrawer({
     ? [
         ["SV%", "sv_pct", "desc"],
         ["GAA", "gaa", "asc"],
-        ["GSAx", "gsax", "desc"],
+        ["Goals saved above expected", "gsax", "desc"],
         ["WAR", "war", "desc"],
       ]
     : [
         ["PTS", "pts", "desc"],
         ["P/GP", "points_per_game", "desc"],
-        ["xGF%", "xgf_pct", "desc"],
+        ["x Goal Share", "xgf_pct", "desc"],
         ["WAR", "war", "desc"],
       ];
 
@@ -4047,7 +4083,7 @@ function PlayerDetailDrawer({
               value={fmtTwo(player.gaa)}
             />
             <DrawerMetric
-              label="GSAx"
+              label="Goals saved above expected"
               value={fmtMaybeOne(
                 player.gsax
               )}
@@ -4084,7 +4120,7 @@ function PlayerDetailDrawer({
               value={formatSmallTOI(player)}
             />
             <DrawerMetric
-              label="xGF%"
+              label="x Goal Share"
               value={fmtMaybePct(
                 player.xgf_pct
               )}
@@ -4208,14 +4244,14 @@ function SpecialTeamsTab({
     render: (row) => (
       <button
         type="button"
-        className="scn-rowbtn is-compare"
+        className="sc-inline-compare"
         onClick={(event) =>
           stopRowAction(event, () =>
             onComparePlayer(row)
           )
         }
       >
-        ⇄ Compare
+        Compare
       </button>
     ),
   };
@@ -4353,16 +4389,30 @@ function LeagueLeadersPage({ data }) {
   const [view, setView] = useState("leaders");
 
   return (
-    <div className="sc-league-leaders-workspace scn-page">
-      <ScPageBar
-        eyebrow="NHL · League Leaders"
-        title={view === "leaders" ? "Category Leaders" : "Award Races"}
-        meta={view === "leaders" ? "Top players in every stat category" : "Live trophy ballots"}
-        tabs={LEAGUE_LEADER_VIEWS}
-        activeTab={view}
-        onTabChange={setView}
-        tabsLabel="League leaders views"
-      />
+    <div className="sc-league-leaders-workspace">
+      <header className="sc-league-leaders-header">
+        <div>
+          <span>LEAGUE CENTRAL</span>
+          <strong>
+            {view === "leaders"
+              ? "Category leaders"
+              : "Award races"}
+          </strong>
+        </div>
+
+        <nav aria-label="League leaders submenu">
+          {LEAGUE_LEADER_VIEWS.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              className={view === item.id ? "is-active" : ""}
+              onClick={() => setView(item.id)}
+            >
+              {item.label}
+            </button>
+          ))}
+        </nav>
+      </header>
 
       <div className="sc-league-leaders-panel">
         {view === "leaders" ? (
@@ -4451,39 +4501,10 @@ function PlayerAvatar({
   );
 }
 
-function ovrTier(value) {
-  const v = Number(value) || 0;
-  if (v >= 95) return "elite";
-  if (v >= 90) return "star";
-  if (v >= 85) return "top";
-  if (v >= 80) return "solid";
-  if (v >= 72) return "depth";
-  return "low";
-}
-
-/** One OVR look everywhere in Stats Central: tier-coloured number with an OVR label. */
-function OvrBadge({ value, note = "", title = "", label = true }) {
-  const v = Math.round(Number(value) || 0);
-  if (!v) return <span className="scn-ovr is-none">—</span>;
-  return (
-    <span
-      className={`scn-ovr is-${ovrTier(v)}`}
-      title={title || `Overall rating ${v}`}
-      aria-label={title || `Overall rating ${v}`}
-    >
-      <b>{v}</b>
-      {label ? <small>OVR</small> : null}
-      {note ? <i>{note}</i> : null}
-    </span>
-  );
-}
-
 function PlayerNameCell({
   player,
   teams = [],
   franchiseState = null,
-  showOvr = true,
-  sub = null,
 }) {
   const logoSrc =
     player?.team_logo_src ||
@@ -4494,53 +4515,65 @@ function PlayerNameCell({
     );
 
   const overall = getPlayerOverall(player);
+  const baseOverall = getBaseOverall(player) || overall;
   const overallDrop = getOverallDrop(player);
   const position = normalizePosition(
     firstPresent(player?.position, player?.pos, "F")
   );
   const positionLabel = getPositionFullName(position);
   const jersey = firstPresent(player?.jersey_number, player?.number, player?.sweater);
-  const teamLabel = getPlayerTeamLabel(player);
-  const modifier = getOverallModifierBadge(player);
-  const posGroup = position === "G" ? "g" : position === "D" ? "d" : "f";
-  const metaParts = sub != null
-    ? [sub]
-    : [teamLabel && teamLabel !== "—" ? teamLabel : null, jersey ? `#${jersey}` : null].filter(Boolean);
 
   return (
-    <div className="scn-pcell">
-      <div className="scn-pcell__face" title={teamLabel}>
+    <div className="sc-name-cell sc-player-name-cell-simple">
+      <div className="sc-player-face" title={getPlayerTeamLabel(player)}>
         <PlayerHeadshot
           player={{ ...player, position: player?.position || player?.pos || position }}
-          size="md"
-          className="scn-pcell__shot"
-          style={{ "--size": "var(--scn-face, 56px)" }}
+          size="sm"
+          className="sc-player-face__shot"
+          style={{ "--size": "var(--scx-face, 44px)" }}
           showFlag={false}
           preferPhoto
         />
         {logoSrc ? (
-          <i className="scn-pcell__logo">
+          <i className="sc-player-face__logo">
             <img src={logoSrc} alt="" />
           </i>
         ) : null}
       </div>
 
-      <div className="scn-pcell__copy">
-        <span className="scn-pcell__line">
-          <strong>{player?.name || "Unknown Player"}</strong>
-          {showOvr && overall > 0 ? (
-            <OvrBadge
-              value={overall}
-              title={getOverallTooltip(player)}
-              note={modifier || (overallDrop >= 1 ? `↓${overallDrop}` : "")}
-            />
+      <div className="sc-player-name-copy">
+        <strong>{player?.name || "Unknown Player"}</strong>
+
+        <span className="sc-player-meta-inline">
+          <em
+            className="sc-player-pos-inline"
+            title={positionLabel}
+            aria-label={positionLabel}
+          >
+            {position}
+          </em>
+          {jersey ? (
+            <em className="sc-player-num-inline">#{jersey}</em>
           ) : null}
-        </span>
-        <span className="scn-pcell__meta">
-          <em className={`scn-pos is-${posGroup}`} title={positionLabel}>{positionLabel}</em>
-          {metaParts.map((part, index) => (
-            <small key={index}>{part}</small>
-          ))}
+
+          {overall > 0 ? (
+            <em
+              className={`sc-player-ovr-inline${overallDrop >= 1 ? " is-dropped" : ""}`}
+              title={getOverallTooltip(player)}
+              aria-label={getOverallTooltip(player)}
+            >
+              {fmtZero(overall)}
+              {getOverallModifierBadge(player) ? (
+                <span className="sc-player-ovr-drop" title={getOverallModifierBadge(player)}>
+                  {getOverallModifierBadge(player)}
+                </span>
+              ) : overallDrop >= 1 ? (
+                <span className="sc-player-ovr-drop" title={`Down ${overallDrop} from base ${baseOverall}`}>
+                  ↓{overallDrop}
+                </span>
+              ) : null}
+            </em>
+          ) : null}
         </span>
       </div>
     </div>
@@ -4693,7 +4726,8 @@ const COLUMN_FULL_NAMES = Object.freeze({
 
   "CF%": "Corsi For Percentage",
   "FF%": "Fenwick For Percentage",
-  "xGF%": "Expected Goals For Percentage",
+  "xGF%": "x Goal Share",
+  "x Goal Share": "x Goal Share",
   xGF: "Expected Goals For",
   xGA: "Expected Goals Against",
   PDO: "Shooting Percentage Plus Save Percentage",
@@ -4706,7 +4740,13 @@ const COLUMN_FULL_NAMES = Object.freeze({
   "G/60": "Goals Per 60 Minutes",
   "A/60": "Assists Per 60 Minutes",
   SOG: "Shots on Goal",
-  "GF%": "Goals For Percentage",
+  "GF%": "Goal Share",
+  "Goal Share": "Goal Share",
+  "GF−xGF": "Goals Above Expected",
+  "Goals above expected": "Goals Above Expected",
+  "GA−xGA": "Goals Against Above Expected",
+  "Goals against above expected": "Goals Against Above Expected",
+  "Goals saved above expected": "Goals Saved Above Expected",
   PP: "Power Play Points",
   PK: "Penalty Kill Time on Ice",
   "FO%": "Faceoff Percentage",
@@ -4801,6 +4841,7 @@ const STAT_DESCRIPTIONS = Object.freeze({
   "CF%": "Corsi For %: share of all shot attempts (on goal, missed, blocked) taken by your side. 50% = even.",
   "FF%": "Fenwick For %: like CF% but ignoring blocked shots.",
   "GF%": "Share of goals scored by your side while on the ice.",
+  "Goal Share": "Share of goals scored by your side while on the ice.",
   "Rel CF": "On-ice CF% minus the team's CF% without this player.",
   "Rel FF": "On-ice FF% minus the team's FF% without this player.",
   "Rel GF": "On-ice GF% minus the team's GF% without this player.",
@@ -4809,10 +4850,13 @@ const STAT_DESCRIPTIONS = Object.freeze({
   // expected
   xGF: "Expected goals for — the sum of each shot's scoring probability (distance, angle, type, rebound, rush).",
   xGA: "Expected goals against.",
-  "xGF%": "Share of expected goals created by your side. Best single measure of chance control.",
+  "xGF%": "x Goal Share: share of expected goals created by your side. Best single measure of chance control.",
+  "x Goal Share": "x Goal Share: share of expected goals created by your side. Best single measure of chance control.",
   xGD: "Expected goal differential (xGF − xGA).",
-  "GF−xGF": "Goals scored above expectation — finishing talent or luck.",
-  "GA−xGA": "Goals allowed above expectation — negative means goaltending is outperforming.",
+  "GF−xGF": "Goals above expected — finishing talent or luck.",
+  "Goals above expected": "Goals above expected — finishing talent or luck.",
+  "GA−xGA": "Goals against above expected — softer finishing against or bad luck.",
+  "Goals against above expected": "Goals against above expected — softer finishing against or bad luck.",
   iXG: "Individual expected goals from this player's own shots.",
   xA: "Expected assists: expected-goal value of shots this player set up.",
   "xSH%": "Expected shooting % given shot quality.",
@@ -5714,7 +5758,7 @@ function PlayersTab({
     },
 
     xgfPct: {
-      label: "xGF%",
+      label: "x Goal Share",
       sortKey: "xgf_pct",
       align: "right",
       render: (row) => (
@@ -6115,7 +6159,19 @@ function PlayersTab({
       label: "OVR",
       sortKey: "overall",
       align: "right",
-      render: (row) => <OvrBadge value={row.overall} label={false} />,
+      render: (row) => (
+        <SkaterStatCell
+          value={
+            row.overall
+              ? fmtZero(row.overall)
+              : "—"
+          }
+          sub={rankSub(
+            row,
+            "overall"
+          )}
+        />
+      ),
       onClick: () =>
         changeSort("overall"),
     },
@@ -6364,7 +6420,7 @@ function PlayersTab({
         </div>
       </header>
 
-      <section className="scn-leadrow" aria-label="Player analytics">
+      <section className="sc-goalie-summary-row" aria-label="Player analytics">
         <GoalieLeaderCard
           label="Analytics"
           goalie={analyticsLeaders.impact}
@@ -6386,7 +6442,7 @@ function PlayersTab({
           onSelect={onSelectPlayer}
         />
         <GoalieLeaderCard
-          label="xGF%"
+          label="x Goal Share"
           goalie={analyticsLeaders.xgf}
           value={
             analyticsLeaders.xgf
@@ -6584,7 +6640,7 @@ function GoaliesTab({
       onClick: () => changeSort("so"),
     },
     {
-      label: "GSAx",
+      label: "Goals saved above expected",
       sortKey: "gsax",
       align: "right",
       render: (row) => (
@@ -6690,7 +6746,7 @@ function GoaliesTab({
         </div>
       </header>
 
-      <section className="scn-leadrow">
+      <section className="sc-goalie-summary-row">
         <GoalieLeaderCard
           label="Save Percentage"
           goalie={topSavePct}
@@ -6770,27 +6826,21 @@ function GoalieLeaderCard({
   value,
   onSelect,
 }) {
-  const ovr = goalie ? getUniversalOverall(goalie) : 0;
   return (
     <button
       type="button"
       disabled={!goalie}
-      onClick={() => goalie && onSelect(goalie)}
-      className="scn-leadcard"
+      onClick={() =>
+        goalie && onSelect(goalie)
+      }
+      className="sc-leader-card-face"
     >
-      <span className="scn-leadcard__face">
-        {goalie ? (
-          <PlayerHeadshot player={{ ...goalie, position: goalie.position || "G" }} size="lg" className="scn-leadcard__shot" style={{ "--size": "var(--scn-lead-face, 76px)" }} showFlag={false} preferPhoto />
-        ) : null}
-      </span>
-      <span className="scn-leadcard__copy">
-        <small>{label}</small>
-        <span className="scn-pcell__line">
-          <strong>{goalie?.name || "—"}</strong>
-          {ovr > 0 ? <OvrBadge value={ovr} /> : null}
-        </span>
-        <em><b>{value}</b></em>
-      </span>
+      {goalie ? (
+        <PlayerHeadshot player={{ ...goalie, position: "G" }} size="md" className="sc-leader-card-face__shot" style={{ "--size": "var(--scx-leader-face, 56px)" }} showFlag={false} preferPhoto />
+      ) : null}
+      <span>{label}</span>
+      <strong>{goalie?.name || "—"}</strong>
+      <em>{value}</em>
     </button>
   );
 }
@@ -6862,7 +6912,7 @@ function AdvancedTab({
         changeSort("ff_pct"),
     },
     {
-      label: "xGF%",
+      label: "x Goal Share",
       sortKey: "xgf_pct",
       align: "right",
       render: (row) => (
@@ -6950,14 +7000,14 @@ function AdvancedTab({
       render: (row) => (
         <button
           type="button"
-          className="scn-rowbtn is-compare"
+          className="sc-inline-compare"
           onClick={(event) =>
             stopRowAction(event, () =>
               onComparePlayer(row)
             )
           }
         >
-          ⇄ Compare
+          Compare
         </button>
       ),
     },
@@ -6990,25 +7040,31 @@ function AdvancedTab({
 
   return (
     <div className="sc-tab-page sc-analytics-page-v2">
-      <section className="scn-insights">
-        <div className="scn-insight-card is-process">
-          <header>
-            <span>Strong process</span>
-            <strong>Results Lagging</strong>
-            <em>Win the chances (xGF%) but finish below expected. Due to bounce back.</em>
-          </header>
+      <header className="sc-player-table-header">
+        <div>
+          <span>ADVANCED ANALYTICS</span>
+          <strong>
+            Possession, Expected Goals, WAR
+          </strong>
+          <em>
+            Process vs results, league-wide
+          </em>
+        </div>
+      </header>
+
+      <section className="sc-analytics-insights">
+        <div>
+          <span>STRONG PROCESS</span>
+          <strong>Results Lagging</strong>
           <HiddenValueList
             players={processRows}
             onSelectPlayer={onSelectPlayer}
           />
         </div>
 
-        <div className="scn-insight-card is-regression">
-          <header>
-            <span>Finishing</span>
-            <strong>Regression Flags</strong>
-            <em>Goals far from expected (iXG). Green runs hot, red runs cold.</em>
-          </header>
+        <div>
+          <span>FINISHING</span>
+          <strong>Regression Flags</strong>
           <RegressionList
             players={regressionRows}
             onSelectPlayer={onSelectPlayer}
@@ -7034,59 +7090,111 @@ function AdvancedTab({
   );
 }
 
-function InsightTiles({ rows, emptyText, onSelectPlayer, sub, tone }) {
-  if (!rows.length) return <div className="sc-empty">{emptyText}</div>;
+function HiddenValueList({
+  players,
+  onSelectPlayer = () => {},
+}) {
+  const rows = (players || []).slice(0, 5);
+
+  if (!rows.length) {
+    return (
+      <div className="sc-empty">
+        No qualifying process-value players.
+      </div>
+    );
+  }
+
   return (
-    <div className="scn-insight-tiles">
-      {rows.map((player, index) => {
-        const value = hasRealNumber(player.finishing) ? formatSigned(player.finishing, 1) : "—";
-        return (
-          <button
-            key={`${player.player_id || player.id}-${index}`}
-            type="button"
-            className="scn-insight-tile"
-            onClick={() => onSelectPlayer(player)}
-          >
-            <i className="scn-insight-tile__rank">{index + 1}</i>
-            <PlayerHeadshot
-              player={player}
-              size="md"
-              className="scn-insight-tile__shot"
-              style={{ "--size": "52px" }}
-              showFlag={false}
-              preferPhoto
-            />
-            <b className={`scn-insight-tile__val is-${tone(player)}`}>{value}</b>
+    <div className="sc-compact-player-list">
+      {rows.map((player) => (
+        <button
+          key={`process-${player.player_id}`}
+          type="button"
+          onClick={() =>
+            onSelectPlayer(player)
+          }
+        >
+          <span>
             <strong>{player.name}</strong>
-            <em>{sub(player)}</em>
-          </button>
-        );
-      })}
+            <em>
+              {fmtMaybePct(
+                player.xgf_pct
+              )}{" "}
+              x Goal Share ·{" "}
+              {fmtZero(player.pts)} PTS
+            </em>
+          </span>
+
+          <b>
+            {hasRealNumber(
+              player.finishing
+            )
+              ? formatSigned(
+                  player.finishing,
+                  1
+                )
+              : "—"}
+          </b>
+        </button>
+      ))}
     </div>
   );
 }
 
-function HiddenValueList({ players, onSelectPlayer = () => {} }) {
-  return (
-    <InsightTiles
-      rows={(players || []).slice(0, 5)}
-      emptyText="No qualifying process-value players."
-      onSelectPlayer={onSelectPlayer}
-      sub={(player) => `${fmtMaybePct(player.xgf_pct)} xGF% · ${fmtZero(player.pts)} PTS`}
-      tone={() => "warn"}
-    />
-  );
-}
+function RegressionList({
+  players,
+  onSelectPlayer = () => {},
+}) {
+  const rows = (players || []).slice(0, 5);
 
-function RegressionList({ players, onSelectPlayer = () => {} }) {
+  if (!rows.length) {
+    return (
+      <div className="sc-empty">
+        No finishing sample is available.
+      </div>
+    );
+  }
+
   return (
-    <InsightTiles
-      rows={(players || []).slice(0, 5)}
-      emptyText="No finishing sample is available."
-      onSelectPlayer={onSelectPlayer}
-      sub={(player) => `${fmtZero(player.g)} G · ${fmtMaybeOne(player.ixg)} iXG`}
-      tone={(player) => (safe(player.finishing, 0) >= 0 ? "good" : "bad")}
-    />
+    <div className="sc-compact-player-list">
+      {rows.map((player) => (
+        <button
+          key={`regression-${player.player_id}`}
+          type="button"
+          onClick={() =>
+            onSelectPlayer(player)
+          }
+        >
+          <span>
+            <strong>{player.name}</strong>
+            <em>
+              {fmtZero(player.g)} G ·{" "}
+              {fmtMaybeOne(player.ixg)} iXG
+            </em>
+          </span>
+
+          <b
+            className={
+              safe(
+                player.finishing,
+                0
+              ) >= 0
+                ? "is-good"
+                : "is-bad"
+            }
+          >
+            {hasRealNumber(
+              player.finishing
+            )
+              ? formatSigned(
+                  player.finishing,
+                  1
+                )
+              : "—"}
+          </b>
+        </button>
+      ))}
+    </div>
   );
 }
 
@@ -8147,7 +8255,7 @@ function getTeamColumnDefinitions({
 
     xgf_pct: metricColumn(
       "xgf_pct",
-      "xGF%"
+      "x Goal Share"
     ),
 
     pdo: metricColumn(
@@ -8156,10 +8264,10 @@ function getTeamColumnDefinitions({
       "is-group-start"
     ),
 
-    gf_pct: metricColumn("gf_pct", "GF%"),
+    gf_pct: metricColumn("gf_pct", "Goal Share"),
     xgd: metricColumn("xgd", "xGD"),
-    gf_above_xgf: metricColumn("gf_above_xgf", "GF−xGF"),
-    ga_above_expected: metricColumn("ga_above_expected", "GA−xGA"),
+    gf_above_xgf: metricColumn("gf_above_xgf", "Goals above expected"),
+    ga_above_expected: metricColumn("ga_above_expected", "Goals against above expected"),
     gf_60: metricColumn("gf_60", "GF/60"),
     ga_60: metricColumn("ga_60", "GA/60"),
     gd_60: metricColumn("gd_60", "GD/60"),
@@ -8290,15 +8398,6 @@ function getTeamColumnDefinitions({
   };
 }
 
-const TEAM_VIEW_GROUP = {
-  standings: "table",
-  overall: "basic",
-  offense: "basic",
-  defense: "basic",
-  special: "basic",
-  ledger: "ledger",
-};
-
 function TeamStatsToolbar({
   view,
   onViewChange,
@@ -8315,53 +8414,113 @@ function TeamStatsToolbar({
   visibleCount,
   totalCount,
   onReset,
-  standingsMode,
-  onStandingsModeChange,
 }) {
-  const isStandings = view === "standings";
-  const active = TEAM_STAT_VIEWS.find((item) => item.id === view);
   return (
-    <ScPageBar
-      eyebrow="NHL · Team Stats"
-      title={active?.label || "Team Stats"}
-      meta={isStandings ? `${totalCount} teams · points, then NHL tiebreakers` : `${visibleCount} of ${totalCount} teams`}
-      tabs={TEAM_STAT_VIEWS.map((item) => ({ ...item, group: TEAM_VIEW_GROUP[item.id] || "advanced" }))}
-      activeTab={view}
-      onTabChange={(id) => onViewChange(TEAM_STAT_VIEWS.find((item) => item.id === id))}
-      tabsLabel="Team statistics category"
-      filters={
-        isStandings ? (
-          <ScSegmented
-            label="Group by"
-            value={standingsMode}
-            onChange={onStandingsModeChange}
-            options={STANDINGS_MODES.map((m) => [m.id, m.label])}
+    <section className="sc-team-toolbar">
+      <div className="sc-team-toolbar-top">
+        <div className="sc-team-toolbar-title">
+          <span>TEAM PERFORMANCE</span>
+          <strong>
+            {visibleCount} of {totalCount} teams
+          </strong>
+        </div>
+
+        <div
+          className="sc-team-view-tabs"
+          aria-label="Team statistics category"
+        >
+          {TEAM_STAT_VIEWS.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              className={view === item.id ? "is-active" : ""}
+              onClick={() => onViewChange(item)}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="sc-team-toolbar-filters">
+        <div className="sc-team-scope-control">
+          <button
+            type="button"
+            className={scope === "league" ? "is-active" : ""}
+            onClick={() => onScopeChange("league")}
+          >
+            League
+          </button>
+
+          <button
+            type="button"
+            className={scope === "team" ? "is-active" : ""}
+            onClick={() => onScopeChange("team")}
+          >
+            My Team
+          </button>
+        </div>
+
+        <select
+          value={conference}
+          onChange={(event) =>
+            onConferenceChange(event.target.value)
+          }
+          aria-label="Filter by conference"
+        >
+          <option value="all">All Conferences</option>
+
+          {conferences.map((item) => (
+            <option
+              key={item}
+              value={normalizeTeamIdentity(item)}
+            >
+              {item}
+            </option>
+          ))}
+        </select>
+
+        <select
+          value={division}
+          onChange={(event) =>
+            onDivisionChange(event.target.value)
+          }
+          aria-label="Filter by division"
+        >
+          <option value="all">All Divisions</option>
+
+          {divisions.map((item) => (
+            <option
+              key={item}
+              value={normalizeTeamIdentity(item)}
+            >
+              {item}
+            </option>
+          ))}
+        </select>
+
+        <label className="sc-team-search">
+          <span>⌕</span>
+
+          <input
+            type="search"
+            value={search}
+            onChange={(event) =>
+              onSearchChange(event.target.value)
+            }
+            placeholder="Search teams"
           />
-        ) : (
-          <>
-            <ScSegmented label="Show" value={scope} onChange={onScopeChange} options={[["league", "League"], ["team", "My Team"]]} />
-            <ScSelect label="Conference" value={conference} onChange={onConferenceChange}>
-              <option value="all">All</option>
-              {conferences.map((item) => (
-                <option key={item} value={normalizeTeamIdentity(item)}>
-                  {item}
-                </option>
-              ))}
-            </ScSelect>
-            <ScSelect label="Division" value={division} onChange={onDivisionChange}>
-              <option value="all">All</option>
-              {divisions.map((item) => (
-                <option key={item} value={normalizeTeamIdentity(item)}>
-                  {item}
-                </option>
-              ))}
-            </ScSelect>
-            <ScSearch value={search} onChange={onSearchChange} placeholder="Search teams" />
-          </>
-        )
-      }
-      onReset={isStandings ? undefined : onReset}
-    />
+        </label>
+
+        <button
+          type="button"
+          className="sc-team-reset"
+          onClick={onReset}
+        >
+          Reset
+        </button>
+      </div>
+    </section>
   );
 }
 
@@ -8400,7 +8559,7 @@ function getTeamProfileMetrics(view) {
     return [
       ["CF%", "cf_pct"],
       ["FF%", "ff_pct"],
-      ["xGF%", "xgf_pct"],
+      ["x Goal Share", "xgf_pct"],
       ["PDO", "pdo"],
       ["Goal Diff", "goal_diff"],
     ];
@@ -8704,7 +8863,8 @@ function StandingsClinchLegend({ rows }) {
   );
 }
 
-function TeamStandingsBoard({ rows, data, mode = "division" }) {
+function TeamStandingsBoard({ rows, data }) {
+  const [mode, setMode] = useState("division");
   const standingsSrc = data?.franchiseState?.standings;
   const standings = useMemo(() => buildStandingsRows(rows, standingsSrc), [rows, standingsSrc]);
   const conferences = useMemo(() => {
@@ -8781,6 +8941,20 @@ function TeamStandingsBoard({ rows, data, mode = "division" }) {
 
   return (
     <section className="sc-team-table-panel sc-standings-board">
+      <div className="sc-team-scope-control sc-standings-modes" role="tablist" aria-label="Standings view">
+        {STANDINGS_MODES.map((m) => (
+          <button
+            key={m.id}
+            type="button"
+            role="tab"
+            aria-selected={mode === m.id}
+            className={mode === m.id ? "is-active" : ""}
+            onClick={() => setMode(m.id)}
+          >
+            {m.label}
+          </button>
+        ))}
+      </div>
       <div className="sc-standings-scroll">
         {standings.length ? body : <div className="sc-empty">Standings appear once the schedule is loaded.</div>}
         <StandingsClinchLegend rows={standings} />
@@ -8799,7 +8973,6 @@ function TeamTab({ data, loadState }) {
   }, [data.teams, data.team]);
 
   const [view, setView] = useState("standings");
-  const [standingsMode, setStandingsMode] = useState("division");
   const [scope, setScope] = useState("league");
   const [search, setSearch] = useState("");
   const [conference, setConference] = useState("all");
@@ -9061,10 +9234,8 @@ function TeamTab({ data, loadState }) {
   }
 
   return (
-    <div className="sc-team-stats-workspace scn-page">
+    <div className="sc-team-stats-workspace">
       <TeamStatsToolbar
-        standingsMode={standingsMode}
-        onStandingsModeChange={setStandingsMode}
         view={view}
         onViewChange={handleViewChange}
         scope={scope}
@@ -9083,7 +9254,7 @@ function TeamTab({ data, loadState }) {
       />
 
       {view === "standings" ? (
-        <TeamStandingsBoard rows={rows} data={data} mode={standingsMode} />
+        <TeamStandingsBoard rows={rows} data={data} />
       ) : (
       <section className="sc-team-table-panel">
         {wideTable ? (
@@ -9266,7 +9437,7 @@ function LeadersTab({ data }) {
     },
     {
       id: "gsax",
-      label: "GSAx",
+      label: "Goals saved above expected",
       rows:
         rowsByBackendRank(
           data.goalies,
@@ -9285,7 +9456,7 @@ function LeadersTab({ data }) {
               "gsax"
             ).slice(0, 40),
       metric: "gsax",
-      metricLabel: "GSAx",
+      metricLabel: "Goals saved above expected",
       formatter: (row) =>
         fmtMaybeOne(row.gsax),
     },
@@ -9579,7 +9750,7 @@ const CUSTOM_AWARD_DEFINITIONS = {
     shortLabel: "Hasek Saver",
     label: "Dominik Hasek Chaos-Saver Award",
     type: "goalie",
-    primaryMetricLabel: "GSAx",
+    primaryMetricLabel: "Goals saved above expected",
     description:
       "Goalie who steals the most value above expected. Uses GSAx, SV%, high-danger SV%, and workload.",
     aliases: ["hasek", "dominik hasek", "chaos saver", "chaos-saver", "steal value"],
@@ -9708,7 +9879,7 @@ function getAwardSecondaryLine(row) {
   }
 
   const xgf = fmtMaybePct(row.xgf_pct);
-  return `${fmtZero(row.g)}G · ${fmtZero(row.a)}A · ${fmtZero(row.pts)} PTS${xgf && xgf !== "—" ? ` · ${xgf} xGF%` : ""}`;
+  return `${fmtZero(row.g)}G · ${fmtZero(row.a)}A · ${fmtZero(row.pts)} PTS${xgf && xgf !== "—" ? ` · ${xgf} x Goal Share` : ""}`;
 }
 
 function getAwardBoardSummary(rows, teamId, teamInfo = {}) {
@@ -10086,25 +10257,6 @@ function dedupeAwardRows(rows) {
    TRENDS TAB
 ========================================================= */
 
-function TrendRow({ rank, player, sub, value, unit = "", onSelect }) {
-  const ovr = getUniversalOverall(player);
-  return (
-    <button type="button" className="scn-trend-row" onClick={() => onSelect(player)}>
-      <i>{rank}</i>
-      <PlayerHeadshot player={player} size="md" className="scn-trend-row__shot" style={{ "--size": "44px" }} showFlag={false} preferPhoto />
-      <span>
-        <strong>{player.name}</strong>
-        <em>{sub}</em>
-      </span>
-      {ovr > 0 ? <OvrBadge value={ovr} /> : null}
-      <b>
-        {value}
-        {unit ? <small>{unit}</small> : null}
-      </b>
-    </button>
-  );
-}
-
 function TrendsTab({
   data,
   players,
@@ -10252,6 +10404,19 @@ function TrendsTab({
 
   return (
     <div className="sc-tab-page sc-trends-page-v2">
+      <header className="sc-player-table-header">
+        <div>
+          <span>TRENDS</span>
+          <strong>
+            {scope === "team"
+              ? "My Team Movement"
+              : "League Movement"}
+          </strong>
+          <em>
+            Pace and process since opening night
+          </em>
+        </div>
+      </header>
 
       <section className="sc-trend-summary-row">
         <StatCard
@@ -10324,7 +10489,7 @@ function TrendsTab({
         />
 
         <StatCard
-          label="Team xGF%"
+          label="Team x Goal Share"
           value={fmtMaybePct(
             data.team?.xgf_pct
           )}
@@ -10339,71 +10504,137 @@ function TrendsTab({
         />
       </section>
 
-      <section className="sc-trend-content-grid scn-trend-grid">
-        <div className="scn-insight-card">
+      <section className="sc-trend-content-grid">
+        <div className="sc-trend-panel">
           <header>
-            <span>Recent player splits</span>
+            <span>RECENT PLAYER SPLITS</span>
             <strong>Last 10 Leaders</strong>
-            <em>Points over each player's last ten games.</em>
           </header>
+
           {playerTrendRows.length ? (
-            <div className="scn-trend-list">
-              {playerTrendRows.map((player, index) => (
-                <TrendRow
-                  key={`trend-${player.player_id}`}
-                  rank={index + 1}
-                  player={player}
-                  sub={`${getPlayerTeamLabel(player)} · ${player.position || ""}`}
-                  value={fmtZero(safe(firstPresent(player?.last_10_points, player?.last10_points, player?.recent_points), 0))}
-                  unit="PTS"
-                  onSelect={onSelectPlayer}
-                />
-              ))}
+            <div className="sc-compact-player-list">
+              {playerTrendRows.map((player) => {
+                const recentPoints = safe(
+                  firstPresent(
+                    player?.last_10_points,
+                    player?.last10_points,
+                    player?.recent_points
+                  ),
+                  0
+                );
+
+                return (
+                  <button
+                    key={`trend-${player.player_id}`}
+                    type="button"
+                    onClick={() =>
+                      onSelectPlayer(player)
+                    }
+                  >
+                    <span>
+                      <strong>{player.name}</strong>
+                      <em>
+                        {getPlayerTeamLabel(
+                          player
+                        )} · {player.position}
+                      </em>
+                    </span>
+                    <b>
+                      {fmtZero(
+                        recentPoints
+                      )}{" "}
+                      PTS
+                    </b>
+                  </button>
+                );
+              })}
             </div>
           ) : (
-            <div className="sc-empty">Last-10 splits unlock after ten games.</div>
+            <div className="sc-empty">
+              Last-10 splits unlock after ten games.
+            </div>
           )}
         </div>
-        <div className="scn-insight-card is-regression">
+
+        <div className="sc-trend-panel">
           <header>
-            <span>Process</span>
-            <strong>xGF% Leaders</strong>
-            <em>Share of expected goals while on the ice.</em>
+            <span>PROCESS</span>
+            <strong>x Goal Share Leaders</strong>
           </header>
-          <div className="scn-trend-list">
-            {processLeaders.map((player, index) => (
-              <TrendRow
+
+          <div className="sc-compact-player-list">
+            {processLeaders.map((player) => (
+              <button
                 key={`process-trend-${player.player_id}`}
-                rank={index + 1}
-                player={player}
-                sub={`${fmtZero(player.pts)} PTS · ${formatSmallTOI(player)} TOI`}
-                value={fmtMaybePct(player.xgf_pct)}
-                onSelect={onSelectPlayer}
-              />
+                type="button"
+                onClick={() =>
+                  onSelectPlayer(player)
+                }
+              >
+                <span>
+                  <strong>{player.name}</strong>
+                  <em>
+                    {fmtZero(player.pts)} PTS ·{" "}
+                    {formatSmallTOI(player)} TOI
+                  </em>
+                </span>
+                <b>
+                  {fmtMaybePct(
+                    player.xgf_pct
+                  )}
+                </b>
+              </button>
             ))}
           </div>
         </div>
-        <div className="scn-insight-card">
+
+        <div className="sc-trend-panel">
           <header>
-            <span>Goaltending</span>
+            <span>GOALTENDING</span>
             <strong>Recent Save Rate</strong>
-            <em>Save percentage over the last ten starts.</em>
           </header>
+
           {goalieTrendRows.length ? (
-            <div className="scn-trend-list">
-              {goalieTrendRows.map((goalie, index) => (
-                <TrendRow
-                  key={`goalie-trend-${goalie.player_id}`}
-                  rank={index + 1}
-                  player={{ ...goalie, position: goalie.position || "G" }}
-                  sub={`${getPlayerTeamLabel(goalie)} · ${fmtZero(goalie.gp)} GP`}
-                  value={fmtSavePct(firstPresent(goalie?.last_10_sv_pct, goalie?.last10_sv_pct, goalie?.recent_sv_pct))}
-                  onSelect={onSelectPlayer}
-                />
-              ))}
+            <div className="sc-compact-player-list">
+              {goalieTrendRows.map((goalie) => {
+                const recentSavePct =
+                  firstPresent(
+                    goalie?.last_10_sv_pct,
+                    goalie?.last10_sv_pct,
+                    goalie?.recent_sv_pct
+                  );
+
+                return (
+                  <button
+                    key={`goalie-trend-${goalie.player_id}`}
+                    type="button"
+                    onClick={() =>
+                      onSelectPlayer(goalie)
+                    }
+                  >
+                    <span>
+                      <strong>{goalie.name}</strong>
+                      <em>
+                        {getPlayerTeamLabel(
+                          goalie
+                        )} · {fmtZero(
+                          goalie.gp
+                        )} GP
+                      </em>
+                    </span>
+                    <b>
+                      {fmtSavePct(
+                        recentSavePct
+                      )}
+                    </b>
+                  </button>
+                );
+              })}
             </div>
           ) : (
-            <div className="sc-empty">Recent goalie splits unlock after ten games.</div>
+            <div className="sc-empty">
+              Recent goalie splits unlock after ten games.
+            </div>
           )}
         </div>
       </section>
@@ -11081,7 +11312,7 @@ function ComparePlayerCard({
             </span>
 
             <span>
-              xGF%{" "}
+              x Goal Share{" "}
               <b>
                 {fmtMaybePct(
                   player.xgf_pct
@@ -11152,38 +11383,9 @@ function fmtToiSec(sec) {
   return `${Math.floor(n / 60)}:${String(n % 60).padStart(2, "0")}`;
 }
 
-function useOverallRows(rows) {
-  const franchiseState = useFranchiseState();
-  const lookup = useMemo(() => buildPlayerOverallLookup(franchiseState), [franchiseState]);
-  return useMemo(() => applyPlayerOverallLookup(rows, lookup, franchiseState) || [], [rows, lookup, franchiseState]);
-}
-
-function useLocalSort(initialKey, initialDir = "desc") {
-  const [sort, setSort] = useState({ key: initialKey, dir: initialDir });
-  const sortRows = useCallback(
-    (rows) =>
-      [...rows].sort((a, b) => {
-        const av = a?.[sort.key];
-        const bv = b?.[sort.key];
-        const mult = sort.dir === "desc" ? -1 : 1;
-        if (typeof av === "string" || typeof bv === "string") return String(av || "").localeCompare(String(bv || "")) * mult;
-        return ((Number(av) || 0) - (Number(bv) || 0)) * mult;
-      }),
-    [sort]
-  );
-  const toggle = useCallback((key, firstDir = "desc") => {
-    setSort((cur) => ({ key, dir: cur.key === key ? (cur.dir === "desc" ? "asc" : "desc") : firstDir }));
-  }, []);
-  return { sort, setSort, sortRows, toggle };
-}
-
 function PlayoffStatsPage() {
-  const franchiseState = useFranchiseState();
   const [state, setState] = useState({ loading: true, error: "", data: null });
   const [view, setView] = useState("skaters");
-  const [dossierPlayer, setDossierPlayer] = useState(null);
-  const skaterSort = useLocalSort("pts");
-  const goalieSort = useLocalSort("w");
   useEffect(() => {
     let alive = true;
     getPlayoffStats()
@@ -11195,133 +11397,100 @@ function PlayoffStatsPage() {
   }, []);
 
   const data = state.data || {};
-  const rawSkaters = useMemo(() => (Array.isArray(data.skaters) ? data.skaters.map((r) => ({ ...r, id: r.player_id, team_abbr: r.team_abbr })) : []), [data.skaters]);
-  const rawGoalies = useMemo(() => (Array.isArray(data.goalies) ? data.goalies.map((r) => ({ ...r, id: r.player_id, position: r.position || "G" })) : []), [data.goalies]);
-  const skaters = useOverallRows(rawSkaters);
-  const goalies = useOverallRows(rawGoalies);
+  const skaters = Array.isArray(data.skaters) ? data.skaters : [];
+  const goalies = Array.isArray(data.goalies) ? data.goalies : [];
   const series = Array.isArray(data.series) ? data.series : [];
   const userTeam = String(data.user_team_id || "");
   const rounds = [1, 2, 3, 4].map((r) => series.filter((s) => s.round === r)).filter((list) => list.length);
   const roundName = ["", "First Round", "Second Round", "Conference Final", "Stanley Cup Final"];
-  const hasGames = skaters.length || goalies.length || series.length;
 
-  const bar = (
-    <ScPageBar
-      eyebrow="NHL · Playoffs"
-      title={data.champion ? `${data.champion} · Stanley Cup Champions` : "Playoff Stats"}
-      meta={hasGames ? `${series.length} series · ${skaters.length} skaters · ${goalies.length} goalies` : "Postseason"}
-      tabs={hasGames ? [{ id: "skaters", label: "Skaters" }, { id: "goalies", label: "Goalies" }] : null}
-      activeTab={view}
-      onTabChange={setView}
-      tabsLabel="Playoff player group"
-    />
-  );
-  if (state.loading || state.error || !hasGames) {
+  if (state.loading) return <div className="sc-po-empty">Loading playoff stats…</div>;
+  if (state.error) return <div className="sc-po-empty">{state.error}</div>;
+  if (!skaters.length && !goalies.length && !series.length) {
     return (
-      <div className="scn-page sc-po-page">
-        {bar}
-        <div className="sc-po-empty">
-          {state.loading ? "Loading playoff stats…" : state.error ? state.error : (
-            <>
-              <strong>No playoff games yet</strong>
-              <span>Playoff stats show up here once the postseason starts.</span>
-            </>
-          )}
-        </div>
+      <div className="sc-po-empty">
+        <strong>No playoff games yet</strong>
+        <span>Playoff stats show up here once the postseason starts.</span>
       </div>
     );
   }
 
-  const isSk = view === "skaters";
-  const srt = isSk ? skaterSort : goalieSort;
-  const rows = srt.sortRows(isSk ? skaters : goalies);
-  const col = (label, key, opts = {}) => ({
-    label,
-    key,
-    sortKey: key,
-    align: opts.left ? undefined : "right",
-    className: opts.className,
-    render: opts.render || ((row) => (row?.[key] ?? "—")),
-    onClick: () => srt.toggle(key, opts.left ? "asc" : "desc"),
-  });
-  const rank = { label: "#", key: "rank", className: "is-rank-col", render: (row) => rows.indexOf(row) + 1 };
-  const nameCol = col(isSk ? "Player" : "Goalie", "name", {
-    left: true,
-    className: "is-player-col",
-    render: (row) => <PlayerNameCell player={row} franchiseState={franchiseState} />,
-  });
-  const columns = isSk
-    ? [
-        rank, nameCol,
-        col("GP", "gp"), col("G", "g"), col("A", "a"),
-        col("PTS", "pts", { className: "is-key-col" }),
-        col("+/-", "plus_minus", { render: (r) => (Number(r.plus_minus || 0) > 0 ? `+${r.plus_minus}` : r.plus_minus || 0) }),
-        col("P/GP", "p_per_gp", { render: (r) => Number(r.p_per_gp || 0).toFixed(2) }),
-        col("SOG", "sog", { render: (r) => r.sog || 0 }),
-        col("TOI/GP", "toi_per_gp_sec", { render: (r) => fmtToiSec(r.toi_per_gp_sec) }),
-      ]
-    : [
-        rank, nameCol,
-        col("GP", "gp"), col("W", "w", { className: "is-key-col", render: (r) => r.w || 0 }), col("L", "l", { render: (r) => r.l || 0 }),
-        col("SV%", "sv_pct", { render: (r) => (r.sv_pct != null ? Number(r.sv_pct).toFixed(3).replace(/^0/, "") : "—") }),
-        col("GAA", "gaa", { render: (r) => (r.gaa != null ? Number(r.gaa).toFixed(2) : "—") }),
-        col("SA", "shots_against", { render: (r) => r.shots_against || r.goalie_shots_against || 0 }),
-        col("GA", "ga", { render: (r) => r.ga || 0 }),
-      ];
-
   return (
-    <div className="scn-page sc-po-page">
-      {bar}
-      <div className="scn-po">
-        <aside className="scn-insight-card scn-po-bracket">
-          <header>
-            <span>Bracket</span>
-            <strong>{data.champion ? `${data.champion} win the Cup` : "Series"}</strong>
-            <em>Your series are outlined in yellow.</em>
-          </header>
-          <div className="scn-po-rounds">
-            {rounds.map((list, i) => (
-              <div key={i} className="scn-po-round">
-                <h4>{roundName[list[0].round] || `Round ${list[0].round}`}</h4>
-                {list.map((s, j) => {
-                  const done = s.wins_high >= 4 || s.wins_low >= 4;
-                  const highWon = s.wins_high > s.wins_low;
-                  return (
-                    <div key={j} className={`scn-po-series${[s.high_id, s.low_id].includes(userTeam) ? " is-user" : ""}`}>
-                      <span className={done && highWon ? "is-win" : done ? "is-out" : ""}>
-                        {getTeamLogoSrc(s.high) ? <img src={getTeamLogoSrc(s.high)} alt="" /> : null}
-                        {s.high}
-                      </span>
-                      <b>{s.wins_high}–{s.wins_low}</b>
-                      <span className={done && !highWon ? "is-win" : done ? "is-out" : ""}>
-                        {s.low}
-                        {getTeamLogoSrc(s.low) ? <img src={getTeamLogoSrc(s.low)} alt="" /> : null}
-                      </span>
-                    </div>
-                  );
-                })}
-              </div>
-            ))}
+    <div className="sc-po">
+      <aside className="sc-po-bracket">
+        <h3>{data.champion ? `${data.champion} · Stanley Cup Champions` : "Series"}</h3>
+        {rounds.map((list, i) => (
+          <div key={i} className="sc-po-round">
+            <h4>{roundName[list[0].round] || `Round ${list[0].round}`}</h4>
+            {list.map((s, j) => {
+              const done = s.wins_high >= 4 || s.wins_low >= 4;
+              const highWon = s.wins_high > s.wins_low;
+              return (
+                <div key={j} className={`sc-po-series${[s.high_id, s.low_id].includes(userTeam) ? " is-user" : ""}`}>
+                  <span className={done && highWon ? "is-win" : ""}>{s.high}</span>
+                  <b>{s.wins_high}–{s.wins_low}</b>
+                  <span className={done && !highWon ? "is-win" : ""}>{s.low}</span>
+                </div>
+              );
+            })}
           </div>
-        </aside>
-        <section className="sc-overview-module scn-table-card">
-          <div className="sc-overview-table-fill">
-            <DataTable
-              columns={columns}
-              rows={rows}
-              sortKey={srt.sort.key}
-              sortDir={srt.sort.dir}
-              density="compact"
-              tableClassName="sc-skaters-table-v2 sc-skaters-table-v3"
-              getRowId={(row) => row.player_id || row.name}
-              rowClassName={(row) => (String(row.team_id) === userTeam ? "is-user-team" : "")}
-              onRowClick={(row) => row?.player_id && setDossierPlayer(row)}
-              empty="No playoff rows yet."
-            />
-          </div>
-        </section>
-      </div>
-      {dossierPlayer ? <StatsDossierHost player={dossierPlayer} onClose={() => setDossierPlayer(null)} /> : null}
+        ))}
+      </aside>
+      <section className="sc-po-main">
+        <div className="sc-po-toggle">
+          <button type="button" className={view === "skaters" ? "is-active" : ""} onClick={() => setView("skaters")}>Skaters ({skaters.length})</button>
+          <button type="button" className={view === "goalies" ? "is-active" : ""} onClick={() => setView("goalies")}>Goalies ({goalies.length})</button>
+        </div>
+        <div className="sc-po-tablewrap">
+          {view === "skaters" ? (
+            <table className="sc-po-table">
+              <thead>
+                <tr><th>#</th><th className="l">Player</th><th>Team</th><th>Pos</th><th>GP</th><th>G</th><th>A</th><th>PTS</th><th>+/-</th><th>P/GP</th><th>SOG</th><th>TOI/GP</th></tr>
+              </thead>
+              <tbody>
+                {skaters.map((r, i) => (
+                  <tr key={r.player_id || i} className={String(r.team_id) === userTeam ? "is-user" : ""}>
+                    <td>{i + 1}</td>
+                    <td className="l">{r.name}</td>
+                    <td>{r.team_abbr}</td>
+                    <td>{r.position}</td>
+                    <td>{r.gp}</td>
+                    <td>{r.g}</td>
+                    <td>{r.a}</td>
+                    <td className="b">{r.pts}</td>
+                    <td>{Number(r.plus_minus || 0) > 0 ? `+${r.plus_minus}` : r.plus_minus || 0}</td>
+                    <td>{Number(r.p_per_gp || 0).toFixed(2)}</td>
+                    <td>{r.sog || 0}</td>
+                    <td>{fmtToiSec(r.toi_per_gp_sec)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          ) : (
+            <table className="sc-po-table">
+              <thead>
+                <tr><th>#</th><th className="l">Goalie</th><th>Team</th><th>GP</th><th>W</th><th>L</th><th>SV%</th><th>GAA</th><th>SA</th><th>GA</th></tr>
+              </thead>
+              <tbody>
+                {goalies.map((r, i) => (
+                  <tr key={r.player_id || i} className={String(r.team_id) === userTeam ? "is-user" : ""}>
+                    <td>{i + 1}</td>
+                    <td className="l">{r.name}</td>
+                    <td>{r.team_abbr}</td>
+                    <td>{r.gp}</td>
+                    <td className="b">{r.w || 0}</td>
+                    <td>{r.l || 0}</td>
+                    <td>{r.sv_pct != null ? Number(r.sv_pct).toFixed(3).replace(/^0/, "") : "—"}</td>
+                    <td>{r.gaa != null ? Number(r.gaa).toFixed(2) : "—"}</td>
+                    <td>{r.shots_against || r.goalie_shots_against || 0}</td>
+                    <td>{r.ga || 0}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+      </section>
     </div>
   );
 }
@@ -11334,7 +11503,7 @@ function PlayoffStatsPage() {
 const PROSPECT_STATUS = ["All", "Draft eligible", "Overage", "Future class", "Exceptional", "Drafted", "Undrafted"];
 
 /** Summer youth tournaments (U15-U18): the future draft classes, playing each other. */
-function YouthTournamentStrip({ standalone = false }) {
+function YouthTournamentStrip() {
   const [rows, setRows] = useState(null);
   const [open, setOpen] = useState("");
   useEffect(() => {
@@ -11344,10 +11513,7 @@ function YouthTournamentStrip({ standalone = false }) {
       .catch(() => live && setRows([]));
     return () => { live = false; };
   }, [open]);
-  if (!rows || !rows.length) {
-    if (!standalone) return null;
-    return <div className="sc-po-empty">{rows ? "No youth tournaments scheduled yet." : "Loading youth tournaments…"}</div>;
-  }
+  if (!rows || !rows.length) return null;
   const fmt = (iso) => (iso ? new Date(`${iso}T12:00:00`).toLocaleDateString(undefined, { month: "short", day: "numeric" }) : "");
   return (
     <section className="sc-youth">
@@ -11370,6 +11536,195 @@ function YouthTournamentStrip({ standalone = false }) {
   );
 }
 
+/* =========================================================
+   SUMMER TOURNEYS — IIHF Worlds (May) + U15-U18 (July)
+========================================================= */
+function stFlag(n) {
+  const url = flagApiUrl(n?.code || n?.flag || n?.name || "", 32);
+  return url ? <img className="sct-flag" src={url} alt="" loading="lazy" /> : null;
+}
+
+function stDate(iso) {
+  if (!iso) return "";
+  const d = new Date(`${String(iso).slice(0, 10)}T12:00:00`);
+  return Number.isNaN(d.getTime()) ? String(iso) : d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+}
+
+function SummerGameLine({ game, label }) {
+  if (!game) return null;
+  const homeWon = Number(game.home_score) > Number(game.away_score);
+  const extra = game.decided && game.decided !== "REG" ? ` ${game.decided}` : "";
+  return (
+    <div className="sct-game">
+      <span className="sct-game__label">{label}</span>
+      <b className={homeWon ? "is-win" : ""}>{game.home}</b>
+      <strong>{game.home_score}–{game.away_score}{extra}</strong>
+      <b className={!homeWon ? "is-win" : ""}>{game.away}</b>
+    </div>
+  );
+}
+
+function SummerEventCard({ ev, onOpen }) {
+  const done = ev.status === "complete";
+  const medals = ["gold", "silver", "bronze"];
+  return (
+    <article className={`sct-card is-${ev.status}${ev.youth ? " is-youth" : " is-worlds"}`}>
+      <header className="sct-card__head">
+        <div>
+          <span className="sct-kind">{ev.youth ? String(ev.kind).toUpperCase() : "WORLDS"}</span>
+          <h3>{ev.label}</h3>
+          <small>
+            {stFlag(ev.host_nation)} {ev.host_label || ev.host_nation?.name} · {stDate(ev.start)}–{stDate(ev.end)}
+            {ev.youth && ev.draft_year ? ` · ${ev.draft_year} draft class` : ""}
+          </small>
+        </div>
+        <button type="button" className="sct-open" onClick={() => onOpen(ev.id)}>Full tournament</button>
+      </header>
+
+      {!done ? (
+        <p className="sct-pending">
+          {ev.status === "live" ? "In progress." : ev.status === "upcoming" ? (ev.youth ? "Plays in July, during free agency." : "Starts once the second round of the playoffs is under way.") : "No results stored for this event."}
+        </p>
+      ) : (
+        <>
+          <ol className="sct-podium">
+            {(ev.podium || []).map((n, i) => (
+              <li key={n.code || i} className={`is-${medals[i]}`}>
+                <i>{medals[i]}</i>
+                {stFlag(n)}
+                <b>{n.name}</b>
+              </li>
+            ))}
+          </ol>
+          <div className="sct-games">
+            <SummerGameLine game={ev.final} label="Gold medal game" />
+            <SummerGameLine game={ev.bronze_game} label="Bronze medal game" />
+          </div>
+          <div className="sct-grid">
+            <section>
+              <h4>Scoring leaders</h4>
+              <table className="sct-table">
+                <thead><tr><th>Player</th><th>Nat</th><th>GP</th><th>G</th><th>A</th><th>PTS</th></tr></thead>
+                <tbody>
+                  {(ev.leaders || []).slice(0, 8).map((l) => (
+                    <tr key={l.id || l.name} className={l.is_user ? "is-user" : ""}>
+                      <td>{l.name}{l.club ? <em> {l.club}</em> : null}</td>
+                      <td>{l.code || l.nation || ""}</td>
+                      <td>{l.gp}</td><td>{l.g}</td><td>{l.a}</td><td><b>{l.pts}</b></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </section>
+            <section>
+              <h4>Goalies</h4>
+              <table className="sct-table">
+                <thead><tr><th>Goalie</th><th>Nat</th><th>GP</th><th>W</th><th>SV%</th></tr></thead>
+                <tbody>
+                  {(ev.goalies || []).map((g) => (
+                    <tr key={`${g.name}-${g.nation}`} className={g.is_user ? "is-user" : ""}>
+                      <td>{g.name}{g.club ? <em> {g.club}</em> : null}</td>
+                      <td>{g.nation}</td><td>{g.gp}</td><td>{g.w ?? 0}</td>
+                      <td>{g.sv_pct != null ? Number(g.sv_pct).toFixed(3).replace(/^0/, "") : "—"}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              {ev.mvp?.name ? (
+                <p className="sct-mvp"><span>MVP</span> <b>{ev.mvp.name}</b>{ev.mvp.code ? ` (${ev.mvp.code})` : ""}{ev.mvp.stats && ev.mvp.stats.pts != null ? ` · ${ev.mvp.stats.g}G ${ev.mvp.stats.a}A` : ""}</p>
+              ) : null}
+            </section>
+          </div>
+          {(ev.user_players || []).length ? (
+            <section className="sct-yours">
+              <h4>Your players</h4>
+              <ul>
+                {ev.user_players.map((p) => (
+                  <li key={`${p.name}-${p.nation}`}>
+                    <b>{p.name}</b> <em>{p.nation} · {p.pos}</em>
+                    <span>{String(p.pos).toUpperCase() === "G" ? `${p.gp} GP · ${p.w ?? 0} W · ${p.sv_pct != null ? Number(p.sv_pct).toFixed(3).replace(/^0/, "") : "—"}` : `${p.gp} GP · ${p.g}G ${p.a}A · ${p.pts} PTS`}</span>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          ) : null}
+          {ev.youth && (ev.risers || []).length ? (
+            <section className="sct-yours">
+              <h4>Draft stock risers</h4>
+              <ul>
+                {ev.risers.slice(0, 6).map((r) => (
+                  <li key={r.id || r.name}><b>{r.name}</b><span>+{r.stock} stock</span></li>
+                ))}
+              </ul>
+            </section>
+          ) : null}
+        </>
+      )}
+    </article>
+  );
+}
+
+function SummerTourneysPage() {
+  const [season, setSeason] = useState(null);
+  const [state, setState] = useState({ loading: true, error: "", data: null });
+  const [open, setOpen] = useState("");
+  useEffect(() => {
+    let alive = true;
+    setState((s) => ({ ...s, loading: true, error: "" }));
+    getSummerTourneys(season)
+      .then((data) => alive && setState({ loading: false, error: "", data }))
+      .catch((e) => alive && setState({ loading: false, error: formatFranchiseApiError(e) || "Could not load summer tournaments.", data: null }));
+    return () => {
+      alive = false;
+    };
+  }, [season]);
+  const d = state.data;
+  const worlds = (d?.events || []).filter((e) => !e.youth);
+  const youth = (d?.events || []).filter((e) => e.youth);
+  return (
+    <section className="sct-page">
+      <header className="sct-page__head">
+        <div>
+          <span>Summer tourneys</span>
+          <p>The IIHF World Championship (May, built from clubs out of the playoffs) and the U15 to U18 youth events (July).</p>
+        </div>
+        {d?.seasons?.length > 1 ? (
+          <select className="sct-season" value={d.season} onChange={(e) => setSeason(Number(e.target.value))} aria-label="Season">
+            {d.seasons.map((y) => (
+              <option key={y} value={y}>{`${y}-${String(y + 1).slice(-2)}`}</option>
+            ))}
+          </select>
+        ) : d ? <b className="sct-season-label">{d.season_label}</b> : null}
+      </header>
+      {state.loading && !d ? <p className="sct-pending">Loading summer results…</p> : null}
+      {state.error ? <p className="sct-pending">{state.error}</p> : null}
+      {d ? (
+        <>
+          {worlds.map((ev) => <SummerEventCard key={ev.id} ev={ev} onOpen={setOpen} />)}
+          {(d.worlds_medal_table || []).length ? (
+            <section className="sct-medals">
+              <h4>World Championship medals in this save</h4>
+              <table className="sct-table">
+                <thead><tr><th>Nation</th><th>Gold</th><th>Silver</th><th>Bronze</th><th>Total</th></tr></thead>
+                <tbody>
+                  {d.worlds_medal_table.map((m) => (
+                    <tr key={m.code}><td>{stFlag(m)} {m.name}</td><td>{m.gold}</td><td>{m.silver}</td><td>{m.bronze}</td><td><b>{m.total}</b></td></tr>
+                  ))}
+                </tbody>
+              </table>
+            </section>
+          ) : null}
+          <h3 className="sct-subhead">Youth summer</h3>
+          <div className="sct-youth-grid">
+            {youth.map((ev) => <SummerEventCard key={ev.id} ev={ev} onOpen={setOpen} />)}
+          </div>
+        </>
+      ) : null}
+      {open ? <InternationalTournamentMenu initialId={open} onClose={() => setOpen("")} /> : null}
+    </section>
+  );
+}
+
 function ProspectLedgerPage() {
   const franchiseState = useFranchiseState();
   const [dossierRow, setDossierRow] = useState(null);
@@ -11381,16 +11736,17 @@ function ProspectLedgerPage() {
   const [q, setQ] = useState("");
   const [rightsTeam, setRightsTeam] = useState("all");
   const [limit, setLimit] = useState(300);
-  const [plView, setPlView] = useState("ledger");
+  // Refetch when the calendar moves (a sim with this page open used to leave the old lines up).
+  const ledgerDayKey = `${franchiseState?.calendar_cursor ?? ""}|${franchiseState?.prospect_revision ?? ""}`;
   useEffect(() => {
     let alive = true;
     getProspectLedger()
       .then((data) => alive && setState({ loading: false, error: "", data }))
-      .catch((err) => alive && setState({ loading: false, error: formatFranchiseApiError(err) || "Could not load prospects", data: null }));
+      .catch((err) => alive && setState((prev) => (prev.data ? prev : { loading: false, error: formatFranchiseApiError(err) || "Could not load prospects", data: null })));
     return () => {
       alive = false;
     };
-  }, []);
+  }, [ledgerDayKey]);
 
   const data = state.data || {};
   const rows = useMemo(() => {
@@ -11408,47 +11764,6 @@ function ProspectLedgerPage() {
     return [...list].sort((a, b) => Number(b[key] || 0) - Number(a[key] || 0) || Number(b.pts || 0) - Number(a.pts || 0));
   }, [data.rows, leagueCode, status, pos, sort, q, rightsTeam]);
 
-  const visibleBase = useMemo(() => rows.slice(0, limit).map((r) => ({ ...r, id: r.player_id })), [rows, limit]);
-  const visibleRows = useOverallRows(visibleBase);
-  const statusTag = (r) => (
-    <span className={`scn-tag is-${String(r.status || "").toLowerCase().replace(/\s+/g, "-")}`}>
-      {r.status}
-      {r.status !== "Drafted" && r.draft_year ? ` · ${r.draft_year}` : ""}
-    </span>
-  );
-  const pcol = (label, key, opts = {}) => ({
-    label,
-    key,
-    sortKey: opts.sortable ? key : undefined,
-    align: opts.left ? undefined : "right",
-    className: opts.className,
-    render: opts.render || ((row) => (row?.[key] ?? "—")),
-    onClick: opts.sortable ? () => setSort(key) : undefined,
-  });
-  const prospectColumns = [
-    { label: "#", key: "rank", className: "is-rank-col", render: (row) => visibleRows.indexOf(row) + 1 },
-    pcol("Player", "name", {
-      left: true,
-      className: "is-player-col",
-      render: (r) => <PlayerNameCell player={r} franchiseState={franchiseState} sub={`${r.club || ""}${r.league ? ` · ${r.league}` : ""}`} />,
-    }),
-    pcol("Age", "age"),
-    pcol("NHL rights", "rights_team_abbr", {
-      render: (r) => (r.rights_team_abbr || r.rights_team ? (
-        <span className="scn-rights" title={`Rights: ${r.rights_team}`}>
-          {getTeamLogoSrc(r.rights_team_abbr || r.rights_team) ? <img src={getTeamLogoSrc(r.rights_team_abbr || r.rights_team)} alt="" /> : null}
-          <b>{r.rights_team_abbr || r.rights_team}</b>
-        </span>
-      ) : "—"),
-    }),
-    pcol("GP", "gp", { render: (r) => (r.real ? "—" : r.gp) }),
-    pcol("G", "g", { sortable: true, render: (r) => (r.real ? "—" : r.g) }),
-    pcol("A", "a", { sortable: true, render: (r) => (r.real ? "—" : r.a) }),
-    pcol("PTS", "pts", { sortable: true, className: "is-key-col", render: (r) => (r.real ? "—" : r.pts) }),
-    pcol("P/GP", "ppg", { sortable: true, render: (r) => (r.real ? "—" : Number(r.ppg || 0).toFixed(2)) }),
-    pcol("Status", "status", { render: statusTag }),
-  ];
-
   const rightsTeams = useMemo(() => {
     const seen = new Map();
     (Array.isArray(data.rows) ? data.rows : []).forEach((r) => {
@@ -11458,104 +11773,111 @@ function ProspectLedgerPage() {
     return [...seen.entries()].sort((a, b) => a[1].localeCompare(b[1]));
   }, [data.rows]);
 
+  if (state.loading) return <div className="sc-po-empty">Loading prospect ledger…</div>;
+  if (state.error) return <div className="sc-po-empty">{state.error}</div>;
+
   const leagues = Array.isArray(data.leagues) ? data.leagues : [];
-  const resetProspects = () => {
-    setLeagueCode("all");
-    setStatus("All");
-    setPos("all");
-    setRightsTeam("all");
-    setQ("");
-    setSort("pts");
-    setLimit(300);
-  };
-  const ledgerReady = !state.loading && !state.error;
-  const bar = (
-    <ScPageBar
-      eyebrow="NHL · Prospects"
-      title={plView === "youth" ? "Summer Youth Hockey" : "Prospect Ledger"}
-      meta={plView === "youth"
-        ? "U15 to U18 tournaments for the next four draft classes · July"
-        : ledgerReady ? `${rows.length} of ${data.count || 0} prospects${data.draft_year ? ` · ${data.draft_year} draft` : ""}` : "Junior, college and European leagues"}
-      tabs={[{ id: "ledger", label: "Ledger" }, { id: "youth", label: "Youth Tournaments" }]}
-      activeTab={plView}
-      onTabChange={setPlView}
-      tabsLabel="Prospect views"
-      filters={plView === "ledger" && ledgerReady ? (
-        <>
-          <ScSelect label="League" value={leagueCode} onChange={setLeagueCode}>
-            <option value="all">All ({leagues.length})</option>
-            {leagues.map((l) => (
-              <option key={l.code} value={l.code}>{l.name}</option>
-            ))}
-          </ScSelect>
-          <ScSelect label="Status" value={status} onChange={setStatus}>
-            {PROSPECT_STATUS.map((st) => (
-              <option key={st} value={st}>{st === "Exceptional" ? "Exceptional (15–16)" : st === "Draft eligible" ? `Draft eligible ${data.draft_year || ""}` : st}</option>
-            ))}
-          </ScSelect>
-          <ScSelect label="Position" value={pos} onChange={setPos}>
-            <option value="all">All</option>
-            <option value="F">Forwards</option>
-            <option value="C">C</option>
-            <option value="LW">LW</option>
-            <option value="RW">RW</option>
-            <option value="D">D</option>
-            <option value="G">G</option>
-          </ScSelect>
-          <ScSelect label="NHL rights" value={rightsTeam} onChange={(v) => { setRightsTeam(v); setLimit(300); }}>
-            <option value="all">All ({rightsTeams.length})</option>
-            {rightsTeams.map(([abbr, name]) => (
-              <option key={abbr} value={abbr}>{name}</option>
-            ))}
-          </ScSelect>
-          <ScSegmented label="Sort" value={sort} onChange={setSort} options={[["pts", "Points"], ["g", "Goals"], ["a", "Assists"], ["ppg", "P/GP"]]} />
-          <ScSearch value={q} onChange={(v) => { setQ(v); setLimit(300); }} placeholder="Search player, club or NHL team" />
-          <div className="scn-universal">
-            <UniversalPlayerSearch franchiseState={franchiseState} placeholder="Any player, any league…" />
-          </div>
-        </>
-      ) : null}
-      onReset={plView === "ledger" && ledgerReady ? resetProspects : undefined}
-    />
+  const sortBtn = (k, label) => (
+    <button type="button" className={sort === k ? "is-active" : ""} onClick={() => setSort(k)}>{label}</button>
   );
 
-  if (plView === "youth") {
-    return (
-      <div className="scn-page">
-        {bar}
-        <div className="sc-pl">
-          <YouthTournamentStrip standalone />
+  return (
+    <div className="sc-pl">
+      <YouthTournamentStrip />
+      <div className="sc-pl-filters">
+        <select value={leagueCode} onChange={(e) => setLeagueCode(e.target.value)} aria-label="League">
+          <option value="all">All leagues ({leagues.length})</option>
+          {leagues.map((l) => (
+            <option key={l.code} value={l.code}>{l.name}</option>
+          ))}
+        </select>
+        <select value={status} onChange={(e) => setStatus(e.target.value)} aria-label="Status">
+          {PROSPECT_STATUS.map((s) => (
+            <option key={s} value={s}>{s === "Exceptional" ? "Exceptional (15–16)" : s === "Draft eligible" ? `Draft eligible ${data.draft_year || ""}` : s}</option>
+          ))}
+        </select>
+        <select value={pos} onChange={(e) => setPos(e.target.value)} aria-label="Position">
+          <option value="all">All positions</option>
+          <option value="F">Forwards</option>
+          <option value="C">C</option>
+          <option value="LW">LW</option>
+          <option value="RW">RW</option>
+          <option value="D">D</option>
+          <option value="G">G</option>
+        </select>
+        <select value={rightsTeam} onChange={(e) => { setRightsTeam(e.target.value); setLimit(300); }} aria-label="NHL rights team">
+          <option value="all">All NHL rights ({rightsTeams.length})</option>
+          {rightsTeams.map(([abbr, name]) => (
+            <option key={abbr} value={abbr}>{name}</option>
+          ))}
+        </select>
+        <input type="search" placeholder="Search player, club, league or NHL team" value={q} onChange={(e) => { setQ(e.target.value); setLimit(300); }} />
+        <UniversalPlayerSearch franchiseState={franchiseState} placeholder="Any player, any league…" />
+        <div className="sc-po-toggle">
+          {sortBtn("pts", "Points")}
+          {sortBtn("g", "Goals")}
+          {sortBtn("a", "Assists")}
+          {sortBtn("ppg", "P/GP")}
         </div>
       </div>
-    );
-  }
-  if (!ledgerReady) {
-    return (
-      <div className="scn-page">
-        {bar}
-        <div className="sc-po-empty">{state.loading ? "Loading prospect ledger…" : state.error}</div>
-      </div>
-    );
-  }
-
-  return (
-    <div className="scn-page">
-    {bar}
-    <div className="sc-overview-module scn-table-card">
-      <div className="sc-overview-table-fill scn-pl-scroll">
-        <DataTable
-          columns={prospectColumns}
-          rows={visibleRows}
-          sortKey={sort}
-          sortDir="desc"
-          density="compact"
-          tableClassName="sc-skaters-table-v2 sc-skaters-table-v3 scn-pl-table"
-          getRowId={(row) => row.player_id || row.name}
-          onRowClick={(row) => row?.player_id && setDossierRow(row)}
-          empty="No prospects match these filters."
-        />
+      <p className="sc-pl-count">{rows.length} of {data.count || 0} prospects</p>
+      <div className="sc-po-tablewrap sc-pl-scroll">
+        <table className="sc-po-table">
+          <thead>
+            <tr><th>#</th><th className="l">Player</th><th>Age</th><th>Pos</th><th className="l">League</th><th className="l">Club</th><th>NHL rights</th><th>GP</th><th>G</th><th>A</th><th>PTS</th><th>P/GP</th><th className="l">Status</th></tr>
+          </thead>
+          <tbody>
+            {rows.slice(0, limit).map((r, i) => (
+              <tr
+                key={r.player_id || i}
+                className="sc-pl-row is-clickable"
+                role="button"
+                tabIndex={0}
+                title={`Open ${r.name}'s dossier`}
+                onClick={() => r.player_id && setDossierRow(r)}
+                onKeyDown={(e) => {
+                  if ((e.key === "Enter" || e.key === " ") && r.player_id) {
+                    e.preventDefault();
+                    setDossierRow(r);
+                  }
+                }}
+              >
+                <td>{i + 1}</td>
+                <td className="l"><span className="sc-pl-name-link">{r.name}</span></td>
+                <td>{r.age}</td>
+                <td>{r.position}</td>
+                <td className="l">{r.league}</td>
+                <td className="l">{r.club}</td>
+                <td className="sc-pl-aff">
+                  {r.rights_team_abbr || r.rights_team ? (
+                    <span title={`Rights: ${r.rights_team}`}>
+                      {getTeamLogoSrc(r.rights_team_abbr || r.rights_team) ? (
+                        <img src={getTeamLogoSrc(r.rights_team_abbr || r.rights_team)} alt="" />
+                      ) : null}
+                      <b>{r.rights_team_abbr || r.rights_team}</b>
+                    </span>
+                  ) : (
+                    <i>—</i>
+                  )}
+                </td>
+                <td>{r.real ? "—" : r.gp}</td>
+                <td>{r.real ? "—" : r.g}</td>
+                <td>{r.real ? "—" : r.a}</td>
+                <td className="b">{r.real ? "—" : r.pts}</td>
+                <td>{r.real ? "—" : Number(r.ppg || 0).toFixed(2)}</td>
+                <td className="l">
+                  <span className={`sc-pl-tag is-${String(r.status || "").toLowerCase().replace(/\s+/g, "-")}`}>
+                    {r.status}
+                    {r.status !== "Drafted" && r.draft_year ? ` · ${r.draft_year} draft` : ""}
+                  </span>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        {/* Inside the scroller: below it, the button was cut off by the page edge. */}
         {rows.length > limit ? (
-          <button type="button" className="scn-more" onClick={() => setLimit((n) => n + 300)}>
+          <button type="button" className="sc-pl-more" onClick={() => setLimit((n) => n + 300)}>
             Show more ({rows.length - limit} left)
           </button>
         ) : null}
@@ -11568,7 +11890,6 @@ function ProspectLedgerPage() {
           onClose={() => setDossierRow(null)}
         />
       ) : null}
-    </div>
     </div>
   );
 }

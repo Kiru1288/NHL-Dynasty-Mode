@@ -150,6 +150,21 @@ function ReportTab({ model, profile, filePct, pubPct }) {
         ) : null}
       </SectionCard>
 
+      {char?.disaster || tags.includes("Character concern") ? (
+        <SectionCard title="⚠ Character risk" aside="Red flags" tone="red" className="is-span2 kdd-charrisk">
+          <p className="kdd-charrisk__lead">
+            {headline || "Interviews and references raised real concerns about his habits, coachability and maturity."}{" "}
+            The talent on this file is real. Whether he ever uses it is the gamble, and that's why clubs are letting him slide.
+          </p>
+          <div className="kdd-charrisk__odds" role="list" aria-label="How prospects with these flags turn out">
+            <span role="listitem" className="is-wash"><b>3 in 10</b><em>never put it together</em></span>
+            <span role="listitem" className="is-uneven"><b>About half</b><em>uneven path, a bit short of his ceiling</em></span>
+            <span role="listitem" className="is-mature"><b>1 in 4</b><em>grow up and reach it all</em></span>
+          </div>
+          <p className="kdd-charrisk__note">Safe-floor clubs mark him down hard; gamblers less so. More scouting (interviews, dinners) sharpens the read, not the odds.</p>
+        </SectionCard>
+      ) : null}
+
       <SectionCard
         title="Tool kit"
         aside={exactOk ? "Your grades" : publicOk ? "Public read · tiers only" : "Not enough intel"}

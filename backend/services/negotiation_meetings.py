@@ -522,6 +522,8 @@ def _do_agent(session: Any, player: Any, where: str, approach: str) -> Dict[str,
         line += f" His camp cut the ask ${abs(moved_m):.2f}M."
     elif moved_m >= 0.05:
         line += f" He's dug in — the ask went up ${moved_m:.2f}M."
+    elif dshift and ask_before and ask_before <= 0.9:
+        line += " He's already asking for the league minimum, so the price can't move."
     elif dshift < 0:
         line += f" His camp is now framing the ask about {abs(dshift):.0f}% lower."
     elif dshift > 0:
@@ -749,9 +751,24 @@ def _hometown_cut_m(
 
 
 def _current_ask(session: Any, player: Any, where: str) -> float:
-    from services.contract_economy import compute_player_demand
+    """The ask the negotiation room shows (the evaluator's number), so a meeting that says
+    "the ask went up $0.26M" is something the GM can actually see. compute_player_demand
+    alone disagreed for league-minimum free agents, which the evaluator holds at the floor."""
+    from services.contract_economy import compute_player_demand, handle_contract_action
 
     ctx = "re_sign" if where == "own" else "ufa"
+    try:
+        # The same read-only request the negotiation room makes.
+        res = handle_contract_action(
+            session,
+            "re-sign" if where == "own" else "sign-free-agent",
+            {"player_id": str(getattr(player, "id", "") or ""), "aav_m": 1.0, "years": 2, "evaluate_only": True, "context": ctx},
+        )
+        want = float(((res or {}).get("evaluation") or {}).get("want_aav_m") or 0.0)
+        if want > 0:
+            return want
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
     try:
         row = compute_player_demand(player, _user_team(session), _league(session), context=ctx)
         return float(row.get("want_aav_m") or 0.0)
@@ -825,7 +842,7 @@ def demand_multiplier(player: Any, team: Any, context: str) -> float:
     try:
         from app.sim_engine.tuning.command_knobs import knob as _cmd_knob
 
-        mult *= max(0.7, min(1.4, float(_cmd_knob("contract_asks", 1.0))))
+        mult *= max(0.20, min(3.5, float(_cmd_knob("contract_asks", 1.0))))
     except Exception:
         pass
     return max(0.50, min(1.65, mult))

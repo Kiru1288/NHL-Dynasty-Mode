@@ -75,16 +75,18 @@ def test_player_is_flavour_only_when_picks_already_fit():
     assert flavoured is not None and any(a["kind"] == "player" for a in flavoured["assets"])
 
 
-def test_ten_to_forty_with_one_second_only_pays_up_with_a_future_first():
+def test_ten_to_forty_with_one_second_only_a_desperate_club_pays_a_future_first():
     picks = [_pick("56", PICK_56), _pick("y1", FUTURE_FIRST)]
+    # #40 + a future 1st is ~1.19 for #10: past the tightened pay-up band (1.04-1.16),
+    # so only a club that "can't refuse" (desperate, their No. 1, short climb) makes it.
     assert _choose_trade_down_combo(SEND, PICK_40, picks, [], _BAND_STANDARD, _Roll(0.5)) is None
-    paid = _choose_trade_down_combo(SEND, PICK_40, picks, [], _BAND_PAY_UP, _Roll(0.5))
+    assert _choose_trade_down_combo(SEND, PICK_40, picks, [], _BAND_PAY_UP, _Roll(0.5)) is None
+    paid = _choose_trade_down_combo(SEND, PICK_40, picks, [], _BAND_CANT_REFUSE, _Roll(0.5))
     assert paid is not None
     assert [a["id"] for a in paid["assets"]] == ["y1"]
     ratio = (PICK_40 + FUTURE_FIRST) / SEND
     assert abs(paid["ratio"] - ratio) < 1e-9
-    assert 1.08 <= paid["ratio"] <= 1.22
-    assert _grade_from_ratio(paid["ratio"])[0] == "Plus"
+    assert _grade_from_ratio(paid["ratio"])[0] == "Steal"
 
 
 def test_ten_to_ninety_five_with_one_second_does_not_call():

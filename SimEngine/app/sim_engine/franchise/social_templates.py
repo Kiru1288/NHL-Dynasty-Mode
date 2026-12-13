@@ -1485,3 +1485,2454 @@ __all__ = [
     "pool_tags",
     "validate_pool",
 ]
+
+# ---------------------------------------------------------------------------
+# Event tweet bank (draft, free agency, trades / deadline, World Juniors)
+# ---------------------------------------------------------------------------
+# EVENT_TWEETS[angle][voice] -> templates. The feed picks the ANGLE from the facts
+# (a pick ranked 20 spots higher than where he went is a "steal"; a goalie is a
+# goalie), so a line never says something the sim didn't do. A template whose
+# {slot} is missing for this event is skipped. Voices:
+#   headline  media outlets / league wire       insider   reporters and analysts
+#   beat      the club's beat writer            fan_up    happy fan of the club
+#   fan_down  unhappy fan of the club           rival     other fanbases / neutrals
+#   stats     numbers accounts                  meme      joke accounts
+
+EVENT_TWEETS: Dict[str, Dict[str, List[str]]] = {}
+
+EVENT_TWEETS["draft_first_overall"] = {
+    "headline": [
+        "FIRST OVERALL: The {team} select {name}, {posword}, {league}.",
+        "{name} goes No. 1 to the {nick}. The face of the {draft_year} class has a home.",
+        "It's official: {name} is the first pick of the {draft_year} draft. {city} has its franchise {posword}.",
+        "The {nick} take {name} first overall. No surprise at the top of the board.",
+    ],
+    "insider": [
+        "{abbr} never wavered on {name}. Teams calling about No. 1 got the same answer for two weeks: not available.",
+        "{name} at No. 1 was the worst-kept secret in hockey. {grade} ceiling, {league} production, done.",
+        "Spoke to a scout who has seen {last} 20+ times: 'Day-one top-six. The rest of the class is chasing him.'",
+        "{abbr} had {last} ranked first on their board since the combine. The pick was in before the clock started.",
+    ],
+    "beat": [
+        "{last} on going first: 'I want to win in {city}. That's it.' Rookie camp starts in two weeks.",
+        "The {nick} have their cornerstone. Expect {last} on the opening-night roster unless camp goes sideways.",
+    ],
+    "fan_up": [
+        "WE GOT {last_upper}. THE TANK WAS WORTH IT",
+        "every loss last season just became worth it. welcome to {city}, {last}",
+        "{name} in a {nick} sweater. I'm not crying, the arena is dusty",
+        "they didn't overthink it. best player available, best player in the class. {last} it is",
+        "ordering the {last} jersey before he's even off the stage",
+    ],
+    "rival": [
+        "{abbr} lose for a year and get {last}. the lottery is a scam and I'm tired of pretending it isn't",
+        "{last} to {abbr}. great, another reason to hate their power play for the next 15 years",
+        "congrats to {abbr} on the generational talent. please trade him to us in 2035",
+    ],
+    "stats": [
+        "{name} in his draft year: {stock_reason}. The {league} hasn't seen a No. 1 profile like this in a while.",
+        "No. 1 picks since 2010 averaged 0.71 P/GP over their first three years. {last} is projected right in that band.",
+    ],
+    "meme": [
+        "{last} walking up to the {abbr} table knowing he's carrying a franchise at 18",
+        "{abbr} front office after picking {last}: 'we did a great job' (the ping pong balls did the job)",
+    ],
+}
+
+EVENT_TWEETS["draft_top5"] = {
+    "headline": [
+        "With the {pickord} pick, the {team} select {name} ({pos}, {league}).",
+        "{name} goes {pickord} to {abbr}. Another top-five {posword} off the board.",
+        "{abbr} take {name} at No. {pick}. Board went chalk, and {last} lands where most had him.",
+        "Top-five pick: {name}, {posword}, to the {nick}.",
+    ],
+    "insider": [
+        "{abbr} had {last} and one other name. When the first went off the board, they didn't need the full clock.",
+        "{last} at {pick} is right where the public board had him (No. {rank}). Safe pick, high floor.",
+        "Hearing {abbr} took calls on {pick} but nobody came close to the price. They stayed and took {last}.",
+        "Good pick for {abbr}. {last} plays a pro game already. Two years, maybe less.",
+    ],
+    "beat": [
+        "{last} becomes the highest {abbr} pick at {posword} since the rebuild started. He'll be at development camp next week.",
+        "Asked {last} about {city}: 'I've watched them since I was a kid.' Easy quote, but he meant it.",
+        "The {nick} add {last} to a prospect pool that suddenly looks very real.",
+    ],
+    "fan_up": [
+        "{last} at {pick}?? that's my guy. I had him top-three on my board",
+        "love {last}. {posword} with a motor. GM didn't get cute",
+        "top-five pick, top-five talent. no complaints from me tonight",
+        "{last} is going to be a problem in two years. welcome to {city}",
+    ],
+    "fan_down": [
+        "{last} is fine but we had a shot at a franchise player and took the safe one",
+        "I wanted the other guy. {last} better prove me wrong",
+    ],
+    "rival": [
+        "{abbr} got {last} at {pick}? that's a really good pick and I hate it",
+        "watching {abbr} draft well is the worst part of this night",
+    ],
+    "stats": [
+        "{last} draft-year line: {stock_reason}. Projects as a {grade} prospect by most models.",
+        "Of the last 50 top-five picks, 41 played 200+ NHL games. {last} has the profile.",
+    ],
+    "meme": [
+        "{last} hugging every member of his family and then two strangers in the stands",
+    ],
+}
+
+EVENT_TWEETS["draft_steal"] = {
+    "headline": [
+        "STEAL ALERT: {name}, ranked No. {rank}, falls to {abbr} at {pick}.",
+        "{name} slides {gap} spots past his ranking and the {nick} pounce at No. {pick}.",
+        "The {team} land {name} at {pick}. Most boards had him top-{rank_cap}.",
+        "Draft-night slide: {name} (No. {rank} on the public board) goes {pickord} to {abbr}.",
+    ],
+    "insider": [
+        "No idea how {last} got to {pick}. Had him No. {rank}. {abbr} were laughing at their table.",
+        "Teams passed on {last} for {posword}s ranked behind him. {abbr} will happily take the value.",
+        "Talked to two scouts who had {last} in their top {rank_cap}. Both texted the same word when he went {pick}: 'wow.'",
+        "{last} falling to {pick} is the story of the first round. {abbr} didn't trade up, didn't need to.",
+        "There'll be some explaining in a few war rooms about {last}. {abbr} got a top-{rank_cap} talent at {pick}.",
+    ],
+    "beat": [
+        "{abbr} had {last} rated much higher than {pick}. Their head scout called it 'the best moment of the weekend.'",
+        "{last} said he wasn't sure when his name would come. {city} is glad it came at {pick}.",
+        "The {nick} came in hoping someone would fall. {last} fell.",
+    ],
+    "fan_up": [
+        "HOW DID {last_upper} FALL TO US. ranked {rank}, we took him {pick}. GM is a genius tonight",
+        "{last} at {pick}. I've been refreshing his ranking for ten minutes to make sure I'm not dreaming",
+        "every team that passed on {last} is going to regret it. thank you all",
+        "biggest steal of the night and it's ours. {last} let's GO",
+        "sometimes the board just gives you a gift. {last} at {pick}",
+    ],
+    "rival": [
+        "how does {last} fall to {abbr}. 20 GMs need to be fired tonight",
+        "our team took a guy ranked {gap} spots lower than {last}. I want to speak to a manager",
+        "{abbr} getting {last} at {pick} is going to haunt this league",
+    ],
+    "stats": [
+        "{last} went {gap} spots after his final ranking (No. {rank}, taken {pick}).",
+        "Draft value check: a No. {rank} talent taken at {pick}. Historically that's worth a mid first in extra value.",
+    ],
+    "meme": [
+        "{last} sitting in the stands watching {gap} teams pass on him like it's a group project",
+        "every GM who passed on {last} tonight: 'we had a different player graded higher' (they did not)",
+    ],
+}
+
+EVENT_TWEETS["draft_reach"] = {
+    "headline": [
+        "SURPRISE PICK: The {nick} take {name} at {pick}. He was ranked No. {rank}.",
+        "{abbr} go off the board for {name} ({pos}, {league}) at No. {pick}.",
+        "Draft-night curveball: {name}, ranked {rank}, goes {pickord} to {abbr}.",
+    ],
+    "insider": [
+        "{abbr} had {last} much higher than the public board (No. {rank}). Their staff loved him at the combine.",
+        "That's a reach on paper. {last} was No. {rank}. But {abbr} scouted the {league} heavily this year, so they saw something.",
+        "{last} at {pick} surprised a few teams. One scout: 'Good player. Not at that number.'",
+        "{abbr} could've traded down and still taken {last}. They didn't want to risk it.",
+        "Bold from {abbr}. {last} ranked No. {rank} and goes {pick}. If he hits, nobody remembers the ranking.",
+    ],
+    "beat": [
+        "{abbr} director of scouting on {last}: 'We don't draft off other people's lists.' He had him top-10 on theirs.",
+        "{last} is a {posword} who fills the {need} hole. That's the logic, even if the ranking says otherwise.",
+        "Asked about passing on higher-ranked players, the {nick} GM said {last}'s 'compete level' separated him.",
+    ],
+    "fan_up": [
+        "people saying reach but our scouts watched {last} 30 times. trust the process",
+        "rankings are made by people who watched highlights. {last} is going to be good",
+    ],
+    "fan_down": [
+        "{last}?? at {pick}?? he was ranked {rank}. we could've traded down and got him plus a pick",
+        "the best player on the board was RIGHT THERE and we took {last}. I need a minute",
+        "another reach. same GM, same mistakes. {last} better be special",
+        "ranked No. {rank} and we take him at {pick}. I'm logging off",
+        "the board had three better players and we picked {last}. why do they keep doing this",
+    ],
+    "rival": [
+        "{abbr} took {last} at {pick}?? thank you for leaving the guy we wanted",
+        "{abbr} drafting {last} that high is the funniest thing that's happened all night",
+        "{abbr} fans defending the {last} pick right now is a sight to behold",
+    ],
+    "stats": [
+        "{last} went {gap} spots ahead of his final ranking (No. {rank}, taken {pick}).",
+        "Players taken 15+ spots above their ranking reach 200 NHL games 31% of the time. Players taken near it: 44%.",
+    ],
+    "meme": [
+        "{abbr} war room after the {last} pick: 'we're smarter than everyone' (the board is crying)",
+        "{last} hearing his name at {pick} and checking his phone to make sure it wasn't a prank",
+    ],
+}
+
+EVENT_TWEETS["draft_value"] = {
+    "headline": [
+        "Pick {pick}: The {team} select {name}, {posword}, {league}.",
+        "{abbr} take {name} at No. {pick}. Ranked {rank}, right on schedule.",
+        "{name} ({pos}, {nation}) is a {nick}. Taken {pickord}.",
+        "With the {pickord} selection, {abbr} pick {name} of the {league}.",
+    ],
+    "insider": [
+        "{last} at {pick} is fair value. Ranked {rank}, plays a {posword}'s game the pros like.",
+        "{abbr} take the best player left on their board. {last} was in their tier since February.",
+        "Solid pick. {last} doesn't have a flashy ceiling but there's very little bust in his game.",
+        "{abbr} fill a {need} need with {last}. Board and need lined up at {pick}.",
+        "Nothing fancy from {abbr}: {last} at {pick}, close to where he was ranked.",
+    ],
+    "beat": [
+        "{last} heads back to the {league} next season. The {nick} see him as a two-to-three-year project.",
+        "{abbr} add {last} to a pipeline that was thin at {posword}. That was the plan coming in.",
+        "{last}'s dad was in the stands in a {nick} hat. They bought it this morning.",
+    ],
+    "fan_up": [
+        "I like {last}. right player, right spot. no complaints",
+        "{last} fills a hole. the board fell the right way for once",
+        "good pick. not a home run, not a disaster, just a good hockey player",
+        "{last} at {pick} is exactly the kind of pick a smart team makes",
+    ],
+    "fan_down": [
+        "{last} is fine. I wanted someone with a higher ceiling",
+        "solid pick I guess. I'll remember his name in four years",
+    ],
+    "rival": [
+        "decent pick for {abbr}. annoying",
+        "{last} to {abbr} makes sense. that's the most boring take I'll have tonight",
+    ],
+    "stats": [
+        "{last}: {stock_reason}. Ranked No. {rank}, taken No. {pick}.",
+    ],
+    "meme": [
+        "{last} doing the jersey-over-the-head thing and getting stuck for three full seconds",
+    ],
+}
+
+EVENT_TWEETS["draft_goalie"] = {
+    "headline": [
+        "Goalie off the board: The {team} select {name} ({league}) at No. {pick}.",
+        "{abbr} take the first netminder of the round: {name}, {nation}.",
+        "{name} becomes a {nick} goaltending prospect, taken {pickord}.",
+    ],
+    "insider": [
+        "{abbr} take {last}. Goalies are voodoo but this one has size, calm and a {grade} projection.",
+        "{last} is a five-year project like every goalie, but {abbr} think he's their starter by the end of it.",
+        "Goalie at {pick}? Some teams won't do it on principle. {abbr} clearly don't care. {last} is the guy they wanted.",
+    ],
+    "beat": [
+        "The {nick} have been looking for a long-term answer in net. {last} is the bet.",
+        "{last} grew up idolizing a {nick} goalie. He said so twice. Media relations is thrilled.",
+    ],
+    "fan_up": [
+        "goalie of the future?? {last} let's go",
+        "finally a real goalie prospect in the system. {last} you're our only hope (in five years)",
+    ],
+    "fan_down": [
+        "a goalie at {pick}. we needed skaters. goalies take forever",
+        "{last} might be good in 2032. I need help now",
+    ],
+    "rival": [
+        "{abbr} drafting a goalie that high is a classic {fan} move",
+    ],
+    "stats": [
+        "{last} in his draft year: {stock_reason}. Goalies taken in round {round} reach 100 NHL starts about 1 in 4 times.",
+    ],
+    "meme": [
+        "{last}'s pads walking up to the stage two seconds before he does",
+    ],
+}
+
+EVENT_TWEETS["draft_defence"] = {
+    "headline": [
+        "{abbr} add to the blue line: {name}, {league}, at No. {pick}.",
+        "Defenceman {name} goes {pickord} to the {nick}.",
+    ],
+    "insider": [
+        "{last} skates like a forward and defends like a vet. {abbr} love two-way D and they got one at {pick}.",
+        "{abbr} have been short on young D for years. {last} is the long-term fix they wanted.",
+        "{last} is a projectable {posword}: size, reach, a first pass that's already NHL quality.",
+    ],
+    "beat": [
+        "The {nick} blue line was the oldest in the division. {last} is part of the plan to fix that.",
+    ],
+    "fan_up": [
+        "we needed D badly and we got {last}. good night",
+        "{last} on the blue line in three years with our young core. I'm excited",
+    ],
+    "fan_down": [
+        "D-men take forever to develop. {last} won't help for years",
+    ],
+    "stats": [
+        "{last}: {stock_reason}. Production like that from a {league} defenceman stands out.",
+    ],
+}
+
+EVENT_TWEETS["draft_euro"] = {
+    "headline": [
+        "{abbr} dip into Europe: {name} ({nation}) taken {pickord}.",
+        "{name} of the {league} goes to the {nick} at No. {pick}.",
+        "European pick: {name}, {posword}, {nation}, to {abbr}.",
+    ],
+    "insider": [
+        "{abbr} scouted the {league} heavily all season. {last} is the payoff. Expect him to stay overseas a year or two.",
+        "{last} played against men in the {league} this year and held his own. That's why {abbr} took him at {pick}.",
+        "Few teams saw {last} live as much as {abbr}. Their European staff pounded the table for him.",
+    ],
+    "beat": [
+        "{last} speaks some English and said he'll take lessons this summer. The {nick} will let him develop at home.",
+        "The {nick} hold {last}'s rights for years. No rush to bring him over.",
+    ],
+    "fan_up": [
+        "{nation} pipeline strikes again. {last} is going to be a fan favourite",
+        "love a European pick that's already playing pro hockey. {last} let's go",
+    ],
+    "fan_down": [
+        "great, another guy we won't see in {city} for four years",
+    ],
+    "rival": [
+        "{abbr} drafting from {nation} again. their scouts must have great frequent-flyer miles",
+    ],
+    "stats": [
+        "{last} vs men in the {league}: {stock_reason}. That's a strong line for a draft-eligible player.",
+    ],
+}
+
+EVENT_TWEETS["draft_chl"] = {
+    "headline": [
+        "{name}, a {posword} from the {league}, goes {pickord} to {abbr}.",
+        "{abbr} add {league} {posword} {name} at No. {pick}.",
+    ],
+    "insider": [
+        "{last} put up big numbers in the {league} ({stock_reason}). {abbr} bet on the production translating.",
+        "{abbr} saw a lot of {last} in the {league} this year. They liked his compete in the playoffs.",
+        "{last} drives play in the {league}. The question is pace at the next level; {abbr} think he has it.",
+    ],
+    "beat": [
+        "{last} heads back to the {league} for another year. The {nick} like that he'll be the go-to guy there.",
+    ],
+    "fan_up": [
+        "watched {last} in the {league} this year. he's legit. good pick",
+        "{league} guys who produce usually figure it out. {last} is a good bet",
+        "saw {last} live in the {league}. motor never stops. I like it",
+    ],
+    "stats": [
+        "{last} ({league}): {stock_reason}. Taken No. {pick}, ranked No. {rank}.",
+    ],
+}
+
+EVENT_TWEETS["draft_college"] = {
+    "insider": [
+        "{last} is headed to college next season. {abbr} can be patient. Four years of development, no contract clock.",
+        "{abbr} take {last} out of the {league}. He's committed to play NCAA hockey and will take the long road.",
+    ],
+    "beat": [
+        "{last} plans to play college hockey before signing. The {nick} are fine with that.",
+    ],
+    "fan_up": [
+        "college route for {last} means we'll see a finished product. I like it",
+    ],
+    "fan_down": [
+        "college guys sometimes walk to free agency. hope {last} actually signs with us",
+    ],
+}
+
+EVENT_TWEETS["draft_risk"] = {
+    "headline": [
+        "{abbr} roll the dice on {name} at No. {pick}. Big talent, questions off the ice.",
+        "{name}, a top-{rank_cap} talent with character concerns, goes {pickord} to {abbr}.",
+    ],
+    "insider": [
+        "Teams were split on {last}. Elite talent, but interviews raised flags. {abbr} decided the upside was worth it.",
+        "{last} fell because of off-ice questions, not ability. {abbr} did their homework and took him at {pick}.",
+        "Several teams had {last} off their board entirely. {abbr} had him in their top 10.",
+        "{abbr} spent a long time with {last} at the combine. They think the questions are overblown. We'll see.",
+    ],
+    "beat": [
+        "Asked about {last}'s background, the {nick} GM said the club 'knows the person' and is comfortable.",
+        "{abbr} will pair {last} with a veteran mentor at camp. That plan was discussed before the pick.",
+    ],
+    "fan_up": [
+        "talent is talent. if {last} figures it out we just got a star at {pick}",
+        "people said the same stuff about a lot of guys who turned out fine. I'm in on {last}",
+    ],
+    "fan_down": [
+        "a character risk with our first pick. this front office loves drama",
+        "{last} has the talent but I've read the reports. I'm nervous",
+        "we had a clean, safe pick available and went with {last}. hope it doesn't blow up",
+    ],
+    "rival": [
+        "{abbr} drafting {last} is going to be a storyline for years, one way or the other",
+    ],
+    "stats": [
+        "{last} was ranked No. {rank} on talent alone. He went at {pick}. Teams priced in the risk.",
+    ],
+}
+
+EVENT_TWEETS["draft_late_steal"] = {
+    "headline": [
+        "Round {round} value: {abbr} take {name}, ranked No. {rank}, at pick {pick}.",
+        "{name} slides all the way to the {round_ord}. The {nick} grab him at No. {pick}.",
+    ],
+    "insider": [
+        "{last} was a first-round talent on a lot of lists (No. {rank}). Going {pick} is a huge slide. {abbr} win the day.",
+        "Best value pick of day two: {last} to {abbr} at {pick}. Ranked {rank}.",
+        "{last} will tell you he's motivated. Ranked {rank}, taken {pick}. He knows the number.",
+    ],
+    "fan_up": [
+        "{last} in the {round_ord}?! he was a first-rounder on every board I read",
+        "day two GM magic. {last} at {pick}",
+    ],
+    "rival": [
+        "how is {last} still available at {pick}. everyone is asleep",
+    ],
+    "stats": [
+        "{last}: ranked {rank}, picked {pick}, a {gap}-spot slide. Players ranked top-32 who slide to round {round} make the NHL about half the time.",
+    ],
+}
+
+EVENT_TWEETS["draft_traded_pick"] = {
+    "headline": [
+        "With the pick acquired from {via}, the {team} select {name}.",
+        "{abbr} use the {via} pick (No. {pick}) on {name}, {posword}.",
+    ],
+    "insider": [
+        "That's the pick {abbr} got from {via} in last year's trade. {last} is what that deal turns into.",
+        "Remember the {via} trade? {abbr} just turned that pick into {last}.",
+    ],
+    "fan_up": [
+        "thank you {via} for the pick. {last} looks great in our colours",
+        "the trade with {via} keeps paying off. {last} let's go",
+    ],
+    "rival": [
+        "{via} fans watching {abbr} take {last} with their pick. pain",
+    ],
+}
+
+EVENT_TWEETS["draft_trade_up"] = {
+    "headline": [
+        "TRADE: {climber} move up from No. {from_pick} to No. {to_pick}, sending {paid} to {dropper}.",
+        "Draft-floor deal: {climber} climb {moved} spots to {to_pick}. {dropper} collect {paid}.",
+        "{climber} jump to No. {to_pick} in a deal with {dropper}.",
+    ],
+    "insider": [
+        "{climber} had a target and weren't waiting. Jumped from {from_pick} to {to_pick} and paid {paid}.",
+        "{dropper} had three names in a tier and were happy to slide to {from_pick} and add {paid}.",
+        "That's the {climber} GM being aggressive again. His guy was going in the next few picks.",
+        "{dropper} were open for business at {to_pick}. {climber} were the first to meet the price.",
+    ],
+    "fan_up": [
+        "AGGRESSIVE. love it. go get your guy",
+        "we moved up! whoever we're taking, I trust it",
+    ],
+    "fan_down": [
+        "trading down again. I want players, not more picks in the {round_ord}",
+        "we had a top pick and turned it into a lower one plus {paid}. hope it's worth it",
+    ],
+    "rival": [
+        "{climber} paying {paid} to move up {moved} spots. bold",
+    ],
+    "stats": [
+        "Pick-value check on the {climber}/{dropper} deal: {dropper} come out slightly ahead on paper.",
+    ],
+}
+
+EVENT_TWEETS["draft_user_pick"] = {
+    "beat": [
+        "{last} met with the {nick} staff at the combine and said it 'felt different.' Now he's a {nick}.",
+        "Development camp starts next week. {last} is on the plane tomorrow.",
+        "First interview as a {nick}: {last} said he models his game after a few guys he watched growing up. Very calm on the mic.",
+        "{last} becomes the newest {nick} prospect. The club sees him as a {posword} with real upside.",
+    ],
+    "insider": [
+        "{abbr} management hasn't stopped smiling since the {last} pick. They had him higher than {pick}.",
+    ],
+}
+
+EVENT_TWEETS["draft_round1_recap"] = {
+    "headline": [
+        "Round 1 is in the books. Biggest steal: {steal_name} to {steal_abbr}. Biggest surprise: {reach_name} to {reach_abbr}.",
+        "First-round recap: {trades_n} trades, {d_n} defencemen, {g_n} goalies. {steal_name} the slide of the night.",
+    ],
+    "insider": [
+        "Winners of night one: {steal_abbr}, who got {steal_name} far later than expected. Questionable: {reach_abbr} with {reach_name}.",
+        "Round 1 takeaways: {d_n} D-men went in the first round, and {steal_name} fell further than anyone expected.",
+    ],
+    "meme": [
+        "round 1 of the draft is over. 32 GMs think they won. at least 20 of them are wrong",
+        "the draft is the only night every fanbase is happy for about 45 seconds",
+    ],
+    "stats": [
+        "Round 1: {trades_n} pick trades, {euro_n} Europeans, {chl_n} CHL players, {d_n} defencemen, {g_n} goalies.",
+    ],
+}
+
+EVENT_TWEETS["fa_star"] = {
+    "headline": [
+        "BIGGEST DEAL OF FREE AGENCY: {name} signs with the {team}. {years} years, {aav} per season.",
+        "{name} to {city}. The top free agent on the market picks the {nick}: {years}x{aav}.",
+        "{abbr} land the prize of free agency: {name}, {total} total.",
+    ],
+    "insider": [
+        "{name} had at least four offers within a million of each other. Picked {abbr} for fit and term.",
+        "Final numbers on {last}: {years} years, {aav} AAV, {total} total. {abbr} were aggressive from the first call.",
+        "{abbr} made {last} their top target in June. The pitch included a top-line role and a full no-move.",
+        "This is the one {abbr} needed. {last} changes how their lineup looks on day one.",
+    ],
+    "beat": [
+        "{last} was on the phone with the {nick} coach twice this week. The role sold him.",
+        "The {nick} haven't landed a free agent like {last} in years. This is a signal from ownership.",
+        "Opening statement from {last}: 'I want to win in {city}. I think we can do it now.'",
+    ],
+    "fan_up": [
+        "{last_upper} IS A {nick_upper}. we're a real team now",
+        "{aav} a year for {last} is the best money this franchise has spent in a decade",
+        "my group chat has not stopped since the {last} news. what a day",
+        "free agents finally want to come to {city}. {last} is the proof",
+    ],
+    "fan_down": [
+        "{years} years for a {age}-year-old. the back half of this deal is going to hurt",
+        "love the player, terrified of the {total} commitment",
+    ],
+    "rival": [
+        "{last} chose {abbr}?? over us?? what do they have that we don't. oh. a contender",
+        "{abbr} buying {last} for {total}. some teams draft and develop, some teams shop",
+    ],
+    "stats": [
+        "{last} is the {age}-year-old top free agent. Players his age on {years}-year deals keep about 85% of their value through year three.",
+    ],
+    "meme": [
+        "{abbr} cap analyst after the {last} signing: 'we'll figure it out'",
+    ],
+}
+
+EVENT_TWEETS["fa_bargain"] = {
+    "headline": [
+        "{abbr} sign {name} for {aav}. One of the better value deals of the summer.",
+        "{name} signs with the {nick}: {term}, {aav} AAV.",
+    ],
+    "insider": [
+        "{abbr} got {last} well under market. Several teams expected him north of {aav}.",
+        "Value deal: {last} at {aav}. He wanted the role in {city} more than the money.",
+        "{last} took less to sign with {abbr}. That doesn't happen often, and it helps their cap a lot.",
+    ],
+    "beat": [
+        "{last} at {aav} gives the {nick} room for another move. The GM hinted as much.",
+    ],
+    "fan_up": [
+        "{last} for {aav}?? that's a steal. GM cooked",
+        "this is how you build a contender. good players on good contracts. {last} at {aav}",
+        "{aav} for {last} is the best contract we've signed in years",
+    ],
+    "rival": [
+        "how did {abbr} get {last} that cheap. our GM paid more for a fourth-liner",
+    ],
+    "stats": [
+        "{last} ({ovr} OVR) at {aav}: one of the lowest cap hits for a player in his tier this summer.",
+    ],
+}
+
+EVENT_TWEETS["fa_overpay"] = {
+    "headline": [
+        "{abbr} sign {name}: {years} years, {aav} per season.",
+        "{name} cashes in with the {nick}: {total} over {years} years.",
+    ],
+    "insider": [
+        "That's a big number for {last}. {abbr} were bidding against themselves by the end, per a source.",
+        "{last} at {aav} is above where most teams valued him. {abbr} needed a {posword} and paid for it.",
+        "Rival exec on {last}'s deal: 'Good for him. Wouldn't have gone close.'",
+    ],
+    "beat": [
+        "The {nick} GM defended the {last} contract: 'You pay for the role, not the stat line.'",
+    ],
+    "fan_up": [
+        "people complaining about the money. {last} fills a need. it's not our money",
+    ],
+    "fan_down": [
+        "{aav} for {last}?? we just paid a middle-six player like a star",
+        "{years} years of {last} at {aav}. this contract is going to be a buyout candidate",
+        "the cap space we just burned on {last}... I need to lie down",
+        "{total} for {last}. somebody please take the credit card away from our GM",
+    ],
+    "rival": [
+        "thank you {abbr} for taking that {last} contract off the market",
+        "{abbr} paying {last} {aav} resets the market for every player we need to re-sign. great",
+    ],
+    "stats": [
+        "{last} ({ovr} OVR) at {aav}: above the market rate for his tier this summer.",
+    ],
+    "meme": [
+        "{last}'s agent leaving the {abbr} office after closing that deal",
+    ],
+}
+
+EVENT_TWEETS["fa_vet_term"] = {
+    "insider": [
+        "{years} years for a {age}-year-old {posword}. {abbr} are betting on him aging well.",
+        "{last} gets term at {age}. Front-loaded, per source, so it's buyout-friendly later.",
+    ],
+    "fan_up": [
+        "{last} is still really good. I'll worry about the last two years later",
+    ],
+    "fan_down": [
+        "{last} will be {end_age} at the end of this deal. this one will age badly",
+        "{years} years for a {age}-year-old. we've seen this movie before",
+    ],
+    "rival": [
+        "{abbr} giving {last} {years} years at {age} is a future buyout and everyone knows it",
+    ],
+    "stats": [
+        "{posword}s aged {age}+ on deals of {years}+ years: about half lose a full tier by the final season.",
+    ],
+}
+
+EVENT_TWEETS["fa_prove_it"] = {
+    "headline": [
+        "{name} signs a one-year, {aav} deal with the {nick}.",
+    ],
+    "insider": [
+        "Prove-it deal for {last}: one year, {aav}. He bets on himself and hits the market again next summer.",
+        "{last} wanted term but the market didn't bite. One year with {abbr} to reset his value.",
+    ],
+    "fan_up": [
+        "one year, no risk. if {last} plays well we re-sign him, if not we move on. good business",
+    ],
+    "fan_down": [
+        "one-year deals are fine but I want a long-term plan",
+    ],
+    "stats": [
+        "One-year deals for players {age} and under: about 40% sign for more money the next summer.",
+    ],
+}
+
+EVENT_TWEETS["fa_contender_add"] = {
+    "insider": [
+        "{abbr} are all in. Adding {last} at {aav} says they think the window is now.",
+        "{last} chose a contender. {abbr} can offer what rebuilding teams can't: a real shot at a ring.",
+    ],
+    "beat": [
+        "{last} said winning was 'the only thing on the list.' The {nick} are coming off a long playoff run.",
+    ],
+    "fan_up": [
+        "{last} is the piece we were missing. cup or bust this year",
+        "contender move. add {last} and go for it",
+    ],
+    "rival": [
+        "{abbr} keep adding. {last} is going to make them even more annoying in the playoffs",
+    ],
+}
+
+EVENT_TWEETS["fa_rebuild_vet"] = {
+    "insider": [
+        "{abbr} add {last} as a veteran presence. Don't be shocked if he's flipped at the deadline for a pick.",
+        "Classic rebuild signing: {last} on a short deal, plays big minutes, gets traded to a contender in March.",
+    ],
+    "fan_up": [
+        "{last} will help the young guys. good mentor signing",
+    ],
+    "fan_down": [
+        "why are we signing a vet in a rebuild. play the kids",
+        "{last} is going to be a deadline trade chip. we all know it",
+    ],
+}
+
+EVENT_TWEETS["fa_goalie"] = {
+    "headline": [
+        "Goalie market moves: {name} signs with the {team} ({years}x{aav}).",
+    ],
+    "insider": [
+        "{abbr} solve the crease with {last}. Their goaltending was the weak spot last season.",
+        "{last} gets {years} years. Goalie deals that long are rare, so {abbr} clearly see him as the starter.",
+    ],
+    "fan_up": [
+        "a real goalie!! {last} in net is a massive upgrade",
+        "{last} gives us a chance every night. best signing of the summer",
+    ],
+    "fan_down": [
+        "paying a goalie {aav}... goalies are voodoo. hope {last} is the exception",
+    ],
+    "stats": [
+        "{last} ({ovr} OVR) is a clear upgrade on what {abbr} had in net last season.",
+    ],
+}
+
+EVENT_TWEETS["fa_depth"] = {
+    "headline": [
+        "{abbr} add depth: {name} signs for {aav}.",
+        "Depth signing: {name} to the {nick}, {term}.",
+    ],
+    "insider": [
+        "{abbr} round out the bottom six with {last}. Cheap, useful, kills penalties.",
+        "{last} to {abbr} at {aav}. Fourth-line minutes, maybe a PK role.",
+    ],
+    "fan_up": [
+        "{last} is a solid depth piece. every team needs these guys",
+    ],
+    "fan_down": [
+        "{last}? that's our big move? ok",
+    ],
+}
+
+EVENT_TWEETS["fa_user_signing"] = {
+    "beat": [
+        "The {nick} land {last}. GM on the move: 'He was our top target at the position.'",
+        "{last} will wear a {nick} sweater at camp. {years} years, {aav} AAV. The GM called it 'the right fit.'",
+        "{last} becomes the {nick}'s {ordinal_signing} signing of the summer. The roster is taking shape.",
+    ],
+}
+
+EVENT_TWEETS["fa_day1"] = {
+    "headline": [
+        "FREE AGENCY DAY 1: {count} players signed. {top_name} the biggest name off the board.",
+        "{count} signings on the first day of free agency. {busiest} the busiest team.",
+    ],
+    "insider": [
+        "Wild first day. {count} deals done. {busiest} were the most active team; {top_name} the biggest contract.",
+        "Day-one market: prices ran hot early. {top_name} set the tone.",
+    ],
+    "meme": [
+        "every GM at noon on July 1 with a fax machine and a dream",
+        "free agency day 1: 30 teams overpay, 2 teams wait. the 2 teams are always right",
+    ],
+    "stats": [
+        "Day 1 of free agency: {count} signings, {total_money} committed.",
+    ],
+}
+
+# Trades. fan_up / fan_down are the club that gets the headline player ("buyer");
+# seller_up / seller_down are the club that sends him away.
+
+EVENT_TWEETS["trade_rental"] = {
+    "headline": [
+        "RENTAL: {buyer} acquire {name} from {seller}. His contract expires this summer.",
+        "{name} heads to the {buyer_nick} for the stretch run. {seller} get {got}.",
+        "Deadline rental: {name} ({posword}, {cap}) to {buyer}.",
+    ],
+    "insider": [
+        "{buyer} add {last} for the playoff push. Pure rental; he's UFA in July.",
+        "{seller} were never re-signing {last}. Getting {got} back for an expiring deal is good business.",
+        "{last} goes from a team out of the race to a contender. {buyer} paid {got}.",
+        "Rental market set: {last} cost {buyer} {got}.",
+    ],
+    "beat": [
+        "{last} found out mid-practice. Cleared his stall and said goodbye to the trainers. Classy exit.",
+        "{seller} GM on moving {last}: 'He gave us everything. He deserves a chance to win.'",
+    ],
+    "fan_up": [
+        "{last} for the playoff run! this is a GOING FOR IT move",
+        "we needed a {posword} and got one of the best rentals on the market. {last} welcome",
+        "rental or not, {last} makes us better right now. I'm in",
+    ],
+    "fan_down": [
+        "{got} for a rental? that's a lot for a few months of {last}",
+    ],
+    "seller_up": [
+        "{got} for a guy who was walking in July? I'll take that every time",
+        "sad to see {last} go but this is the right move. he was a UFA",
+    ],
+    "seller_down": [
+        "that's it? {got} for {last}? we should've held out for more",
+    ],
+    "rival": [
+        "{buyer} keep loading up. {last} is going to be a problem in round one",
+    ],
+    "stats": [
+        "{last} this season: {line}. He's the best expiring {posword} moved so far.",
+    ],
+}
+
+EVENT_TWEETS["trade_haul"] = {
+    "headline": [
+        "{seller} sell: {name} to {buyer} for a package including {got}.",
+        "{buyer} pay up for {name}. {seller} receive {got}.",
+    ],
+    "insider": [
+        "That's a real haul for {seller}: {got} for {last}. They wanted a first and got one.",
+        "{buyer} paid the price. {last} wasn't cheap, but they think he's the missing piece.",
+        "{seller} have now moved {sold_n} veterans this month. The rebuild is official.",
+    ],
+    "fan_up": [
+        "we gave up a lot but {last} is a difference-maker. worth it",
+        "picks are lottery tickets. {last} is a sure thing. good trade",
+    ],
+    "fan_down": [
+        "{got}?? that's our future. hope {last} wins us something",
+    ],
+    "seller_up": [
+        "the rebuild got a massive boost today. {got} for {last}. thank you for everything {last}",
+        "GM finally pulled the trigger. {got} is a great return",
+    ],
+    "seller_down": [
+        "picks don't score goals. we just traded our best {posword}",
+        "another rebuild. how many is this now",
+    ],
+    "rival": [
+        "{buyer} emptied the cupboard for {last}. bold. let's see if it works",
+    ],
+    "stats": [
+        "{last} this season: {line}. {buyer} gave up {picks_n} pick(s) in the deal.",
+    ],
+}
+
+EVENT_TWEETS["trade_blockbuster"] = {
+    "headline": [
+        "BLOCKBUSTER: {name} traded to the {buyer_team}.",
+        "Stunner: {seller} trade {name} to {buyer}.",
+        "{name} is on the move. {buyer} land a star, {seller} get {got}.",
+    ],
+    "insider": [
+        "Biggest trade of the season. {last} to {buyer}. Talks started weeks ago and heated up in the last 48 hours.",
+        "{buyer} had been on {last} since the summer. They finally found the price: {got}.",
+        "Huge move. {last} is a top-line {posword} and {buyer} got him with {yrs} left on his deal.",
+        "{seller} got the young assets they wanted. {buyer} got the star. Everybody's GM is on the phone now.",
+    ],
+    "beat": [
+        "Stunned room after practice. {last} was a leader here. Several teammates declined to speak.",
+        "{last} called it 'the hardest phone call of my career.' He thanked the fans twice.",
+    ],
+    "fan_up": [
+        "WE GOT {last_upper}. I REPEAT. WE GOT {last_upper}",
+        "{last} is ours. I have to sit down",
+        "the GM made a franchise-changing move. {last} in our colours. what a day",
+        "{last} jersey bought. no regrets. let's win a cup",
+    ],
+    "fan_down": [
+        "{last} is great but we gave up {got}. this better work",
+    ],
+    "seller_up": [
+        "hate losing {last} but {got} is a franchise-level return",
+    ],
+    "seller_down": [
+        "they traded {last}. I don't even know what to say",
+        "{last} was the reason I watched this team. today hurts",
+        "the face of the franchise, gone for {got}. I'm sick",
+    ],
+    "rival": [
+        "{last} to {buyer} changes the whole conference. great. just great",
+        "watching {buyer} add {last} while our GM is on vacation",
+    ],
+    "stats": [
+        "{last} this season: {line}. He was {seller}'s leading scorer.",
+        "{last} carries {cap} for {yrs}. {buyer} absorb all of it.",
+    ],
+    "meme": [
+        "{seller} fans refreshing the trade tracker hoping it's fake",
+    ],
+}
+
+EVENT_TWEETS["trade_hockey"] = {
+    "headline": [
+        "Hockey trade: {buyer} and {seller} swap players. {name} heads to {buyer}.",
+        "{buyer} acquire {name}; {seller} get {got}.",
+    ],
+    "insider": [
+        "Classic hockey trade. Both teams fill a need. {buyer} needed a {posword}, {seller} needed {got}.",
+        "Change-of-scenery deal. {last} and {got} both get a fresh start.",
+        "{buyer} and {seller} have been talking since the fall. Even swap, both sides happy.",
+    ],
+    "fan_up": [
+        "{last} fills exactly the hole we had. like this trade a lot",
+        "change of scenery could unlock {last}. good gamble",
+    ],
+    "fan_down": [
+        "we gave up {got} for {last}? feels like a lateral move",
+    ],
+    "seller_up": [
+        "{got} is exactly what we needed. good trade",
+    ],
+    "seller_down": [
+        "{last} was good for us. hope {got} is worth it",
+    ],
+    "rival": [
+        "fair trade honestly. both teams did fine. boring",
+    ],
+}
+
+EVENT_TWEETS["trade_cap"] = {
+    "headline": [
+        "Cap move: {seller} send {name} ({cap}) to {buyer}.",
+        "{seller} clear {cap} by moving {name} to {buyer}.",
+    ],
+    "insider": [
+        "This one is about cap space. {seller} needed room and {buyer} had it.",
+        "{buyer} take on {last}'s {cap} and get paid in assets for doing it.",
+        "{seller} clear {cap}. Expect a bigger move from them before the deadline.",
+    ],
+    "fan_up": [
+        "free assets for taking a contract. smart business",
+    ],
+    "seller_up": [
+        "{cap} off the books. now go make a real move",
+    ],
+    "seller_down": [
+        "we just paid to dump {last}. that's on whoever signed him",
+    ],
+    "rival": [
+        "{seller} paying {buyer} to take {last}. love to see a cap disaster",
+    ],
+    "stats": [
+        "{last}: {cap} for {yrs}. That's the money {seller} just cleared.",
+    ],
+}
+
+EVENT_TWEETS["trade_retained"] = {
+    "insider": [
+        "{seller} keep {retain} of {last}'s salary. That's what made the deal fit under the {buyer} cap.",
+        "Retention was the key: {seller} eat {retain} of {last}. {buyer} pay about half.",
+    ],
+    "fan_up": [
+        "{seller} retaining {retain}? we got {last} at a discount. love it",
+    ],
+    "stats": [
+        "With {retain} retained, {last} counts much less against the {buyer} cap through the end of his deal.",
+    ],
+}
+
+EVENT_TWEETS["trade_picks"] = {
+    "headline": [
+        "Pick swap: {buyer} and {seller} trade draft picks.",
+    ],
+    "insider": [
+        "Pick-for-pick move between {buyer} and {seller}. Somebody has a target in mind.",
+    ],
+    "rival": [
+        "a pick swap. thrilling. call me when someone trades a player",
+    ],
+}
+
+EVENT_TWEETS["trade_user_buy"] = {
+    "beat": [
+        "The {buyer_nick} GM on adding {last}: 'We think this group can do something special. He helps us now.'",
+        "{last} lands tomorrow and could play next game. The {buyer_nick} have him on the second line in practice notes.",
+        "{buyer_nick} bet on this season. {last} is the clearest sign yet.",
+    ],
+}
+
+EVENT_TWEETS["trade_user_sell"] = {
+    "beat": [
+        "The {seller_nick} GM on moving {last}: 'Hard decision. Right decision for where we're going.'",
+        "{last} said goodbye in the room this afternoon. The {seller_nick} got {got}.",
+        "The {seller_nick} turn {last} into future assets. More could follow.",
+    ],
+}
+
+# Deadline week (the feed adds these on top of the trade posts above).
+EVENT_TWEETS["deadline_trade"] = {
+    "insider": [
+        "{days_left} day(s) to the deadline and {buyer} strike first: {last} is theirs.",
+        "Deadline clock: {buyer} land {last} with {days_left} day(s) left. Pressure moves to the other contenders.",
+        "{seller} officially sellers with {days_left} day(s) to go. {last} gone, more could follow.",
+    ],
+    "rival": [
+        "{buyer} just got {last}. our GM better be on the phone right now",
+        "contenders loading up for the deadline and we're... watching",
+    ],
+    "meme": [
+        "{seller} GM's phone on deadline week",
+        "every fanbase refreshing the insider's timeline like it's a stock ticker",
+    ],
+}
+
+EVENT_TWEETS["deadline_countdown_week"] = {
+    "headline": [
+        "ONE WEEK to the trade deadline. Contenders are calling; sellers are listening.",
+        "Seven days to the deadline. {sellers_n} teams are more than 8 points out of a playoff spot.",
+    ],
+    "insider": [
+        "A week out. Hearing the rental market is slow, but that changes fast. {top_seller} are taking calls on everyone.",
+        "Deadline week starts now. {top_seller} are the team to watch as sellers; {top_buyer} the most aggressive buyer.",
+        "Teams are lining up for {hot_name}. {hot_team} want a first and a top prospect.",
+    ],
+    "fan_up": [
+        "deadline week. please GM. one more piece. I'm begging",
+    ],
+    "fan_down": [
+        "sell everything that isn't nailed down. deadline week is our draft",
+    ],
+    "meme": [
+        "trade deadline week: when every rumour is true for exactly 15 minutes",
+        "me refreshing the trade tracker every 4 minutes for 7 days",
+    ],
+}
+
+EVENT_TWEETS["deadline_countdown_eve"] = {
+    "headline": [
+        "Trade deadline is TOMORROW. {trades_n} trades so far this week.",
+        "24 hours to go. {trades_n} deals done this week, more coming.",
+    ],
+    "insider": [
+        "Phones are hot tonight. Expect {top_seller} to be busy tomorrow. {hot_name} is the biggest name still in play.",
+        "Last night before the deadline. Contenders are asking about {hot_name}. {hot_team} want a first-round pick plus.",
+        "Hearing several deals are close and will be done in the morning. Big day tomorrow.",
+    ],
+    "meme": [
+        "GMs going to bed tonight knowing tomorrow is the only day of the year they can't procrastinate",
+    ],
+}
+
+EVENT_TWEETS["deadline_day_open"] = {
+    "headline": [
+        "IT'S TRADE DEADLINE DAY. The clock runs out at 3 p.m. ET.",
+        "Deadline day is here. {trades_n} trades this week so far. Who's next?",
+    ],
+    "insider": [
+        "Deadline day. {hot_name} is the biggest name on the market. {top_buyer} are among the teams calling.",
+        "Morning of the deadline: calls between contenders and {top_seller} are picking up.",
+    ],
+    "fan_up": [
+        "deadline day!! GM please don't be quiet today",
+    ],
+    "meme": [
+        "trade deadline day: the Super Bowl for people who love cap spreadsheets",
+        "insiders today: 'hearing things' x200",
+    ],
+}
+
+EVENT_TWEETS["deadline_day_close"] = {
+    "headline": [
+        "The trade deadline has passed. {trades_n} trades this week. Biggest name moved: {top_moved}.",
+        "Deadline over. {trades_n} deals this week. {busiest} the busiest team.",
+    ],
+    "insider": [
+        "Deadline recap: {trades_n} trades this week. {busiest} were the most active. {top_moved} the headline.",
+        "Quieter than expected at the buzzer, but {top_moved} moved, and that changes the race.",
+        "Winners of the deadline, early view: {busiest}. The rental market cost a lot this year.",
+    ],
+    "fan_up": [
+        "happy with our deadline. made the team better without selling the future",
+    ],
+    "fan_down": [
+        "that's it? the deadline came and went and we did nothing meaningful",
+        "GM sat on his hands. same roster as yesterday. great",
+    ],
+    "meme": [
+        "the trade deadline ends and every fanbase immediately becomes cap experts for July 1",
+    ],
+    "stats": [
+        "Deadline week: {trades_n} trades, {players_n} players moved, {picks_n} draft picks changed hands.",
+    ],
+}
+
+# World Juniors. {winner}/{loser} are country names, {score} is "5-2".
+
+EVENT_TWEETS["wjc_result"] = {
+    "headline": [
+        "WJC {round_name}: {winner} {wg}, {loser} {lg}.",
+        "Final from {venue}: {winner} beat {loser} {score}.",
+        "{winner} take care of {loser}, {score}, at the World Juniors.",
+    ],
+    "insider": [
+        "{winner} controlled this one. {loser} couldn't get out of their own zone for long stretches.",
+        "Solid result for {winner}, {score}. Their depth showed in the third.",
+    ],
+    "fan_up": [
+        "{winner} win! {score}. this team is fun to watch",
+        "that's how you play a tournament game. {winner} {score}",
+    ],
+    "rival": [
+        "{loser} need to be better than that. {score} isn't good enough at this tournament",
+    ],
+}
+
+EVENT_TWEETS["wjc_blowout"] = {
+    "headline": [
+        "LOPSIDED: {winner} rout {loser} {score} at the World Juniors.",
+        "{winner} roll {loser}, {score}. It was over after 20 minutes.",
+    ],
+    "insider": [
+        "Mismatch. {winner} outshot {loser} by a wide margin. Tournament format puts these games in the schedule every year.",
+        "{winner} name their score against {loser}, {score}. The tougher tests come in the knockout round.",
+    ],
+    "fan_up": [
+        "{score}!!! {winner} put on a show",
+        "goal parade for {winner}. {score}. give the backups some ice time",
+    ],
+    "rival": [
+        "{loser} goalie deserves a medal just for surviving that",
+    ],
+    "meme": [
+        "{loser} at the second intermission: 'we just need nine goals'",
+        "the {loser} goalie seeing the shot clock at {winner_shots}",
+    ],
+    "stats": [
+        "{winner} {score} over {loser}. Shots: {winner_shots}-{loser_shots}.",
+    ],
+}
+
+EVENT_TWEETS["wjc_upset"] = {
+    "headline": [
+        "UPSET: {winner} stun {loser} {score} at the World Juniors.",
+        "Shock at the WJC: {loser} fall to {winner}, {score}.",
+    ],
+    "insider": [
+        "Big upset. {loser} came in as one of the favourites. {winner} defended well and got a big game in goal.",
+        "{winner} goalie stole this one. {loser} outshot them and lost anyway. That's this tournament.",
+        "{loser} have some answering to do. Losing to {winner} wasn't in anyone's plan.",
+    ],
+    "fan_up": [
+        "WHAT A WIN. {winner} beat {loser}!!! remember this one",
+        "nobody gave us a chance against {loser}. {score}. incredible",
+    ],
+    "rival": [
+        "{loser} just lost to {winner}. hockey is the best sport in the world",
+        "{loser} fans have gone very quiet tonight",
+    ],
+    "meme": [
+        "{loser} coach watching the replay of this game until 4 a.m.",
+    ],
+}
+
+EVENT_TWEETS["wjc_overtime"] = {
+    "headline": [
+        "OVERTIME at the WJC: {winner} edge {loser} {score}.",
+        "{winner} win it in extra time over {loser}, {score}.",
+    ],
+    "insider": [
+        "What a game. {winner} and {loser} needed extra time, and the tournament gets the game it needed.",
+        "Overtime winner for {winner}. Both teams left everything on the ice.",
+    ],
+    "fan_up": [
+        "OVERTIME WINNER!!! {winner} I love you",
+        "my heart can't take tournament overtime. {winner} WIN",
+    ],
+    "rival": [
+        "{loser} fans in shambles after that OT",
+    ],
+}
+
+EVENT_TWEETS["wjc_shutout"] = {
+    "headline": [
+        "SHUTOUT: {winner} blank {loser} {score}.",
+    ],
+    "insider": [
+        "{winner} goalie was perfect against {loser}. Every save looked easy, which is the sign of a good one.",
+    ],
+    "fan_up": [
+        "shutout!! our goalie is a wall. {score}",
+    ],
+}
+
+EVENT_TWEETS["wjc_star"] = {
+    "headline": [
+        "{star} ({star_country}) with {star_line} in a {score} win over {loser}.",
+        "Star turn: {star} leads {winner} with {star_line}.",
+    ],
+    "insider": [
+        "{star} was the best player on the ice: {star_line}. Scouts in the building took notice.",
+        "{star} ({star_line}) is having a tournament. His draft stock is moving up.",
+        "{star} with {star_line} tonight. {winner} go as he goes.",
+    ],
+    "fan_up": [
+        "{star_last} is unreal. {star_line}. future NHL star",
+        "{star_last} took over the game. {star_line}. what a player",
+    ],
+    "stats": [
+        "{star}: {star_line} vs {loser}. One of the best single-game lines of the tournament.",
+    ],
+}
+
+EVENT_TWEETS["wjc_star_rights"] = {
+    "insider": [
+        "{star_rights} prospect {star} with {star_line} tonight. They have to be thrilled with his tournament.",
+        "{star} ({star_rights} pick) keeps rising. {star_line} against {loser}.",
+    ],
+    "beat": [
+        "{star_rights} development staff in the building to watch {star}. He gave them {star_line}.",
+    ],
+    "fan_up": [
+        "our prospect {star_last} is DOMINATING the World Juniors. {star_line}",
+        "{star_last} at the WJC is the reason I'm excited about our future",
+    ],
+}
+
+EVENT_TWEETS["wjc_user_prospect"] = {
+    "beat": [
+        "{user_nick} prospect {up_name} with {up_line} for {up_country} today.",
+        "Good day for {user_nick} prospect {up_name} at the WJC: {up_line}.",
+    ],
+    "fan_up": [
+        "{up_last} with {up_line} at the WJC!! our prospect pool is better than people think",
+        "watching our prospects at the World Juniors is my favourite part of the holidays. {up_last} {up_line}",
+    ],
+}
+
+EVENT_TWEETS["wjc_elimination"] = {
+    "headline": [
+        "{loser} are OUT. {winner} win the {round_name}, {score}.",
+        "Tournament over for {loser}. {winner} advance with a {score} win.",
+    ],
+    "insider": [
+        "Tough exit for {loser}. They had the talent; {winner} had the better plan.",
+        "{loser} go home early. That'll be a long flight.",
+    ],
+    "fan_up": [
+        "{winner} move on!! {score}. medal round here we come",
+    ],
+    "rival": [
+        "{loser} out in the {round_name}. the federation will want answers",
+        "{loser} fans on the way home tonight. no medal this year",
+    ],
+}
+
+EVENT_TWEETS["wjc_gold"] = {
+    "headline": [
+        "GOLD: {gold} are the World Junior champions!",
+        "{gold} win gold. {silver} take silver, {bronze} bronze.",
+        "World Junior champions: {gold}. Tournament MVP: {mvp} ({mvp_line}).",
+    ],
+    "insider": [
+        "{gold} earned it. Best team of the tournament from start to finish. {mvp} was the difference.",
+        "{mvp} wins MVP ({mvp_line}). His draft and development stock just went up a tier.",
+        "{silver} gave it everything in the final. Silver will sting for a while.",
+    ],
+    "fan_up": [
+        "GOLD!!! {gold} WORLD JUNIOR CHAMPIONS",
+        "{mvp_last} is a national hero. what a tournament",
+    ],
+    "rival": [
+        "congrats to {gold}. see you next year",
+        "{silver} so close. silver hurts more than bronze",
+    ],
+    "meme": [
+        "{gold} players celebrating like they just won the Stanley Cup at 19. as they should",
+    ],
+    "stats": [
+        "Tournament MVP {mvp}: {mvp_line}.",
+    ],
+}
+
+EVENT_TWEETS["wjc_opening"] = {
+    "headline": [
+        "The World Juniors are underway in {venue}! {teams_n} countries chasing gold.",
+        "Puck drop at the WJC. Favourites: {fav1} and {fav2}.",
+    ],
+    "insider": [
+        "WJC starts today. Draft-eligible players to watch: {watch}. Every shift is an audition.",
+        "Holiday hockey is back. {fav1} come in as favourites, {fav2} close behind.",
+    ],
+    "meme": [
+        "boxing day plans: World Juniors. new year's plans: World Juniors. every plan: World Juniors",
+    ],
+}
+
+# Games: the feed picks the angle from the box score. {opp} is the other club's
+# nickname, {score} "4-2", {rec} the record, {top} the top scorer's last name,
+# {line} his line, {gk} the winning/losing goalie's last name, {saves} his saves,
+# {shots_for}/{shots_against} this club's shots and the other club's.
+
+EVENT_TWEETS["game_overtime"] = {
+    "fan_up": [
+        "OVERTIME WINNER. {score}. extra hockey is the best hockey when you win it",
+        "free hockey and we won it. {top} you beautiful man",
+        "my heart rate during that OT: not medically advisable. {score} W",
+        "stole the extra point from the {opp}. {rec} now",
+    ],
+    "fan_down": [
+        "at least we got the loser point. that's all I've got",
+        "lost in OT to the {opp}. one point is better than zero I guess",
+        "3-on-3 is a coin flip and we lost the flip. {score}",
+    ],
+}
+
+EVENT_TWEETS["game_shootout"] = {
+    "fan_up": [
+        "shootout win. ugly, lucky, two points. I'll take it",
+        "the skills competition went our way. {rec}",
+    ],
+    "fan_down": [
+        "losing in a shootout should be illegal. one point, whatever",
+        "shootouts are a gimmick and we're bad at the gimmick",
+    ],
+}
+
+EVENT_TWEETS["game_blowout"] = {
+    "fan_up": [
+        "{score}. the {opp} goalie got pulled and I don't blame him",
+        "goal parade tonight. {score}. {top} with {line}",
+        "that's the most complete game we've played all year. {score}",
+        "we scored {gf} goals. the {opp} didn't know what hit them",
+    ],
+    "fan_down": [
+        "{score}. we got embarrassed. I turned it off in the second",
+        "losing {score} to the {opp} is a new low. I need answers",
+        "the effort tonight was zero. {score} and it felt worse",
+        "nobody showed up tonight. {score}. that's on the coach",
+    ],
+}
+
+EVENT_TWEETS["game_shutout"] = {
+    "fan_up": [
+        "SHUTOUT for {gk}! {saves} saves. brick wall",
+        "{gk} said no to everything tonight. {saves} saves, zero goals",
+        "a {score} shutout against the {opp}. {gk} is in the zone",
+    ],
+    "fan_down": [
+        "shut out by the {opp}. zero goals. the power play is a crime scene",
+        "{score}. we couldn't score into an empty net tonight",
+    ],
+}
+
+EVENT_TWEETS["game_goalie_steal"] = {
+    "fan_up": [
+        "{gk} stole that game. {saves} saves. give the man a raise",
+        "we got outshot {shots_against}-{shots_for} and won. {gk} is the MVP",
+        "{saves} saves for {gk}. we didn't deserve that one and I don't care",
+    ],
+    "fan_down": [
+        "outshot them {shots_for}-{shots_against} and lost. their goalie stole it",
+        "we dominated and lost {score}. hockey is a cruel sport",
+        "{shots_for} shots and we still lost. their goalie was unreal",
+    ],
+}
+
+EVENT_TWEETS["game_one_goal"] = {
+    "fan_up": [
+        "one-goal win against the {opp}. tight game, big two points",
+        "hung on for dear life in the last five minutes. {score} W",
+        "white-knuckle win. {score}. I need a nap",
+    ],
+    "fan_down": [
+        "lost by one. one bounce. {score}",
+        "close but not close enough. {score} to the {opp}",
+        "a one-goal loss where we didn't deserve more. {score}",
+    ],
+}
+
+EVENT_TWEETS["game_star_night"] = {
+    "fan_up": [
+        "{top} tonight: {line}. he's on another level",
+        "{top} with {line}. put him on the all-star ballot right now",
+        "{line} for {top}. carried us tonight",
+    ],
+    "fan_down": [
+        "{top} had {line} and we still lost. waste of a great night",
+    ],
+}
+
+EVENT_TWEETS["game_playoff_race"] = {
+    "fan_up": [
+        "huge two points in the race. {rec} and climbing",
+        "every win matters now. {score} over the {opp}. the playoff spot is ours to lose",
+    ],
+    "fan_down": [
+        "can't keep losing games like this in a playoff race. {rec}",
+        "{score} loss and the wildcard just got further away",
+        "losing to a team we're chasing is the worst kind of loss",
+    ],
+}
+
+EVENT_TWEETS["game_lottery_team"] = {
+    "fan_up": [
+        "nice win but it hurts our lottery odds. I'm a complicated person",
+        "a win in a lost season. we'll take it, don't tell the draft board",
+    ],
+    "fan_down": [
+        "another loss. at least the lottery odds are improving",
+        "{rec}. I've started watching junior hockey instead",
+    ],
+}
+
+# Injuries. {last}, {team}/{abbr}/{nick}, {games} estimated games, {out} "week-to-week".
+EVENT_TWEETS["injury_star"] = {
+    "insider": [
+        "Big blow for {abbr}: {name} is {out} (about {games} games). He's their best {posword}.",
+        "{name} out about {games} games. That changes {abbr}'s season. Watch their call-up and trade moves this week.",
+    ],
+    "fan_down": [
+        "{last} out {games} games. season is over. pack it up",
+        "losing {last} for {games} games is the worst news we could get",
+        "please be ok {last}. this team is nothing without you",
+    ],
+    "rival": [
+        "{abbr} without {last} for {games} games? that's a different team now",
+    ],
+    "beat": [
+        "{last} was seen leaving the rink in a walking boot. Club says about {games} games.",
+        "Next man up for the {nick}: {last} is {out}. The lineup is getting thin at {posword}.",
+    ],
+}
+
+EVENT_TWEETS["injury_depth"] = {
+    "beat": [
+        "{name} is {out}. The {nick} will recall a forward from the AHL.",
+        "{last} ({out}) joins the injury list. Depth gets tested again.",
+    ],
+    "fan_down": [
+        "another injury. {last} out {games}. our medical staff needs a medical staff",
+    ],
+}
+
+EVENT_TWEETS["injury_goalie"] = {
+    "insider": [
+        "{abbr} lose their starter: {name} is {out}. Backup takes the net, and they'll look at the goalie market.",
+    ],
+    "fan_down": [
+        "{last} hurt and our backup is starting. light a candle",
+        "starting goalie out {games} games. I've seen this movie and it ends badly",
+    ],
+    "rival": [
+        "{abbr} without {last} in net. circle the next game on the calendar",
+    ],
+}
+
+# Streaks. {last}, {streak} games, {pts} points, {season_line}.
+EVENT_TWEETS["streak_hot"] = {
+    "fan_up": [
+        "{last} has points in {streak} straight. he's carrying us",
+        "{streak}-game point streak for {last}. don't talk to him, don't jinx it",
+        "{last} is on fire. {pts} points in {streak} games",
+    ],
+    "rival": [
+        "{last} is on a heater and we play them next. great",
+    ],
+}
+
+EVENT_TWEETS["streak_cold"] = {
+    "fan_down": [
+        "{last} pointless in {streak}. at {cap} a year?? wake up",
+        "{streak} games without a point for {last}. bench him or play him with better linemates",
+        "{last} hasn't touched the scoresheet in {streak}. something is wrong",
+    ],
+    "beat": [
+        "{last} on his slump: 'The chances are there. They'll go in.' {streak} games without a point.",
+    ],
+}
+
+
+def _more(angle: str, voice: str, lines: List[str]) -> None:
+    EVENT_TWEETS.setdefault(angle, {}).setdefault(voice, []).extend(lines)
+
+
+# --- More draft lines ------------------------------------------------------
+_more("draft_value", "headline", [
+    "{name} is headed to {city}. The {nick} take the {league} {posword} at {pick}.",
+    "Pick is in: {abbr} select {name} ({nation}), {pickord}.",
+    "{abbr} add {name}, a {posword} out of the {league}, at No. {pick}.",
+    "{name} hears his name at {pick}. He's a {nick}.",
+    "Round {round}, pick {pick}: {name} to {abbr}.",
+    "The {nick} go {posword} with No. {pick}: {name}.",
+])
+_more("draft_value", "insider", [
+    "{abbr} have liked {last} since December. He's a {posword} who does a lot of things right.",
+    "No drama at {pick}. {abbr} take {last}, a player ranked right around there.",
+    "{last} isn't a home-run swing, but {abbr} needed bodies at {posword} and he's a safe one.",
+    "{last} has an NHL frame and a good motor. {abbr} will let him cook in the {league} another year.",
+    "Two teams before {abbr} were on {last}. They got him at {pick}.",
+    "{last}'s skating took a big step this season. That's what {abbr} were betting on.",
+    "{abbr} picked a {posword} with a high floor at {pick}. {last} will be a pro.",
+    "{last} at {pick} matches the board. {abbr} stayed disciplined.",
+])
+_more("draft_value", "fan_up", [
+    "watched some {last} clips. the hands are real. good pick",
+    "{last} is a {posword} and we needed a {posword}. sometimes it's that simple",
+    "happy with {last}. smart, quiet, good pick",
+    "the scouts earned their money tonight. {last} is a nice get",
+    "can't wait to see {last} at development camp",
+    "{last} is going to be one of those guys you love in four years",
+])
+_more("draft_value", "fan_down", [
+    "{last}? I had to google him. I'm sure he's great (I'm not sure)",
+    "we went safe again. at some point you have to swing",
+    "the guy I wanted went two picks earlier. {last} is fine I guess",
+])
+_more("draft_value", "rival", [
+    "{abbr} took {last}. makes sense. moving on",
+    "boring pick for {abbr}, and boring picks usually work out. annoying",
+])
+_more("draft_value", "beat", [
+    "{last} will be at the {nick} development camp next week. He told reporters he's 'ready to work.'",
+    "The {nick} say {last} reminds their staff of a younger version of a current roster player. They wouldn't say who.",
+    "{last} had his whole family in the stands. His grandmother wore a {nick} scarf she bought two hours earlier.",
+    "{last} is the {nick}'s {ordinal_pick} pick tonight. They've gone heavy on {posword}s.",
+])
+_more("draft_value", "stats", [
+    "{last}'s draft year: {stock_reason}. Players with that line taken in round {round} usually reach the AHL within two years.",
+    "{last} ({league}) was ranked {rank}. Picked {pick}. Basically right on value.",
+])
+
+_more("draft_steal", "headline", [
+    "{abbr} can't believe their luck: {name} at {pick}. Ranked No. {rank}.",
+    "{name}'s slide ends at {pick}. The {nick} grab a top-{rank_cap} talent.",
+])
+_more("draft_steal", "insider", [
+    "Several teams had {last} in their top 10 internally. {abbr} got him at {pick} and didn't have to trade up.",
+    "{last} slipping to {pick} says more about the teams ahead of {abbr} than about the player.",
+    "{abbr} were ready to trade up for {last}. They didn't have to. He fell into their lap.",
+    "Winner of the night so far: {abbr}. {last} at {pick} is great value.",
+])
+_more("draft_steal", "beat", [
+    "{last} admitted the wait was hard. 'I kept looking at my phone,' he said. The {nick} ended it at {pick}.",
+    "{abbr} brass high-fived when {last} was still there at {pick}. Caught on the broadcast.",
+])
+_more("draft_steal", "fan_up", [
+    "{last} at {pick} might be the best pick we've made in ten years",
+    "ranked {rank}. picked {pick}. I'm going to say it: steal of the draft",
+    "the board did us a huge favour tonight. thank you {last}",
+    "{last} slides and we pounce. this is the best night of my summer",
+])
+_more("draft_steal", "stats", [
+    "Players ranked in the top {rank_cap} who slid {gap}+ spots: about 6 in 10 still became NHL regulars.",
+])
+
+_more("draft_reach", "insider", [
+    "Hearing {abbr} had {last} top-15 on their list. Public boards had him {rank}. Somebody's going to be wrong.",
+    "{last} at {pick} is what happens when a team trusts its own scouts over consensus.",
+    "{abbr} liked {last}'s compete and the {need} fit more than the higher-ranked guys left.",
+])
+_more("draft_reach", "fan_down", [
+    "the board was RIGHT THERE. {last} at {pick} is a reach and everyone knows it",
+    "we could have traded back ten spots and still got {last}. I'm so tired",
+    "my mock had {last} going in the {round_ord}. we took him at {pick}",
+    "{last} might be good, but you don't take a No. {rank} guy at {pick}. that's not how value works",
+])
+_more("draft_reach", "rival", [
+    "{abbr} just made our pick easier by taking {last} that early. thank you",
+    "the {abbr} war room is either full of geniuses or nobody checked the board",
+])
+_more("draft_reach", "beat", [
+    "{abbr} GM on the {last} pick: 'In three years nobody will remember where he was ranked.'",
+])
+
+_more("draft_top5", "insider", [
+    "Top-five picks don't always play right away. {last} might. He's {league} strong already.",
+    "{abbr} didn't take calls on {pick}. They had {last} in their top three all season.",
+    "{last} had the best combine numbers of anyone in this range. {abbr} noticed.",
+])
+_more("draft_top5", "fan_up", [
+    "a top-five pick in our colours. {last} is going to change things",
+    "{last} at {pick}. this franchise is finally building something",
+    "the rebuild has a face now. {last} welcome home",
+])
+
+_more("draft_goalie", "insider", [
+    "Goalies drafted in this range are a five-year bet. {abbr} have the patience. {last} is the bet.",
+    "{last} is calm, big, and tracks pucks well. {abbr} think he's a starter by 24.",
+])
+_more("draft_goalie", "fan_up", [
+    "{last} could be our goalie for a decade. patience everyone",
+])
+_more("draft_euro", "insider", [
+    "{last} will likely play another season in the {league}. {abbr} like that he's facing men every night.",
+    "{nation} produced another first-round talent. {abbr} jump on {last}.",
+])
+_more("draft_euro", "fan_up", [
+    "European prospects are always underrated. {last} is going to surprise people",
+])
+_more("draft_risk", "insider", [
+    "{last} admitted mistakes in interviews, per sources. Some teams liked the honesty. {abbr} did.",
+    "This is the boom-or-bust pick of the draft. {last} has top-10 tools.",
+])
+_more("draft_risk", "fan_down", [
+    "talent isn't everything. I hope {abbr} know what they're doing with {last}",
+])
+_more("draft_late_steal", "fan_up", [
+    "{last} in the {round_ord}. our scouts deserve a raise",
+    "day two and we still find first-round talent. {last} let's go",
+])
+_more("draft_late_steal", "beat", [
+    "{abbr} didn't expect {last} to be there in the {round_ord}. Their head scout called it a 'gift.'",
+])
+_more("draft_trade_up", "insider", [
+    "{climber} moving up for their guy. They paid {paid} and now pick at {to_pick}.",
+    "That's the price to climb {moved} spots this year: {paid}.",
+])
+_more("draft_trade_up", "meme", [
+    "{climber} GM sprinting to the {dropper} table with a napkin offer",
+    "{dropper} GM after collecting {paid} to move down {moved} spots: 'business is business'",
+])
+_more("draft_user_pick", "beat", [
+    "{last} said he grew up watching the {nick}. 'This is surreal,' he said.",
+    "Asked what he brings, {last} said 'work ethic and a shot.' The {nick} scouts nodded.",
+    "{last} will go back to the {league} next season. The plan is development, not a rushed debut.",
+])
+
+# --- More free agency ------------------------------------------------------
+_more("fa_star", "headline", [
+    "{name} picks {city}. {years} years, {total}. The market's biggest name is a {nick}.",
+    "Breaking: {name} signs a {years}-year deal with {abbr} worth {aav} a season.",
+])
+_more("fa_star", "insider", [
+    "{abbr} won the {last} sweepstakes. Several teams offered more years. {abbr} offered the role.",
+    "{last}'s camp narrowed it to three teams on the first day. {abbr} closed it.",
+    "Ownership approved the {last} offer weeks ago. {abbr} had cap space set aside for this.",
+])
+_more("fa_star", "fan_up", [
+    "the biggest free agent in the market chose US. {last} I love you",
+    "{last} in {city} for {years} years. I'm calling in sick tomorrow",
+    "this is the day the franchise turned. {last} signed",
+])
+_more("fa_star", "rival", [
+    "{last} signing with {abbr} just made the division so much harder",
+    "our GM was 'in on {last}' apparently. sure he was",
+])
+_more("fa_bargain", "insider", [
+    "{abbr} keep finding value. {last} at {aav} will look good on their cap sheet.",
+    "{last} could've gotten more elsewhere. Wanted the fit and the coach in {city}.",
+])
+_more("fa_bargain", "fan_up", [
+    "{last} at {aav}. our GM is quietly having a great summer",
+    "a {ovr} OVR player for {aav}. that's how you win with a cap",
+])
+_more("fa_overpay", "insider", [
+    "Market check: {last} at {aav} will push other asks up. Agents were texting each other within minutes.",
+    "{abbr} had to pay a premium to get {last}. Teams with cap room this summer have the leverage.",
+])
+_more("fa_overpay", "fan_down", [
+    "{aav}... for {last}... I'm going to need someone to explain the plan",
+    "remember when we had cap space. that was nice. RIP after the {last} deal",
+    "{last} is a good player. {aav} good? no",
+])
+_more("fa_overpay", "rival", [
+    "{abbr} overpaid {last} and now they're stuck. our GM would never (our GM would absolutely)",
+])
+_more("fa_depth", "insider", [
+    "{abbr} add {last} on a cheap deal. Can play up and down the lineup.",
+    "{last} brings experience and penalty killing. {aav} is fair.",
+])
+_more("fa_depth", "fan_up", [
+    "{last} for {aav} is a smart depth move. not flashy but needed",
+    "depth wins in the playoffs. {last} helps",
+])
+_more("fa_depth", "fan_down", [
+    "{last} is fine but where's the real move",
+    "another depth guy. we needed a top-six piece",
+])
+_more("fa_goalie", "insider", [
+    "The goalie market moved with {last}. Teams waiting on cheaper options now have fewer of them.",
+])
+_more("fa_goalie", "fan_up", [
+    "a real starter in net. {last} I'm already in love",
+])
+_more("fa_contender_add", "insider", [
+    "{abbr} are going for it this season. {last} fills the last real hole in the lineup.",
+])
+_more("fa_contender_add", "fan_up", [
+    "we're all in and I'm here for it. {last} is a great add",
+])
+_more("fa_rebuild_vet", "insider", [
+    "{last} gets a big role in {city} this year. If he plays well, contenders will call in February.",
+])
+_more("fa_prove_it", "insider", [
+    "{last} chose one year in {city} to rebuild his value. Smart bet if he plays big minutes.",
+])
+_more("fa_prove_it", "fan_up", [
+    "low-risk signing. if {last} bounces back this is a steal",
+])
+_more("fa_vet_term", "insider", [
+    "{abbr} paying for {last}'s past and present. The future part is the risk.",
+])
+_more("fa_user_signing", "beat", [
+    "The {nick} GM on {last}: 'He brings exactly what our room needs.'",
+    "{last}'s first words as a {nick}: 'I want to be part of something here.'",
+])
+
+# --- More trades / deadline -----------------------------------------------
+_more("trade_rental", "insider", [
+    "{buyer} were in on several rentals. {last} was the one that fit their cap and their need at {posword}.",
+    "{seller} turned an expiring contract into {got}. Clean sell.",
+    "{last} brings playoff experience. {buyer} needed that more than anything.",
+    "Expect {buyer} to be done after this. {last} was the priority.",
+])
+_more("trade_rental", "fan_up", [
+    "{last} is the kind of player who wins you a playoff round. great add",
+    "the GM is going for it this year and I am fully on board. {last} welcome",
+    "{last} for a few months and a real shot at a long run. worth it",
+])
+_more("trade_rental", "seller_up", [
+    "{last} was gone in July either way. getting {got} for him is a win",
+    "smart sell. thank you {last}, go win something",
+])
+_more("trade_rental", "seller_down", [
+    "we really couldn't get more for {last} than {got}? weak",
+])
+_more("trade_rental", "rival", [
+    "{buyer} getting {last} for {got} is daylight robbery. why didn't we do that",
+])
+_more("trade_haul", "insider", [
+    "{seller} didn't blink. {buyer} met the price for {last}: {got}.",
+    "{buyer} have now traded a first-rounder for the second straight year. All in.",
+    "{last} had term left, which is why the price was so high. {buyer} get him for more than a rental.",
+])
+_more("trade_haul", "seller_up", [
+    "{got}. that's a franchise-altering return. {last} we'll miss you",
+    "the GM got a great deal for {last}. rebuild accelerated",
+])
+_more("trade_haul", "fan_down", [
+    "we're mortgaging the future for {last}. hope he's worth it",
+])
+_more("trade_blockbuster", "insider", [
+    "{last} to {buyer} is the biggest trade of the year so far. The price: {got}.",
+    "A lot of teams called {seller} about {last}. {buyer} were the only ones willing to pay the full price.",
+    "{buyer} now have one of the best top-sixes in the league with {last} added.",
+])
+_more("trade_blockbuster", "fan_up", [
+    "{last_upper} IS COMING HERE. I'm screaming",
+    "the GM swung big. {last} changes everything. cup window is OPEN",
+])
+_more("trade_blockbuster", "seller_down", [
+    "I bought a {last} jersey last month. great timing",
+    "how do you trade {last}. I'll never understand this front office",
+])
+_more("trade_blockbuster", "rival", [
+    "{buyer} just won the trade deadline and it's not close",
+    "{last} to {buyer}. the playoff picture just shifted",
+])
+_more("trade_hockey", "insider", [
+    "Both teams wanted change. {buyer} get {last}, a {posword}; {seller} get {got}.",
+    "Lateral move on paper, but {buyer} think {last} fits their system better.",
+])
+_more("trade_hockey", "fan_up", [
+    "{last} plays the exact style our coach wants. good trade",
+    "not a blockbuster but {last} helps. I like it",
+])
+_more("trade_hockey", "seller_up", [
+    "{got} fits better here. good hockey trade",
+])
+_more("trade_hockey", "rival", [
+    "a hockey trade in this economy? both teams look fine",
+])
+_more("trade_cap", "insider", [
+    "{seller} had to make room. {last} and his {cap} cap hit go to {buyer}.",
+    "{buyer} have space and used it. They get a sweetener for taking {last}'s contract.",
+])
+_more("trade_cap", "seller_up", [
+    "finally got out from under that contract. {last} to {buyer}, good luck",
+])
+_more("trade_cap", "rival", [
+    "{buyer} are the league's cap dumping ground now. they get paid to take contracts",
+])
+_more("trade_user_buy", "beat", [
+    "{last} will join the {buyer_nick} on the road. The coach plans to use him on the power play right away.",
+])
+_more("trade_user_sell", "beat", [
+    "{last}'s locker was cleared within the hour. The {seller_nick} turn the page.",
+])
+_more("deadline_trade", "insider", [
+    "With {days_left} day(s) left, the market is moving. {last} to {buyer} sets a price for similar players.",
+    "Contenders are reacting to {buyer} adding {last}. Expect a domino or two.",
+])
+_more("deadline_trade", "rival", [
+    "{buyer} getting better at the deadline while we stand still. classic",
+])
+_more("deadline_countdown_week", "insider", [
+    "Rental prices look high this year. Sellers want a first for anything decent.",
+    "Contenders tell me they're 'shopping at the top of the market.' Big names could move.",
+])
+_more("deadline_countdown_week", "fan_up", [
+    "one week. please add a {need_word}. that's all I want",
+])
+_more("deadline_countdown_week", "fan_down", [
+    "sell. sell everything. we need picks",
+])
+_more("deadline_countdown_eve", "insider", [
+    "Several teams have asked about {hot_name}. {hot_team} haven't budged on their price.",
+    "Tonight is when agents call clients to tell them to keep their phone on. Big day tomorrow.",
+])
+_more("deadline_countdown_eve", "meme", [
+    "every insider tonight: 'something is brewing'. every fan: refreshes 400 times",
+])
+_more("deadline_day_open", "insider", [
+    "Deadline day. Calls are flying. {hot_name} is still the name everybody's asking about.",
+    "Morning check-in: {top_buyer} are the most aggressive buyer. {top_seller} the most active seller.",
+])
+_more("deadline_day_open", "meme", [
+    "my boss today: 'you seem distracted.' me: refreshing the trade tracker under my desk",
+])
+_more("deadline_day_close", "insider", [
+    "That's it for the deadline. {trades_n} trades in the final week, {players_n} players moved.",
+    "The buyers paid the price this year. {busiest} were the busiest. {top_moved} the biggest name.",
+])
+_more("deadline_day_close", "fan_down", [
+    "no moves. the GM looked at our roster and said 'good enough.' it's not",
+])
+_more("deadline_day_close", "fan_up", [
+    "good deadline. we got better and kept the future. that's how you do it",
+])
+
+# --- More World Juniors -----------------------------------------------------
+_more("wjc_result", "headline", [
+    "{winner} pick up the win over {loser}, {score}, in {round_name} action.",
+    "{winner} {wg}-{lg} {loser}. Another day, another WJC result.",
+])
+_more("wjc_result", "insider", [
+    "{winner} played a mature game against {loser}. Their D-corps moved the puck well under pressure.",
+    "{loser} were in it until the third. {winner} had more depth.",
+    "Good test for {winner}: {loser} pushed them. That's the kind of game you want before the knockout round.",
+])
+_more("wjc_result", "fan_up", [
+    "another W for {winner}. {score}. this group is special",
+    "{winner} handled business. {score}",
+])
+_more("wjc_result", "rival", [
+    "{loser} need a better effort. {score} won't get it done in the playoffs",
+])
+_more("wjc_blowout", "insider", [
+    "{winner} were too fast for {loser}. Tournament hockey has big gaps between the top and bottom teams.",
+])
+_more("wjc_blowout", "fan_up", [
+    "{winner} scored {wg}. this is the most fun I've had watching hockey all year",
+])
+_more("wjc_upset", "insider", [
+    "{loser} will need to regroup fast. An upset like this changes the group standings.",
+    "{winner} played the perfect road game. Blocked shots, simple exits, and a goalie on his game.",
+])
+_more("wjc_upset", "fan_up", [
+    "{winner} beat {loser} and I'm going to remember this day forever",
+])
+_more("wjc_upset", "rival", [
+    "{loser} fans were already booking flights to the medal round. oops",
+])
+_more("wjc_star", "insider", [
+    "{star} is the story of the day: {star_line} against {loser}.",
+    "Scouts were buzzing about {star} after {star_line}. His draft stock is moving.",
+])
+_more("wjc_star", "fan_up", [
+    "{star_last} is the best player in this tournament. not close",
+])
+_more("wjc_star_rights", "insider", [
+    "{star_rights} have to be happy. {star} with {star_line} on the big stage.",
+])
+_more("wjc_star_rights", "fan_up", [
+    "{star_last} is making our draft look genius. {star_line}",
+])
+_more("wjc_user_prospect", "beat", [
+    "{up_name} ({up_country}) continues a strong tournament: {up_line}. {user_nick} staff are in the building.",
+])
+_more("wjc_user_prospect", "fan_up", [
+    "{up_last} is going to be in our lineup sooner than people think. {up_line}",
+])
+_more("wjc_elimination", "insider", [
+    "{loser}'s tournament ends in the {round_name}. They'll be asking questions back home.",
+])
+_more("wjc_elimination", "fan_up", [
+    "{winner} advance! {score}. one step closer",
+])
+_more("wjc_gold", "insider", [
+    "{gold} were the best-coached team in the tournament. They deserved it.",
+    "Tournament awards will be a {gold} party. {mvp} the clear MVP.",
+])
+_more("wjc_gold", "fan_up", [
+    "{gold} WIN GOLD!!! I'm crying at 4 a.m.",
+])
+_more("wjc_gold", "rival", [
+    "{silver} were a goal away. silver hurts",
+])
+_more("wjc_opening", "insider", [
+    "Day one at the WJC. Keep an eye on {watch}. Big tournaments make draft stock.",
+])
+
+# --- More games ---------------------------------------------------------------
+_more("game_overtime", "fan_up", [
+    "overtime hero {top}. {score}. the building went crazy",
+    "two points in extra time against the {opp}. we needed that",
+])
+_more("game_overtime", "fan_down", [
+    "lost in overtime. the point helps, the missing point hurts",
+])
+_more("game_blowout", "fan_up", [
+    "the {opp} came into our building and got run out of it. {score}",
+    "{score}. send the tape to every team in the league",
+])
+_more("game_blowout", "fan_down", [
+    "the defence went missing tonight. {score} to the {opp}. brutal",
+    "lost {score}. I want to see changes before the next game",
+])
+_more("game_shutout", "fan_up", [
+    "{gk} with the shutout. {saves} saves. the {opp} never had a chance",
+])
+_more("game_shutout", "fan_down", [
+    "zero goals against the {opp}. the offence needs a search party",
+])
+_more("game_goalie_steal", "fan_up", [
+    "{gk} carried us tonight. {saves} saves",
+    "we got outshot badly and still won because {gk} is that good",
+])
+_more("game_goalie_steal", "fan_down", [
+    "we outplayed them and lost. their goalie stole it. that's hockey",
+])
+_more("game_one_goal", "fan_up", [
+    "{score}. not pretty, but two points are two points",
+    "won by one against the {opp}. the defence held",
+])
+_more("game_one_goal", "fan_down", [
+    "{score}. a goal short again. we keep losing these",
+])
+_more("game_star_night", "fan_up", [
+    "{top} is playing the best hockey of his career. {line} tonight",
+    "{top}: {line}. what a player",
+])
+_more("game_playoff_race", "fan_up", [
+    "we're making a push. {rec}. playoff hockey is coming",
+])
+_more("game_playoff_race", "fan_down", [
+    "{rec}. we're running out of games to make this up",
+])
+_more("injury_star", "fan_down", [
+    "{last} out {games} games. worst possible time",
+    "watching {last} leave the ice was the scariest moment of the season",
+])
+_more("injury_star", "insider", [
+    "{abbr} will look at the trade market after the {last} injury. They have the cap room to add.",
+])
+_more("streak_hot", "fan_up", [
+    "{last} {streak} straight with a point. somebody give him a raise",
+])
+_more("streak_cold", "fan_down", [
+    "{last} has gone cold at the worst time. {streak} games, no points",
+])
+
+# --- Headlines (media outlets) and extra voices -------------------------------
+_more("draft_steal", "headline", [
+    "Value pick of the night? {abbr} land {name} at {pick}.",
+    "{name} drops to {pick}. {abbr} don't hesitate.",
+    "The fall is over: {name} goes to the {nick}.",
+])
+_more("draft_reach", "headline", [
+    "{abbr} trust their list: {name} at {pick} (ranked {rank}).",
+    "Off the board at {pick}: {abbr} take {name}.",
+])
+_more("draft_goalie", "headline", [
+    "Between the pipes: {abbr} draft {name} at {pick}.",
+])
+_more("draft_defence", "headline", [
+    "Blue-line add: {abbr} take {name}, {league}, at {pick}.",
+    "{abbr} go defence at {pick}: {name}.",
+])
+_more("draft_defence", "insider", [
+    "{last} logs big minutes in the {league} and kills penalties. {abbr} love that profile.",
+    "{last} is a mobile {posword}. {abbr} see a second-pair guy with upside.",
+])
+_more("draft_defence", "fan_up", [
+    "big mobile D. exactly what we needed. {last} welcome",
+])
+_more("draft_euro", "beat", [
+    "{last} will stay in {nation} next season. The {nick} European scout has watched him since he was 15.",
+])
+_more("draft_chl", "headline", [
+    "{league} standout {name} goes {pickord} to {abbr}.",
+])
+_more("draft_chl", "fan_up", [
+    "{league} production translates. {last} is going to be fun",
+])
+_more("draft_college", "headline", [
+    "College-bound {name} drafted by {abbr} at {pick}.",
+])
+_more("draft_risk", "beat", [
+    "{abbr} GM on {last}: 'We did our homework. We believe in the kid.'",
+])
+_more("draft_traded_pick", "headline", [
+    "{abbr} turn the {via} pick into {name}.",
+])
+_more("draft_traded_pick", "insider", [
+    "Good use of the {via} pick by {abbr}. {last} was the best player left on many boards.",
+])
+_more("draft_round1_recap", "headline", [
+    "Night one done: {trades_n} trades, a {steal_name} slide and a {reach_name} surprise.",
+])
+_more("draft_round1_recap", "insider", [
+    "Round 1 grades, quick version: {steal_abbr} the winner with {steal_name}. {reach_abbr} the boldest with {reach_name}.",
+])
+
+_more("fa_bargain", "headline", [
+    "{abbr} find value: {name}, {term}, {aav}.",
+    "Under-the-radar signing: {name} to {abbr} for {aav}.",
+])
+_more("fa_overpay", "headline", [
+    "Big money for {name}: {abbr} commit {total}.",
+    "{name} gets paid: {years} years, {aav} AAV with the {nick}.",
+])
+_more("fa_depth", "beat", [
+    "{last} adds depth for the {nick}. Expect him on the fourth line and second PK unit.",
+])
+_more("fa_goalie", "beat", [
+    "{last} gives the {nick} a real 1A/1B in net. The coach called him a 'calm presence.'",
+])
+_more("fa_contender_add", "headline", [
+    "Contender adds: {abbr} sign {name}, {years}x{aav}.",
+])
+_more("fa_rebuild_vet", "headline", [
+    "{abbr} add veteran {name} on a {term} deal.",
+])
+_more("fa_vet_term", "headline", [
+    "{name}, {age}, signs a {years}-year deal with the {nick}.",
+])
+_more("fa_prove_it", "fan_down", [
+    "one year for {last}. we'll be doing this again next summer",
+])
+_more("fa_day1", "headline", [
+    "Free agency opens with a bang: {count} signings, {top_name} leads the way.",
+])
+_more("fa_day1", "insider", [
+    "{busiest} were the busiest team on day one. Money flowed early.",
+])
+
+_more("trade_rental", "headline", [
+    "{buyer} load up: {name} acquired from {seller}.",
+    "Expiring {posword} {name} traded to {buyer}.",
+])
+_more("trade_haul", "headline", [
+    "{seller} cash in on {name}: {got} from {buyer}.",
+])
+_more("trade_blockbuster", "headline", [
+    "Franchise-altering trade: {name} goes to {buyer}.",
+])
+_more("trade_hockey", "headline", [
+    "{buyer}, {seller} complete a player swap headlined by {name}.",
+])
+_more("trade_cap", "headline", [
+    "Cap relief for {seller}: {name} dealt to {buyer}.",
+])
+_more("trade_retained", "headline", [
+    "{seller} retain {retain} as {name} heads to {buyer}.",
+])
+_more("trade_picks", "insider", [
+    "Small move between {buyer} and {seller}. Draft capital shuffle, nothing more.",
+])
+_more("deadline_trade", "headline", [
+    "Deadline week: {buyer} acquire {name} with {days_left} day(s) to go.",
+])
+
+_more("wjc_overtime", "headline", [
+    "Extra time needed: {winner} beat {loser} {score} in overtime.",
+])
+_more("wjc_overtime", "insider", [
+    "Tournament overtime is the best hockey there is. {winner} survive {loser}.",
+])
+_more("wjc_shutout", "fan_up", [
+    "our goalie was unbeatable. {score} shutout",
+])
+_more("wjc_shutout", "rival", [
+    "{loser} couldn't score on {winner}'s goalie. not even once",
+])
+_more("wjc_star", "headline", [
+    "Player of the game: {star} ({star_country}), {star_line}.",
+])
+_more("wjc_user_prospect", "insider", [
+    "Strong outing for {user_nick} prospect {up_name}: {up_line}. Scouts noticed.",
+])
+_more("wjc_elimination", "headline", [
+    "{winner} eliminate {loser}, {score}.",
+])
+_more("wjc_gold", "beat", [
+    "{mvp} ({mvp_country}) named tournament MVP: {mvp_line}.",
+])
+
+# Game recaps written by the beat writer (one line, all facts from the box score).
+EVENT_TWEETS["game_recap_win"] = {
+    "beat": [
+        "{abbr} beat the {opp} {score}. {top}: {line}. They're {rec}.",
+        "{score} win over the {opp}. {top} led the way with {line}. {abbr} now {rec}.",
+        "{abbr} take care of the {opp}, {score}. {gk} with {saves} saves.",
+        "A {score} win for {abbr}. Shots {shots_for}-{shots_against}. {top} had {line}.",
+        "{abbr} improve to {rec} with a {score} result against the {opp}.",
+    ],
+}
+EVENT_TWEETS["game_recap_loss"] = {
+    "beat": [
+        "{abbr} fall {score} to the {opp}. Record: {rec}.",
+        "{score} loss to the {opp}. {abbr} outshot them {shots_for}-{shots_against} and couldn't finish.",
+        "{abbr} drop a {score} decision. {top} had {line} in a losing effort.",
+        "Rough night: {abbr} lose {score} to the {opp}. They're {rec}.",
+    ],
+}
+
+_more("injury_star", "headline", [
+    "{abbr} lose {name} for about {games} games.",
+    "Injury update: {name} ({abbr}) is {out}.",
+])
+_more("injury_depth", "headline", [
+    "{abbr}: {name} {out}.",
+])
+_more("injury_goalie", "headline", [
+    "{abbr} starting goalie {name} out about {games} games.",
+])
+_more("injury_goalie", "beat", [
+    "The {nick} will ride the backup for about {games} games while {last} recovers.",
+])
+_more("streak_hot", "stats", [
+    "{last}: points in {streak} straight, {pts} points in that span. Season: {season_line}.",
+])
+_more("streak_cold", "stats", [
+    "{last} has gone {streak} games without a point. Season: {season_line}.",
+])
+
+# --- Extra fan voices for the busiest angles ----------------------------------
+_more("draft_value", "fan_up", [
+    "{last} looks like a {nick} already. good pick",
+    "I'll be watching every {league} game {last} plays this year",
+    "{posword} depth was a problem. {last} helps fix it",
+    "{last} has a great shot. pp1 in three years, calling it",
+    "this draft is going well for us. {last} is a nice add",
+    "{last}'s highlight package goes hard. I'm sold",
+])
+_more("draft_value", "fan_down", [
+    "{last} is a fine pick but nobody is buying jerseys for this one",
+    "I wanted a forward, we took a {posword}. ok",
+    "{last} at {pick}. sure. I'll trust the scouts. again",
+])
+_more("draft_value", "rival", [
+    "{abbr} draft well every year and it's starting to annoy me",
+    "{last} to {abbr}. good player. I won't think about it again until he scores against us",
+])
+_more("draft_steal", "fan_up", [
+    "{last} at {pick} is going to be a highlight on every draft-steal list in five years",
+    "I'm framing the {last} pick. ranked {rank}, taken {pick}",
+])
+_more("draft_steal", "rival", [
+    "{last} to {abbr} at {pick}. our scouts are fired. all of them",
+])
+_more("draft_reach", "fan_up", [
+    "everyone calling it a reach will be quiet when {last} is a top-six {posword}",
+    "I trust our scouts more than a website's ranking. welcome {last}",
+])
+_more("draft_reach", "fan_down", [
+    "the same front office that loves reaching. {last} at {pick}. I'm tired",
+])
+_more("draft_top5", "fan_down", [
+    "{last} is good but the guy who went one pick later is better. I'll say it",
+])
+_more("draft_goalie", "fan_down", [
+    "a goalie with our first pick. I'll be 40 when he's ready",
+])
+_more("draft_late_steal", "fan_up", [
+    "first-round talent in the {round_ord}. our draft just got way better",
+])
+
+_more("fa_star", "fan_up", [
+    "{last} chose us over every contender in the league. respect",
+    "the jersey line for {last} is going to be around the block",
+])
+_more("fa_star", "fan_down", [
+    "{total} is a lot. I love {last} but that's a lot",
+])
+_more("fa_bargain", "fan_up", [
+    "{last} at {aav}. our cap guy deserves a statue",
+    "great player, great price. {last} welcome",
+])
+_more("fa_overpay", "fan_up", [
+    "overpay or not, {last} makes us better. it's just money",
+])
+_more("fa_overpay", "fan_down", [
+    "we're going to regret this {last} contract by year two",
+    "the GM got fleeced by an agent again. {aav} for {last}",
+])
+_more("fa_depth", "fan_up", [
+    "{last} is a glue guy. every winning team has a few",
+])
+_more("fa_goalie", "fan_down", [
+    "a goalie on a {years}-year deal. pray for us",
+])
+_more("fa_contender_add", "fan_up", [
+    "{last} has playoff experience. that's exactly what we were missing",
+])
+_more("fa_rebuild_vet", "fan_up", [
+    "veteran leadership for the kids. smart signing",
+])
+
+_more("trade_rental", "fan_up", [
+    "{last} is exactly the {posword} we needed for the playoffs",
+    "a rental who can actually play. great deadline move",
+])
+_more("trade_rental", "fan_down", [
+    "another rental. we keep paying picks for a few months of players",
+])
+_more("trade_rental", "seller_up", [
+    "{got} for {last}. GM read the market right",
+])
+_more("trade_haul", "fan_up", [
+    "{last} is worth every pick. go win",
+])
+_more("trade_haul", "seller_down", [
+    "they traded our best {posword} for picks. I'm going to need a year off",
+])
+_more("trade_blockbuster", "fan_down", [
+    "{last} is a star but the price was steep. {got}",
+])
+_more("trade_blockbuster", "seller_up", [
+    "it hurts but {got} is a massive return for {last}",
+])
+_more("trade_hockey", "fan_down", [
+    "I liked the guy we gave up more than {last}. we'll see",
+])
+_more("trade_hockey", "seller_down", [
+    "{last} was a fan favourite here. tough day",
+])
+_more("trade_cap", "fan_down", [
+    "we're taking on {last}'s {cap}? that money had better come with a good pick",
+])
+_more("trade_cap", "seller_down", [
+    "paying assets to dump a contract we signed two years ago. the cycle of pain",
+])
+
+_more("wjc_result", "fan_up", [
+    "{winner} are rolling. {score}. gold or bust",
+    "great team effort from {winner}. {score}",
+])
+_more("wjc_result", "rival", [
+    "{loser} look lost out there. {score}",
+])
+_more("wjc_blowout", "rival", [
+    "{loser} will want to forget this one fast. {score}",
+])
+_more("wjc_upset", "rival", [
+    "{loser} lost to {winner}? that's the best thing I've seen all tournament",
+])
+_more("wjc_star", "fan_up", [
+    "{star_last} is a superstar in the making. {star_line}",
+])
+_more("wjc_elimination", "rival", [
+    "{loser} out early. the knives will be out back home",
+])
+_more("wjc_gold", "fan_up", [
+    "GOLDEN. {gold} on top of the world. what a tournament",
+])
+
+_more("game_overtime", "fan_up", [
+    "OT win. {score}. I aged five years in that overtime",
+])
+_more("game_overtime", "fan_down", [
+    "OT loss. the point is nice but we let two slip away",
+])
+_more("game_shootout", "fan_up", [
+    "shootout W. the shooters showed up when it counted",
+])
+_more("game_shootout", "fan_down", [
+    "shootout loss. one point. moving on",
+])
+_more("game_blowout", "fan_up", [
+    "{score}. the {opp} goalie has seen enough of us for a while",
+])
+_more("game_blowout", "fan_down", [
+    "{score}. I'm not even mad, just disappointed",
+])
+_more("game_shutout", "fan_up", [
+    "{gk} is a wall. {saves} saves, shutout. big game",
+])
+_more("game_shutout", "fan_down", [
+    "no goals. we needed one bounce and never got it",
+])
+_more("game_goalie_steal", "fan_up", [
+    "{gk} stopped {saves}. sometimes your goalie just wins you one",
+])
+_more("game_goalie_steal", "fan_down", [
+    "{shots_for} shots, one bad bounce, and a hot goalie. we lost {score}",
+])
+_more("game_one_goal", "fan_up", [
+    "a one-goal win where the defence came through. {score}",
+])
+_more("game_one_goal", "fan_down", [
+    "so close. {score}. the last five minutes were rough",
+])
+_more("game_star_night", "fan_up", [
+    "{top} with {line}. the best player on the ice by a mile",
+])
+_more("game_playoff_race", "fan_up", [
+    "two points in a race game. {score}. we're in this",
+])
+_more("game_playoff_race", "fan_down", [
+    "lost a race game. {rec}. the margin for error is gone",
+])
+_more("game_lottery_team", "fan_up", [
+    "a win! in this season! I almost forgot what it felt like",
+])
+_more("game_lottery_team", "fan_down", [
+    "{rec}. bring on the draft",
+])
+_more("injury_star", "fan_down", [
+    "{last} hurt. I need to lie down",
+    "{games} games without {last}. somebody has to step up",
+])
+_more("injury_depth", "fan_down", [
+    "{last} out {games}. the injury list is longer than the lineup",
+])
+_more("injury_goalie", "fan_down", [
+    "no {last} for {games} games. the backup better be ready",
+])
+_more("streak_hot", "fan_up", [
+    "{last} is having the best stretch of his career. {streak} straight with a point",
+])
+_more("streak_cold", "fan_down", [
+    "{last} {streak} games without a point. send him to the AHL for a weekend",
+])
+
+# IceHole thread titles for the big events (same slots as the tweets).
+EVENT_THREADS: Dict[str, List[str]] = {
+    "draft_first_overall": [
+        "[Draft] {name} goes first overall to the {team}",
+        "{abbr} select {name} with the 1st pick: discussion thread",
+        "The {name} era begins in {city}",
+    ],
+    "draft_steal": [
+        "{name} (ranked {rank}) falls to {abbr} at {pick}. How did this happen?",
+        "Steal of the draft? {abbr} get {name} at {pick}",
+        "Which teams passed on {name}, and why?",
+    ],
+    "draft_reach": [
+        "{abbr} take {name} at {pick} (ranked {rank}). Reach or smart?",
+        "Defend the {name} pick, {fan} fans",
+        "Biggest reach of round {round}: {name} to {abbr}?",
+    ],
+    "draft_risk": [
+        "{abbr} gamble on {name}: talent vs character concerns",
+        "Was {name} worth the risk at {pick}?",
+    ],
+    "draft_trade_up": [
+        "{climber} trade up to {to_pick}, {dropper} collect {paid}",
+        "Who won the {climber}/{dropper} draft-floor trade?",
+    ],
+    "draft_round1_recap": [
+        "Round 1 recap: winners, losers and the {steal_name} slide",
+        "Grade every first-round pick (be honest)",
+        "Round 1 is done. Best and worst picks?",
+    ],
+    "fa_star": [
+        "[FA] {name} signs with {abbr}: {years}x{aav}",
+        "{name} to {city}. Does this make {abbr} a contender?",
+        "Grading the {name} contract",
+    ],
+    "fa_overpay": [
+        "Did {abbr} overpay for {name} at {aav}?",
+        "{name}'s contract: worst of the summer so far?",
+    ],
+    "fa_bargain": [
+        "{abbr} got {name} for {aav}. Best value signing of the summer?",
+    ],
+    "fa_day1": [
+        "Free Agency Day 1 megathread: {count} signings",
+        "Who won day one of free agency?",
+    ],
+    "trade_blockbuster": [
+        "[Trade] {name} traded to {buyer}",
+        "{seller} trade {name}. Who won?",
+        "Biggest trade of the season: {name} to {buyer}",
+    ],
+    "trade_haul": [
+        "{seller} get {got} for {name}. Fair price?",
+        "{buyer} go all in with {name}",
+    ],
+    "trade_rental": [
+        "{buyer} add {name} as a rental. Enough to go deep?",
+        "Rental market check: {name} cost {got}",
+    ],
+    "deadline_countdown_week": [
+        "Trade deadline: one week out. Who's buying, who's selling?",
+        "Deadline week predictions thread",
+    ],
+    "deadline_day_open": [
+        "TRADE DEADLINE DAY megathread",
+        "Deadline day: post your wildest prediction",
+    ],
+    "deadline_day_close": [
+        "Deadline recap: {trades_n} trades this week. Winners and losers?",
+        "Grading every team's trade deadline",
+    ],
+    "wjc_upset": [
+        "UPSET: {winner} beat {loser} {score} at the World Juniors",
+        "{loser} lose to {winner}. What went wrong?",
+    ],
+    "wjc_gold": [
+        "{gold} win World Junior gold!",
+        "WJC final thoughts: {gold} gold, {silver} silver, {bronze} bronze",
+        "Tournament MVP {mvp}: where will he be in five years?",
+    ],
+    "wjc_opening": [
+        "World Juniors {venue}: tournament megathread",
+        "WJC predictions: who takes gold?",
+    ],
+    "wjc_star": [
+        "{star} ({star_country}) with {star_line}. Is he the best player in the tournament?",
+    ],
+    "injury_star": [
+        "{name} out ~{games} games. How do {abbr} survive this?",
+        "{abbr} without {name}: season over or next man up?",
+    ],
+    "game_goalie_steal": [
+        "{gk} stole one tonight: {saves} saves",
+    ],
+}
+
+
+EVENT_TWEETS["deadline_day_close_quiet"] = {
+    "headline": [
+        "The trade deadline has passed without a single trade this week.",
+        "Deadline over. A quiet week: sellers held their price and buyers walked away.",
+    ],
+    "insider": [
+        "No deals at the buzzer. Asking prices were too high and the contenders didn't blink.",
+        "Quietest deadline in years. Expect the summer trade market to be busy instead.",
+        "Teams talked all week and nothing got done. The gap between buyers and sellers never closed.",
+    ],
+    "fan_up": [
+        "no trades means we kept our picks and our prospects. I'm fine with that",
+    ],
+    "fan_down": [
+        "the whole league did nothing at the deadline and somehow our GM did even less",
+        "a deadline with zero trades. we waited all week for this?",
+    ],
+    "meme": [
+        "trade deadline day: 30 GMs on the phone for 8 hours, 0 trades. productivity",
+        "insiders today: 'nothing yet.' insiders at 3 p.m.: 'nothing.'",
+    ],
+    "stats": [
+        "Deadline week: no trades. The first quiet deadline in this league's recent history.",
+    ],
+}
+
+
+EVENT_TWEETS["wjc_medal_game"] = {
+    "headline": [
+        "WJC {round_name}: {winner} {wg}, {loser} {lg}.",
+        "Final score in the {round_name}: {winner} {score} over {loser}.",
+        "{winner} win the {round_name}, {score} over {loser}.",
+    ],
+}
+
+
+_more("trade_cap", "fan_up", [
+    "we have the cap space, so why not get paid to use it. good deal",
+    "{last} is a useful player AND we got an asset for taking him. win-win",
+    "taking on {cap} for a sweetener. smart use of cap room",
+    "{last} fills a spot in the lineup and came with a bonus. I like it",
+])
+_more("trade_cap", "seller_up", [
+    "cap room is an asset too. now spend it wisely",
+    "clearing {last}'s deal gives us room to re-sign the core. good move",
+])
+
+EVENT_TWEETS["trade_depth"] = {
+    "headline": [
+        "Depth move: {buyer} acquire {name} from {seller}.",
+        "{buyer} add {name} ({posword}) in a minor deal with {seller}.",
+    ],
+    "insider": [
+        "Small move. {buyer} add {last} for depth; {seller} get {got}.",
+        "{last} gives {buyer} a bottom-of-the-lineup option. Low-cost depth trade.",
+        "{seller} move {last} for {got}. A roster spot opens up for a younger player.",
+    ],
+    "fan_up": [
+        "{last} is a nice depth add. every team needs those",
+        "low-key good trade. {last} plays a role we needed",
+    ],
+    "fan_down": [
+        "{last}? ok. not exactly the move I was hoping for",
+    ],
+    "seller_up": [
+        "got {got} for a depth guy. fine by me",
+        "{last} was buried on the depth chart. good for him, good for us",
+    ],
+    "seller_down": [
+        "I liked {last}. he worked hard every shift",
+    ],
+    "rival": [
+        "a depth trade. I'll allow it",
+    ],
+}
+
+EVENT_TWEETS["deadline_trade_minor"] = {
+    "insider": [
+        "{days_left} day(s) to the deadline: {buyer} add {last}. Smaller move; the bigger names are still out there.",
+        "Deadline week keeps moving. {last} to {buyer}, {seller} get {got}.",
+        "Another deal with {days_left} day(s) left: {last} to {buyer}.",
+    ],
+    "meme": [
+        "every fanbase refreshing the insider's timeline like it's a stock ticker",
+        "deadline week depth trades are the appetizers. where's the main course",
+    ],
+}

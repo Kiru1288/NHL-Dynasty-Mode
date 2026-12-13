@@ -26,6 +26,10 @@ D_TOI = [23.0, 19.5, 15.5]
 AHL_SLOT_BUCKETS = {"forwards": "F", "defense": "D", "goalies": "G"}
 LEDGER_VERSION = 1
 AHL_STRENGTH_SLOPE = 30.0  # OVR points of roster edge per e-fold of scoring rate
+AHL_STINT_STATS = (
+    "gp", "goals", "assists", "plus_minus", "pim", "shots", "toi_sec",
+    "wins", "losses", "ot_losses", "shots_against", "goals_against", "shutouts",
+)
 
 
 # ----------------------------------------------------------------- helpers
@@ -163,10 +167,15 @@ def _player_row(st: Dict[str, Any], p: Any, team: Any) -> Dict[str, Any]:
                "shots": 0, "toi_sec": 0, "wins": 0, "losses": 0, "ot_losses": 0, "shots_against": 0,
                "goals_against": 0, "shutouts": 0, "recent": []}
         st["players"][pid] = row
+    team_id, name = _tid(team), _affiliate_name(team)
+    if row.get("team_id") and row["team_id"] != team_id:
+        stint = _remaining_affiliate_stint(row)
+        if stint["gp"] > 0:
+            row.setdefault("finished_affiliate_stints", []).append(stint)
     row["name"] = player_name(p)
     row["pos"] = position_bucket(p)
-    row["team_id"] = _tid(team)
-    row["team"] = _affiliate_name(team)
+    row["team_id"] = team_id
+    row["team"] = name
     row["parent_abbr"] = str(getattr(team, "abbreviation", getattr(team, "abbr", "")) or "")
     try:
         row["age"] = int(getattr(getattr(p, "identity", None), "age", 0) or 0)
@@ -684,6 +693,83 @@ def sync_ahl_to_date(session: Any, iso: Optional[str] = None, max_days: int = 40
 
 
 # ----------------------------------------------------------------- accessors / payloads
+def _remaining_affiliate_stint(row: Dict[str, Any]) -> Dict[str, Any]:
+    finished = row.get("finished_affiliate_stints") or []
+    return {
+        "team_id": row.get("team_id"),
+        "team": row.get("team"),
+        **{
+            key: (row.get(key) or 0) - sum(stint.get(key) or 0 for stint in finished)
+            for key in AHL_STINT_STATS
+        },
+    }
+
+
+def played_ahl_career_lines(session: Any, player: Any, season: int) -> List[Dict[str, Any]]:
+    """Describe played AHL games by affiliate, independent of the player's current assignment."""
+    st = ensure_ahl_state(session)
+    block = st if season == int(st["season"]) else ((st.get("history") or {}).get(str(season)) or {})
+    players = block.get("players") or {}
+    row = players.get(player_key(player)) or players.get(str(getattr(player, "id", "")))
+    if not row or not row.get("gp"):
+        return []
+
+    from services.season_carryover import season_label
+
+    affiliates = {}
+    for stint in [*(row.get("finished_affiliate_stints") or []), _remaining_affiliate_stint(row)]:
+        if stint["gp"] <= 0:
+            continue
+        key = (stint["team_id"], stint["team"])
+        if key not in affiliates:
+            affiliates[key] = dict(stint)
+        else:
+            for stat in AHL_STINT_STATS:
+                affiliates[key][stat] += stint[stat]
+
+    lines = []
+    for stint in affiliates.values():
+        goals, assists = stint["goals"], stint["assists"]
+        team_name = stint["team"] or "Unknown affiliate"
+        line = {
+            "season": season_label(season), "league": "AHL", "source": "ahl_sim",
+            "team": team_name, "team_abbrev": team_name, "team_id": stint["team_id"], "gp": stint["gp"],
+            "toi_sec": stint["toi_sec"], "is_current_season": season == _sy(session),
+        }
+        if row.get("pos") == "G":
+            shots, allowed, toi = stint["shots_against"], stint["goals_against"], stint["toi_sec"]
+            line.update(
+                wins=stint["wins"], losses=stint["losses"], otl=stint["ot_losses"],
+                sv_pct=round(1 - allowed / shots, 3) if shots else None,
+                gaa=round(allowed * 3600 / toi, 2) if toi else None,
+                shutouts=stint["shutouts"], shots_against=shots, saves=shots - allowed,
+            )
+        else:
+            line.update(g=goals, a=assists, pts=goals + assists, sog=stint["shots"],
+                        plus_minus=stint["plus_minus"], pim=stint["pim"])
+        lines.append(line)
+    return lines
+
+
+def player_ahl_dossier_seasons(session: Any, player: Any) -> List[Dict[str, Any]]:
+    """Use ledger rows where available and retain older archived or imported AHL rows."""
+    st = ensure_ahl_state(session)
+    years = [int(year) for year in (st.get("history") or {}) if str(year).isdigit()]
+    played = [line for year in {*years, int(st["season"])} for line in played_ahl_career_lines(session, player, year)]
+    played_years = {line["season"][:4] for line in played}
+    career = getattr(player, "career_stats", None)
+    career = career if isinstance(career, dict) else {}
+    seasons = career.get("seasons") or career.get("by_season") or career.get("history") or []
+    older = [
+        dict(row) for row in seasons
+        if isinstance(row, dict)
+        and str(row.get("league_code") or row.get("league") or row.get("league_name") or "").strip().upper() == "AHL"
+        and (row.get("gp") or row.get("games_played"))
+        and str(row.get("season") or row.get("year") or "")[:4] not in played_years
+    ]
+    return sorted([*older, *played], key=lambda line: str(line.get("season") or line.get("year") or ""), reverse=True)
+
+
 def get_player_ahl_season_line(session: Any, player_id: str, season: Optional[int] = None) -> Optional[Dict[str, Any]]:
     """Season AHL line for a player (gp, goals, assists, points, plus_minus, pim, shots, toi_sec,
     toi_per_gp_min, ppg; goalies add wins/losses/ot_losses/save_pct/gaa/shutouts), or None.
@@ -696,6 +782,7 @@ def get_player_ahl_season_line(session: Any, player_id: str, season: Optional[in
     if not row:
         return None
     out = dict(row)
+    out.pop("finished_affiliate_stints", None)
     gp = max(1, int(out.get("gp") or 0))
     out["toi_per_gp_min"] = round((out.get("toi_sec") or 0) / 60.0 / gp, 1)
     out["ppg"] = round((out.get("points") or 0) / gp, 2)

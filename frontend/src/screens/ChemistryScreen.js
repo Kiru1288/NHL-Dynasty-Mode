@@ -72,7 +72,7 @@ function Panel({ kicker, title, right = null, className = "", children }) {
 
 const SCHEME_ROWS = [
   ["position_fit", "Position fit", "Is everyone playing his natural spot?"],
-  ["linemate_compatibility", "Linemates", "Do their styles complement each other?"],
+  ["linemate_compatibility", "Game fit", "Do their games fit? Passing, shooting, defence, pace and skill level, read from ratings."],
   ["role_balance", "Role balance", "Does the unit have the mix of roles it needs?"],
   ["coach_system_fit", "Coach system", "How well they suit the coach's system."],
   ["familiarity", "Familiarity", "Games played together. Grows with time on the same unit."],

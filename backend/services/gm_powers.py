@@ -617,6 +617,15 @@ def package_mults(session: Any, ctx: Dict[str, Any], assets_by_team: Dict[str, L
                 curve = rental_premium(int(dl.get("days_to_deadline") or 99))
                 if curve > 0:
                     recv_adj += curve * 0.5                          # #44 (engine already prices part of it)
+        # Trade talk: players you sold (or showcased) to this club, and what they charge.
+        talk = (st.get("talks") or {}).get(tid) or {}
+        for a in receives:
+            boost = float((talk.get("boosts") or {}).get(str(a.get("id") or ""), 0.0) or 0.0)
+            if boost:
+                recv_adj += boost
+        if talk and abs(float(talk.get("out_adj") or 0.0)) > 1e-4 and cur - int(talk.get("start", -999) or -999) < TALK_WINDOW_DAYS:
+            m_out *= max(0.85, 1.0 + float(talk.get("out_adj") or 0.0))
+            notes.append(f"Your talk with {_abbr(teams.get(tid))}'s GM moved their prices")
         if recv_adj:
             m_in *= max(0.6, 1.0 + recv_adj / n_recv)
         give_adj = 0.0
@@ -2906,3 +2915,337 @@ def _tab_org(session: Any, st: Dict[str, Any], *, team_id: str = "", player_id: 
         "revenge": revenge[:10],
         "trade_reactions": (st.get("last_trade_report") or {}).get("reactions") or [],
     }
+
+
+# ================================================== trade talk (before you propose)
+# GM-to-GM conversation in the Trade Hub. Three moves per club per 14-day window.
+# Effects flow through package_mults like every other GM Office lever:
+#   boosts[pid]  -> how much more (or less) they value one of YOUR players
+#   out_adj      -> what they charge for THEIR players (negative = cheaper)
+#   showcase     -> "play him more first": checked against his real line later
+TALK_WINDOW_DAYS = 14
+TALK_MOVES = 3
+TALK_TACTICS = (
+    ("feel_out", "Ask what they need", "Find out what they're shopping for and who they'd move.", ""),
+    ("sell_player", "Sell one of your players", "Pitch his numbers and his fit. Done well, they'll pay more for him.", "mine"),
+    ("ask_about", "Ask about one of their players", "How available is he, and what would it take?", "theirs"),
+    ("market_buzz", "Talk up the market", "Tell them other clubs are calling about your player. Works if it's believable.", "mine"),
+    ("rapport", "Hockey talk", "No business. Builds the relationship.", ""),
+    ("cap_squeeze", "Point at their cap", "If they're tight to the cap, their salary is worth less to them.", ""),
+)
+_TALK_HELLO = (
+    "{gm} picks up on the second ring. \"What've you got?\"",
+    "\"Always got time for you,\" {gm} says. \"Mostly.\"",
+    "{gm}: \"Make it quick, I've got the coach in my office.\"",
+)
+
+
+def _talk(session: Any, st: Dict[str, Any], tid: str) -> Dict[str, Any]:
+    talks = st.setdefault("talks", {})
+    cur = _cur(session)
+    row = talks.get(tid)
+    if not isinstance(row, dict) or cur - int(row.get("start", -999) or -999) >= TALK_WINDOW_DAYS:
+        keep_show = {k: v for k, v in ((row or {}).get("showcase") or {}).items() if not v.get("result")} if isinstance(row, dict) else {}
+        row = {"start": cur, "moves": 0, "used": [], "log": [], "boosts": dict((row or {}).get("boosts") or {}) if isinstance(row, dict) else {},
+               "out_adj": 0.0, "showcase": keep_show, "revealed": {}}
+        talks[tid] = row
+    return row
+
+
+def _talk_gm(session: Any, team: Any) -> str:
+    try:
+        from services.espionage import gm_name
+        return gm_name(session, team)
+    except Exception:
+        return str(getattr(team, "gm_name", "") or "Their GM")
+
+
+def _talk_line(row: Dict[str, Any], who: str, text: str, session: Any) -> None:
+    row.setdefault("log", []).append({"who": who, "text": text, "iso": _iso(session)})
+    row["log"] = row["log"][-30:]
+
+
+def _season_line(session: Any, pid: str) -> Dict[str, Any]:
+    try:
+        from services.franchise_sim import _compact_season_stats_for_player
+        return dict(_compact_season_stats_for_player(session, pid) or {})
+    except Exception:
+        return {}
+
+
+def _production_edge(session: Any, p: Any) -> Tuple[float, str]:
+    """Points over an 82-game pace vs what his rating says he should score, plus a short fact."""
+    pid = _pid(p)
+    line = _season_line(session, pid)
+    gp = int(line.get("gp") or 0)
+    if _pos(p) == "G":
+        sv = float(line.get("sv_pct") or line.get("save_pct") or 0.0)
+        if gp < 5 or sv <= 0:
+            return 0.0, "barely played"
+        edge = (sv - 0.905) * 1000.0  # +10 per .010 above .905
+        return edge, f"{gp} GP, {sv:.3f} save %"
+    if gp < 8:
+        return 0.0, f"only {gp} games this year"
+    pts = int(line.get("pts") or 0)
+    try:
+        from app.sim_engine.progression.development import expected_season_points_for_player
+        exp = float(expected_season_points_for_player(p, gp) or 0.0)
+    except Exception:
+        exp = gp * 0.45
+    edge = (pts - exp) / max(1, gp) * 82.0
+    return edge, f"{pts} points in {gp} games"
+
+
+def _partner_needs(session: Any, team: Any) -> List[str]:
+    try:
+        from services.trade_finder import _need_groups, NEED_LABELS
+        from services.trade_service import _ensure_trade_infrastructure
+        ctx = _ensure_trade_infrastructure(session)
+        return [NEED_LABELS.get(g, g) for g in sorted(_need_groups(team, _league(session), ctx))]
+    except Exception:
+        return []
+
+
+def _talk_value(session: Any, p: Any, source: Any, acquiring: Any) -> float:
+    try:
+        from services.trade_finder import _value_player
+        from services.trade_service import _ensure_trade_infrastructure
+        ctx = _ensure_trade_infrastructure(session)
+        return float(_value_player(p, source, acquiring, _league(session), ctx) or 0.0)
+    except Exception:
+        return 0.0
+
+
+def _resolve_showcases(session: Any, st: Dict[str, Any], tid: str, row: Dict[str, Any], gm: str) -> None:
+    cur = _cur(session)
+    for pid, sc in list((row.get("showcase") or {}).items()):
+        if sc.get("result"):
+            continue
+        line = _season_line(session, pid)
+        gp_now, pts_now = int(line.get("gp") or 0), int(line.get("pts") or 0)
+        played = gp_now - int(sc.get("base_gp") or 0)
+        got = pts_now - int(sc.get("base_pts") or 0)
+        sc["played"], sc["got"] = played, got
+        if played >= int(sc.get("games") or 5):
+            p, _, _ = _find(session, pid)
+            nm = _name(p) if p is not None else "He"
+            if got >= int(sc.get("points") or 2):
+                row.setdefault("boosts", {})[pid] = round(float(row["boosts"].get(pid, 0.0)) + 0.08, 3)
+                sc["result"] = "passed"
+                _talk_line(row, "gm", f"{gm}: \"Okay, I watched. {nm} had {got} in {played}. I'm in at a better number.\"", session)
+                _adjust_relation(session, st, tid, 2, "showcase delivered")
+            else:
+                row.setdefault("boosts", {})[pid] = round(float(row["boosts"].get(pid, 0.0)) - 0.04, 3)
+                sc["result"] = "failed"
+                _talk_line(row, "gm", f"{gm}: \"I gave it {played} games. {got} points. That's not the guy you sold me.\"", session)
+            _bump(st)
+        elif cur > int(sc.get("deadline") or cur + 1):
+            sc["result"] = "expired"
+            _talk_line(row, "note", "The showcase window closed before he played enough games.", session)
+
+
+def trade_talk_payload(session: Any, team_id: str) -> Dict[str, Any]:
+    st = state(session)
+    tid = str(team_id)
+    team = _teams(session).get(tid)
+    if team is None or tid == _uid(session):
+        return {"ok": False, "reason": "Pick a trade partner first."}
+    row = _talk(session, st, tid)
+    gm = _talk_gm(session, team)
+    _resolve_showcases(session, st, tid, row, gm)
+    rel = _relation(session, st, tid)
+    used = set(row.get("used") or [])
+    left = max(0, TALK_MOVES - int(row.get("moves") or 0))
+    tactics = []
+    for tac, label, hint, pick in TALK_TACTICS:
+        lock = ""
+        if left <= 0:
+            lock = f"No moves left with {gm} this window."
+        elif tac in ("feel_out", "rapport", "cap_squeeze") and tac in used:
+            lock = "Already done this window."
+        tactics.append({"id": tac, "label": label, "hint": hint, "pick": pick, "locked": lock})
+    effects = []
+    for pid, pct in (row.get("boosts") or {}).items():
+        if abs(float(pct)) >= 0.005:
+            p, _, _ = _find(session, pid)
+            effects.append({"kind": "boost", "player_id": pid, "text": f"They value {_name(p) if p is not None else 'him'} {'+' if pct > 0 else '−'}{abs(pct) * 100:.0f}%", "good": pct > 0})
+    if abs(float(row.get("out_adj") or 0.0)) >= 0.005:
+        oa = float(row["out_adj"])
+        effects.append({"kind": "price", "text": f"Their asking prices {'−' if oa < 0 else '+'}{abs(oa) * 100:.0f}%", "good": oa < 0})
+    shows = []
+    for pid, sc in (row.get("showcase") or {}).items():
+        p, _, _ = _find(session, pid)
+        shows.append({"player_id": pid, "name": _name(p) if p is not None else "", "games": sc.get("games"), "points": sc.get("points"),
+                      "played": sc.get("played", 0), "got": sc.get("got", 0), "result": sc.get("result") or "", "deadline_iso": sc.get("deadline_iso", "")})
+    return {
+        "ok": True, "team_id": tid, "team": _abbr(team), "gm": gm,
+        "relation": {"score": rel["score"], "tier": relation_tier(rel["score"])},
+        "moves_left": left, "moves_max": TALK_MOVES, "window_days": TALK_WINDOW_DAYS,
+        "tactics": tactics, "log": list(row.get("log") or []), "effects": effects, "showcases": shows,
+        "revealed": dict(row.get("revealed") or {}),
+    }
+
+
+def trade_talk_action(session: Any, team_id: str, tactic: str, player_id: str = "") -> Dict[str, Any]:
+    st = state(session)
+    tid = str(team_id)
+    teams = _teams(session)
+    team = teams.get(tid)
+    me = teams.get(_uid(session))
+    if team is None or me is None or tid == _uid(session):
+        raise ValueError("Pick a trade partner first.")
+    row = _talk(session, st, tid)
+    gm = _talk_gm(session, team)
+    if int(row.get("moves") or 0) >= TALK_MOVES:
+        raise ValueError(f"You've used your moves with {gm} for now. Try again in a couple of weeks.")
+    tactic = str(tactic or "")
+    if tactic not in {t[0] for t in TALK_TACTICS}:
+        raise ValueError("Unknown approach.")
+    if tactic in ("feel_out", "rapport", "cap_squeeze") and tactic in (row.get("used") or []):
+        raise ValueError("You already tried that this window.")
+    rel = _relation(session, st, tid)
+    rscore = float(rel["score"])
+    r = _rng("talk", getattr(session, "save_seed", ""), tid, tactic, player_id, _cur(session), int(row.get("moves") or 0))
+    if not row.get("log"):
+        _talk_line(row, "gm", r.choice(_TALK_HELLO).format(gm=gm), session)
+    direction = _direction(session, tid)
+
+    if tactic == "feel_out":
+        needs = _partner_needs(session, team)
+        org = [(p, lvl) for p, lvl in _org(team) if lvl == "NHL"]
+        vals = sorted(((p, _talk_value(session, p, team, me)) for p, _ in org), key=lambda x: -x[1])
+        core = {_pid(p) for p, _ in vals[:4]}
+        _grp = {"C": "centre", "LW": "winger", "RW": "winger", "W": "winger", "D": "defence", "G": "goalie"}
+        # Never offer a player at a position he just said they're short at.
+        pool = [(p, v) for p, v in vals if _pid(p) not in core and _grp.get(_pos(p), "") not in needs]
+        if direction == "rebuild":
+            movable = [p for p, v in pool if _age(p) >= 28 or _years(p) <= 1][:3]
+        else:
+            movable = [p for p, v in pool[max(0, len(pool) // 3):]][:3]
+        _talk_line(row, "you", "What are you looking for these days?", session)
+        need_txt = ", ".join(needs) if needs else "nothing in particular"
+        mood = {"rebuild": "We're building for later. Picks and kids get my attention.",
+                "contend": "We're going for it. I want help now, not in three years.",
+                "middle": "Honestly? We could go either way. Value is value."}.get(direction, "Value is value.")
+        _talk_line(row, "gm", f"{gm}: \"{mood} We're thin at {need_txt}.\"", session)
+        if movable:
+            _talk_line(row, "gm", f"{gm}: \"If you asked about {', '.join(_name(p) for p in movable)}, I wouldn't hang up.\"", session)
+        row["revealed"] = {"needs": needs, "direction": direction, "movable": [{"id": _pid(p), "name": _name(p), "pos": _pos(p), "ovr": round(_ovr(p))} for p in movable]}
+        _adjust_relation(session, st, tid, 1, "feel-out call")
+
+    elif tactic == "sell_player":
+        p, ptm, _ = _find(session, str(player_id))
+        if p is None or ptm is None or _tid(ptm) != _uid(session):
+            raise ValueError("Pick one of your players to pitch.")
+        edge, fact = _production_edge(session, p)
+        needs = _partner_needs(session, team)
+        pos_need = {"C": "centre", "LW": "winger", "RW": "winger", "W": "winger", "D": "defence", "G": "goalie"}.get(_pos(p), "")
+        fits = pos_need in needs
+        score = edge * 0.9 + (12 if fits else 0) + (rscore - 50) * 0.25 + r.uniform(-8, 8)
+        nm = _name(p)
+        _talk_line(row, "you", f"Have you been watching {nm}? {fact[0].upper() + fact[1:]}." + (f" And you need a {pos_need}." if fits else ""), session)
+        if score >= 14:
+            pct = round(min(0.10, 0.05 + score / 400.0), 3)
+            row.setdefault("boosts", {})[_pid(p)] = round(float(row["boosts"].get(_pid(p), 0.0)) + pct, 3)
+            _talk_line(row, "gm", f"{gm}: \"Yeah, our scouts like him. {'He fills a hole for us. ' if fits else ''}I'd pay for that.\"", session)
+        elif score >= -4 and _pid(p) not in (row.get("showcase") or {}):
+            line = _season_line(session, _pid(p))
+            games = 5
+            if _pos(p) == "G":
+                need_pts = 0
+                ask = f"Start him {games} more times and keep it clean."
+            else:
+                try:
+                    from app.sim_engine.progression.development import expected_season_points_for_player
+                    exp5 = float(expected_season_points_for_player(p, games) or 2.0)
+                except Exception:
+                    exp5 = 2.0
+                need_pts = max(2, int(round(exp5 * 1.1)))
+                ask = f"Give him real minutes the next {games} games. {need_pts} points and we'll talk real money."
+            row.setdefault("showcase", {})[_pid(p)] = {
+                "base_gp": int(line.get("gp") or 0), "base_pts": int(line.get("pts") or 0), "games": games, "points": need_pts,
+                "deadline": _cur(session) + 21, "deadline_iso": "", "result": "",
+            }
+            row["boosts"][_pid(p)] = round(float(row["boosts"].get(_pid(p), 0.0)) + 0.02, 3)
+            _talk_line(row, "gm", f"{gm}: \"Maybe. I want to see more first. {ask}\"", session)
+            _talk_line(row, "note", f"Showcase set: {nm}, {games} games" + (f", {need_pts}+ points" if need_pts else "") + ". Put him high in your lineup.", session)
+        else:
+            _talk_line(row, "gm", f"{gm}: \"I've seen the tape. {fact[0].upper() + fact[1:]} isn't what you're describing.\"", session)
+            _adjust_relation(session, st, tid, -2, "oversold a player")
+        row["used"] = list(row.get("used") or []) + [f"sell:{_pid(p)}"]
+
+    elif tactic == "ask_about":
+        p, ptm, _ = _find(session, str(player_id))
+        if p is None or ptm is None or _tid(ptm) != tid:
+            raise ValueError(f"Pick one of {_abbr(team)}'s players.")
+        org = [(q, lvl) for q, lvl in _org(team) if lvl == "NHL"]
+        vals = sorted(((q, _talk_value(session, q, team, me)) for q, _ in org), key=lambda x: -x[1])
+        rank = next((i for i, (q, _) in enumerate(vals) if _pid(q) == _pid(p)), 99)
+        v = _talk_value(session, p, team, me)
+        nm = _name(p)
+        # Price in words, from what he's worth to them (trade-value scale: a late 1st is
+        # about 60, a solid top-four D about 80, stars run into the hundreds).
+        if v >= 400:
+            want = "a star coming back, plus a first"
+        elif v >= 150:
+            want = "a top young player and a first-round pick"
+        elif v >= 60:
+            want = "a first-round pick and a good prospect"
+        elif v >= 25:
+            want = "a first-round pick or a top prospect"
+        elif v >= 8:
+            want = "a mid-round pick or a decent prospect"
+        else:
+            want = "a late pick"
+        _talk_line(row, "you", f"What would it take for {nm}?", session)
+        if (rank < 3 or v >= 400) and not (direction == "rebuild" and _age(p) >= 28):
+            _talk_line(row, "gm", f"{gm}: \"{nm}? He's not on the market. You'd have to overwhelm me: {want}, minimum.\"", session)
+        elif direction == "rebuild" and (_age(p) >= 27 or _years(p) <= 1):
+            row["out_adj"] = round(float(row.get("out_adj") or 0.0) - 0.03, 3)
+            _talk_line(row, "gm", f"{gm}: \"I'll be honest, I'd move {nm} for the right futures. Think {want}, and I'd bend a little.\"", session)
+        else:
+            _talk_line(row, "gm", f"{gm}: \"I'm listening on {nm}. Think {want}, give or take.\"", session)
+        row["used"] = list(row.get("used") or []) + [f"ask:{_pid(p)}"]
+
+    elif tactic == "market_buzz":
+        p, ptm, _ = _find(session, str(player_id))
+        if p is None or ptm is None or _tid(ptm) != _uid(session):
+            raise ValueError("Pick the player other clubs are 'calling' about.")
+        nm = _name(p)
+        rivals = len(((st.get("rivals") or {}).get(_pid(p)) or {}).get("teams") or [])
+        edge, _f = _production_edge(session, p)
+        believe = 0.35 + 0.15 * min(2, rivals) + max(-0.15, min(0.2, edge / 60.0)) + (rscore - 50) / 200.0
+        _talk_line(row, "you", f"Just so you know, I've had three calls on {nm} this week.", session)
+        if r.random() < believe:
+            row.setdefault("boosts", {})[_pid(p)] = round(float(row["boosts"].get(_pid(p), 0.0)) + 0.04, 3)
+            _talk_line(row, "gm", f"{gm}: \"...Who's calling? Never mind. Don't do anything before you talk to me.\"", session)
+        else:
+            row["out_adj"] = round(float(row.get("out_adj") or 0.0) + 0.03, 3)
+            _adjust_relation(session, st, tid, -5, "called a bluff")
+            _talk_line(row, "gm", f"{gm}: \"Three calls. Sure. Nobody's calling about {nm}, and we both know it.\"", session)
+        row["used"] = list(row.get("used") or []) + [f"buzz:{_pid(p)}"]
+
+    elif tactic == "rapport":
+        topics = ("last night's game", "the officiating lately", "his kid's minor hockey team", "the draft class", "an old teammate you both know")
+        t = r.choice(topics)
+        gain = r.randint(2, 5)
+        _talk_line(row, "you", f"No business today. Did you catch {t}?", session)
+        _talk_line(row, "gm", f"{gm} laughs. \"Don't get me started.\" Twenty minutes later you're still talking.", session)
+        _adjust_relation(session, st, tid, gain, "hockey talk")
+        row["used"] = list(row.get("used") or []) + ["rapport"]
+
+    elif tactic == "cap_squeeze":
+        cap = _cap_limit(team, _league(session))
+        space = cap - _team_payroll(team)
+        _talk_line(row, "you", "How's the cap treating you?", session)
+        if space < 2.5:
+            row["out_adj"] = round(float(row.get("out_adj") or 0.0) - 0.04, 3)
+            _talk_line(row, "gm", f"{gm} sighs. \"You know exactly how it's treating me. ${max(0.0, space):.1f}M of room. Take some salary and we can talk.\"", session)
+        else:
+            _adjust_relation(session, st, tid, -1, "cap jab")
+            _talk_line(row, "gm", f"{gm}: \"We've got ${space:.1f}M of room, thanks for asking. Nice try.\"", session)
+        row["used"] = list(row.get("used") or []) + ["cap_squeeze"]
+
+    row["moves"] = int(row.get("moves") or 0) + 1
+    _bump(st)
+    return {"ok": True, "talk": trade_talk_payload(session, tid)}

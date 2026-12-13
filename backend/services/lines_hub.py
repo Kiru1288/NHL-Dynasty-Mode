@@ -88,6 +88,20 @@ def _player_lines(session: Any, team: Any) -> Dict[str, Dict[str, Any]]:
                 "sog": int(row.get("sog") or 0),
                 "toi_pg": round(toi / gp / 60.0, 1) if gp > 0 and toi > 0 else None,
             })
+            # On-ice and per-60 numbers for the Strategy board analytics and line suggestions.
+            cf, ca = _f(row.get("cf")), _f(row.get("ca"))
+            xgf, xga = _f(row.get("xgf")), _f(row.get("xga"))
+            ixg = _f(row.get("ixg"))
+            hours = toi / 3600.0
+            line.update({
+                "ixg": round(ixg, 1) if ixg else None,
+                "cf_pct": round(100.0 * cf / (cf + ca), 1) if (cf + ca) >= 20 else None,
+                "xgf_pct": round(100.0 * xgf / (xgf + xga), 1) if (xgf + xga) >= 2 else None,
+                "pts60": round(int(row.get("pts") or 0) / hours, 2) if hours >= 1 else None,
+                "g_minus_xg": round(int(row.get("g") or 0) - ixg, 1) if ixg else None,
+                "hits": int(row.get("hit") or 0),
+                "blk": int(row.get("blk") or 0),
+            })
         out[pid] = line
     return out
 

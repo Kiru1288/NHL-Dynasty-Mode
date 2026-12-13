@@ -590,8 +590,14 @@ def score_available_for_team(
             # Late addition to the board (shouldn't happen mid-draft): consensus only.
             row = {"value": -math.log(_pub_rank(e) + RANK_K), "public_rank": _pub_rank(e), "private_rank": _pub_rank(e), "story": None, "conviction": 0.0}
         score = float(row["value"]) + _need_adjustment(e, needs, identity, overall)
+        score -= character_risk_discount(e, identity)
+        # The public list is one input already baked into the club's own value.
+        # A name the public has later is not vetoed when this staff's board
+        # has him at the pick. Both lists have to agree he is a reach.
         if row["public_rank"] > overall + window and not row.get("conviction"):
-            score -= 1.0  # a club does not take a name this far off every list
+            prv = int(row.get("private_rank") or 999)
+            if prv > overall + window:
+                score -= 0.35
         # Top of the draft: only reach when the club's own scouts also have him
         # near the top. Identity/noise alone can't move #12 ahead of #2.
         if overall <= 5:
@@ -602,6 +608,31 @@ def score_available_for_team(
         scored.append((score, e, row))
     scored.sort(key=lambda x: -x[0])
     return scored
+
+
+# Log-rank units: 0.8 at the top of the draft is roughly a #4 talent going ~#12-15.
+CHARACTER_DISCOUNT_BASE = 0.80
+
+
+def character_risk_discount(entry: Dict[str, Any], identity: Dict[str, Any]) -> float:
+    """How far this club marks down a prospect with character red flags.
+
+    Safe-floor clubs (risk_pref -1) mark him down hard; gamblers (+1) barely.
+    The lower his character read, the bigger the mark-down.
+    """
+    if not entry.get("character_concerns"):
+        return 0.0
+    try:
+        risk = float(identity.get("risk_pref") or 0.0)
+    except (TypeError, ValueError):
+        risk = 0.0
+    try:
+        char = float(entry.get("character_score") or entry.get("chapter_character") or 40.0)
+    except (TypeError, ValueError):
+        char = 40.0
+    severity = max(0.6, min(1.4, (55.0 - char) / 12.0))
+    tolerance = max(0.35, 1.0 - 0.6 * risk)
+    return CHARACTER_DISCOUNT_BASE * severity * tolerance
 
 
 def select_cpu_prospect(

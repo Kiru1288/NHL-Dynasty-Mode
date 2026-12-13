@@ -3,6 +3,7 @@ import { useGameUI } from "../game/GameUIContext";
 import { HUB_MENU, SCREENS } from "../game/constants";
 import { GameFooter } from "../components/game/GameFooter";
 import { resolveFranchiseTeamLogo } from "../utils/teamLogos";
+import { clubPresentation, customArenaForTeam, customJerseyForTeam } from "../utils/clubPresentation";
 import { getFranchisePhaseCta } from "../events/FranchiseEventOverlay";
 import FirstPersonOfficeHub, {
   FRANCHISE_COMMAND_REGISTRY,
@@ -353,7 +354,9 @@ function findNextGame(franchiseState, team) {
   const isAway = userId && awayId && userId === awayId;
 
   if (isHome) {
-    return `vs ${game?.away_name || game?.away_team || "Opponent"}`;
+    const barn = customArenaForTeam(team) || customArenaForTeam({ id: userId, team_id: userId });
+    const foe = game?.away_name || game?.away_team || "Opponent";
+    return barn ? `vs ${foe} · ${barn}` : `vs ${foe}`;
   }
 
   if (isAway) {
@@ -469,8 +472,10 @@ export function HubScreen({ active = true }) {
   }, []);
 
   const team = franchiseState?.team || {};
-  const teamName = team?.name || team?.team_name || "Franchise";
-  const teamLogo = resolveFranchiseTeamLogo(team, teamName);
+  const look = clubPresentation();
+  const teamName = look?.name || team?.name || team?.team_name || "Franchise";
+  const teamLogo = resolveFranchiseTeamLogo(team || { id: franchiseState?.user_team_id, name: teamName }, teamName);
+  const homeKit = customJerseyForTeam(team || { id: franchiseState?.user_team_id, team_id: franchiseState?.user_team_id });
   const rec = fmtRecord(team?.record || franchiseState?.record);
   const capSpace = getCapSpace(team, franchiseState);
   const standingsLine = getStandingsLine(franchiseState, team);
@@ -740,6 +745,22 @@ export function HubScreen({ active = true }) {
           web pills. The clock advance is the primary control; bulk simulation
           reads as one segmented dial so it cannot wrap onto a second row. */}
       <div className="hub-console">
+        <button type="button" className="hub-clublook" onClick={() => setScreen(ROUTE_SCREENS.FRANCHISE_IDENTITY)}>
+          {homeKit?.body ? (
+            <span className="hub-clubmark__jersey" style={{ background: homeKit.body, borderColor: homeKit.sleeve || "#fff" }}>
+              <i style={{ background: homeKit.shoulder || homeKit.sleeve || homeKit.body }} />
+              <b style={{ color: homeKit.number || "#fff" }}>{look?.abbr || ""}</b>
+            </span>
+          ) : null}
+          <span className="hub-clublook__copy">
+            <b>{franchiseState?.franchise_identity?.club_look?.grade ? `Club look ${franchiseState.franchise_identity.club_look.grade}` : "Design the club"}</b>
+            <small>
+              {franchiseState?.franchise_identity?.club_look
+                ? `${Number(franchiseState.franchise_identity.club_look.home_edge) >= 0 ? "+" : ""}${Number(franchiseState.franchise_identity.club_look.home_edge).toFixed(2)} goals at home · ${((Number(franchiseState.franchise_identity.club_look.gate_mult) - 1) * 100).toFixed(1)}% gate`
+                : "Logo, jersey and arena change home ice and the gate"}
+            </small>
+          </span>
+        </button>
         <div className="hub-console__row">
           <button type="button" className="hub-console__quiet" onClick={() => setScreen(ROUTE_SCREENS.CHEMISTRY)}>
             Team chemistry

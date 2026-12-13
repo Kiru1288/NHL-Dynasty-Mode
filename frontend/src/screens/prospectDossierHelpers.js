@@ -649,31 +649,50 @@ function formatWjcSavePct(value) {
   return `.${String(Math.round(n * 1000)).padStart(3, "0")}`;
 }
 
+function wjcNum(...vals) {
+  for (const v of vals) {
+    const n = Number(v);
+    if (Number.isFinite(n)) return n;
+  }
+  return null;
+}
+
 /** Build dossier-facing WJC tournament block from backend profile payload. */
 export function resolveWjcDossierBlock(profile, isGoalie = false) {
   const w = profile?.wjcStats || profile?.wjcPerformance;
-  if (!w || (!w.played && !Number(w.games))) return null;
+  const gp = wjcNum(w?.games, w?.gp, w?.wjc_gp) || 0;
+  if (!w || (!w.played && gp <= 0)) return null;
 
-  const gp = Number(w.games || 0);
-  const team = w.team || "—";
-  const year = w.year ? `U20 ${w.year}` : "U20";
-  const result = w.result ? String(w.result) : null;
+  const team = w.team || w.wjc_team || "—";
+  const year = w.year || w.wjc_year ? `U20 ${w.year || w.wjc_year}` : "U20";
+  const result = w.result || w.wjc_result ? String(w.result || w.wjc_result) : null;
   const headline = [year, team, result].filter(Boolean).join(" · ");
-  const summary = w.summary || null;
-  const grade = w.performanceGrade ? String(w.performanceGrade).replace(/_/g, " ") : null;
+  const summary = w.summary || w.wjc_summary || null;
+  const gradeRaw = w.performanceGrade || w.performance_grade || w.wjc_performance_grade;
+  const grade = gradeRaw ? String(gradeRaw).replace(/_/g, " ") : null;
+  const goals = wjcNum(w.goals, w.g, w.wjc_goals) || 0;
+  const assists = wjcNum(w.assists, w.a, w.wjc_assists) || 0;
+  const points = wjcNum(w.points, w.pts, w.wjc_points);
+  const pts = points != null ? points : goals + assists;
+  const plusMinus = wjcNum(w.plusMinus, w.plus_minus, w.wjc_plus_minus);
+  const wins = wjcNum(w.wins, w.w, w.wjc_w) || 0;
+  const losses = wjcNum(w.losses, w.l, w.wjc_l) || 0;
+  const shutouts = wjcNum(w.shutouts, w.wjc_shutouts) || 0;
+  const savePct = w.savePct ?? w.sv_pct ?? w.wjc_sv_pct;
+  const ppg = w.ppg != null ? Number(w.ppg) : (gp > 0 ? pts / gp : null);
 
-  const tiles = isGoalie || w.isGoalie
+  const tiles = isGoalie || w.isGoalie || String(w.position || "").toUpperCase() === "G"
     ? [
         { label: "GP", value: gp > 0 ? String(gp) : "—" },
-        { label: "W-L", value: gp > 0 ? `${Number(w.wins || 0)}-${Number(w.losses || 0)}` : "—" },
-        { label: "SV%", value: formatWjcSavePct(w.savePct) },
-        { label: "SO", value: Number(w.shutouts || 0) > 0 ? String(w.shutouts) : "—" },
+        { label: "W-L", value: gp > 0 ? `${wins}-${losses}` : "—" },
+        { label: "SV%", value: formatWjcSavePct(savePct) },
+        { label: "SO", value: shutouts > 0 ? String(shutouts) : "—" },
       ]
     : [
         { label: "GP", value: gp > 0 ? String(gp) : "—" },
-        { label: "G-A-P", value: gp > 0 ? `${Number(w.goals || 0)}-${Number(w.assists || 0)}-${Number(w.points || 0)}` : "—" },
-        { label: "P/GP", value: w.ppg != null ? Number(w.ppg).toFixed(2) : "—" },
-        { label: "+/-", value: w.plusMinus != null ? String(w.plusMinus) : "—" },
+        { label: "G-A-P", value: gp > 0 ? `${goals}-${assists}-${pts}` : "—" },
+        { label: "P/GP", value: ppg != null ? Number(ppg).toFixed(2) : "—" },
+        { label: "+/-", value: plusMinus != null ? String(plusMinus) : "—" },
       ];
 
   const impactLines = [];
@@ -692,6 +711,10 @@ export function resolveWjcDossierBlock(profile, isGoalie = false) {
   }
   if (w.potentialBefore != null && w.potentialAfter != null) {
     impactLines.push(`Potential ${w.potentialBefore} → ${w.potentialAfter}`);
+  }
+  const conf = wjcNum(w.confidenceDelta, w.confidence_delta, w.wjc_confidence_delta);
+  if (conf != null && conf !== 0) {
+    impactLines.push(`Confidence ${conf > 0 ? "+" : ""}${conf.toFixed(1)}`);
   }
 
   return {

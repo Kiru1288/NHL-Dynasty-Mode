@@ -47,18 +47,18 @@ def _mods(league: Any) -> Dict[str, Any]:
 def rules_for(league: Any) -> Dict[str, Any]:
     m = _mods(league)
     ties = _f(m.get("ties_allowed", 0), 0) >= 0.5
-    reg_win = int(round(_clamp(_f(m.get("pts_reg_win", 2), 2), 1, 4)))
-    ot_win = int(round(_clamp(_f(m.get("pts_ot_win", 2), 2), 1, 4)))
-    otl = int(round(_clamp(_f(m.get("pts_otl", 1), 1), 0, 2)))
+    reg_win = int(round(_clamp(_f(m.get("pts_reg_win", 2), 2), 1, 8)))
+    ot_win = int(round(_clamp(_f(m.get("pts_ot_win", 2), 2), 0, 8)))
+    otl = int(round(_clamp(_f(m.get("pts_otl", 1), 1), 0, 4)))
     return {
-        "scoring_mult": _clamp(1.0 + _f(m.get("scoring_pace", 0), 0) / 100.0, 0.80, 1.30),
-        "penalty_mult": _clamp(1.0 + _f(m.get("penalty_rate", 0), 0) / 100.0, 0.60, 1.60),
-        "pp_mult": _clamp(1.0 + _f(m.get("pp_efficiency", 0), 0) / 100.0, 0.70, 1.45),
-        "home_ice_mult": _clamp(1.0 + _f(m.get("home_ice", 0), 0) / 100.0, 0.30, 2.0),
-        "ot_minutes": _clamp(_f(m.get("ot_minutes", NHL_OT_MINUTES), NHL_OT_MINUTES), 3.0, 20.0),
+        "scoring_mult": _clamp(1.0 + _f(m.get("scoring_pace", 0), 0) / 100.0, 0.20, 3.50),
+        "penalty_mult": _clamp(1.0 + _f(m.get("penalty_rate", 0), 0) / 100.0, 0.10, 3.00),
+        "pp_mult": _clamp(1.0 + _f(m.get("pp_efficiency", 0), 0) / 100.0, 0.20, 3.00),
+        "home_ice_mult": _clamp(1.0 + _f(m.get("home_ice", 0), 0) / 100.0, 0.0, 4.0),
+        "ot_minutes": _clamp(_f(m.get("ot_minutes", NHL_OT_MINUTES), NHL_OT_MINUTES), 1.0, 60.0),
         "ties_allowed": ties,
         "pts_reg_win": reg_win,
-        "pts_ot_win": min(ot_win, reg_win),
+        "pts_ot_win": ot_win,
         "pts_otl": otl,
         "pts_tie": int(round(_clamp(_f(m.get("pts_tie", 1), 1), 0, 2))),
     }
@@ -72,14 +72,16 @@ def shootout_share(rules: Dict[str, Any]) -> float:
 
 def ot_attempt_scale(rules: Dict[str, Any]) -> float:
     """Scales overtime shot attempts in the event sim with OT length."""
-    return _clamp(_f(rules.get("ot_minutes"), NHL_OT_MINUTES) / NHL_OT_MINUTES, 0.6, 4.0)
+    return _clamp(_f(rules.get("ot_minutes"), NHL_OT_MINUTES) / NHL_OT_MINUTES, 0.2, 12.0)
 
 
 def light_goal_rate_mult(rules: Dict[str, Any]) -> float:
     """Fast-sim goal rate: scoring pace plus the knock-on of more/less power play time."""
     pen = float(rules.get("penalty_mult", 1.0))
     pp = float(rules.get("pp_mult", 1.0))
-    return float(rules.get("scoring_mult", 1.0)) * (1.0 + (pen - 1.0) * 0.10) * (1.0 + (pp - 1.0) * 0.08)
+    # The whistle and the power play used to move scoring by a tenth. At the
+    # top of the slider they now rewrite the game.
+    return float(rules.get("scoring_mult", 1.0)) * (1.0 + (pen - 1.0) * 0.35) * (1.0 + (pp - 1.0) * 0.28)
 
 
 def points_label(rules: Dict[str, Any]) -> str:

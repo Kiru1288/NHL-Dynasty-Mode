@@ -1120,6 +1120,84 @@ def _update_player_decision(entry: Dict[str, Any], book: Dict[str, Any], *, day:
     entry["reason"] = "Still gauging remaining suitors"
 
 
+# ---------------------------------------------------------------------------
+# Why he signed there (Dec 2026). The market already weighs money, term and fit;
+# this names the deciding reason so the wire can say it ("HOMETOWN", "TOOK LESS
+# TO PLAY THERE", "BIGGEST CHEQUE", "SEPT. PLACEMENT"...). Display only.
+# ---------------------------------------------------------------------------
+_WHY_STAMPS = {
+    "hometown": ("HOMETOWN", "Signed with his hometown club"),
+    "contender": ("RING CHASE", "Chose a contender"),
+    "money": ("BIGGEST CHEQUE", "Took the most money"),
+    "fit": ("TOOK LESS", "Took less money to play there"),
+    "role": ("TOP ROLE", "Gets a top-of-lineup role"),
+    "canada": ("COMING HOME", "Canadian, wanted to play in Canada"),
+    "city": ("LIFESTYLE", "Taxes, climate and city life"),
+    "market": ("BRIGHT LIGHTS", "Wanted the market that fits him"),
+    "fans": ("THE BUILDING", "Loves that fan base"),
+    "need": ("FILLS A HOLE", "Club had a hole at his position"),
+    "only": ("ONLY OFFER", "Only club that came calling"),
+    "bargain": ("BARGAIN BIN", "Market dried up: signed under his ask"),
+    "late": ("LATE FLEX", "Late-market deal"),
+    "placement": ("SEPT. PLACEMENT", "Placed late in the summer: not a July choice"),
+    "outbid": ("OUTBID YOU", "Took a better offer than yours"),
+}
+
+
+def fa_signing_why(session: Any, player: Any, team: Any, *, final_aav: float, offers: Any = None,
+                   ask_m: float = 0.0, path: str = "market") -> Dict[str, Any]:
+    league = getattr(getattr(session, "sim", None), "league", None)
+    tid = str(_get(team, "team_id", "") or _get(team, "id", "") or "")
+    dest: Dict[str, Any] = {}
+    try:
+        from services.contract_economy import player_destination_factors
+
+        dest = player_destination_factors(player, team, league) or {}
+    except Exception:
+        dest = {}
+    factors = [f for f in list(dest.get("factors") or []) if isinstance(f, dict)]
+    pos_f = sorted([f for f in factors if float(f.get("effect") or 0) > 0], key=lambda f: -float(f.get("effect") or 0))
+    best_by_team: Dict[str, float] = {}
+    for o in list(offers or []):
+        if not isinstance(o, dict):
+            continue
+        t = str(o.get("team_id") or "")
+        best_by_team[t] = max(best_by_team.get(t, 0.0), float(o.get("aav_m") or 0.0))
+    ranked = sorted(best_by_team.items(), key=lambda kv: -kv[1])
+    top_tid, top_aav = (ranked[0] if ranked else (tid, float(final_aav or 0)))
+    runner = next((v for k, v in ranked if k != tid), 0.0)
+    detail = ""
+    tag = ""
+    if path in ("placement", "outbid"):
+        tag = path
+    elif path == "late":
+        tag = "bargain" if ask_m and float(final_aav or 0) < ask_m * 0.9 else "late"
+    elif len(ranked) <= 1:
+        tag = "only"
+    elif top_tid != tid and top_aav > float(final_aav or 0) * 1.03:
+        tag = "fit"
+        gap = top_aav - float(final_aav or 0)
+        detail = f"Left ${gap:.2f}M a year on the table" + (f" · {pos_f[0]['label']}" if pos_f else "")
+    elif pos_f and float(pos_f[0].get("effect") or 0) >= 4.0:
+        key = str(pos_f[0].get("key") or "")
+        tag = {"roster": "contender"}.get(key, key) if key in ("hometown", "roster", "role", "canada", "city", "market", "fans") else "money"
+        detail = str(pos_f[0].get("label") or "")
+    elif runner and float(final_aav or 0) >= runner * 1.05:
+        tag = "money"
+        detail = f"${float(final_aav):.2f}M beat the next best ${runner:.2f}M"
+    else:
+        try:
+            worst = _worst_regular_at(team, _position_bucket(player))
+            tag = "need" if worst is not None and _player_ovr(player) > worst + 2 else "money"
+        except Exception:
+            tag = "money"
+    stamp, label = _WHY_STAMPS.get(tag, _WHY_STAMPS["money"])
+    if not detail:
+        detail = label
+    return {"tag": tag, "stamp": stamp, "label": label, "detail": detail, "offers": len(ranked),
+            "fit_label": dest.get("label"), "fit_score": round(float(dest.get("score") or 0.0), 1)}
+
+
 def _try_sign_leaning_players(
     session: Any,
     *,
@@ -1289,6 +1367,8 @@ def _try_sign_leaning_players(
                 "overall": round(_player_ovr(player)),
                 "day": day,
                 "decision_path": entry.get("reason"),
+                "why": fa_signing_why(session, player, team, final_aav=float(final_aav or 0), offers=entry.get("offers"),
+                                      ask_m=float(entry.get("ask_aav_m") or 0)),
                 "text": (
                     f"{team_name} signs {_player_name(player)} · "
                     f"{final_aav}M × {final_years}y"
@@ -1397,6 +1477,7 @@ def _try_sign_leaning_players(
                         "overall": round(ovr),
                         "day": day,
                         "decision_path": "late_market_elite_emergency",
+                        "why": fa_signing_why(session, player, team, final_aav=float(aav or 0), offers=entry.get("offers"), path="placement"),
                         "text": f"{team_name} signs {_player_name(player)} · {aav}M × {years}y (late market)",
                     })
                     closed = True
@@ -1459,6 +1540,8 @@ def _try_sign_leaning_players(
                     "overall": round(ovr),
                     "day": day,
                     "decision_path": "late_market_elite_close",
+                    "why": fa_signing_why(session, player, team, final_aav=float(aav or 0), offers=entry.get("offers"),
+                                          ask_m=float(entry.get("ask_aav_m") or 0), path="late"),
                     "text": (
                         f"{team_name} signs {_player_name(player)} · "
                         f"{aav}M × {years}y (late market)"
@@ -1817,6 +1900,8 @@ def sign_with_best_cpu_rival(
             "overall": round(_player_ovr(player)),
             "day": day,
             "decision_path": "Took a better offer than yours",
+            "why": fa_signing_why(session, player, team, final_aav=float(aav or 0),
+                                  offers=(entry.get("offers") if isinstance(entry, dict) else None), path="outbid"),
             "text": f"{team_name} signs {_player_name(player)} · {aav}M × {years}y",
         }
         peers = list(book.get("peer_signings") or [])
@@ -2087,6 +2172,41 @@ def annotate_fa_rows_with_decisions(session: Any, rows: List[Dict[str, Any]]) ->
                 by_team.values(),
                 key=lambda x: -float(x.get("aav_m") or 0),
             )
+            # Rank the board the way HE ranks it: money, term and fit, not the biggest AAV.
+            if e.get("player_ref") is not None and competing:
+                try:
+                    for c in competing:
+                        c["value"] = round(fa_offer_value(
+                            session, e["player_ref"], str(c["team_id"]), float(c.get("aav_m") or 0), int(c.get("years") or 1)
+                        ), 3)
+                    competing.sort(key=lambda x: -float(x.get("value") or 0))
+                    top_v = float(competing[0].get("value") or 0) or 1.0
+                    for i, c in enumerate(competing):
+                        c["value_pct"] = round(100.0 * float(c.get("value") or 0) / top_v, 1)
+                        c["value_rank"] = i + 1
+                    r["offer_leader"] = {
+                        "team_id": competing[0]["team_id"], "team_abbrev": competing[0]["team_abbrev"],
+                        "team_name": competing[0]["team_name"], "is_user": bool(competing[0].get("is_user")),
+                        "aav_m": competing[0].get("aav_m"), "years": competing[0].get("years"),
+                    }
+                except Exception:
+                    _swallowed_log.debug("suppressed exception", exc_info=True)
+            # Decision meter: how close his urgency is to his patience (1.0 = ready to sign).
+            _urg = float(e.get("urgency") or 0.0)
+            _pat = float(e.get("patience") or 0.5)
+            r["decision_meter"] = round(max(0.0, min(1.0, _urg / max(0.05, _pat))), 2)
+            _st = str(e.get("state") or "")
+            r["decision_mood"] = (
+                "signing" if _st == STATE_LEANING
+                else "you" if _st == STATE_EVALUATING and str(e.get("reason") or "").startswith("Evaluating your")
+                else "holding" if _st == STATE_HOLDING
+                else "weighing" if int(e.get("offer_count") or 0) > 0
+                else "waiting"
+            )
+            if isinstance(neg_map, dict) and isinstance(neg_map.get(pid), dict):
+                _po = neg_map[pid].get("pending_offer")
+                if isinstance(_po, dict) and _po.get("resolve_days") is not None:
+                    r["your_offer_answer_in"] = max(0, int(_po.get("resolve_days") or 0) - int(_po.get("days_held") or 0))
             r["decision_state"] = e.get("state")
             r["decision_reason"] = e.get("reason")
             r["market_offers"] = int(e.get("offer_count") or 0)
@@ -2095,6 +2215,13 @@ def annotate_fa_rows_with_decisions(session: Any, rows: List[Dict[str, Any]]) ->
             # Show the ask the player actually negotiates from (book ask, demand term,
             # expected clause). The list used to show a different projected number.
             _pl_terms = e.get("player_ref")
+            if _pl_terms is not None and "attr" not in r:
+                try:
+                    from services.franchise_sim import player_attr_summary
+
+                    r["attr"] = player_attr_summary(_pl_terms)
+                except Exception:
+                    _swallowed_log.debug("suppressed exception", exc_info=True)
             if _pl_terms is not None:
                 try:
                     from services.contract_economy import fa_board_terms
@@ -2242,12 +2369,17 @@ def annotate_fa_rows_with_decisions(session: Any, rows: List[Dict[str, Any]]) ->
 def _fa_player_by_id(session: Any, pid: str) -> Any:
     cache = getattr(session, "_fa_player_lookup_cache", None)
     league = getattr(getattr(session, "sim", None), "league", None)
-    if not isinstance(cache, dict) or cache.get("_n") != len(_iter_fa_market_pool(league, session) or []):
-        cache = {"_n": 0}
+    # Validity from the raw pool lists (cheap). Checking it by rebuilding the pruned pool ran
+    # a league-wide ownership scan per lookup: ~880 lookups = ~6 s per desk build.
+    dom = _get(league, "free_agents", None) or [] if league is not None else []
+    ovs = _get(league, "overseas_free_agents", None) or [] if league is not None else []
+    day = int(getattr(session, "fa_market_day", 0) or 0)
+    key = (id(dom), len(dom), id(ovs), len(ovs), day >= 10)
+    if not isinstance(cache, dict) or cache.get("_key") != key:
+        cache = {"_key": key}
         pool = list(_iter_fa_market_pool(league, session) or [])
         for p in pool:
             cache[str(_player_id(p))] = p
-        cache["_n"] = len(pool)
         try:
             session._fa_player_lookup_cache = cache
         except Exception:

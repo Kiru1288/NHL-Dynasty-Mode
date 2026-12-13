@@ -2460,7 +2460,16 @@ def prospect_nhle(row: Dict[str, Any], points: Any = None, gp: Any = None) -> tu
     factor = round(_NHLE_OHL_FACTOR * 1.02 / max(0.2, scale), 3)
     if g < 5:
         return None, factor
-    return round(pts / g * 82.0 * factor, 1), factor
+    # Small samples are regressed toward a typical draft-prospect pace for the league
+    # (10 phantom games at ~0.55 OHL-equivalent PPG), so a hot five-game start can't
+    # annualise into a 98-point NHL pace. By 40+ GP the prior barely moves the number.
+    prior_games = _NHLE_PRIOR_GAMES
+    prior_ppg = 0.55 * max(0.2, scale)
+    pace = (pts + prior_games * prior_ppg) / (g + prior_games)
+    return round(pace * 82.0 * factor, 1), factor
+
+
+_NHLE_PRIOR_GAMES = 10.0
 
 
 
@@ -3059,6 +3068,7 @@ def build_prospect_profile(
             "ovrAfter": row.get("wjc_ovr_after") or (wjc_raw or {}).get("ovr_after"),
             "potentialBefore": row.get("wjc_potential_before") or (wjc_raw or {}).get("potential_before"),
             "potentialAfter": row.get("wjc_potential_after") or (wjc_raw or {}).get("potential_after"),
+            "confidenceDelta": (wjc_raw or {}).get("confidence_delta") if wjc_raw and (wjc_raw or {}).get("confidence_delta") is not None else row.get("wjc_confidence_delta"),
             "position": wjc_pos,
             "isGoalie": wjc_pos == "G",
         }

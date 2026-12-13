@@ -174,6 +174,9 @@ class FranchiseTradeBody(BaseModel):
     assets_by_team: dict[str, list[dict[str, Any]]] = Field(default_factory=dict)
     # True when the user pressed Propose (counts against GM patience, leaks rumours).
     proposal: bool = False
+    # Live price check while building a deal: per-asset values as the receiving club
+    # sees them, no verdict, no patience/rumour cost.
+    quote: bool = False
 
 
 class FranchiseTradeFindBody(BaseModel):
@@ -646,6 +649,20 @@ def get_franchise_state_heavy(
         "stats_revision": int(getattr(s, "_stats_revision", 0) or 0),
         "prospect_revision": int(getattr(s, "_prospect_revision", 0) or 0),
     }
+    if include_roster_browser and not (
+        include_draft_class_rankings or include_draft_class_hud or include_nhl_calendar_full
+    ):
+        # The common call (Rosters, Lines, hub warm): splice the cached, pre-serialized roster
+        # browser in — no rebuild, no re-encoding 20 MB through FastAPI per request.
+        import json as _json
+        from fastapi.responses import Response as _Resp
+
+        rb_bytes = franchise_sim.get_cached_roster_browser_json(s, sim, str(getattr(s, "user_team_id", "") or ""))
+        if getattr(s, "_growth_needs_save", False):
+            s._growth_needs_save = False
+            save_session(s)
+        head = _json.dumps(out, separators=(",", ":"))[:-1]
+        return _Resp(content=head.encode("utf-8") + b',"roster_browser":' + rb_bytes + b"}", media_type="application/json")
     if include_roster_browser:
         out["roster_browser"] = franchise_sim.get_cached_roster_browser(
             s, sim, str(getattr(s, "user_team_id", "") or "")
@@ -1421,6 +1438,16 @@ def get_international_hub(season: Optional[int] = None, x_franchise_session: Opt
     return json_safe(hub_payload(s, season))
 
 
+@app.get("/api/franchise/stats-central/summer-tourneys")
+def get_stats_central_summer_tourneys(season: Optional[int] = None, x_franchise_session: Optional[str] = Header(default=None)) -> dict[str, Any]:
+    """Stats Central · Summer tourneys: IIHF Worlds + U15-U18 results for a season."""
+    from services.international_tournaments import summer_tourneys_payload
+    from services.json_safe import json_safe
+
+    s = _session_or_404(x_franchise_session)
+    return json_safe(summer_tourneys_payload(s, season))
+
+
 @app.get("/api/franchise/international/{tournament_id}")
 def get_international_tournament(tournament_id: str, x_franchise_session: Optional[str] = Header(default=None)) -> dict[str, Any]:
     from services.international_tournaments import tournament_payload
@@ -1431,12 +1458,12 @@ def get_international_tournament(tournament_id: str, x_franchise_session: Option
 
 
 @app.get("/api/franchise/cap-plot/{player_id}")
-def get_cap_plot_options(player_id: str, x_franchise_session: Optional[str] = Header(default=None)) -> dict[str, Any]:
+def get_cap_plot_options(player_id: str, mode: str = "", x_franchise_session: Optional[str] = Header(default=None)) -> dict[str, Any]:
     from services.cap_plot import options
     from services.json_safe import json_safe
 
     s = _session_or_404(x_franchise_session)
-    return json_safe(options(s, player_id))
+    return json_safe(options(s, player_id, mode=str(mode or "")))
 
 
 @app.post("/api/franchise/cap-plot/execute")
@@ -1447,7 +1474,7 @@ def post_cap_plot_execute(body: dict[str, Any] = Body(...), x_franchise_session:
     s = _session_or_404(x_franchise_session)
     b = body or {}
     try:
-        res = execute(s, str(b.get("player_id") or ""), dict(b.get("plan") or {}), bool(b.get("confirm")))
+        res = execute(s, str(b.get("player_id") or ""), dict(b.get("plan") or {}), bool(b.get("confirm")), mode=str(b.get("mode") or ""))
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     save_session(s)
@@ -2486,6 +2513,10 @@ def post_franchise_trade_evaluate(
     x_franchise_session: Optional[str] = Header(default=None),
 ) -> dict[str, Any]:
     s = _session_or_404(x_franchise_session)
+    if body.quote and not body.proposal:
+        from services.trade_service import quote_franchise_trade
+
+        return {"evaluation": quote_franchise_trade(s, assets_by_team=dict(body.assets_by_team or {}))}
     try:
         evaluation = evaluate_franchise_trade(
             s, assets_by_team=dict(body.assets_by_team or {}), record_rumor_fallout=bool(body.proposal),
@@ -2568,6 +2599,191 @@ def get_franchise_trade_inbound(
 
     s = _session_or_404(x_franchise_session)
     return {"offers": inbound_offers_for_ui(s), "today": int(getattr(s, "calendar_cursor", 0) or 0)}
+
+
+class DeadlineDayActionBody(BaseModel):
+    action: str = Field(..., min_length=1)
+    call_id: Optional[str] = None
+    player_id: Optional[str] = None
+    team_id: Optional[str] = None
+
+
+class DeadlineDayTickBody(BaseModel):
+    ticks: int = Field(default=1, ge=1, le=12)
+
+
+class CbaStanceBody(BaseModel):
+    issue: str
+    stance: str
+
+
+class CbaActionBody(BaseModel):
+    action: str
+
+
+@app.get("/api/franchise/cba")
+def get_franchise_cba(x_franchise_session: Optional[str] = Header(default=None)) -> dict[str, Any]:
+    from services.league_governance import cba_payload
+
+    return cba_payload(_session_or_404(x_franchise_session))
+
+
+@app.post("/api/franchise/cba/stance")
+def post_franchise_cba_stance(body: CbaStanceBody, x_franchise_session: Optional[str] = Header(default=None)) -> dict[str, Any]:
+    from services.league_governance import cba_set_stance
+
+    s = _session_or_404(x_franchise_session)
+    try:
+        out = cba_set_stance(s, body.issue, body.stance)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    save_session(s)
+    return out
+
+
+@app.post("/api/franchise/cba/action")
+def post_franchise_cba_action(body: CbaActionBody, x_franchise_session: Optional[str] = Header(default=None)) -> dict[str, Any]:
+    from services.league_governance import cba_action
+
+    s = _session_or_404(x_franchise_session)
+    try:
+        out = cba_action(s, body.action)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    franchise_sim.invalidate_session_payload_caches(s, reason="cba_action")
+    save_session(s)
+    return out
+
+
+@app.get("/api/franchise/season-hub")
+def get_franchise_season_hub(x_franchise_session: Optional[str] = Header(default=None)) -> dict[str, Any]:
+    """Season Timeline hub: where you are, what's next, and everything waiting on you."""
+    from services.user_season_alerts import build_season_hub
+
+    s = _session_or_404(x_franchise_session)
+    return build_season_hub(s)
+
+
+@app.get("/api/franchise/deadline-day")
+def get_franchise_deadline_day(x_franchise_session: Optional[str] = Header(default=None)) -> dict[str, Any]:
+    """Deadline Day war room: clock, phone lines, insider feed, block and shopping list."""
+    from services.trade_service import deadline_day_payload
+
+    s = _session_or_404(x_franchise_session)
+    return deadline_day_payload(s)
+
+
+@app.post("/api/franchise/deadline-day/start")
+def post_franchise_deadline_day_start(x_franchise_session: Optional[str] = Header(default=None)) -> dict[str, Any]:
+    from services.trade_service import deadline_day_start
+
+    s = _session_or_404(x_franchise_session)
+    out = deadline_day_start(s)
+    save_session(s)
+    return out
+
+
+@app.post("/api/franchise/deadline-day/tick")
+def post_franchise_deadline_day_tick(
+    body: Optional[DeadlineDayTickBody] = None,
+    x_franchise_session: Optional[str] = Header(default=None),
+) -> dict[str, Any]:
+    from services.trade_service import deadline_day_tick
+
+    s = _session_or_404(x_franchise_session)
+    out = deadline_day_tick(s, ticks=int((body.ticks if body else 1) or 1))
+    franchise_sim.invalidate_session_payload_caches(s, reason="deadline_day_tick")
+    save_session(s)
+    return out
+
+
+@app.post("/api/franchise/deadline-day/skip")
+def post_franchise_deadline_day_skip(x_franchise_session: Optional[str] = Header(default=None)) -> dict[str, Any]:
+    from services.trade_service import deadline_day_skip
+
+    s = _session_or_404(x_franchise_session)
+    out = deadline_day_skip(s)
+    franchise_sim.invalidate_session_payload_caches(s, reason="deadline_day_skip")
+    save_session(s)
+    return {"deadline_day": out, "state": franchise_sim.build_state_payload(s, include_heavy=False)}
+
+
+class DeadlineDeskProposeBody(BaseModel):
+    partner_id: str
+    give: list[dict[str, Any]] = Field(default_factory=list)
+    get: list[dict[str, Any]] = Field(default_factory=list)
+    execute: bool = False
+
+
+class TradeTalkBody(BaseModel):
+    team_id: str
+    tactic: str
+    player_id: Optional[str] = None
+
+
+@app.get("/api/franchise/trade-talk/{team_id}")
+def get_trade_talk(team_id: str, x_franchise_session: Optional[str] = Header(default=None)) -> dict[str, Any]:
+    from services.gm_powers import trade_talk_payload
+
+    return trade_talk_payload(_session_or_404(x_franchise_session), team_id)
+
+
+@app.post("/api/franchise/trade-talk")
+def post_trade_talk(body: TradeTalkBody, x_franchise_session: Optional[str] = Header(default=None)) -> dict[str, Any]:
+    from services.gm_powers import trade_talk_action
+
+    s = _session_or_404(x_franchise_session)
+    try:
+        out = trade_talk_action(s, body.team_id, body.tactic, body.player_id or "")
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    save_session(s)
+    return out
+
+
+@app.get("/api/franchise/deadline-day/desk")
+def get_franchise_deadline_day_desk(team_id: str = "", x_franchise_session: Optional[str] = Header(default=None)) -> dict[str, Any]:
+    from services.trade_service import deadline_day_desk
+
+    return deadline_day_desk(_session_or_404(x_franchise_session), team_id)
+
+
+@app.post("/api/franchise/deadline-day/propose")
+def post_franchise_deadline_day_propose(body: DeadlineDeskProposeBody, x_franchise_session: Optional[str] = Header(default=None)) -> dict[str, Any]:
+    from services.trade_service import deadline_day_propose
+
+    s = _session_or_404(x_franchise_session)
+    try:
+        out = deadline_day_propose(s, body.partner_id, list(body.give or []), list(body.get or []), execute=bool(body.execute))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    if out.get("traded"):
+        _sync_user_lines_after_roster_change(s, "trade")
+        franchise_sim.invalidate_session_payload_caches(s, reason="trade_exec")
+    if body.execute:
+        save_session(s)
+    return out
+
+
+@app.post("/api/franchise/deadline-day/action")
+def post_franchise_deadline_day_action(
+    body: DeadlineDayActionBody,
+    x_franchise_session: Optional[str] = Header(default=None),
+) -> dict[str, Any]:
+    from services.trade_service import deadline_day_action
+
+    s = _session_or_404(x_franchise_session)
+    try:
+        out = deadline_day_action(
+            s, body.action, call_id=str(body.call_id or ""), player_id=str(body.player_id or ""), team_id=str(body.team_id or ""),
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    if out.get("traded"):
+        _sync_user_lines_after_roster_change(s, "trade")
+        franchise_sim.invalidate_session_payload_caches(s, reason="trade_exec")
+    save_session(s)
+    return out
 
 
 class FranchiseInboundDeclineBody(BaseModel):
@@ -2655,7 +2871,11 @@ def get_franchise_trade_assets(
     x_franchise_session: Optional[str] = Header(default=None),
 ) -> dict[str, Any]:
     s = _session_or_404(x_franchise_session)
-    return get_cached_trade_assets_payload(s, force=bool(force))
+    if force:
+        return get_cached_trade_assets_payload(s, force=True)
+    from fastapi.responses import Response as _Resp
+
+    return _Resp(content=franchise_sim.get_cached_trade_assets_json(s), media_type="application/json")
 
 
 class FranchiseDraftPickBody(BaseModel):
@@ -3209,6 +3429,26 @@ def get_social_feed(
         s, tab=tab, sub=sub, page=max(0, int(page)),
         thread_page=None if thread_page is None else max(0, int(thread_page)), author=str(author or ""),
     )
+
+
+class SocialReactBody(BaseModel):
+    post_id: str
+    reaction: str
+
+
+@app.post("/api/franchise/{session_id}/social-feed/react")
+def post_social_reaction(session_id: str, body: SocialReactBody) -> dict[str, Any]:
+    """The GM's reaction on a Puckr post (fire / clap / laugh / angry). Tap again to undo.
+    Stored on the post, so the Social tab and every event media bar show the same counts."""
+    s = _session_or_404(session_id)
+    from services.social_feed_engine import react_to_post
+
+    try:
+        out = react_to_post(s, body.post_id, body.reaction)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    save_session(s)
+    return out
 
 
 @app.get("/api/franchise/{session_id}/burner")

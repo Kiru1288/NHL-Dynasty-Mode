@@ -203,6 +203,70 @@ def test_prospect_stock_stories_name_the_player_and_are_not_user_team_attributed
     assert "ghost" not in " ".join(s["headline"] for s in out["storylines"])  # unnameable prospect not published
 
 
+def test_draft_context_stories_use_the_season_the_juniors_and_the_standings(monkeypatch):
+    """Board rank alone is not the story. The line, the World Juniors, and the club's place are."""
+    monkeypatch.setattr(se, "select_daily_data_stories", lambda gen, uid, league_cap=7: list(gen))
+    one = _prospect("p1", "Evan Cole", gp=40, pts=72)
+    one.is_transcendent = True
+    quiet = _prospect("p2", "Sam Quiet", gp=36, pts=14)
+    quiet.character_concerns = True
+    gem = _prospect("p3", "Leo Gem", gp=40, pts=52)
+    gem.is_gem = True
+    yours = _prospect("p4", "Nate Held", gp=38, pts=48)
+    yours.nhl_rights_team_id = "T1"
+    league = SimpleNamespace(
+        teams=[],
+        development_leagues=[{
+            "league_name": "OHL",
+            "teams": [{"name": "Erie Otters", "players": [one, quiet, gem, yours]}],
+        }],
+    )
+    record = SimpleNamespace(wins=12, losses=28, otl=4, points=28)
+    sess = SimpleNamespace(
+        user_team_id="T1", season_calendar_year=2026, calendar_cursor=90,
+        nhl_calendar=[{"iso": "2026-03-01"}] * 120,
+        team_by_id={"T1": SimpleNamespace(name="Sabres", city="Buffalo")},
+        player_season_stats={}, sim=SimpleNamespace(league=league), universe_players={},
+        storyline_events=[], _storyline_fired={}, game_results=[],
+        draft_rank_prev={"p1": 1, "p2": 6, "p3": 44, "p4": 18},
+        draft_preseason_rank={"p1": 1, "p2": 6, "p3": 44, "p4": 18},
+        wjc_prospect_tournament_results={
+            "p1": {"wjc_gp": 7, "wjc_points": 9, "wjc_team": "Canada", "wjc_performance_grade": "breakout", "wjc_summary": "Ran the tournament."},
+        },
+        standings=SimpleNamespace(records={"T1": record, "T2": SimpleNamespace(wins=30, losses=10, otl=2, points=62)}),
+        strength_map={}, pending_decisions=[],
+        _standings_rank_by_team={"T1": 29, "T2": 4}, _standings_rank_rev=0, _stats_revision=0,
+    )
+    out = se.run_data_storyline_pass(sess, calendar_idx=90, day_meta={"iso": "2026-03-01"}, rng=random.Random(3))
+    stories = {s["type"]: s for s in out["storylines"]}
+    consensus = stories["draft_consensus"]
+    assert "Evan Cole" in consensus["headline"] and "No. 1" in consensus["headline"]
+    assert consensus["evidence"]["points"] == 72 and consensus["evidence"]["points_per_game"] == 1.8
+    assert consensus["evidence"]["league"] == "OHL"
+    assert consensus["cause_type"] == "DRAFT_CONSENSUS"
+    assert consensus["team_id"] == ""
+    wjc = stories["draft_wjc"]
+    assert "Evan Cole" in wjc["headline"] and "9 points" in wjc["headline"] and "Canada" in wjc["headline"]
+    assert wjc["evidence"]["wjc_points"] == 9 and wjc["evidence"]["wjc_games"] == 7
+    assert "draft_hidden_gem" not in stories and "draft_quiet_favourite" not in stories
+    own = stories["draft_own_prospect"]
+    assert own["player_id"] == "p4" and "Nate Held" in own["headline"]
+    assert own["evidence"]["rights_team_id"] == "T1"
+    lottery = stories["draft_lottery"]
+    assert lottery["team_id"] == "T1"
+    assert "12-28-4" in lottery["headline"] and "Evan Cole" in lottery["headline"]
+    assert lottery["evidence"]["league_rank"] == 29
+    assert lottery["player_id"] == ""
+
+    later = se.run_data_storyline_pass(sess, calendar_idx=100, day_meta={"iso": "2026-03-11"}, rng=random.Random(4))
+    later_stories = {s["type"]: s for s in later["storylines"]}
+    gem_story = later_stories["draft_hidden_gem"]
+    assert "Leo Gem" in gem_story["headline"] and "44" in gem_story["headline"]
+    assert gem_story["evidence"]["points_per_game"] == 1.3
+    quiet_later = later_stories["draft_quiet_favourite"]
+    assert "Sam Quiet" in quiet_later["headline"] and quiet_later["evidence"]["points"] == 14
+
+
 # ----------------------------------------------------------------------------- effects applied once
 def _effects_session():
     league = SimpleNamespace(teams=[], development_leagues=[])

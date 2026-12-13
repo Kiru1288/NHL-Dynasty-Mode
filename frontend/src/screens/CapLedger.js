@@ -302,7 +302,14 @@ function LedgerTab({ data, onSelect, selectedId }) {
   const [filter, setFilter] = useState("all");
   const [search, setSearch] = useState("");
   const [sort, setSort] = useState("aav");
-  const all = safeArray(data.contracts);
+  // RFA rights (qualified or not) are still your players: list them with the signed deals
+  // so tendering a qualifying offer doesn't make him vanish from the ledger.
+  const all = useMemo(() => {
+    const signed = safeArray(data.contracts);
+    const seen = new Set(signed.map((r) => String(r.player_id || r.id || "")));
+    const rights = safeArray(data.rfa_rights).filter((r) => !seen.has(String(r.player_id || r.id || "")));
+    return [...signed, ...rights];
+  }, [data.contracts, data.rfa_rights]);
 
   const counts = useMemo(
     () => Object.fromEntries(FILTERS.map((f) => [f.id, all.filter((r) => matchesFilter(r, f.id)).length])),
@@ -517,6 +524,9 @@ function buildContractPanelActions(row) {
     if (plotEligible && !mapped.some((a) => a.id === "cap-plot")) {
       mapped.push({ id: "cap-plot", label: "Make the cap hit disappear…" });
     }
+    if (plotEligible && !mapped.some((a) => a.id === "cap-frame")) {
+      mapped.push({ id: "cap-frame", label: "Frame him for a crime…" });
+    }
     return mapped;
   }
 
@@ -540,6 +550,7 @@ function buildContractPanelActions(row) {
   // The dark option: only real contracts with term left.
   if ((row.can_buyout || row.can_waive) && Number(row.aav_m || row.cap_hit_m || row.current_cap_hit || 0) >= 0.9) {
     actions.push({ id: "cap-plot", label: "Make the cap hit disappear…" });
+    actions.push({ id: "cap-frame", label: "Frame him for a crime…" });
   }
   return actions;
 }
@@ -788,7 +799,7 @@ function ContractActionPanel({
           <button
             key={a.id}
             type="button"
-            className={`cl-btn${a.id === "buyout" || a.id === "release-rights" ? " cl-btn--danger" : ""}${a.id === "cap-plot" ? " cl-btn--plot" : ""}`}
+            className={`cl-btn${a.id === "buyout" || a.id === "release-rights" ? " cl-btn--danger" : ""}${a.id === "cap-plot" || a.id === "cap-frame" ? " cl-btn--plot" : ""}`}
             disabled={busy}
             onClick={() => runAction(a)}
           >
@@ -1236,6 +1247,7 @@ function AssignmentDesk({ franchiseState, teamId, onMoved, setFranchiseState, hy
 
 export default function CapLedger() {
   const [plotPid, setPlotPid] = useState("");
+  const [plotMode, setPlotMode] = useState("");
   const {
     franchiseState,
     setScreen,
@@ -1256,6 +1268,14 @@ export default function CapLedger() {
   const [note, setNote] = useState("");
   const [sheetDraft, setSheetDraft] = useState({ aav_m: "2.000", years: "4" });
   const [negotiateRow, setNegotiateRow] = useState(null);
+  const [negoSigned, setNegoSigned] = useState(false);
+  const closeNegotiation = () => {
+    setNegotiateRow(null);
+    if (negoSigned) {
+      setNegoSigned(false);
+      setSelected(null);
+    }
+  };
 
   const tab =
     capLedgerTab === "salaryCap"
@@ -1332,13 +1352,15 @@ export default function CapLedger() {
   );
 
   const boardSummary = useMemo(() => {
-    const list = safeArray(data?.contracts);
+    const signed = safeArray(data?.contracts);
+    const seen = new Set(signed.map((r) => String(r.player_id || r.id || "")));
+    const list = [...signed, ...safeArray(data?.rfa_rights).filter((r) => !seen.has(String(r.player_id || r.id || "")))];
     return {
       expiring: list.filter(isExpiringRow).length,
       rfa: list.filter((r) => String(r.expiry_status || "").toUpperCase().includes("RFA")).length,
       clause: list.filter((r) => clauseOf(r)).length,
     };
-  }, [data?.contracts]);
+  }, [data?.contracts, data?.rfa_rights]);
 
   const handleAction = async (action, row) => {
     const pid = row.player_id || row.id;
@@ -1347,7 +1369,8 @@ export default function CapLedger() {
       setError("Missing player id");
       return;
     }
-    if (action === "cap-plot") {
+    if (action === "cap-plot" || action === "cap-frame") {
+      setPlotMode(action === "cap-frame" ? "frame" : "");
       setPlotPid(String(pid));
       return;
     }
@@ -1468,7 +1491,9 @@ export default function CapLedger() {
     <div className="game-screen cap-ledger-screen cap-office-screen cl-screen">
       {plotPid ? (
         <CapPlotRoom
+          key={`${plotPid}:${plotMode}`}
           playerId={plotPid}
+          mode={plotMode}
           onClose={() => setPlotPid("")}
           onDone={() => {
             if (typeof refreshFranchise === "function") refreshFranchise();
@@ -1546,7 +1571,7 @@ export default function CapLedger() {
                 <NegotiationRoom
                   kicker={`Extension · ${seasonLabel || "Contracts"}`}
                   title={`Contract talks · ${String(negotiateRow.name || "Player")}`}
-                  onClose={() => !busy && setNegotiateRow(null)}
+                  onClose={() => !busy && closeNegotiation()}
                 >
                   <CapContractNegotiation
                     row={negotiateRow}
@@ -1556,7 +1581,7 @@ export default function CapLedger() {
                     seasonLabel={seasonLabel}
                     busy={busy}
                     onBusy={(v) => setBusy(Boolean(v))}
-                    onBack={() => setNegotiateRow(null)}
+                    onBack={closeNegotiation}
                     onResult={(result, meta) => {
                       if (meta?.preview) {
                         if (!result?.ok && result?.reason) setError(result.reason);
@@ -1607,8 +1632,8 @@ export default function CapLedger() {
                           result?.message ||
                             `${who} signed${hit != null ? ` at $${Number(hit).toFixed(2)}M` : ""}.`,
                         );
-                        setNegotiateRow(null);
-                        setSelected(null);
+                        // The room stays open on its "Deal signed!" card; Continue closes it.
+                        setNegoSigned(true);
                         if (typeof refreshFranchise === "function") refreshFranchise();
                       }
                     }}

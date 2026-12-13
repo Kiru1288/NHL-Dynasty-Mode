@@ -32,6 +32,17 @@ def _league_quality(league_id: str) -> float:
     return 0.65
 
 
+def _signed_but_developing(player: Any) -> bool:
+    """On an ELC but sent back to his junior / NCAA / European club.
+
+    He isn't on an NHL or AHL roster, so the roster progression passes never reach him.
+    Skipping him here as "already signed" froze about 200 players per draft class the
+    day they signed: CPU prospects sat at their draft-day overall for years and the
+    league ran out of NHL-ready players.
+    """
+    return str(getattr(player, "status", "") or "").lower() in ("prospect", "junior", "loaned", "")
+
+
 def develop_unsigned_prospect(
     player: Any,
     *,
@@ -39,7 +50,7 @@ def develop_unsigned_prospect(
     nhl_team: Any = None,
     request_league_transfer: bool = False,
 ) -> Dict[str, Any]:
-    if str(getattr(player, "signed_status", "unsigned") or "unsigned").lower() == "signed":
+    if str(getattr(player, "signed_status", "unsigned") or "unsigned").lower() == "signed" and not _signed_but_developing(player):
         return {"ok": False, "reason": "already_signed"}
 
     # Same core engine as org development — contextual modifiers only.
@@ -260,6 +271,12 @@ def develop_unsigned_prospect(
         potential_review = {}
 
     try:
+        from app.sim_engine.progression.development import enforce_card_potential
+
+        enforce_card_potential(player)
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
+    try:
         persist_recomputed_ovr(player)
     except Exception:
         _swallowed_log.debug("suppressed exception", exc_info=True)
@@ -304,7 +321,7 @@ def _unsigned_rights_id(player: Any) -> str:
 def _consider_unsigned(player: Any) -> bool:
     if player is None or getattr(player, "retired", False):
         return False
-    if str(getattr(player, "signed_status", "unsigned") or "unsigned").lower() == "signed":
+    if str(getattr(player, "signed_status", "unsigned") or "unsigned").lower() == "signed" and not _signed_but_developing(player):
         return False
     rights = _unsigned_rights_id(player)
     if not bool(getattr(player, "drafted", False)) and not rights:
@@ -381,3 +398,49 @@ def run_unsigned_prospect_development_pass(session: Any, *, season_year: Optiona
     except Exception:
         _swallowed_log.debug("suppressed exception", exc_info=True)
     return payload
+
+
+def enforce_card_potentials(session: Any, *, max_age: int = 99) -> int:
+    """Put every drafted player's card potential back where it was on draft day.
+
+    Systems that still write potential directly (camps, tournaments, reviews) have their
+    change turned into a small hidden-ceiling hint. Returns how many cards were restored.
+    """
+    league = getattr(getattr(session, "sim", None), "league", None)
+    if league is None:
+        return 0
+    try:
+        from app.sim_engine.progression.development import enforce_card_potential
+    except Exception:
+        return 0
+    seen: set = set()
+    fixed = 0
+
+    def _one(p: Any) -> None:
+        nonlocal fixed
+        if p is None or id(p) in seen or getattr(p, "retired", False):
+            return
+        seen.add(id(p))
+        try:
+            age = int(getattr(getattr(p, "identity", None), "age", None) or getattr(p, "age", 0) or 0)
+        except (TypeError, ValueError):
+            age = 0
+        if age > max_age:
+            return
+        try:
+            if abs(float(enforce_card_potential(p))) >= 0.5:
+                fixed += 1
+        except Exception:
+            _swallowed_log.debug("suppressed exception", exc_info=True)
+
+    for team in getattr(league, "teams", None) or []:
+        for attr in ("roster", "ahl_roster", "echl_roster", "injured_reserve", "prospect_pool"):
+            for p in list(getattr(team, attr, None) or []):
+                _one(p)
+    for block in getattr(league, "development_leagues", None) or []:
+        for tm in block.get("teams") or []:
+            for p in tm.get("players") or []:
+                _one(p)
+    for p in list(getattr(league, "free_agents", None) or []):
+        _one(p)
+    return fixed

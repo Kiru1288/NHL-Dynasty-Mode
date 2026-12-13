@@ -5,6 +5,16 @@ from __future__ import annotations
 from typing import Any, Dict, List, Optional, Set
 
 
+
+# The hidden ceiling and everything that reveals it never leave the server, even if a
+# whole player object ends up in a payload by accident.
+_HIDDEN_KEY_PARTS = ("_dev_real_ceiling", "_dev_ceiling", "_dev_realization", "_card_bonus", "_dev_signal", "_growth_ceiling", "_hidden_edge", "_analytics_gap", "_analytics_prev_gap")
+
+
+def _is_hidden_key(key: object) -> bool:
+    k = str(key)
+    return any(part in k for part in _HIDDEN_KEY_PARTS)
+
 def json_safe(value: Any, *, depth: int = 0, _stack: Optional[Set[int]] = None) -> Any:
     """Strip callables / unknown objects so FastAPI can serialize responses.
 
@@ -34,6 +44,8 @@ def json_safe(value: Any, *, depth: int = 0, _stack: Optional[Set[int]] = None) 
         try:
             out: Dict[str, Any] = {}
             for k, v in value.items():
+                if _is_hidden_key(k):
+                    continue
                 if callable(v):
                     continue
                 cleaned = json_safe(v, depth=depth + 1, _stack=_stack)
@@ -64,7 +76,8 @@ def json_safe(value: Any, *, depth: int = 0, _stack: Optional[Set[int]] = None) 
         _stack.add(oid)
         try:
             try:
-                return json_safe(vars(value), depth=depth + 1, _stack=_stack)
+                attrs = {k: v for k, v in vars(value).items() if not _is_hidden_key(k)}
+                return json_safe(attrs, depth=depth + 1, _stack=_stack)
             except Exception:
                 try:
                     return str(value)

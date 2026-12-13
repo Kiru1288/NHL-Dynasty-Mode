@@ -961,7 +961,133 @@ function TradeCallBody({ pop, onDismiss, queueCount = 0 }) {
   );
 }
 
+/** Weekly report: your week, the room, next week, and the league. */
+function WeeklyReportBody({ pop, onDismiss, onAction, queueCount = 0 }) {
+  const r = pop.weekly_report || {};
+  const you = r.you || {};
+  const st = you.standing || null;
+  const room = r.room || {};
+  const lg = r.league || {};
+  const arr = (x) => (Array.isArray(x) ? x : []);
+  const ord = (n) => `${n}${n === 1 ? "st" : n === 2 ? "nd" : n === 3 ? "rd" : "th"}`;
+  return (
+    <MediaAlertShell pop={pop} onDismiss={onDismiss} onAction={onAction} actions={pop.actions || []} queueCount={queueCount}>
+      <div className="wkr">
+        <div className="wkr-tiles">
+          <div className="wkr-tile is-yellow"><small>Week</small><b>{you.record || "No games"}</b></div>
+          <div className="wkr-tile"><small>Goals</small><b>{you.gf ?? 0}–{you.ga ?? 0}</b></div>
+          {st ? <div className="wkr-tile is-sky"><small>{st.conference || "Conference"}</small><b>{ord(st.rank)}</b></div> : null}
+          {st ? <div className="wkr-tile"><small>Points</small><b>{st.pts}</b><em>{st.pace}-pt pace</em></div> : null}
+          {st && st.cut_gap != null ? (
+            <div className={`wkr-tile ${st.cut_gap >= 0 ? "is-lime" : "is-coral"}`}>
+              <small>vs 8th</small><b>{st.cut_gap >= 0 ? `+${st.cut_gap}` : st.cut_gap}</b>
+            </div>
+          ) : null}
+          {room.avg != null ? (
+            <div className={`wkr-tile ${room.avg >= 60 ? "is-lime" : room.avg < 48 ? "is-coral" : ""}`}>
+              <small>Room mood</small><b>{room.avg}</b>
+              {room.change != null && room.change !== 0 ? <em>{room.change > 0 ? `▲ ${room.change}` : `▼ ${Math.abs(room.change)}`}</em> : null}
+            </div>
+          ) : null}
+        </div>
+
+        <div className="wkr-grid">
+          {arr(you.games).length ? (
+            <section className="wkr-card">
+              <h4>Results</h4>
+              <ul className="wkr-games">
+                {arr(you.games).map((g, i) => (
+                  <li key={i} className={`is-${String(g.result || "").startsWith("W") ? "w" : String(g.result || "").startsWith("OTL") ? "otl" : "l"}`}>
+                    <span>{g.iso ? g.iso.slice(5) : ""}</span>
+                    <b>{g.home ? "vs" : "@"} {g.opp}</b>
+                    <i>{g.score}</i>
+                    <em>{g.result}</em>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          ) : null}
+
+          {arr(you.stars).length || arr(you.goalies).length ? (
+            <section className="wkr-card">
+              <h4>Who carried you</h4>
+              <ul className="wkr-list">
+                {arr(you.stars).map((p, i) => (
+                  <li key={`s${i}`}><span className="wkr-rank">{i + 1}</span><b>{p.name}</b><small>{p.line}</small></li>
+                ))}
+                {arr(you.goalies).map((g, i) => (
+                  <li key={`g${i}`}><span className="wkr-rank is-g">G</span><b>{g.name}</b><small>{g.line}</small></li>
+                ))}
+              </ul>
+            </section>
+          ) : null}
+
+          {arr(you.cold).length || arr(room.unhappy).length || arr(r.injuries).length ? (
+            <section className="wkr-card is-warn">
+              <h4>Watch list</h4>
+              <ul className="wkr-list">
+                {arr(you.cold).map((p, i) => (
+                  <li key={`c${i}`}><span className="wkr-tag">Cold</span><b>{p.name}</b><small>{p.line}</small></li>
+                ))}
+                {arr(room.unhappy).map((t, i) => (
+                  <li key={`u${i}`}><span className="wkr-tag is-coral">Unhappy</span><b>{t}</b></li>
+                ))}
+                {arr(r.injuries).map((t, i) => (
+                  <li key={`i${i}`}><span className="wkr-tag is-coral">Hurt</span><b>{t}</b></li>
+                ))}
+              </ul>
+            </section>
+          ) : null}
+
+          {arr(r.next_week).length ? (
+            <section className="wkr-card">
+              <h4>Next 7 days</h4>
+              <ul className="wkr-games is-next">
+                {arr(r.next_week).map((g, i) => (
+                  <li key={i}><span>{g.iso ? g.iso.slice(5) : ""}</span><b>{g.home ? "vs" : "@"} {g.opp}</b></li>
+                ))}
+              </ul>
+            </section>
+          ) : null}
+
+          {arr(lg.moves).length ? (
+            <section className="wkr-card is-wide">
+              <h4>Around the league</h4>
+              <ul className="wkr-list is-plain">
+                {arr(lg.moves).map((t, i) => <li key={i}>{t}</li>)}
+              </ul>
+            </section>
+          ) : null}
+
+          {arr(lg.top3).length || Object.keys(lg.leaders || {}).length ? (
+            <section className="wkr-card is-wide">
+              <h4>Races</h4>
+              <div className="wkr-races">
+                {arr(lg.top3).length ? (
+                  <div>
+                    <small>Top of the league</small>
+                    {arr(lg.top3).map((t, i) => <p key={i}><b>{i + 1}.</b> {t.name} <em>{t.pts} pts</em></p>)}
+                  </div>
+                ) : null}
+                {Object.entries(lg.leaders || {}).map(([label, rows]) => (
+                  <div key={label}>
+                    <small>{label}</small>
+                    {arr(rows).map((t, i) => <p key={i}><b>{i + 1}.</b> {t.name} <span>{t.team}</span> <em>{t.value}</em></p>)}
+                  </div>
+                ))}
+              </div>
+            </section>
+          ) : null}
+        </div>
+      </div>
+    </MediaAlertShell>
+  );
+}
+
 function StorylineBody({ pop, onDismiss, onDismissAllTrades, onAction, queuedTradeCount = 0, queueCount = 0 }) {
+  if (pop.weekly_report) {
+    return <WeeklyReportBody pop={pop} onDismiss={onDismiss} onAction={onAction} queueCount={queueCount} />;
+  }
   if (pop.trade_offer && Array.isArray(pop.trade_offer.user_gets)) {
     return <TradeCallBody pop={pop} onDismiss={onDismiss} queueCount={queueCount} />;
   }
@@ -1156,7 +1282,7 @@ function StorylineBody({ pop, onDismiss, onDismissAllTrades, onAction, queuedTra
       ) : null}
 
       {pop.requires_decision ? (
-        <p className="media-alert__callout">GM response may be required — check Storylines → Decisions.</p>
+        <p className="media-alert__callout">A GM response may be required on the desk.</p>
       ) : null}
     </MediaAlertShell>
   );
@@ -1229,6 +1355,7 @@ function InjuryBody({ pop, onDismiss, onAction, queueCount = 0 }) {
         <h4 className="media-alert__section-title">Franchise Impact</h4>
         <p className="media-alert__impact-line">Unavailable for listed games · depth chart stress</p>
       </section>
+
     </MediaAlertShell>
   );
 }
@@ -1425,8 +1552,14 @@ function decisionKicker(decision) {
   return ["Front office", "Your call"];
 }
 
+/** Decisions store their answers as ``options`` (most) or ``choices`` (injury replacements). */
+function decisionOptions(d) {
+  if (Array.isArray(d?.options) && d.options.length) return d.options;
+  return Array.isArray(d?.choices) ? d.choices : [];
+}
+
 function PermissionDecisionCard({ decision, onResolve }) {
-  const options = Array.isArray(decision?.options) ? decision.options : [];
+  const options = decisionOptions(decision);
   const [area, tag] = decisionKicker(decision);
   const kind = String(decision?.kind || "").toLowerCase();
   const tone = kind.startsWith("mourning") ? "memorial" : kind.startsWith("cap_plot") || kind.startsWith("espionage") ? "noir" : "office";
@@ -1458,7 +1591,7 @@ function PermissionDecisionCard({ decision, onResolve }) {
           <h2 className="pdc__title">{decision?.title || "Decision required"}</h2>
           {who && !String(decision?.title || "").includes(who) ? <p className="pdc__who">{who}</p> : null}
         </header>
-        <p className="pdc__body">{decision?.message || decision?.description || "Choose before the day can advance."}</p>
+        <p className="pdc__body">{decision?.message || decision?.description || decision?.summary || "Choose before the day can advance."}</p>
         <div className={`pdc__options${options.length > 3 ? " is-grid" : ""}`}>
           {options.map((opt, i) => (
             <button
@@ -1565,7 +1698,7 @@ export function ShowcasePopupLayer() {
   }, [first, dismiss, liveOn]);
 
   const pendingDecisions = (Array.isArray(franchiseState?.pending_decisions) ? franchiseState.pending_decisions : [])
-    .filter((d) => d && Array.isArray(d.options) && d.options.length);
+    .filter((d) => d && decisionOptions(d).length);
   // A retirement talk stays on screen after he answers, until the GM closes it.
   const topDecision = pendingDecisions[0] || null;
   const topTalk = isRetirementDecision(topDecision) ? topDecision : null;
@@ -1606,7 +1739,16 @@ export function ShowcasePopupLayer() {
 
   if (pendingDecisions.length && first?.kind !== "player_death") {
     if (topTalk) return null;
-    return <PermissionDecisionCard decision={topDecision} onResolve={onResolveDecision} />;
+    return (
+      <PermissionDecisionCard
+        decision={topDecision}
+        onResolve={async (did, cid) => {
+          await onResolveDecision?.(did, cid);
+          // Last thing on the desk answered (and no alerts left behind it): pick the paused sim back up.
+          if (!visiblePopups.length && pendingDecisions.length <= 1) resumeInterruptedSim?.();
+        }}
+      />
+    );
   }
 
   if (!first) {
@@ -1664,6 +1806,7 @@ export function ShowcasePopupLayer() {
     else if (act.id === "storylines") setScreen?.(SCREENS.STORYLINES);
     else if (act.id === "roster") setScreen?.(SCREENS.ROSTER);
     else if (act.id === "calendar") setScreen?.(SCREENS.CALENDAR);
+    else if (act.id === "season_hub") setScreen?.(SCREENS.SEASON_HUB);
     else if (act.id === "tradehub") setScreen?.(SCREENS.TRADE);
     else if (act.id === "lines") setScreen?.(SCREENS.EDIT_LINES);
     else if (act.id === "freeagency") setScreen?.(SCREENS.FREE_AGENCY);

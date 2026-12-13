@@ -333,3 +333,65 @@ def test_repair_clamps_extreme_team_cf_and_reattaches_player_share():
     assert abs(d_share - share) <= 0.10
     assert abs(f_share - share) <= 0.10
     assert _repair_on_ice_share_to_team_box(session) is False
+
+
+def test_team_sv_pct_counts_only_goals_on_goalies():
+    """Boston-style case: 6 GA in standings, one into an empty net. SV% is 82/87, not 81/87."""
+    session = SimpleNamespace(
+        standings=SimpleNamespace(
+            records={"BOS": SimpleNamespace(gf=5, ga=6, wins=1, losses=1, otl=0, gp=2, points=2)}
+        ),
+        team_by_id={"BOS": SimpleNamespace(name="Boston Bruins", abbrev="BOS")},
+        player_season_stats={
+            "g1": {"player_id": "g1", "team_id": "BOS", "position": "G", "ga": 5,
+                   "shots_against": 87, "saves": 82, "gp": 2, "stat_scope": "regular_season"},
+            "s1": {"player_id": "s1", "team_id": "BOS", "position": "C", "g": 5, "sog": 60,
+                   "gp": 2, "stat_scope": "regular_season"},
+        },
+        game_results=[],
+    )
+    bos = {r["team_id"]: r for r in _build_team_analytics_rows(session)}["BOS"]
+    assert int(bos["ga"]) == 6
+    assert int(bos["ga_goalie_sum"]) == 5
+    assert int(bos["sa"]) == 87
+    assert float(bos["sv_pct"]) == round(82 / 87, 4)
+
+
+def test_special_teams_pct_undefined_without_opportunities():
+    session = SimpleNamespace(
+        standings=SimpleNamespace(records={"X": SimpleNamespace(gf=0, ga=0, wins=0, losses=0, otl=0, gp=0, points=0)}),
+        team_by_id={"X": SimpleNamespace(name="X Club", abbrev="X")},
+        player_season_stats={},
+        game_results=[],
+    )
+    x = {r["team_id"]: r for r in _build_team_analytics_rows(session)}["X"]
+    assert x["pp_pct"] is None
+    assert x["pk_pct"] is None
+    assert x["sv_pct"] is None
+
+
+def test_traded_goalie_stats_stay_with_the_club_he_earned_them_for():
+    """A goalie traded from A to B: A keeps his A games, B only gets the rest."""
+    from sim_engine.trades.trade_executor import _freeze_by_team_slice
+
+    row = {"player_id": "g9", "team_id": "A", "position": "G", "gp": 10, "ga": 30,
+           "shots_against": 300, "saves": 270, "w": 5, "l": 5}
+    _freeze_by_team_slice(row, "A")
+    row["team_id"] = "B"
+    row.update(gp=14, ga=42, shots_against=420, saves=378, w=7, l=7)
+
+    from services.franchise_sim import _row_team_slices
+    slices = dict(_row_team_slices(row))
+    assert slices["A"]["ga"] == 30 and slices["A"]["shots_against"] == 300
+    assert slices["B"]["ga"] == 12 and slices["B"]["shots_against"] == 120
+
+
+def test_old_saves_with_only_team_splits_still_split_by_club():
+    from services.franchise_sim import _row_team_slices
+
+    row = {"player_id": "g9", "team_id": "B", "position": "G", "gp": 14, "ga": 42,
+           "shots_against": 420, "saves": 378,
+           "team_splits": [{"team_id": "A", "until_day": 20, "gp": 10, "ga": 30, "shots_against": 300, "saves": 270}]}
+    slices = dict(_row_team_slices(row))
+    assert slices["A"]["ga"] == 30
+    assert slices["B"]["ga"] == 12

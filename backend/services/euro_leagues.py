@@ -563,6 +563,7 @@ def _bootstrap(session: Any, st: Dict[str, Any]) -> None:
             _set_club(p, None)
     st["bootstrapped"] = True
     _pick_sensations(session, st, rng)
+    _pick_imports(session, st, rng)
     refresh_signability_flags(session)
 
 
@@ -1026,6 +1027,54 @@ def _pick_sensations(session: Any, st: Dict[str, Any], rng: random.Random) -> Li
         hist.append({"season": season, "pid": _pk(p), "name": _name(p), "club": club_label(p._euro_club),
                      "league": clubs()[p._euro_club]["league"], "start_ovr": round(o)})
         st["sensations"] = hist[-20:]
+    return picked
+
+
+# NHL-ready imports: the ordinary European free agents NHL clubs sign every summer.
+# Below the once-a-year sensation, but real: 3-5 a season reach a 74-80 level while
+# on a deal that ends that spring (out-clause included). The 5-season test save had
+# 754 European players and only 6 at 75+, so nobody from Europe was worth a contract.
+IMPORT_COUNT_RANGE = (3, 5)
+IMPORT_TARGET_RANGE = (74.0, 80.0)
+
+
+def _pick_imports(session: Any, st: Dict[str, Any], rng: random.Random) -> List[Any]:
+    season = int(st["season"])
+    if any(isinstance(getattr(p, "_euro_import", None), dict) and getattr(p, "_euro_import", {}).get("season") == season
+           for p in _pool(session)):
+        return []
+    cands = []
+    for p in _pool(session):
+        cid = getattr(p, "_euro_club", None)
+        if not cid or getattr(p, "_euro_ex_nhl", False) or _sensation_of(p, season):
+            continue
+        age, o = _age(p), _ovr(p)
+        if not (22 <= age <= 28 and 67.0 <= o <= 76.0):
+            continue
+        code = clubs()[cid]["league"]
+        w = SENSATION_LEAGUE_WEIGHT.get(code, 1.0) * (0.5 if _bucket(p) == "G" else 1.0) * (1.0 + (o - 67.0) / 9.0)
+        cands.append((p, w))
+    n = rng.randint(*IMPORT_COUNT_RANGE)
+    picked: List[Any] = []
+    for _ in range(n):
+        p = _pick(rng, [(q, w) for q, w in cands if q not in picked])
+        if p is None:
+            break
+        o = _ovr(p)
+        target = max(o + 3.0, rng.uniform(*IMPORT_TARGET_RANGE))
+        target = min(IMPORT_TARGET_RANGE[1] + 1.0, target)
+        _raise(p, target - o)
+        after = _ovr(p)
+        _set_pot(p, max(_pot(p), after + rng.uniform(1.0, 3.0)))
+        p._euro_import = {"season": season, "start_ovr": round(o), "ovr": round(after, 1)}
+        c = _contract(p)
+        c["years_left"] = 1
+        c["out_clause"] = True
+        p._euro_contract = c
+        picked.append(p)
+        _news(st, f"{season}-09-15", "import",
+              f"NHL scouts circle {_name(p)} ({_age(p)}, {club_label(p._euro_club)}): {round(after)} overall, deal ends this spring with an NHL out-clause.",
+              pid=_pk(p))
     return picked
 
 
@@ -1545,6 +1594,7 @@ def _rollover(session: Any, st: Dict[str, Any], new_season: int) -> None:
         if not getattr(p, "_euro_club", None):
             _set_club(p, None)
     _pick_sensations(session, st, rng)
+    _pick_imports(session, st, rng)
     if moved or went:
         _news(st, iso, "window", f"Summer transfer window: {moved} European moves, {went} unsigned NHL free agents signed overseas.")
 

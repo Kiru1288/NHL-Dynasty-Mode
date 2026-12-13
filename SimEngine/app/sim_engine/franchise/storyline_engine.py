@@ -265,6 +265,61 @@ def _meeting_impact_from_scene(impact: Any, scene: Any) -> None:
         impact["said"] = str(scene["said"])
     if scene.get("quote") and not impact.get("promise_quote_locked"):
         impact["quote"] = str(scene["quote"])
+    # One source of truth: the card's tone and headline are how he actually took it in the
+    # room, not a separate score that could say "landed well" after he left angry.
+    reaction = str(scene.get("reaction") or "")
+    tone = _SCENE_TONE.get(reaction)
+    if tone:
+        impact["tone"] = tone
+        impact["reaction"] = reaction
+        impact["reaction_label"] = str(scene.get("reaction_label") or "")
+        if scene.get("verdict"):
+            impact["verdict"] = str(scene["verdict"])
+    impact["explain"] = _meeting_plain_summary(impact, reaction)
+
+
+_SCENE_TONE = {
+    "opens_up": "positive", "receptive": "positive", "guarded": "mixed",
+    "bristles": "negative", "boils_over": "negative", "walked_out": "negative",
+}
+
+_SCENE_WHY = {
+    "opens_up": "He bought what you told him, so the good effects landed in full and the cost was softened.",
+    "receptive": "He's on board for now. Most of what you offered landed.",
+    "guarded": "He only half believed it. The upside was trimmed and the cost landed as is.",
+    "bristles": "He took it badly. The good parts mostly didn't stick and the cost hit harder.",
+    "boils_over": "He left angry. Almost nothing good stuck and the damage was amplified.",
+    "walked_out": "He walked out before you finished, so nothing you offered counted and he holds it against you.",
+}
+
+
+def _meeting_plain_summary(impact: Dict[str, Any], reaction: str = "") -> Dict[str, Any]:
+    """Plain-language read of the card: what went up, what went down, and why it matches the room."""
+    ups, downs = [], []
+    for row in list(impact.get("impacts") or []):
+        try:
+            d = float(row.get("delta") or 0.0)
+        except (TypeError, ValueError):
+            continue
+        label = str(row.get("label") or "")
+        unit = f" {row['unit']}" if row.get("unit") else ""
+        mag = f"{abs(d):.2f}".rstrip("0").rstrip(".") if abs(d) < 1 else f"{abs(d):.1f}".rstrip("0").rstrip(".")
+        txt = f"{label} {'up' if d > 0 else 'down'} {mag}{unit}"
+        (ups if row.get("good") else downs).append(txt)
+    if ups and downs:
+        headline = f"Better: {', '.join(ups[:3])}. Worse: {', '.join(downs[:3])}."
+    elif ups:
+        headline = f"Better: {', '.join(ups[:4])}."
+    elif downs:
+        headline = f"Worse: {', '.join(downs[:4])}."
+    else:
+        headline = "Nothing measurable moved. He heard you, but it's talk until something changes."
+    return {
+        "headline": headline,
+        "why": _SCENE_WHY.get(reaction, ""),
+        "good": len(ups),
+        "bad": len(downs),
+    }
 
 
 def build_meeting_impact(
@@ -344,7 +399,7 @@ def build_meeting_impact(
     if promise_made or raw.get("promise_id"):
         notes.append("He will hold you to the lineup. Role satisfaction stays put until his minutes actually change.")
         quote = "I'll hold you to the lineup. Talk is cheap until the sheet changes."
-    return {
+    out = {
         "tone": tone,
         "verdict": verdict,
         "player_name": player_name,
@@ -354,6 +409,8 @@ def build_meeting_impact(
         "notes": notes,
         "score": round(score, 1),
     }
+    out["explain"] = _meeting_plain_summary(out, {"positive": "receptive", "mixed": "guarded", "negative": "bristles"}[tone])
+    return out
 
 
 def _summarize_meeting_receipts(receipts: Optional[Dict[str, Any]], choice_label: str = "") -> Dict[str, str]:
@@ -1008,6 +1065,16 @@ def _build_storyline(
         "playoff_race": "WINNING_CONCERN",
         "prospect_rising": "PROSPECT_RISING",
         "prospect_falling": "PROSPECT_FALLING",
+        "draft_consensus": "DRAFT_CONSENSUS",
+        "draft_historic_season": "DRAFT_SEASON_LINE",
+        "draft_quiet_favourite": "DRAFT_QUIET_FAVOURITE",
+        "draft_wjc": "DRAFT_WJC",
+        "draft_goalie_case": "DRAFT_GOALIE",
+        "draft_own_prospect": "DRAFT_OWN_PROSPECT",
+        "draft_lottery": "DRAFT_LOTTERY",
+        "draft_character": "DRAFT_CHARACTER",
+        "draft_hidden_gem": "DRAFT_HIDDEN_GEM",
+        "draft_class_shape": "DRAFT_CLASS",
     }
     cause_type = cause_type_map.get(str(stype), "")
     lane = classify_story_lane(
@@ -1192,6 +1259,508 @@ def _draft_prospect_index(session: Any) -> Dict[str, Dict[str, Any]]:
                 if pid:
                     out[pid] = {"player": p, "league": title, "club": club}
     return out
+
+
+def _sv_wire(save_pct: float) -> str:
+    if save_pct <= 0:
+        return ""
+    text = f"{save_pct:.3f}"
+    return text.replace("0.", ".", 1) if save_pct < 1 else "1.000"
+
+
+def _prospect_rights_team(player: Any) -> str:
+    return str(getattr(player, "nhl_rights_team_id", None) or getattr(player, "rights_team_id", None) or "")
+
+
+def _emit_draft_context_stories(
+    session: Any,
+    *,
+    season: int,
+    user_team_id: str,
+    ranks: Dict[str, Any],
+    rank_by_team: Dict[str, int],
+    team_name_by_id: Dict[str, str],
+    try_emit: Any,
+    cur_day: int = 0,
+) -> None:
+    """Draft-desk stories built from the live board, the junior line, and the standings.
+
+    Rank movement is handled separately. These are the ones that need a counting
+    line, a World Juniors result, or the user's place in the league.
+    """
+    if not ranks:
+        return
+    index = _draft_prospect_index(session)
+    if not index:
+        return
+    wjc_book = dict(getattr(session, "wjc_prospect_tournament_results", None) or {})
+    try:
+        from app.sim_engine.progression.transcendent_gravity import is_transcendent as _is_myth
+    except Exception:
+        def _is_myth(player: Any) -> bool:
+            return bool(getattr(player, "is_transcendent", False) or getattr(player, "transcendent_talent", False))
+
+    cards: List[Dict[str, Any]] = []
+    for key, rank_raw in sorted(ranks.items(), key=lambda kv: int(kv[1] or 999))[:80]:
+        info = index.get(str(key))
+        if info is None:
+            continue
+        player = info["player"]
+        name = _u_name(player)
+        if not name or name == "Player":
+            continue
+        pos = _prospect_position(player)
+        age = _player_age(player)
+        stats = getattr(player, "_prospect_season_stats", None)
+        stats = stats if isinstance(stats, dict) else {}
+        try:
+            gp = int(stats.get("gp") or 0)
+        except (TypeError, ValueError):
+            gp = 0
+        goals = int(stats.get("goals") or 0)
+        assists = int(stats.get("assists") or 0)
+        points = int(stats.get("points") or 0) or (goals + assists)
+        ppg = float(points) / gp if gp else 0.0
+        try:
+            save_pct = float(stats.get("save_pct") or 0)
+        except (TypeError, ValueError):
+            save_pct = 0.0
+        if save_pct > 1.5:
+            save_pct /= 100.0
+        try:
+            gaa = float(stats.get("gaa") or 0)
+        except (TypeError, ValueError):
+            gaa = 0.0
+        wjc = wjc_book.get(str(key)) if isinstance(wjc_book.get(str(key)), dict) else {}
+        cards.append({
+            "key": str(key),
+            "rank": int(rank_raw or 0),
+            "player": player,
+            "name": name,
+            "pos": pos,
+            "age": age,
+            "gp": gp,
+            "goals": goals,
+            "assists": assists,
+            "points": points,
+            "ppg": round(ppg, 2),
+            "save_pct": save_pct,
+            "gaa": gaa,
+            "club": str(info.get("club") or ""),
+            "league": str(info.get("league") or ""),
+            "rights": _prospect_rights_team(player),
+            "myth": bool(_is_myth(player)),
+            "concern": bool(getattr(player, "character_concerns", False)),
+            "gem": bool(getattr(player, "is_gem", False)),
+            "wjc": wjc,
+        })
+    if not cards:
+        return
+
+    def where(card: Dict[str, Any]) -> str:
+        club = card["club"]
+        league = card["league"]
+        if club and league and league != club:
+            return f"{club} ({league})"
+        return club or league or "juniors"
+
+    def counting(card: Dict[str, Any]) -> str:
+        if card["pos"] == "G" and card["save_pct"] > 0:
+            gaa = f", {card['gaa']:.2f} GAA" if card["gaa"] > 0 else ""
+            return f"{_sv_wire(card['save_pct'])} save percentage{gaa} in {card['gp']} games"
+        return f"{card['points']} points in {card['gp']} games ({card['ppg']:.2f} per game)"
+
+    def base_evidence(card: Dict[str, Any]) -> Dict[str, Any]:
+        ev = {
+            "current_rank": card["rank"],
+            "age": card["age"],
+            "position": card["pos"],
+            "league": card["league"],
+            "club": card["club"],
+            "games_played": card["gp"],
+        }
+        if card["pos"] == "G":
+            if card["save_pct"] > 0:
+                ev["save_pct"] = round(card["save_pct"], 3)
+            if card["gaa"] > 0:
+                ev["gaa"] = round(card["gaa"], 2)
+        else:
+            ev["goals"] = card["goals"]
+            ev["assists"] = card["assists"]
+            ev["points"] = card["points"]
+            ev["points_per_game"] = card["ppg"]
+        return ev
+
+    candidates: List[Dict[str, Any]] = []
+
+    leader = next((c for c in cards if c["rank"] == 1 and c["gp"] >= 12), None)
+    if leader is not None:
+        tag = " Once-in-a-generation tools, and the season is matching them." if leader["myth"] else ""
+        candidates.append({
+            "heat": 78 if leader["myth"] else 74,
+            "severity": "major",
+            "kwargs": dict(
+                stable_key=f"draft_consensus|{leader['key']}|{season}",
+                stype="draft_consensus",
+                category="draft",
+                severity="major",
+                priority="MEDIUM",
+                tone="positive",
+                headline=f"{leader['name']} is the consensus No. 1: {counting(leader)}",
+                description=f"{leader['name']} ({leader['pos']}, {leader['age']}) is No. 1 for {where(leader)}. {counting(leader).capitalize()}.{tag}",
+                short_summary=f"No. 1 · {counting(leader)}",
+                cause="Public board rank 1 with a real season line behind it.",
+                team_id="",
+                team_name=leader["club"] or leader["league"],
+                player_id=leader["key"],
+                player_name=leader["name"],
+                player_position=leader["pos"],
+                evidence=base_evidence(leader),
+                effects={"draft_stock": 6},
+                heat=78 if leader["myth"] else 74,
+            ),
+        })
+
+    scorers = [c for c in cards if c["pos"] != "G" and c["gp"] >= 20 and c["rank"] <= 40]
+    if scorers:
+        best = max(scorers, key=lambda c: (c["ppg"], -c["rank"]))
+        bar = 1.15 if best["pos"] == "D" else 1.55
+        if best["myth"]:
+            bar = min(bar, 1.25)
+        same_as_leader = leader is not None and best["key"] == leader["key"]
+        if best["ppg"] >= bar and not same_as_leader:
+            candidates.append({
+                "heat": 70,
+                "severity": "major",
+                "kwargs": dict(
+                    stable_key=f"draft_historic_season|{best['key']}|{season}",
+                    stype="draft_historic_season",
+                    category="draft",
+                    severity="major",
+                    priority="MEDIUM",
+                    tone="positive",
+                    headline=f"{best['name']} is at {best['ppg']:.2f} points a game, No. {best['rank']} on the board",
+                    description=f"{best['name']} ({best['pos']}, {best['age']}) for {where(best)}: {counting(best)}. Public rank No. {best['rank']}.",
+                    short_summary=f"No. {best['rank']} · {best['ppg']:.2f} P/GP",
+                    cause="Season points per game are past the line for this position and this board spot.",
+                    team_id="",
+                    team_name=best["club"] or best["league"],
+                    player_id=best["key"],
+                    player_name=best["name"],
+                    player_position=best["pos"],
+                    evidence=base_evidence(best),
+                    effects={"draft_stock": 4},
+                    heat=70,
+                ),
+            })
+
+    quiet = [
+        c for c in cards
+        if 2 <= c["rank"] <= 15 and c["gp"] >= 25 and c["pos"] != "G"
+        and c["ppg"] < (0.40 if c["pos"] == "D" else 0.75)
+    ]
+    if quiet:
+        pick = min(quiet, key=lambda c: c["rank"])
+        candidates.append({
+            "heat": 64,
+            "severity": "minor",
+            "kwargs": dict(
+                stable_key=f"draft_quiet_favourite|{pick['key']}|{season}",
+                stype="draft_quiet_favourite",
+                category="draft",
+                severity="minor",
+                priority="MEDIUM",
+                tone="mixed",
+                headline=f"The board has {pick['name']} at No. {pick['rank']}. The season line is {pick['points']} points in {pick['gp']} games.",
+                description=f"{pick['name']} ({pick['pos']}, {pick['age']}) is still a top-{pick['rank']} name for {where(pick)}. {counting(pick).capitalize()}.",
+                short_summary=f"No. {pick['rank']} · {pick['ppg']:.2f} P/GP",
+                cause="Public rank is inside the top 15 and the season scoring rate is below that spot.",
+                team_id="",
+                team_name=pick["club"] or pick["league"],
+                player_id=pick["key"],
+                player_name=pick["name"],
+                player_position=pick["pos"],
+                evidence=base_evidence(pick),
+                effects={"draft_stock": -3, "scouting_uncertainty": 2},
+                heat=64,
+            ),
+        })
+
+    wjc_hits: List[Tuple[int, Dict[str, Any], Dict[str, Any]]] = []
+    for card in cards:
+        wjc = card["wjc"]
+        if not wjc:
+            continue
+        try:
+            wgp = int(wjc.get("wjc_gp") or 0)
+            wpts = int(wjc.get("wjc_points") or 0)
+        except (TypeError, ValueError):
+            continue
+        if wgp < 4 or card["rank"] > 40:
+            continue
+        grade = str(wjc.get("wjc_performance_grade") or "").lower()
+        if grade in ("breakout", "positive") or wpts >= 7:
+            wjc_hits.append((wpts, card, wjc))
+        elif grade in ("setback", "quiet") and wpts <= 1 and card["rank"] <= 20:
+            wjc_hits.append((-1, card, wjc))
+    if wjc_hits:
+        wpts, card, wjc = max(wjc_hits, key=lambda item: item[0])
+        wgp = int(wjc.get("wjc_gp") or 0)
+        shown = int(wjc.get("wjc_points") or 0)
+        country = str(wjc.get("wjc_team") or "his country")
+        grade = str(wjc.get("wjc_performance_grade") or "").lower()
+        loud = wpts >= 0
+        summary = str(wjc.get("wjc_summary") or "")
+        ev = base_evidence(card)
+        ev["wjc_games"] = wgp
+        ev["wjc_points"] = shown
+        ev["wjc_team"] = country
+        if grade:
+            ev["wjc_grade"] = grade
+        candidates.append({
+            "heat": 72 if loud else 66,
+            "severity": "major",
+            "kwargs": dict(
+                stable_key=f"draft_wjc|{card['key']}|{season}|{'up' if loud else 'down'}",
+                stype="draft_wjc",
+                category="draft",
+                severity="major",
+                priority="MEDIUM",
+                tone="positive" if loud else "negative",
+                headline=(
+                    f"World Juniors: {card['name']}, {shown} points in {wgp} games for {country}"
+                    if loud
+                    else f"World Juniors were quiet for {card['name']}: {shown} points in {wgp} games"
+                ),
+                description=(
+                    f"{card['name']} (public No. {card['rank']}) {'produced' if loud else 'did not produce'} at the World Juniors"
+                    f" for {country}: {shown} points in {wgp} games."
+                    + (f" {summary}" if summary else "")
+                    + (f" His club season is {counting(card)}." if card["gp"] >= 12 else "")
+                ),
+                short_summary=f"WJC · {shown} P in {wgp} GP · No. {card['rank']}",
+                cause="World Juniors box score on a prospect who is on the public board.",
+                team_id="",
+                team_name=card["club"] or country,
+                player_id=card["key"],
+                player_name=card["name"],
+                player_position=card["pos"],
+                evidence=ev,
+                effects={"draft_stock": 5 if loud else -4},
+                heat=72 if loud else 66,
+            ),
+        })
+
+    goalies = [c for c in cards if c["pos"] == "G" and c["gp"] >= 18 and c["save_pct"] > 0 and c["rank"] <= 40]
+    if goalies:
+        net = min(goalies, key=lambda c: c["rank"])
+        if net["save_pct"] >= 0.915 or net["save_pct"] <= 0.890:
+            hot = net["save_pct"] >= 0.915
+            candidates.append({
+                "heat": 62,
+                "severity": "minor",
+                "kwargs": dict(
+                    stable_key=f"draft_goalie_case|{net['key']}|{season}",
+                    stype="draft_goalie_case",
+                    category="draft",
+                    severity="minor",
+                    priority="MEDIUM",
+                    tone="positive" if hot else "negative",
+                    headline=f"{net['name']} is the goalie case at No. {net['rank']}: {_sv_wire(net['save_pct'])} in {net['gp']} games",
+                    description=f"{net['name']} ({net['age']}) for {where(net)}. {counting(net).capitalize()}. Public rank No. {net['rank']}.",
+                    short_summary=f"No. {net['rank']} · {_sv_wire(net['save_pct'])}",
+                    cause="Best-ranked draft goalie with a save percentage the board has to argue about.",
+                    team_id="",
+                    team_name=net["club"] or net["league"],
+                    player_id=net["key"],
+                    player_name=net["name"],
+                    player_position="G",
+                    evidence=base_evidence(net),
+                    effects={"draft_stock": 3 if hot else -3},
+                    heat=62,
+                ),
+            })
+
+    owned = [
+        c for c in cards
+        if user_team_id and c["rights"] == user_team_id and c["gp"] >= 20
+        and ((c["pos"] != "G" and c["ppg"] >= 1.05) or (c["pos"] == "G" and c["save_pct"] >= 0.910))
+    ]
+    if owned:
+        yours = max(owned, key=lambda c: (c["ppg"] if c["pos"] != "G" else c["save_pct"], -c["rank"]))
+        club_label = team_name_by_id.get(user_team_id) or "Your club"
+        candidates.append({
+            "heat": 76,
+            "severity": "major",
+            "kwargs": dict(
+                stable_key=f"draft_own_prospect|{yours['key']}|{season}",
+                stype="draft_own_prospect",
+                category="draft",
+                severity="major",
+                priority="HIGH",
+                tone="positive",
+                headline=f"Your prospect {yours['name']} is at {counting(yours)}",
+                description=f"{club_label} holds {yours['name']} ({yours['pos']}, {yours['age']}). He is No. {yours['rank']} publicly, playing for {where(yours)}. {counting(yours).capitalize()}.",
+                short_summary=f"Your rights · No. {yours['rank']} · {counting(yours)}",
+                cause="A rights-held prospect has a season line the public board can be measured against.",
+                team_id="",
+                team_name=yours["club"] or club_label,
+                player_id=yours["key"],
+                player_name=yours["name"],
+                player_position=yours["pos"],
+                evidence={**base_evidence(yours), "rights_team_id": user_team_id},
+                effects={"draft_stock": 4},
+                heat=76,
+            ),
+        })
+
+    flagged = [c for c in cards if c["concern"] and c["rank"] <= 12 and c["gp"] >= 15]
+    if flagged:
+        worry = min(flagged, key=lambda c: c["rank"])
+        candidates.append({
+            "heat": 63,
+            "severity": "minor",
+            "kwargs": dict(
+                stable_key=f"draft_character|{worry['key']}|{season}",
+                stype="draft_character",
+                category="draft",
+                severity="minor",
+                priority="MEDIUM",
+                tone="mixed",
+                headline=f"Character flag on a top-12 name: {worry['name']}, No. {worry['rank']}",
+                description=f"{worry['name']} ({worry['pos']}, {worry['age']}) is No. {worry['rank']} for {where(worry)}, and the file carries a character concern. Season: {counting(worry)}.",
+                short_summary=f"No. {worry['rank']} · character concern",
+                cause="A top-12 public prospect is flagged with a character concern, next to his real season line.",
+                team_id="",
+                team_name=worry["club"] or worry["league"],
+                player_id=worry["key"],
+                player_name=worry["name"],
+                player_position=worry["pos"],
+                evidence={**base_evidence(worry), "character_concerns": True},
+                effects={"scouting_uncertainty": 3},
+                heat=63,
+            ),
+        })
+
+    buried = [
+        c for c in cards
+        if c["gem"] and 25 <= c["rank"] <= 80 and c["pos"] != "G" and c["gp"] >= 20 and c["ppg"] >= 1.15
+    ]
+    if buried:
+        find = max(buried, key=lambda c: c["ppg"])
+        candidates.append({
+            "heat": 67,
+            "severity": "minor",
+            "kwargs": dict(
+                stable_key=f"draft_hidden_gem|{find['key']}|{season}",
+                stype="draft_hidden_gem",
+                category="draft",
+                severity="minor",
+                priority="MEDIUM",
+                tone="positive",
+                headline=f"Public board has {find['name']} {find['rank']}th. The line is {find['ppg']:.2f} points a game.",
+                description=f"{find['name']} ({find['pos']}, {find['age']}) for {where(find)} is a scout-favourite the public list still has at No. {find['rank']}. {counting(find).capitalize()}.",
+                short_summary=f"No. {find['rank']} · {find['ppg']:.2f} P/GP · scout favorite",
+                cause="A marked late-round find is producing like a much higher public rank.",
+                team_id="",
+                team_name=find["club"] or find["league"],
+                player_id=find["key"],
+                player_name=find["name"],
+                player_position=find["pos"],
+                evidence={**base_evidence(find), "is_gem": True},
+                effects={"draft_stock": 3},
+                heat=67,
+            ),
+        })
+
+    top = [c for c in cards if c["rank"] <= 32 and c["pos"] != "G" and c["gp"] >= 20]
+    if len(top) >= 10:
+        point_getters = [c for c in top if c["ppg"] >= 1.0]
+        if len(point_getters) >= 6 or len(point_getters) <= 2:
+            deep = len(point_getters) >= 6
+            names = ", ".join(c["name"] for c in sorted(point_getters, key=lambda c: -c["ppg"])[:3]) or "nobody"
+            candidates.append({
+                "heat": 58,
+                "severity": "minor",
+                "kwargs": dict(
+                    stable_key=f"draft_class_shape|{season}|{'deep' if deep else 'thin'}",
+                    stype="draft_class_shape",
+                    category="draft",
+                    severity="minor",
+                    priority="LOW",
+                    tone="positive" if deep else "mixed",
+                    headline=(
+                        f"This draft class has {len(point_getters)} top-32 forwards already over a point a game"
+                        if deep
+                        else f"The top 32 is thin: {len(point_getters)} forwards are over a point a game"
+                    ),
+                    description=(
+                        f"Among public top-32 skaters with 20 games, {len(point_getters)} are at a point per game or better."
+                        + (f" The pace is being set by {names}." if names else "")
+                    ),
+                    short_summary=f"Top 32 · {len(point_getters)} at 1.00 P/GP",
+                    cause="Counted from the public top 32 and each prospect's season points per game.",
+                    team_id="",
+                    team_name="",
+                    player_id="",
+                    player_name="",
+                    evidence={"top32_with_a_line": len(top), "point_per_game_forwards": len(point_getters)},
+                    effects={},
+                    heat=58,
+                ),
+            })
+
+    candidates.sort(key=lambda row: -int(row["heat"]))
+    emitted = 0
+    for row in candidates:
+        allowed, _rep = _can_fire(session, str(row["kwargs"]["stable_key"]), int(cur_day), str(row["severity"]))
+        if not allowed:
+            continue
+        try_emit(**row["kwargs"])
+        emitted += 1
+        if emitted >= 3:
+            break
+
+    # The user's standing is the other half of the draft. Prospect is named in the
+    # copy; he is not on the NHL roster, so the story stays on the club.
+    if user_team_id and leader is not None:
+        rank = int(rank_by_team.get(user_team_id) or 0)
+        wins, losses, otl, record = _team_record(session, user_team_id)
+        played = wins + losses + otl
+        if played >= 30 and rank >= 24:
+            club_label = team_name_by_id.get(user_team_id) or "Your club"
+            try_emit(
+                stable_key=f"draft_lottery|{user_team_id}|{season}",
+                stype="draft_lottery",
+                category="draft",
+                severity="major",
+                priority="HIGH",
+                tone="mixed",
+                headline=f"{club_label} is {record}, {rank}th. No. 1 is {leader['name']} ({counting(leader)})",
+                description=(
+                    f"{club_label} has played {played} games and sits {rank}th at {record}. "
+                    f"The public No. 1 is {leader['name']} ({leader['pos']}, {leader['age']}) of {where(leader)}: {counting(leader)}."
+                ),
+                short_summary=f"{record} · {rank}th · No. 1 {leader['name']}",
+                cause="The club's standings place and the consensus No. 1's season line, in one story.",
+                team_id=user_team_id,
+                team_name=club_label,
+                player_id="",
+                player_name=leader["name"],
+                evidence={
+                    "team_record": record,
+                    "league_rank": rank,
+                    "games_played": played,
+                    "prospect_id": leader["key"],
+                    "prospect_name": leader["name"],
+                    "current_rank": 1,
+                    "points": leader["points"],
+                    "points_per_game": leader["ppg"],
+                    "league": leader["league"],
+                },
+                effects={"media_pressure": 2},
+                heat=73,
+            )
 
 
 def run_data_storyline_pass(
@@ -1776,6 +2345,17 @@ def run_data_storyline_pass(
                 effects={"draft_stock": min(12, delta)} if rising else {"draft_stock": -min(10, abs(delta))},
                 heat=50 if rising else 48,
             )
+
+    _emit_draft_context_stories(
+        session,
+        season=season,
+        user_team_id=uid,
+        ranks=ranks,
+        rank_by_team=rank_by_team,
+        team_name_by_id=team_name_by_id,
+        try_emit=try_emit,
+        cur_day=cur_day,
+    )
 
     # --- Injury ripple (recent major injuries) ---
     for inj in list(getattr(session, "injury_log_major", None) or [])[-12:]:
@@ -2444,7 +3024,8 @@ def _emit_cause_storyline(session: Any, sl: Dict[str, Any]) -> None:
             **{k: v for k, v in extra.items() if k not in ("id",)},
         }
     )
-    if tid == str(getattr(session, "user_team_id", "") or ""):
+    quiet_lineup = str(sl.get("type") or "") == "lineup_fallout" and not sl.get("requires_action")
+    if tid == str(getattr(session, "user_team_id", "") or "") and not quiet_lineup:
         session.pending_ui_popups.append(
             {
                 "id": sid,
@@ -2669,6 +3250,26 @@ def _build_lineup_fallout_storyline(
         return None
 
     _FALLOUT = ("PLAYER_SCRATCHED_BY_USER", "PLAYER_DEMOTED", "PLAYER_ROLE_REDUCED")
+    if cause_type == "PLAYER_SCRATCHED_BY_USER":
+        # Sitting a 13th forward / 7th D is routine, not news. Only a regular who earned a
+        # lineup spot (or a real name) makes it a story, and at most once a month each.
+        try:
+            earned_spot = bool(standing and not standing.get("extra") and int(standing.get("rank") or 9) <= 3)
+        except (TypeError, ValueError):
+            earned_spot = False
+        try:
+            big_name = _player_ovr99(player) >= 82
+        except Exception:
+            big_name = False
+        if not (earned_spot or big_name):
+            return None
+        try:
+            last_s = getattr(player, "_scratch_story_last_day", None)
+            if last_s is not None and int(cur_day) - int(last_s) < 30:
+                return None
+            setattr(player, "_scratch_story_last_day", int(cur_day))
+        except (TypeError, ValueError, AttributeError):
+            pass
     if cause_type in _FALLOUT:
         try:
             last_day = getattr(player, "_lineup_fallout_last_day", None)
@@ -2680,7 +3281,7 @@ def _build_lineup_fallout_storyline(
             tol_f = float(tol or 0.0)
         except (TypeError, ValueError):
             tol_f = 0.0
-        if tol_f >= 0.6:
+        if tol_f >= 0.45:
             return None
         earned_top = bool(
             standing
@@ -7444,6 +8045,29 @@ def _u_apply_attribute_change(session: Any, player_id: str, change: Dict[str, An
     location = "ledger_only"
     if player is not None and permanent and attribute and actual_delta:
         before, after, location = _u_write_actual_attribute(player, attribute, actual_delta)
+    elif player is not None and attribute and actual_delta and duration_games > 0:
+        # Temporary boosts (a kept PP promise, a hot-hand bump) used to be written to the
+        # ledger only and never touched the player. Apply for real and undo exactly what
+        # landed, per rating key, after N games (player_directives.tick_temp_attributes).
+        ratings = getattr(player, "ratings", None)
+        snap = dict(ratings) if isinstance(ratings, dict) else {}
+        before, after, location = _u_write_actual_attribute(player, attribute, actual_delta)
+        moved: Dict[str, float] = {}
+        if isinstance(ratings, dict):
+            for k, v in ratings.items():
+                try:
+                    d = float(v) - float(snap.get(k, v))
+                except (TypeError, ValueError):
+                    continue
+                if abs(d) > 1e-9:
+                    moved[str(k)] = d
+        if moved:
+            temp = list(getattr(player, "_gm_temp_attrs", None) or [])
+            temp.append({"attribute": attribute, "keys": moved, "games": int(duration_games), "reason": str(change.get("reason") or "")})
+            try:
+                setattr(player, "_gm_temp_attrs", temp[-12:])
+            except Exception:
+                _swallowed_log.debug("suppressed exception", exc_info=True)
     receipt = {
         "id": f"attr_{uuid.uuid4().hex[:10]}",
         "source_id": source_id,
@@ -9263,6 +9887,21 @@ _V3_CAUSE_TYPES = frozenset(
 )
 STORYLINE_CAUSE_TYPES = frozenset(set(STORYLINE_CAUSE_TYPES) | set(_V3_CAUSE_TYPES))
 STORYLINE_CAUSE_TYPES = frozenset(set(STORYLINE_CAUSE_TYPES) | {"PROSPECT_RISING", "PROSPECT_FALLING"})
+STORYLINE_CAUSE_TYPES = frozenset(
+    set(STORYLINE_CAUSE_TYPES)
+    | {
+        "DRAFT_CONSENSUS",
+        "DRAFT_SEASON_LINE",
+        "DRAFT_QUIET_FAVOURITE",
+        "DRAFT_WJC",
+        "DRAFT_GOALIE",
+        "DRAFT_OWN_PROSPECT",
+        "DRAFT_LOTTERY",
+        "DRAFT_CHARACTER",
+        "DRAFT_HIDDEN_GEM",
+        "DRAFT_CLASS",
+    }
+)
 _CLAIM_CAUSE_TYPES = frozenset(set(_CLAIM_CAUSE_TYPES) | {"PRIVATE_TRADE_DEMAND", "TRADE_DEMAND", "TRADE_PROPOSAL_EXPOSURE"})
 _FACT_CAUSE_TYPES = frozenset(
     set(_FACT_CAUSE_TYPES)
@@ -9277,6 +9916,16 @@ _FACT_CAUSE_TYPES = frozenset(
         "UNDER_TABLE_PAYMENTS",
         "CAP_CIRCUMVENTION",
         "EXECUTIVE_MISCONDUCT",
+        "DRAFT_CONSENSUS",
+        "DRAFT_SEASON_LINE",
+        "DRAFT_QUIET_FAVOURITE",
+        "DRAFT_WJC",
+        "DRAFT_GOALIE",
+        "DRAFT_OWN_PROSPECT",
+        "DRAFT_LOTTERY",
+        "DRAFT_CHARACTER",
+        "DRAFT_HIDDEN_GEM",
+        "DRAFT_CLASS",
     }
 )
 
@@ -10681,6 +11330,9 @@ def _u_generate_minor_life_events(session: Any, rng: random.Random, days: int = 
                 public = rng.random() < 0.35
             if not positive:
                 public = True
+            # Other clubs' depth players' home lives aren't news. Stars' are.
+            if public and team_id != user_team_id and float(entity.get("overall") or 0) < 84:
+                public = False
             trigger_context = dict(spec.get("trigger_context") or {})
             event = {
                 "id": event_id,
@@ -10887,9 +11539,17 @@ def _u_interaction_candidates(session: Any, team_id: str, rng: random.Random) ->
             _u_read_numeric(_player_from_roster(session, player_id) or object(), ("offensive_awareness", "passing"), 50),
             _u_read_numeric(_player_from_roster(session, player_id) or object(), ("shot_accuracy", "shooting_accuracy"), 50),
         )
+        _ambition = float(personality.get("ambition", 50))
+        _age = int(entity.get("age", 28) or 28)
         if role_sat < 45:
-            kind = "request_starting_role" if pos == "G" else "request_pp_time" if offense_signal >= 78 and float(personality.get("ambition", 50)) >= 60 else "request_more_ice"
-            candidates.append((80 - role_sat + float(personality.get("ambition", 50)) * 0.24, kind, player_id, ""))
+            kind = "request_starting_role" if pos == "G" else "request_pp_time" if offense_signal >= 78 and _ambition >= 60 else "request_more_ice"
+            candidates.append((80 - role_sat + _ambition * 0.24, kind, player_id, ""))
+        elif role_sat < 58 and _age >= 25 and _ambition >= 62:
+            # Not angry, but an ambitious veteran on fewer minutes than he thinks he's
+            # earned knocks on the door before it becomes a problem. Role satisfaction
+            # rarely goes under 45 on a sensible lineup, so this was a dead branch before.
+            kind = "request_starting_role" if pos == "G" else "request_pp_time" if offense_signal >= 78 else "request_more_ice"
+            candidates.append((60 + (58 - role_sat) * 1.4 + (_ambition - 62) * 0.25, kind, player_id, ""))
         contract = concerns.get("contract") or {}
         # Contract / free-agency talk only from players in the final year of a deal
         # with no extension signed: a guy locked up long-term has nothing to ask (D2).
@@ -10899,13 +11559,23 @@ def _u_interaction_candidates(session: Any, team_id: str, rng: random.Random) ->
             and _u_player_in_contract_year(session, player_id)
         ):
             candidates.append((72 - float(contract.get("satisfaction", 60)) + float(personality.get("money_focus", 45)) * 0.20, "contract_clarity", player_id, ""))
+        elif (
+            is_user_team
+            and _u_player_in_contract_year(session, player_id)
+            and float(entity.get("overall", 0) or 0) >= 80
+            and int(day) >= 60
+        ):
+            # A good player in the last year of his deal wants to know where he stands.
+            candidates.append((56 + (float(entity.get("overall", 80) or 80) - 80) * 0.9 + float(personality.get("money_focus", 45)) * 0.08, "contract_clarity", player_id, ""))
         winning = concerns.get("winning") or {}
-        if float(winning.get("satisfaction", 60)) < 34 and float(personality.get("competitiveness", 50)) >= 65:
-            candidates.append((70 - float(winning.get("satisfaction", 60)) + float(personality.get("competitiveness", 50)) * 0.25, "winning_concern_meeting", player_id, ""))
+        # Winning satisfaction is 25 + 70 × points%: a .390 club sits near 52. The old bar
+        # (34) needed a sub-.130 team, so this meeting never happened.
+        if float(winning.get("satisfaction", 60)) < 52 and float(personality.get("competitiveness", 50)) >= 62:
+            candidates.append((58 + (52 - float(winning.get("satisfaction", 60))) * 1.2 + float(personality.get("competitiveness", 50)) * 0.12, "winning_concern_meeting", player_id, ""))
         development = concerns.get("development") or {}
-        if int(entity.get("age", 30) or 30) <= 24 and float(development.get("satisfaction", 60)) < 45:
-            candidates.append((66 - float(development.get("satisfaction", 60)) + float(personality.get("ambition", 50)) * 0.20, "development_meeting", player_id, ""))
-        if float(state.get("personal_stress", 25)) > 65:
+        if int(entity.get("age", 30) or 30) <= 24 and float(development.get("satisfaction", 60)) < 52:
+            candidates.append((60 + (52 - float(development.get("satisfaction", 60))) * 1.3 + float(personality.get("ambition", 50)) * 0.10, "development_meeting", player_id, ""))
+        if float(state.get("personal_stress", 25)) > 58:
             candidates.append((float(state.get("personal_stress", 25)) + 8, "personal_check_in", player_id, ""))
         char = _u_player_story_character(session, player_id, entity)
         vol = float(personality.get("volatility", 40))
@@ -11291,8 +11961,9 @@ def _u_queue_or_resolve(session: Any, interaction: Dict[str, Any]) -> None:
             entity = (getattr(session, "universe_players", None) or {}).get(actor_id) or {}
             if entity:
                 entity["last_player_meeting_request_day"] = int(day)
-        stakes = str(interaction.get("stakes") or "medium")
-        level = 3 if stakes == "critical" else 2 if stakes == "high" else 1
+        # Every request to meet pops up: low and medium stakes went to the inbox only
+        # (high to a banner), so most requests expired without the GM ever seeing them.
+        level = 3
         _u_notify_user_event(session, {**interaction, "interaction_id": interaction.get("id"), "headline": interaction.get("title"), "notification_title": interaction.get("notification_title") or "PLAYER MEETING REQUEST"}, presentation_level=level)
         return
     choices = list(interaction.get("choices") or [])
@@ -13693,7 +14364,14 @@ def _gm_apply_meeting_outcome(session: Any, ctx: Dict[str, Any], interaction_typ
     outcome = _u_trust_scale_outcome(outcome, ctx.get("relationship") or {}, personality)
     believed = True
     belief_chance = 1.0
-    if _meeting_upside(outcome) >= 2.0:
+    scene_reaction = str(choice.get("scene_reaction") or "")
+    if scene_reaction in ("opens_up", "receptive"):
+        # The room already decided: he left believing you. A second hidden roll that says
+        # otherwise is what made "what changed" contradict his last line.
+        believed = True
+    elif scene_reaction in ("bristles", "boils_over", "walked_out"):
+        believed = False  # finalize already cut the upside to match how he left
+    elif _meeting_upside(outcome) >= 2.0:
         belief_chance = _meeting_belief_chance(session, ctx, interaction_type)
         roll = random.Random(_u_seed("belief", player_id, day, interaction_type, choice.get("id", ""))).random()
         believed = roll < belief_chance
@@ -13861,7 +14539,9 @@ def _gm_apply_meeting_outcome(session: Any, ctx: Dict[str, Any], interaction_typ
     )
     if outcome.get("promise_softened"):
         impact.setdefault("notes", []).append("The promise still stands. He heard you pull it back, so the ask is shorter.")
-    if not believed:
+    if scene_reaction:
+        pass  # the room's verdict already says whether he bought it; no second, conflicting note
+    elif not believed:
         name_short = str(entity.get("player_name") or "He").split()[-1]
         reaction = random.Random(_u_seed("unconvinced", player_id, day)).choice((
             f"{name_short} nods, but it does not reach his eyes. \"I have heard that before.\"",
@@ -14189,6 +14869,14 @@ def _gm_build_interaction(session: Any, ctx: Dict[str, Any], interaction_type: s
                 templates[_t["id"]] = _t
         except Exception:
             _swallowed_log.debug("suppressed exception", exc_info=True)
+    if str(interaction_type).startswith("program_"):
+        try:
+            from app.sim_engine.franchise.player_directives import build_program_templates as _prog_templates  # noqa: WPS433
+
+            for _t in _prog_templates(ctx, _gm_choice):
+                templates[_t["id"]] = _t
+        except Exception:
+            _swallowed_log.debug("suppressed exception", exc_info=True)
     if str(interaction_type).startswith("rolepact_"):
         try:
             from app.sim_engine.franchise.role_acceptance import build_templates as _role_templates  # noqa: WPS433
@@ -14266,8 +14954,14 @@ def get_available_gm_interactions(session: Any, player_id: str) -> List[Dict[str
         "habit_shoot_more", "habit_shoot_less", "habit_pass_more", "habit_pass_less",
         "habit_play_physical", "habit_focus_defense", "habit_develop_playmaking",
         # Role acceptance (role_acceptance.py)
-        "rolepact_bottom_six", "rolepact_third_pair", "rolepact_shutdown",
+        "rolepact_bottom_six", "rolepact_fourth_line", "rolepact_third_pair", "rolepact_shutdown",
         "rolepact_pp_specialist", "rolepact_backup_goalie",
+        # Programs (player_directives.py): archetype conversions, skill camps, character programs, life check-ins
+        "program_arch_sniper", "program_arch_playmaker", "program_arch_power", "program_arch_two_way_f", "program_arch_grinder",
+        "program_arch_offensive_d", "program_arch_defensive_d", "program_arch_two_way_d",
+        "program_skill_shooting", "program_skill_skating", "program_skill_passing", "program_skill_defense",
+        "program_skill_strength", "program_skill_iq", "program_skill_goalie",
+        "program_rehab", "program_aa", "program_anger", "program_counseling", "program_life_checkin",
     ]
     available: List[Dict[str, Any]] = []
     for iid in catalog_ids:
@@ -14321,14 +15015,19 @@ def start_gm_player_meeting(session: Any, player_id: str, interaction_type: str)
     ctx = _gm_build_context(session, player_id)
     if not ctx.get("entity"):
         raise ValueError("Player not found in organization.")
-    for open_m in (getattr(session, "gm_active_meetings", None) or {}).values():
+    for open_id, open_m in list((getattr(session, "gm_active_meetings", None) or {}).items()):
         if (
             isinstance(open_m, dict)
             and str(open_m.get("player_id") or "") == str(player_id)
             and str(open_m.get("status") or "") != "resolved"
         ):
-            # One conversation at a time: reopening resumes the one already on the table.
-            return {"ok": True, "meeting": open_m, "resumed": True}
+            # Same topic: pick the conversation back up where you left it.
+            if str(open_m.get("interaction_type") or "") == str(interaction_type):
+                return {"ok": True, "meeting": open_m, "resumed": True}
+            # A different topic used to silently reopen the old one (you picked "ice time",
+            # got the goalie-workload talk, and your answer was filed under it). Close the
+            # unfinished one with no effects and start what the GM actually asked for.
+            _gm_abandon_meeting(session, str(open_id), open_m)
     # He has to want to talk. An angry player refuses; one who thinks he's being moved
     # sends his agent; an unhappy one shows up but keeps it short.
     from app.sim_engine.franchise import player_mind as _mind  # noqa: WPS433
@@ -14360,6 +15059,30 @@ def start_gm_player_meeting(session: Any, player_id: str, interaction_type: str)
     return {"ok": True, "meeting": meeting}
 
 
+def _gm_abandon_meeting(session: Any, meeting_id: str, meeting: Dict[str, Any]) -> None:
+    """Drop an unfinished GM meeting (no effects) and note it in the history."""
+    active = dict(getattr(session, "gm_active_meetings", None) or {})
+    active.pop(str(meeting_id), None)
+    session.gm_active_meetings = active
+    try:
+        hist = list(getattr(session, "gm_meeting_history", None) or [])
+        hist.append({
+            "id": f"gm_abandon_{str(meeting_id)[-8:]}",
+            "player_id": str(meeting.get("player_id") or ""),
+            "player_name": str(meeting.get("player_name") or ""),
+            "interaction_type": str(meeting.get("interaction_type") or ""),
+            "initiator": "gm",
+            "choice_id": "",
+            "choice_label": "Left unfinished",
+            "status": "abandoned",
+            "calendar_day": int(_u_current_meta(session)[0]),
+            "summary": f"You moved on from \"{meeting.get('title') or 'the conversation'}\" before it was settled.",
+        })
+        session.gm_meeting_history = hist[-GM_MEETING_HISTORY_MAX:]
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
+
+
 def _soften_meeting_outcome(node: Any) -> None:
     if isinstance(node, dict):
         node.pop("readiness_changes", None)
@@ -14384,8 +15107,10 @@ def _soften_meeting_outcome(node: Any) -> None:
 def _gm_meeting_topic(interaction_type: str, category: str) -> str:
     iid = str(interaction_type or "")
     cat = str(category or "")
-    if iid.startswith("habit_"):
+    if iid.startswith("habit_") or iid.startswith(("program_arch_", "program_skill_")):
         return "performance"
+    if iid.startswith("program_"):
+        return "room"
     if cat == "role" or any(bit in iid for bit in ("ice", "line", "promotion", "demotion", "pp_", "pk_", "scratch", "workload", "call_up", "ahl")):
         return "role"
     if cat == "performance" or any(bit in iid for bit in ("praise", "challenge", "struggle", "scoring", "defensive", "consistency", "ovr", "conditioning", "injury")):
@@ -14622,6 +15347,23 @@ def resolve_gm_player_meeting(session: Any, meeting_id: str, choice_id: str) -> 
                     imp = result.get("impact")
                     if isinstance(imp, dict):
                         imp.setdefault("notes", []).insert(0, str(dres["message"]))
+        except Exception:
+            _swallowed_log.debug("suppressed exception", exc_info=True)
+    if outcome.get("gm_program"):
+        try:
+            from app.sim_engine.franchise.player_directives import apply_program as _apply_program  # noqa: WPS433
+
+            pres = _apply_program(session, ctx, outcome, scene)
+            if pres:
+                result["program"] = pres
+                if pres.get("message"):
+                    result["message"] = str(pres["message"])
+                    imp = result.get("impact")
+                    if isinstance(imp, dict):
+                        imp.setdefault("notes", []).insert(0, str(pres["message"]))
+                        for ln in list(pres.get("life_report") or [])[1:8]:
+                            imp["notes"].append(str(ln))
+            _gm_invalidate_interactions(session, str(meeting.get("player_id") or ""))
         except Exception:
             _swallowed_log.debug("suppressed exception", exc_info=True)
     if outcome.get("devgoal") or outcome.get("potgoal"):
@@ -15092,7 +15834,23 @@ def _gm_player_issues_and_openings(
             "development",
             "Young and ready to grow",
             "A clear development plan now pays off in his growth curve.",
-            ("discuss_development_plan", "set_development_priority"),
+            ("discuss_development_plan", "set_development_priority", "program_skill_skating", "program_skill_shooting"),
+        )
+    # Known off-ice problems: rehab, AA, anger management.
+    _iss = entity.get("issues") if isinstance(entity.get("issues"), dict) else {}
+    _issue_fix = {"substance": ("program_rehab",), "alcohol": ("program_aa", "program_rehab"), "anger": ("program_anger",)}
+    _issue_name = {"substance": "Substance problem", "alcohol": "Drinking problem", "anger": "Anger and discipline problem"}
+    for _k, _row in _iss.items():
+        if not isinstance(_row, dict) or not _row.get("known") or float(_row.get("severity") or 0) < 12:
+            continue
+        _sev = float(_row.get("severity") or 0)
+        issue(
+            f"issue_{_k}",
+            "critical" if _sev >= 60 else "warning",
+            "personal",
+            _issue_name.get(_k, _k),
+            f"{int(_row.get('incidents') or 0)} incident(s) so far. Untreated, it costs him on the ice and can blow up publicly.",
+            _issue_fix.get(_k, ()),
         )
 
     issues.sort(key=lambda i: -_MEETING_SEVERITY_RANK.get(i["severity"], 0))
@@ -15530,7 +16288,8 @@ def get_player_meeting_detail(session: Any, player_id: str) -> Dict[str, Any]:
         "emotion": player_emotion(session, str(player_id), ctx.get("entity")),
         "life_feed": list(reversed(list(((ctx.get("entity") or {}).get("life_feed") or [])[-10:]))),
         "closest_teammates": player_closest_teammates(session, str(player_id)),
-        "directives": _gm_directives_view(ctx.get("player"), day) + _gm_goals_view(session, str(player_id)),
+        "directives": _gm_directives_view(ctx.get("player"), day, session) + _gm_goals_view(session, str(player_id)),
+        "programs": _gm_programs_view(session, ctx),
     }
 
 
@@ -15543,11 +16302,20 @@ def _gm_goals_view(session: Any, player_id: str) -> List[Dict[str, Any]]:
         return []
 
 
-def _gm_directives_view(player: Any, day: int) -> List[Dict[str, Any]]:
+def _gm_programs_view(session: Any, ctx: Dict[str, Any]) -> Dict[str, Any]:
+    try:
+        from app.sim_engine.franchise.player_directives import programs_view  # noqa: WPS433
+
+        return programs_view(session, ctx.get("player"), ctx.get("entity"))
+    except Exception:
+        return {}
+
+
+def _gm_directives_view(player: Any, day: int, session: Any = None) -> List[Dict[str, Any]]:
     try:
         from app.sim_engine.franchise.player_directives import directives_view  # noqa: WPS433
 
-        rows = directives_view(player, day) if player is not None else []
+        rows = directives_view(player, day, session) if player is not None else []
     except Exception:
         rows = []
     try:

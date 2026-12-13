@@ -27,8 +27,10 @@ from typing import Dict, List, Sequence, Tuple
 
 # Bars on the 0–99 scale. 72 is a call-up / short look. 80 is a player who
 # can stay above replacement long enough to reach 500 games.
-NHL_GAME_BAR = 72.0
-CAREER_BAR = 80.0
+# These bars move with the potential numbers. They only decide which
+# prospects are career / fringe / miss. The rating on the card is the center.
+NHL_GAME_BAR = 82.0
+CAREER_BAR = 90.0
 
 # Round averages the curves were fit to (1963–2024 games; 2005–2022 careers).
 HISTORICAL_NHL_BY_ROUND: Tuple[float, ...] = (0.888, 0.680, 0.525, 0.417, 0.334, 0.306, 0.254)
@@ -60,6 +62,7 @@ class DraftTalentProfile:
     potential: int
     kind: str
     tier: str
+    character: str = "average"
 
 
 def p_short_leq(short: float) -> float:
@@ -108,19 +111,31 @@ def _center_potential(kind: str, pick: int) -> float:
     x = max(0.0, float(pick) - 1.0)
     if kind == "career":
         # 1st-overall hit is a star. A 7th-round hit is a real NHLer, not a 97.
-        return 86.2 + 10.5 / (1.0 + (x / 12.0) ** 1.25)
+        # Past the first round the center eases from ~100 to ~96.5: a late "career"
+        # roll used to read 95-99 POT (clamped), so every class had a pile of late
+        # gems. The fade keeps round 1 unchanged.
+        return 100.0 + 8.0 / (1.0 + (x / 12.0) ** 1.25) - 3.5 * (1.0 - math.exp(-x / 45.0))
     if kind == "fringe":
         # Clears a cup of coffee much more often than a 500-game career.
         # The middle rounds sit a little higher than a straight ramp so a
         # third-round fringe player still has a real chance to play.
-        return 75.6 + 4.6 / (1.0 + (x / 55.0) ** 0.90)
-    return 62.0 + 9.0 / (1.0 + (x / 28.0) ** 0.95)
+        # Trimmed 1.5 past the first round (fades in): once signed juniors actually
+        # developed, too many fringe ceilings finished as NHL regulars.
+        return 89.0 + 4.2 / (1.0 + (x / 55.0) ** 0.90) - 1.5 * (1.0 - math.exp(-x / 40.0))
+    # Misses trimmed 3 past the first round. With development working, 52% of
+    # late-rounders were finishing at NHL-depth level (75+); now about 40%.
+    return 75.0 + 8.0 / (1.0 + (x / 28.0) ** 0.95) - 3.0 * (1.0 - math.exp(-x / 40.0))
 
 
 def _base_overall(pick: int) -> float:
-    """Draft-day overall. Top of the draft is close to the NHL. The tail is flat."""
+    """Draft-day overall. Top of the draft is close to the NHL. The tail is flat.
+
+    Prospects were reading a few points soft on the board and in scouting. Floor is
+    lifted about +3 across the class (#1 ~84.5, late rounds ~63) while keeping the
+    same cliff-then-flat shape so growth headroom to potential still exists.
+    """
     x = max(0.0, float(pick) - 1.0)
-    return 51.5 + 26.5 / (1.0 + (x / 24.0) ** 1.15)
+    return 62.0 + 24.0 / (1.0 + (x / 24.0) ** 1.15) - 1.5 * math.exp(-x / 30.0)
 
 
 def _scaled_targets(pick: int, strength: str, depth: str) -> Tuple[float, float]:
@@ -187,13 +202,13 @@ def _sample_potential(rng: random.Random, kind: str, pick: int) -> int:
     center = _center_potential(kind, pick)
     if kind == "career":
         a, b = (2.5, 1.45) if pick <= 12 else (1.55, 2.35)
-        span = 3.4
+        span = 6.5
     elif kind == "fringe":
         a, b = (2.1, 2.0)
-        span = 2.8
+        span = 5.5
     else:
         a, b = (1.8, 2.4)
-        span = 2.4
+        span = 4.8
     mean = a / (a + b)
     tilt = rng.betavariate(a, b) - mean
     pot = center + tilt * span
@@ -203,7 +218,7 @@ def _sample_potential(rng: random.Random, kind: str, pick: int) -> int:
         pot += rng.uniform(1.5, 3.5)
     elif kind == "fringe" and rng.random() < 0.04:
         pot += rng.uniform(1.0, 2.2)
-    return int(max(56, min(97, round(pot))))
+    return int(max(68, min(99, round(pot))))
 
 
 def _sample_overall(rng: random.Random, kind: str, pick: int, potential: int, strength: str) -> float:
@@ -222,7 +237,7 @@ def _sample_overall(rng: random.Random, kind: str, pick: int, potential: int, st
     ovr = min(ovr, float(potential) - 5.0)
     if pick > DRAFT_PICKS:
         ovr -= min(6.0, (pick - DRAFT_PICKS) / 40.0)
-    return max(46.0, min(83.0, ovr))
+    return max(50.0, min(88.0, ovr))
 
 
 def _tier_for(kind: str, potential: int, overall: float, pick: int) -> str:
@@ -247,6 +262,33 @@ def _tier_for(kind: str, potential: int, overall: float, pick: int) -> str:
     if pick <= DRAFT_PICKS:
         return "round5_7"
     return "pool"
+
+
+def _roll_character(rng: random.Random, slot: int = 999) -> str:
+    """High and low character show up in every round, not only at the top.
+
+    Low character is a touch likelier among the most gifted (slots 1-40): the
+    talented kid with red flags who scares teams off is a draft-day staple.
+    """
+    u = rng.random()
+    low = 0.20 if slot <= 40 else 0.15
+    if u < 0.16:
+        return "high"
+    if u < 0.16 + low:
+        return "low"
+    return "average"
+
+
+def _character_swing(rng: random.Random, character: str) -> Tuple[float, float]:
+    """(potential, overall). A leader climbs. A concern drops him off the line."""
+    if character == "high":
+        return rng.uniform(4.0, 8.0), rng.uniform(1.4, 3.8)
+    if character == "low":
+        # The talent is real; the risk is how much of it he ever uses. That is
+        # rolled in development (character outcome), not taken off his card, so a
+        # gifted red-flag kid looks gifted and slides because teams fear the rest.
+        return rng.uniform(-1.0, 2.5), rng.uniform(-0.6, 1.2)
+    return rng.uniform(-1.6, 1.6), rng.uniform(-0.9, 0.9)
 
 
 def _draw_kind(rng: random.Random, qc: float, qf: float) -> str:
@@ -290,6 +332,22 @@ def _shift_talent_pockets(rng: random.Random, kinds: List[str]) -> None:
         kinds[b] = demote[kinds[b]]
 
 
+def _project_overall(rng: random.Random, slot: int, potential: int, overall: float) -> float:
+    """A late-board prospect with a star ceiling is a project, not a ready-made steal.
+
+    Outside the top ~40, a 93+ POT card (a "career" roll this deep) arrives raw:
+    draft-day overall in the low-to-high 50s, lower the higher the ceiling, so he
+    reads as a long-shot swing that needs years of development.
+    """
+    if slot <= 40 or potential < 93:
+        return overall
+    # 93 POT -> 55-60, 97+ -> about 51-56; ramps in from slot 41 to 70.
+    ramp = min(1.0, (slot - 40) / 30.0)
+    top = 60.0 - 1.0 * min(4.0, potential - 93)
+    target = rng.uniform(top - 5.0, top)
+    return round(max(46.0, overall - ramp * max(0.0, overall - target)), 2)
+
+
 def build_draft_manifest(
     n: int,
     rng: random.Random,
@@ -322,15 +380,29 @@ def build_draft_manifest(
 
     profiles: List[DraftTalentProfile] = []
     for r, kind in enumerate(kinds, start=1):
-        potential = _sample_potential(rng, kind, r)
-        overall = _sample_overall(rng, kind, r, potential, strength)
+        character = _roll_character(rng, r)
+        d_pot, d_ovr = _character_swing(rng, character)
+        if character == "high" and d_pot > 0 and r > 32:
+            # A leader's +4-8 card bump turned ~12 fringe kids a class into 94+ POT
+            # late-round "gems". Past round 1 it fades to about half (+2-4).
+            d_pot *= 0.5 + 0.5 * math.exp(-(r - 32) / 24.0)
+        # One player at a time. A leader or a concern moves this card.
+        # Nothing here lifts or drops the picks around him.
+        potential = _sample_potential(rng, kind, r) + d_pot
+        potential_i = int(max(64, min(99, round(potential))))
+        overall = _sample_overall(rng, kind, r, potential_i, strength) + d_ovr
+        overall = max(46.0, min(88.0, overall))
+        overall = min(overall, float(potential_i) - 4.0)
+        overall = max(46.0, overall)
+        overall = _project_overall(rng, r, potential_i, overall)
         profiles.append(
             DraftTalentProfile(
                 slot=r,
                 overall=round(overall, 2),
-                potential=int(potential),
+                potential=potential_i,
                 kind=kind,
-                tier=_tier_for(kind, int(potential), overall, r),
+                tier=_tier_for(kind, potential_i, overall, r),
+                character=character,
             )
         )
     return profiles

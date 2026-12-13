@@ -589,37 +589,58 @@ def _partnered(life: Dict[str, Any]) -> bool:
     return str(life.get("relationship_status") or "single") not in ("single", "")
 
 
+_LIFE_HEADLINES = {
+    "family_stress_spillover": ("Things at home are hard for {name} right now, people close to him say",
+                                "{name} has had a lot on his plate away from the rink",
+                                "Teammates rallying around {name} through a tough stretch at home"),
+    "sleep_recovery_hit": ("{name} has looked exhausted at morning skate",
+                           "Running on fumes: {name} isn't sleeping, and it shows",
+                           "Late nights and early flights are catching up with {name}"),
+    "media_backlash": ("{name} is reading the comments, and it's getting to him",
+                       "The online pile-on is getting under {name}'s skin",
+                       "{name} deleted the app after the latest fan meltdown, friends say"),
+    "relocation_family_strain": ("The move hasn't been easy on {name}'s family",
+                                 "{name}'s family still hasn't settled into the new city",
+                                 "Homesick? {name}'s family is struggling with the move"),
+    "housing_instability": ("{name} is still living out of a hotel",
+                            "{name}'s house hunt has turned into a saga",
+                            "Moving boxes and short-term rentals: {name} still isn't settled"),
+    "partner_friction": ("Trouble at home for {name}? Friends say things are tense",
+                         "{name} has been noticeably quiet lately, and it isn't about hockey",
+                         "People around {name} say his personal life is in a rough patch"),
+    "financial_pinch": ("{name}'s side business has turned into a headache",
+                        "That restaurant investment isn't going well for {name}",
+                        "{name} got burned on an investment, people around him say"),
+    "family_milestone": ("Big news at home has {name} walking on air",
+                         "{name} is all smiles after some family news",
+                         "Good things are happening off the ice for {name}"),
+    "belonging_reset": ("{name} just bought a place, and he's telling everyone he's staying",
+                        "{name} is falling for the city, friends say",
+                        "Putting down roots: {name} is finally feeling at home"),
+    "mentorship_click": ("A veteran took {name} under his wing, and it's working",
+                         "Who's been mentoring {name}? The answer surprised people",
+                         "{name}'s new mentor is a big reason for his turnaround"),
+    "confidence_surge": ("{name} is walking with a swagger again",
+                         "Something clicked for {name}, and teammates can tell",
+                         "{name} is the loosest guy in the room right now"),
+}
+
+
 def _compose_life_headline(rule_id: str, entity: Dict[str, Any], fields: Dict[str, float], positive: bool) -> str:
+    """Life beats read like what people actually say about a player, not a stat readout."""
+    import zlib
+
     name = _name(entity)
-    stress = fields.get("personal_stress", 0)
-    if rule_id == "family_stress_spillover":
-        return f"Home-life pressure is following {name} to the rink"
-    if rule_id == "sleep_recovery_hit":
-        return f"Poor recovery is showing up in {name}'s daily routine"
-    if rule_id == "media_backlash":
-        return f"Online noise is getting under {name}'s skin"
-    if rule_id == "relocation_family_strain":
-        return f"Family adjustment strain is weighing on {name}"
-    if rule_id == "housing_instability":
-        return f"Unsettled home life is adding background stress for {name}"
-    if rule_id == "partner_friction":
-        return f"Relationship tension is spilling into {name}'s week"
-    if rule_id == "financial_pinch":
-        return f"Off-ice expenses are nagging at {name}"
     if rule_id == "community_lift":
         headline, _ = community_event_copy(name, str((entity.get("team_name") or entity.get("team") or "the club")), str(entity.get("player_id") or entity.get("id") or ""))
         return headline
-    if rule_id == "family_milestone":
-        return f"Positive family news is energizing {name}"
-    if rule_id == "belonging_reset":
-        return f"{name} is feeling more rooted in the city"
-    if rule_id == "mentorship_click":
-        return f"A veteran conversation is clicking for {name}"
-    if rule_id == "confidence_surge":
-        return f"Confidence is trending up for {name}"
+    opts = _LIFE_HEADLINES.get(rule_id)
+    if opts:
+        seed = zlib.crc32(f"{name}|{rule_id}|{len((entity.get('life') or {}).get('minor_event_history') or [])}".encode("utf-8"))
+        return opts[seed % len(opts)].format(name=name)
     if positive:
-        return f"A personal bright spot for {name}"
-    return f"Off-ice friction affecting {name}'s focus"
+        return f"Good things are happening off the ice for {name}"
+    return f"Something's bothering {name} away from the rink"
 
 
 # How hard a life beat actually lands (storyline_engine applies these to the rule's
