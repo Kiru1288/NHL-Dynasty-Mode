@@ -1,0 +1,106 @@
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd { width: min(1240px, 96vw) !important; max-width: none !important; height: min(860px, 94vh) !important; max-height: none !important; margin: auto !important; padding: 0 !important; overflow: hidden !important; color: #eef3ff !important; background: #0d1b45 !important; border: 4px solid #0a0f22 !important; box-shadow: 0 0 0 3px #ffd84a, 10px 10px 0 rgba(0, 0, 0, .45) !important; font: 700 16px/1.35 "Nunito", sans-serif !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd[open] { display: flex !important; flex-direction: column !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd:focus { outline: none !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd::backdrop::backdrop { background: rgba(4, 8, 24, .82) !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd :is(h2, h3, h4, p, ul, li) { margin: 0 !important; padding: 0 !important; list-style: none !important; background: none !important; text-shadow: none !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd button { margin: 0 !important; font: inherit !important; text-align: left !important; text-transform: none !important; letter-spacing: 0 !important; border-radius: 0 !important; text-shadow: none !important; cursor: pointer !important; clip-path: none !important; min-height: 0 !important; min-width: 0 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd button:focus-visible { outline: 3px solid #ffd84a !important; outline-offset: 2px !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd button:disabled { cursor: default !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-top { flex: 0 0 auto !important; display: flex !important; align-items: center !important; gap: 18px !important; padding: 12px 18px !important; background: #08112f !important; border: 0 !important; border-bottom: 3px solid #0a0f22 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-top h2 { font: 400 28px/1 "Luckiest Guy", sans-serif !important; color: #ffd84a !important; letter-spacing: .02em !important; padding-top: 5px !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-top p { color: #b9c7ee !important; font-size: 15px !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-close { margin-left: auto !important; padding: 8px 16px !important; font-weight: 900 !important; color: #eef3ff !important; background: #24366f !important; border: 2px solid #5f78c4 !important; box-shadow: none !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-close:hover { background: #32488f !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-error { padding: 10px 18px !important; color: #fff !important; background: #a32318 !important; font-weight: 800 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-empty { padding: 28px 22px !important; font-size: 19px !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-main { flex: 1 1 auto !important; min-height: 0 !important; display: grid !important; grid-template-columns: 290px minmax(0, 1fr) !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-list { min-height: 0 !important; overflow-y: auto !important; display: flex !important; flex-direction: column !important; background: #0a1538 !important; border-right: 3px solid #0a0f22 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-list button { flex: 0 0 auto !important; display: flex !important; align-items: center !important; gap: 10px !important; padding: 9px 12px !important; color: #dbe4ff !important; background: transparent !important; border: 0 !important; border-bottom: 2px solid #15255a !important; border-left: 6px solid transparent !important; box-shadow: none !important; transform: none !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-list button:hover { background: #152863 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-list button[aria-pressed="true"] { color: #fff !important; background: #1d3785 !important; border-left-color: #ffd84a !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-face { flex: 0 0 auto !important; width: 44px !important; height: 44px !important; overflow: hidden !important; background: #2a4390 !important; border: 2px solid #0a0f22 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-face .player-headshot { width: 100% !important; height: 100% !important; min-width: 0 !important; min-height: 0 !important; max-width: none !important; border: 0 !important; border-radius: 0 !important; background: none !important; box-shadow: none !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-face .player-headshot :is(.ph-flag, .ph-number, .ph-badge) { display: none !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-face .player-headshot img { border-radius: 0 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-who { flex: 1 1 auto !important; min-width: 0 !important; display: flex !important; flex-direction: column !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-who strong { font-size: 16.5px !important; font-weight: 900 !important; line-height: 1.2 !important; overflow: hidden !important; text-overflow: ellipsis !important; white-space: nowrap !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-who small { overflow: hidden !important; text-overflow: ellipsis !important; font-size: 13.5px !important; font-weight: 700 !important; color: #a9b9e6 !important; white-space: nowrap !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-list em { flex: 0 0 auto !important; padding: 3px 7px !important; font: 900 12.5px/1.2 "Nunito", sans-serif !important; color: #08112f !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-list em.is-granted { background: #63e08c !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-list em.is-declined { background: #ff9d8f !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-detail { min-height: 0 !important; overflow-y: auto !important; display: flex !important; flex-direction: column !important; gap: 14px !important; padding: 16px 18px 0 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-detail.is-loading { opacity: .5 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-hero { display: grid !important; grid-template-columns: minmax(0, 1fr) auto auto !important; align-items: center !important; gap: 18px !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-id h3 { font: 400 34px/1 "Luckiest Guy", sans-serif !important; color: #fff !important; padding-top: 5px !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-id p { margin-top: 4px !important; color: #c3d0f4 !important; font-size: 16px !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-odds { display: flex !important; align-items: center !important; gap: 12px !important; padding: 8px 14px !important; background: #08112f !important; border: 3px solid currentColor !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-odds b { font: 400 38px/1 "Luckiest Guy", sans-serif !important; padding-top: 6px !important; color: inherit !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-odds span { display: flex !important; flex-direction: column !important; font-weight: 900 !important; font-size: 16px !important; color: #fff !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-odds small { font-size: 13.5px !important; font-weight: 700 !important; color: #b9c7ee !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .is-good { color: #7ff0a4 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .is-even { color: #ffd84a !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .is-poor, html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .is-bad { color: #ff9d8f !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-go { flex: 0 0 auto !important; padding: 13px 20px !important; font-size: 18px !important; font-weight: 900 !important; text-align: center !important; color: #1a1300 !important; background: #ffd84a !important; border: 3px solid #0a0f22 !important; box-shadow: 0 4px 0 #0a0f22 !important; transform: none !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-go:hover { background: #ffe67d !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-go:active { transform: translateY(3px) !important; box-shadow: 0 1px 0 #0a0f22 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-go:disabled { color: #9fb0dd !important; background: #24366f !important; box-shadow: none !important; transform: none !important; opacity: 1 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-answer { padding: 11px 14px !important; color: #fff !important; background: #125a34 !important; border-left: 8px solid #63e08c !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-answer.is-no { background: #6d211b !important; border-left-color: #ff9d8f !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-answer > strong { font: 400 22px/1 "Luckiest Guy", sans-serif !important; color: #fff !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-answer p { font-size: 16.5px !important; color: #fff !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-answer ul { display: grid !important; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)) !important; gap: 3px 18px !important; margin-top: 4px !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-answer li b { display: inline-block !important; min-width: 40px !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-answer li.is-yes { color: #a9ffc4 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-answer li.is-no { color: #ffd2cb !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-locked { padding: 10px 14px !important; background: #24366f !important; border-left: 8px solid #ffd84a !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd h4 { font: 900 17px/1.2 "Nunito", sans-serif !important; color: #ffd84a !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-mind { display: flex !important; flex-direction: column !important; gap: 7px !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-mind ul { display: flex !important; flex-wrap: wrap !important; gap: 7px !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-mind li { display: flex !important; align-items: center !important; gap: 8px !important; padding: 5px 11px 5px 6px !important; color: #fff !important; background: #1a2f70 !important; font-size: 15.5px !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-mind li::first-letter { text-transform: uppercase !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-mind li b { min-width: 34px !important; padding: 2px 5px !important; text-align: center !important; color: #08112f !important; background: #7ff0a4 !important; font-weight: 900 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-mind li.is-bad b { background: #ff9d8f !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-clubs { display: flex !important; flex-direction: column !important; gap: 9px !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-bar { display: flex !important; align-items: center !important; justify-content: space-between !important; gap: 12px !important; flex-wrap: wrap !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-bar div { display: flex !important; gap: 0 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-bar button { padding: 7px 14px !important; font-weight: 800 !important; font-size: 15px !important; color: #c3d0f4 !important; background: #13225a !important; border: 2px solid #2f458f !important; margin-left: -2px !important; box-shadow: none !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-bar button[aria-pressed="true"] { color: #1a1300 !important; background: #ffd84a !important; border-color: #ffd84a !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-grid { display: grid !important; grid-template-columns: repeat(auto-fill, minmax(262px, 1fr)) !important; gap: 8px !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-club { display: grid !important; grid-template-columns: 46px minmax(0, 1fr) !important; grid-template-rows: auto auto !important; column-gap: 11px !important; align-items: center !important; padding: 9px 12px 9px 9px !important; color: #fff !important; background: #13225a !important; border: 3px solid #2a3f88 !important; box-shadow: none !important; transform: none !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-club:hover { background: #1b3076 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-club[aria-pressed="true"] { background: #274aa8 !important; border-color: #ffd84a !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-logo { grid-row: 1 / span 2 !important; width: 46px !important; height: 46px !important; object-fit: contain !important; display: grid !important; place-items: center !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-club-name { display: flex !important; align-items: baseline !important; justify-content: space-between !important; gap: 8px !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-club-name strong { min-width: 0 !important; font-size: 16px !important; font-weight: 900 !important; overflow: hidden !important; text-overflow: ellipsis !important; white-space: nowrap !important; color: #fff !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-club-name b { font: 400 21px/1 "Luckiest Guy", sans-serif !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-club.is-good .tpd-club-name b { color: #7ff0a4 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-club.is-even .tpd-club-name b { color: #ffd84a !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-club.is-poor .tpd-club-name b { color: #ff9d8f !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-why { display: flex !important; flex-direction: column !important; min-height: 38px !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-why small { font-size: 14px !important; font-weight: 700 !important; line-height: 1.35 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-none { color: #c3d0f4 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-line { font-size: 15px !important; color: #dbe4ff !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-line b { color: #7ff0a4 !important; margin-right: 6px !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-line.is-no b { color: #ff9d8f !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-foot { position: sticky !important; bottom: 0 !important; display: flex !important; align-items: center !important; gap: 12px !important; margin: auto -18px 0 !important; padding: 11px 18px 14px !important; background: #08112f !important; border: 0 !important; border-top: 3px solid #0a0f22 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-foot small { flex: 1 1 auto !important; color: #b9c7ee !important; font-size: 14.5px !important; font-weight: 700 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-clear { padding: 10px 14px !important; font-weight: 800 !important; color: #eef3ff !important; background: transparent !important; border: 2px solid #5f78c4 !important; box-shadow: none !important; }
+@media (max-width: 900px) {
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd { width: 100vw !important; height: 100dvh !important; border: 0 !important; box-shadow: none !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-top { padding: 10px 12px !important; gap: 10px !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-top h2 { font-size: 21px !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-top p { display: none !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-main { grid-template-columns: minmax(0, 1fr) !important; grid-template-rows: auto minmax(0, 1fr) !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-list { flex-direction: row !important; overflow-x: auto !important; overflow-y: hidden !important; border-right: 0 !important; border-bottom: 3px solid #0a0f22 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-list button { border-left: 0 !important; border-bottom: 5px solid transparent !important; padding: 8px 10px !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-list button[aria-pressed="true"] { border-bottom-color: #ffd84a !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-detail { padding: 12px 12px 0 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-hero { grid-template-columns: minmax(0, 1fr) auto !important; gap: 10px !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-id { grid-column: 1 / -1 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-id h3 { font-size: 27px !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-odds { padding: 6px 10px !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-odds b { font-size: 30px !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-go { padding: 12px 14px !important; font-size: 16.5px !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-foot { margin: auto -12px 0 !important; padding: 10px 12px !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) dialog.tpd .tpd-foot small { font-size: 13.5px !important; }
+}

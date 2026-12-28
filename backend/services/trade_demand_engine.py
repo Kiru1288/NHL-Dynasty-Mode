@@ -263,10 +263,10 @@ REASON_COPY = {
         "body": "{name} is fed up with being shopped and has formally requested a move.",
     },
     "locker_room_disruptor": {
-        "headline": "LOCKER-ROOM DISRUPTOR — {name} torpedoes the room",
+        "headline": "{name} is done here and wants out",
         "body": (
-            "{name} has gone nuclear. Unwilling to be reasoned with, he is trying to force a "
-            "move even if it burns bridges and torpedoes his own value."
+            "{name} has stopped listening to management and is pushing for a trade in front of "
+            "his teammates. Other clubs know it, so offers for him will be lower."
         ),
     },
     "political_canada": {
@@ -1278,7 +1278,7 @@ def _pick_demand_copy(
     )
     detail = ""
     if years is not None:
-        detail = f" ({int(years)} years left on his deal)"
+        detail = f" ({int(years)} year{'' if int(years) == 1 else 's'} left on his deal)"
     headline = str(pick.get("headline") or base.get("headline", "")).format(name=name, phrase=phrase, agent=agent_name)
     body = str(pick.get("body") or base.get("body", "")).format(
         name=name, phrase=phrase, agent=agent_name, detail=detail
@@ -1569,6 +1569,9 @@ def _maybe_offer_trade_opportunity(
     try:
         if stage < 1 or before <= 0:
             return
+        # Past the deadline / in the playoffs nobody can be bought: no "buying chance" call.
+        if get_trade_deadline_context(session).get("past_deadline"):
+            return
         drop = (float(before) - float(after)) / float(before)
         if drop < OPPORTUNITY_MIN_DROP or _player_ovr(player) < OPPORTUNITY_MIN_OVR:
             return
@@ -1671,6 +1674,15 @@ def _process_trade_demand_day(session: Any, calendar_idx: int, day_meta: Optiona
         budget = 1.0
     else:
         budget = float(getattr(session, "_trade_demand_open_budget", 0.0) or 0.0) + DEMAND_OPEN_BUDGET_PER_DAY
+    # The league-wide pace of new requests follows the Trade Requests rule / slider;
+    # a fixed pace swallowed everything above the default.
+    try:
+        from services.league_governance import trade_demand_multiplier as _tdm
+
+        budget += DEMAND_OPEN_BUDGET_PER_DAY * (float(_tdm(session)) - 1.0)
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
+    budget = max(0.0, budget)
     setattr(session, "_trade_demand_open_budget", budget)
     warnings: List[Dict[str, Any]] = []
     demand_candidates: List[Tuple[float, Any, Any, Dict[str, Any], str]] = []

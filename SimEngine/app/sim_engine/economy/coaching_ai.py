@@ -641,7 +641,13 @@ def _systems_stat_profile(team: Any) -> Dict[str, float]:
     try:
         from app.sim_engine.systems.tactics import stat_profile
 
-        return stat_profile(team)
+        prof = stat_profile(team)
+        extra = getattr(team, "_series_fx", None)  # tonight's playoff plan (services/series_room.py)
+        read = getattr(team, "_book_fx", None)  # how well the league has read this club (services/the_book.py)
+        for fx in (extra, read):
+            if isinstance(fx, dict) and prof:
+                prof = {**prof, **{k: float(prof.get(k, 1.0)) * float(v) for k, v in fx.items()}}
+        return prof
     except Exception:
         return {}
 

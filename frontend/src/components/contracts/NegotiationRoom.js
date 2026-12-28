@@ -83,6 +83,80 @@ export function NegotiationTranscript({ lines = [], pending = false, agentName =
   );
 }
 
+export const CLAUSES = [
+  ["None", "None", "You can trade him anywhere."],
+  ["M-NTC", "Limited no-trade", "He can block trades to some clubs."],
+  ["NTC", "No-trade", "He can block any trade."],
+  ["NMC", "No-move", "He can block trades, waivers and the minors."],
+];
+export const clauseLabel = (code) => CLAUSES.find(([k]) => k === String(code || "None").toUpperCase())?.[1] || "";
+const yearsText = (n) => (Number(n) ? `${n} ${Number(n) === 1 ? "year" : "years"}` : "");
+export const termText = (n, clause) => [yearsText(n), clause && clause !== "None" ? clauseLabel(clause).toLowerCase() : ""].filter(Boolean).join(", ");
+
+/** What to change so he signs, in plain words. */
+export function dealAdvice({ accept, waits = false, interest, cut, offer = {}, want = {}, rival = null, reason = "", show = money }) {
+  const gap = Number(offer.aav) - Number(want.aav);
+  if (accept && waits) return { tone: "yes", title: "He'd likely say yes", help: "He'll want a day or two to think. Pay more for an instant yes." };
+  if (accept) return { tone: "yes", title: "He'd sign this", help: gap > 0.05 ? `You're paying ${show(gap)} more than he asks.` : "Make the offer to lock it in." };
+  const fixes = [];
+  if (gap < -0.004) fixes.push(`${show(-gap)} more a year`);
+  if (Number(want.years) && Number(offer.years) !== Number(want.years)) fixes.push(yearsText(want.years));
+  if (want.clause && want.clause !== "None" && want.clause !== offer.clause && offer.clause !== "NMC") fixes.push(`a ${clauseLabel(want.clause).toLowerCase()} clause`);
+  if (rival && Number(rival.aav_m) > Number(offer.aav)) fixes.push(`an offer that beats ${rival.team_abbrev || rival.team_name} (${show(rival.aav_m)})`);
+  const list = fixes.length > 1 ? `${fixes.slice(0, -1).join(", ")} and ${fixes[fixes.length - 1]}` : fixes[0];
+  const close = Number(interest) >= Number(cut) - 8;
+  return {
+    tone: close ? "close" : "no",
+    // Interested enough but short on terms: "Interest 68, signs at 52" can't read as a near miss on interest.
+    title: Number(interest) >= Number(cut) && list ? "He's keen, but wants more" : close ? "Close, but not yet" : "He'd say no",
+    help: list ? `He wants ${list}.` : reason || "Money isn't the problem. Win him over first.",
+  };
+}
+
+/** The top of every contract talk: who he is, what he wants, would he sign, what you offer. */
+export function DealStand({ face, name, facts = [], want, verdict, interest = null, cut = 62, tries = null, offer }) {
+  const v = Number(interest);
+  return (
+    <section className={`nd3-stand is-${verdict.tone}`} aria-label="Where the deal stands">
+      <div className="nd3-him">
+        <div className="nd3-face">{face}</div>
+        <div>
+          <h3>{name}</h3>
+          {facts.filter(Boolean).map((f) => <p key={f}>{f}</p>)}
+        </div>
+      </div>
+      <div className="nd3-num is-want">
+        <span>{want.label}</span>
+        <strong>{want.value}</strong>
+        <em>{want.note}</em>
+      </div>
+      <div className="nd3-verdict-big" aria-live="polite">
+        <h4>{verdict.title}</h4>
+        <p>{verdict.help}</p>
+        {interest != null && Number.isFinite(v) ? (
+          <div className="nd3-line">
+            <div className="nd3-line__bar">
+              <i style={{ width: `${Math.max(3, Math.min(100, v))}%` }} />
+              <s style={{ left: `${Math.min(99, cut)}%` }} />
+            </div>
+            <small>
+              <b>Interest {Math.round(v)}</b>
+              <span>Signs at {Math.round(cut)}</span>
+              {tries != null ? <span>{tries} {tries === 1 ? "no" : "no's"} left before talks end</span> : null}
+            </small>
+          </div>
+        ) : null}
+        {verdict.action || null}
+      </div>
+      <div className="nd3-num is-offer">
+        <span>You offer</span>
+        <strong>{offer.value}</strong>
+        <em>{offer.note}</em>
+      </div>
+    </section>
+  );
+}
+
 function money(v) {
   const n = Number(v);
   return Number.isFinite(n) ? `$${n.toFixed(2)}M` : "—";

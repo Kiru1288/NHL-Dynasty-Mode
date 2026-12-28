@@ -154,12 +154,20 @@ def test_year1_rights_get_a_league_and_a_scoring_line():
         stats = kid._prospect_season_stats
         ppg = int(stats["points"]) / int(stats["gp"])
         gain = season_growth_context(kid, bucket="prospect")["gain"]
-        if ppg >= 1.15:
-            assert gain >= 5.0, (kid.identity.name, ppg, gain)
-        elif ppg >= 0.75:
-            assert 1.0 <= gain <= 2.5, (kid.identity.name, ppg, gain)
+        # Every league is graded on its CHL-equivalent line (NCAA / European men's
+        # leagues score less for the same season), and tougher leagues count a bit more.
+        from app.sim_engine.progression.development import _junior_ppg_equivalent
+
+        ppg_eq, difficulty = _junior_ppg_equivalent(kid, ppg)
+        mult = 1.0 + 0.6 * (difficulty - 0.62) if difficulty > 0.70 else 1.0
+        if ppg_eq >= 1.55:
+            assert gain >= 5.0, (kid.identity.name, ppg, ppg_eq, gain)
+        elif ppg_eq >= 1.15:
+            assert gain >= 3.0, (kid.identity.name, ppg, ppg_eq, gain)
+        elif ppg_eq >= 0.75:
+            assert 0.8 <= gain <= 2.5 * mult, (kid.identity.name, ppg, ppg_eq, gain)
         else:
-            assert gain == 0.0, (kid.identity.name, ppg, gain)
+            assert gain <= (0.4 + 1.5 * max(0.0, difficulty - 0.70)) + 1e-9, (kid.identity.name, ppg, ppg_eq, gain)
         start = _ovr(kid)
         kid.season_start_ovr = start
         apply_live_overall_step(kid, season_id=2025, bucket="prospect", day=1)

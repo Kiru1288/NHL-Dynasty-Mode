@@ -6,9 +6,8 @@ One source of truth for:
 * whether a protected player may be traded to a destination right now
   (``consent_allows`` / ``clause_trade_permission``);
 * asking a player to waive — from a GM meeting (general ask) or the Trade Hub
-  (destination ask). The answer is deterministic for the player + season + waiver
-  window: a single seeded roll per window, compared against how appealing the
-  destination is. Re-asking can never re-roll;
+  (destination ask). Each ask is a fresh roll against how appealing the destination
+  is and how he feels about the club, so no player is a yes or a no in advance;
 * anti-spam: a "no" cannot be re-asked inside the same window, never sooner than
   ``REASK_MIN_DAYS`` sim days, and at most once before the trade deadline in-season.
   Every ask costs a little trust; repeated asks cost more;
@@ -35,9 +34,9 @@ from app.sim_engine.trades.trade_rules import (
     _clause_summary,
     _dest_on_list,
     _market_size,
-    _stable_unit_roll,
     _team_strength_proxy,
 )
+import random as _random
 import logging as _logging_swallow
 _swallowed_log = _logging_swallow.getLogger(__name__)
 
@@ -55,6 +54,11 @@ REPEAT_ASK_TRUST_COST = 2.5
 DECLINE_TRUST_COST = 4.0
 DECLINE_MORALE_COST = 3.0
 ACCEPT_TRUST_GAIN = 1.0
+#: How close to a yes a "no" must be before he offers a short list of clubs instead.
+COUNTER_MARGIN = 0.22
+#: A "no" reopens early once his odds have climbed this much (and two weeks have passed).
+CHANGED_MIND_GAIN = 0.15
+CHANGED_MIND_DAYS = 14
 
 _INACTIVE_STATUSES = frozenset({"used", "expired", "declined", "revoked"})
 _OFF_PHASES = frozenset({"playoffs", "postseason", "playoff_ready", "post_cup", "complete"})
@@ -435,6 +439,9 @@ def clause_trade_permission(
     # Modified NTC: approved destinations need no waiver.
     if not clause.get("nmc") and int(clause.get("mntc") or 0) > 0 and _dest_on_list(dest, approved):
         return out
+    if dest and dest in (getattr(player, "_last_wish", None) or ()):  # his last year, and he asked to go there (services/last_dance.py)
+        out["waived"] = True
+        return out
     entry = lookup_consent(waivers, pid, dest)
     if consent_allows(entry, dest, window_key=window_key, source_team_id=source_team_id):
         out.update({"waived": True, "entry": entry if isinstance(entry, dict) else None})
@@ -452,6 +459,10 @@ def clause_trade_permission(
 # ---------------------------------------------------------------------------
 # Asking
 # ---------------------------------------------------------------------------
+
+
+def _ask_roll() -> float:
+    return _random.random()
 
 
 def _reask_after(win: Dict[str, Any]) -> str:
@@ -501,43 +512,71 @@ def _broken_promises(session: Any, player_id: str) -> int:
     )
 
 
-def _relationship_adjustment(session: Any, player: Any, source_team: Any) -> Tuple[float, List[str]]:
-    """How the player's mood toward his current club shifts his willingness to move."""
+Factor = Dict[str, Any]
+
+
+def _factor(key: str, delta: float, yes: str = "", no: str = "") -> Optional[Factor]:
+    """One thing on his mind. ``yes`` / ``no`` is how it reads when it helps / hurts."""
+    if abs(delta) < 0.01:
+        return None
+    text = yes if delta > 0 else no
+    return {"key": key, "delta": round(float(delta), 3), "text": text} if text else None
+
+
+def _num(d: Any, key: str, default: float) -> float:
+    try:
+        v = (d or {}).get(key)
+        return float(default if v is None else v)
+    except (TypeError, ValueError, AttributeError):
+        return float(default)
+
+
+def _relationship_factors(session: Any, player: Any, source_team: Any) -> List[Factor]:
+    """How he feels about the club he is on today."""
     pid = str(getattr(player, "id", "") or "")
     ent = _player_entity(session, pid)
     state = dict(ent.get("state") or {})
     life = dict(ent.get("life") or {})
-    notes: List[str] = []
-    adj = 0.0
+    who = dict(ent.get("personality") or {})
+    out: List[Optional[Factor]] = []
     user_tid = str(getattr(session, "user_team_id", "") or "")
     if user_tid and _team_id(source_team) == user_tid and state:
-        trust = float(state.get("gm_trust", 55) or 55)
-        adj += (trust - 55.0) * 0.004
-        if trust >= 65:
-            notes.append("trusts management")
-        elif trust <= 42:
-            notes.append("low trust in management")
-    morale = float(state.get("morale", 55) or 55) if state else 55.0
-    if morale <= 40:
-        adj += 0.06
-        notes.append("unhappy where he is")
-    role = float(state.get("role_satisfaction", 55) or 55) if state else 55.0
-    if role <= 42:
-        adj += 0.05
-        notes.append("wants a bigger role")
-    if float(life.get("community_connection") or 0) >= 60:
-        adj -= 0.08
-        notes.append("rooted in the community")
-    if float(life.get("relocation_strain") or 0) >= 50:
-        adj -= 0.05
-        notes.append("family does not want to move")
+        trust = _num(state, "gm_trust", 55)
+        out.append(_factor("trust", (trust - 58.0) * 0.004, "trusts you", "doesn't trust you" if trust < 48 else "not sure about you yet"))
+    if state:
+        if _num(state, "morale", 60) <= 45:
+            out.append(_factor("morale", 0.07, "unhappy where he is"))
+        role = _num(state, "role_satisfaction", 60)
+        if role <= 50:
+            out.append(_factor("role_now", 0.04 + (50.0 - role) * 0.003, "wants a bigger role than he has here"))
+        elif role >= 90:
+            out.append(_factor("role_now", -0.04, no="likes his role here"))
+    if who:
+        loyal = _num(who, "loyalty", 82)
+        out.append(_factor("loyalty", -max(-0.05, min(0.07, (loyal - 84.0) * 0.006)), "not sentimental about staying", "loyal to this club"))
+    if life:
+        roots = 0.5 * _num(life, "community_connection", 76) + 0.5 * _num(life, "city_attachment", 56)
+        if roots >= 78:
+            out.append(_factor("roots", -0.08, no="settled in the city"))
+        elif roots <= 48:
+            out.append(_factor("roots", 0.04, "never settled in the city"))
+        kids = [k for k in (life.get("children") or []) if isinstance(k, dict) and str(k.get("age_bracket") or "") in ("school_age", "teen")]
+        if kids and waiver_window(session)["phase"] == "in":
+            out.append(_factor("kids", -0.05, no="kids are in the middle of a school year"))
+        if _num(life, "relocation_strain", 0) >= 50:
+            out.append(_factor("strain", -0.05, no="family is tired of moving"))
     if _broken_promises(session, pid):
-        adj -= 0.12
-        notes.append("feels promises were broken")
+        out.append(_factor("promises", -0.12, no="feels promises were broken"))
     if bool(getattr(player, "_trade_demand_active", False) or getattr(player, "trade_demand_active", False)):
-        adj += 0.35
-        notes.append("has asked out")
-    return adj, notes
+        out.append(_factor("asked_out", 0.35, "has asked out"))
+    return [f for f in out if f]
+
+
+def _relationship_adjustment(session: Any, player: Any, source_team: Any) -> Tuple[float, List[str]]:
+    """How the player's mood toward his current club shifts his willingness to move."""
+    rows = _relationship_factors(session, player, source_team)
+    rows.sort(key=lambda f: -abs(f["delta"]))
+    return sum(f["delta"] for f in rows), [f["text"] for f in rows]
 
 
 def _player_age(player: Any) -> int:
@@ -546,6 +585,197 @@ def _player_age(player: Any) -> int:
         return int(getattr(ident, "age", None) or getattr(player, "age", 28) or 28)
     except Exception:
         return 28
+
+
+_CANADA = frozenset({"MTL", "OTT", "TOR", "WPG", "CGY", "EDM", "VAN"})
+_STAGE = ("contend", "emerging", "bubble", "retool", "rebuild", "tank")
+
+
+def _abbr_of(team: Any) -> str:
+    return str(getattr(team, "abbreviation", None) or getattr(team, "abbr", None) or "").upper()
+
+
+def _points_pct(team: Any, ctx: Dict[str, Any]) -> Optional[float]:
+    """This season's points percentage once ten games are in, else None."""
+    st = ctx.get("standings")
+    rec = (getattr(st, "records", None) or {}).get(_team_id(team)) if st is not None and team is not None else None
+    try:
+        gp = int(getattr(rec, "gp", 0) or 0)
+        if gp < 10:
+            return None
+        return float(getattr(rec, "points", None) or getattr(rec, "pts", 0) or 0) / (2.0 * gp)
+    except (TypeError, ValueError):
+        return None
+
+
+def _ovr99(player: Any) -> float:
+    try:
+        fn = getattr(player, "ovr", None)
+        v = float(fn() if callable(fn) else fn or 0.0)
+        return v * 99.0 if v <= 1.5 else v
+    except Exception:
+        return 0.0
+
+
+def _bucket(player: Any) -> str:
+    pos = getattr(getattr(player, "identity", None), "position", None) or getattr(player, "position", "")
+    pos = str(getattr(pos, "value", pos) or "").upper()
+    return "G" if pos.startswith("G") else "D" if pos in ("D", "LD", "RD") else "F"
+
+
+def _depth_rank(player: Any, team: Any) -> Optional[int]:
+    """Where he would sit on that club's depth chart at his position (1 = the best man)."""
+    b, mine, pid = _bucket(player), _ovr99(player), str(getattr(player, "id", "") or "")
+    same = [p for p in list(getattr(team, "roster", None) or []) if str(getattr(p, "id", "") or "") != pid and _bucket(p) == b]
+    return 1 + sum(1 for p in same if _ovr99(p) > mine) if same else None
+
+
+def _job(bucket: str, rank: int) -> Tuple[int, str]:
+    """(tier, words) for a depth-chart spot. Tier 0 is the best job."""
+    if bucket == "G":
+        return (0, "the starter's net") if rank <= 1 else (2, "a backup's job")
+    size = 2 if bucket == "D" else 3
+    tier = min(3, (rank - 1) // size)
+    noun = "pair" if bucket == "D" else "line"
+    return tier, ("a top-%s job" % noun, "a second-%s job" % noun, "a third-%s job" % noun, "a depth role")[tier]
+
+
+def _played_for(player: Any, team: Any) -> int:
+    name = str(getattr(team, "name", "") or "").lower()
+    city = str(getattr(team, "city", "") or "").lower()
+    ab = _abbr_of(team)
+    stats = getattr(player, "career_stats", None)
+    rows = stats.get("seasons") if isinstance(stats, dict) else None
+    n = 0
+    for r in rows or []:
+        if not isinstance(r, dict) or str(r.get("league") or "NHL").upper() != "NHL":
+            continue
+        t = str(r.get("team") or "").lower()
+        if (ab and str(r.get("team_abbrev") or "").upper() == ab) or (name and t and (t == name or (city and city in t and t.endswith(name)))):
+            n += 1
+    return n
+
+
+def _club_draw(player: Any, team: Any, ctx: Dict[str, Any]) -> float:
+    """A small, steady personal feeling about one club. Different for every player, club and window."""
+    from app.sim_engine.trades.trade_rules import _stable_unit_roll
+
+    key = f"draw|{getattr(player, 'id', '')}|{ctx.get('season_year', '')}|{ctx.get('clause_window_key', '')}|{_team_id(team)}"
+    return (_stable_unit_roll(key) - 0.5) * 0.16
+
+
+def leaving_factors(player: Any, *, source_team: Any, context: Optional[Dict[str, Any]] = None) -> List[Factor]:
+    """Reasons to go or stay that have nothing to do with which club is asking."""
+    ctx = context or {}
+    session = ctx.get("session")
+    age = _player_age(player)
+    out: List[Optional[Factor]] = []
+    pct = _points_pct(source_team, ctx) if source_team is not None else None
+    hurry = 1.4 if age >= 31 else 1.0 if age >= 27 else 0.7
+    if pct is not None:
+        out.append(_factor("club_form", max(-0.14, min(0.14, (0.54 - pct) * 0.8)) * hurry, "your club is losing", "your club is winning"))
+    window = str(getattr(source_team, "gm_window", None) or getattr(source_team, "window", "") or "").lower()
+    if ("rebuild" in window or "tank" in window) and age >= 28:
+        out.append(_factor("club_stage", 0.08 * hurry, "doesn't have time for a rebuild"))
+    c = getattr(player, "contract", None)
+    get = (lambda k: c.get(k)) if isinstance(c, dict) else (lambda k: getattr(c, k, None))
+    try:
+        left, total = int(get("years_remaining") or 0), int(get("years") or 0)
+    except (TypeError, ValueError):
+        left = total = 0
+    if left == 1:
+        out.append(_factor("term", 0.05, "deal is up this summer, so he'll listen"))
+    elif left >= 5 and left >= total:
+        out.append(_factor("term", -0.10, no="just signed here to stay"))
+    if session is not None:
+        days = ctx.get("days_to_deadline")
+        try:
+            if left == 1 and days is not None and 0 <= int(days) <= 14 and pct is not None and pct < 0.52:
+                out.append(_factor("deadline", 0.08, "wants a playoff run before the deadline"))
+        except (TypeError, ValueError):
+            pass
+    return [f for f in out if f]
+
+
+def club_factors(player: Any, *, source_team: Any, destination_team: Any, context: Optional[Dict[str, Any]] = None) -> List[Factor]:
+    """What he thinks of one club: winning, the job, the city, home, old friends."""
+    ctx = context or {}
+    session = ctx.get("session")
+    pid = str(getattr(player, "id", "") or "")
+    who = dict((_player_entity(session, pid) if session is not None else {}).get("personality") or {})
+    age = _player_age(player)
+    hunger = 1.0 + max(-0.4, min(0.4, (_num(who, "competitiveness", 84) - 84.0) * 0.04))
+    if age >= 31:
+        hunger *= 1.35
+    elif age <= 25:
+        hunger *= 0.75
+    out: List[Optional[Factor]] = []
+
+    window = str(getattr(destination_team, "gm_window", None) or getattr(destination_team, "window", "") or "").lower()
+    stage = next((k for k in _STAGE if k in window), "")
+    move = {"contend": 0.14, "emerging": 0.05, "bubble": 0.02, "retool": -0.02, "rebuild": -0.15, "tank": -0.18}.get(stage, 0.0)
+    out.append(_factor("stage", move * hunger, "they can win now" if stage == "contend" else "they're on the way up", "they're rebuilding"))
+    pct, mine = _points_pct(destination_team, ctx), _points_pct(source_team, ctx) if source_team is not None else None
+    if pct is not None:
+        gap = pct - (mine if mine is not None else 0.54)
+        out.append(_factor("form", max(-0.14, min(0.14, gap * 0.55)) * hunger, "better record than yours", "worse record than yours"))
+    else:
+        gap = _team_strength_proxy(destination_team, ctx) - (_team_strength_proxy(source_team, ctx) if source_team is not None else 0.48)
+        out.append(_factor("form", max(-0.12, min(0.12, gap * 0.5)) * hunger, "a stronger roster than yours", "a weaker roster than yours"))
+
+    b = _bucket(player)
+    there = _depth_rank(player, destination_team)
+    here = _depth_rank(player, source_team) if source_team is not None else None
+    if there is not None:
+        tier, words = _job(b, there)
+        now = _job(b, here)[0] if here is not None else 1
+        out.append(_factor("job", max(-0.18, min(0.14, (now - tier) * 0.07 + (0.02 if tier == 0 else -0.03 if tier >= 2 else 0.0))),
+                           f"he'd get {words}", f"he'd drop to {words}" if tier > now else f"he'd only get {words}"))
+
+    market = _market_size(destination_team)
+    spotlight = _num(who, "media_savvy", 57)
+    if market == "large":
+        out.append(_factor("market", 0.07 if spotlight >= 50 else -0.05, "likes the big market", "doesn't want the spotlight"))
+    elif market == "small":
+        out.append(_factor("market", -0.08 if spotlight >= 50 else 0.03, "likes a quiet market", "not keen on a small market"))
+
+    ident = getattr(player, "identity", None)
+    born = str(getattr(ident, "birth_city", "") or "").strip().lower()
+    country = str(getattr(ident, "birth_country", "") or "").strip().lower()
+    city = str(getattr(destination_team, "city", "") or "").strip().lower()
+    family = 1.4 if age >= 30 or _num(who, "family_orientation", 57) >= 80 else 1.0
+    if born and city and (born == city or city in born):
+        out.append(_factor("home", 0.16 * family, "it's his home town"))
+    elif country in ("canada", "can", "ca") and _abbr_of(destination_team) in _CANADA and _abbr_of(source_team) not in _CANADA:
+        out.append(_factor("home", 0.05 * family, "it would take him back to Canada"))
+    elif country in ("usa", "us", "united states") and _abbr_of(source_team) in _CANADA and _abbr_of(destination_team) not in _CANADA:
+        out.append(_factor("home", 0.05 * family, "it would take him back to the States"))
+    if _played_for(player, destination_team):
+        out.append(_factor("before", 0.07, "he has played there before"))
+    draw = _club_draw(player, destination_team, ctx)
+    out.append(_factor("draw", draw, "he has friends in that room", "bad feeling about that club"))
+    return [f for f in out if f]
+
+
+def waive_outlook(
+    player: Any,
+    *,
+    source_team: Any,
+    destination_team: Any = None,
+    context: Optional[Dict[str, Any]] = None,
+    rel_adj: float = 0.0,
+    leaving: Optional[List[Factor]] = None,
+) -> Dict[str, Any]:
+    """Chance he says yes, and what is behind it (biggest reason first)."""
+    clause = _clause_summary(player)
+    factors = list(leaving) if leaving is not None else leaving_factors(player, source_team=source_team, context=context)
+    if destination_team is not None:
+        factors += club_factors(player, source_team=source_team, destination_team=destination_team, context=context)
+    chance = 0.37 + sum(f["delta"] for f in factors) + float(rel_adj or 0.0)
+    if clause.get("nmc"):
+        chance *= NMC_CHANCE_SCALE
+    factors.sort(key=lambda f: -abs(f["delta"]))
+    return {"chance": max(0.03, min(0.92, chance)), "factors": factors}
 
 
 def destination_chance(
@@ -557,42 +787,59 @@ def destination_chance(
     rel_adj: float = 0.0,
 ) -> float:
     """Probability-scale willingness to waive for this destination (None = any fair trade)."""
-    ctx = context or {}
-    clause = _clause_summary(player)
-    src_quality = _team_strength_proxy(source_team, ctx) if source_team is not None else 0.48
-    if destination_team is not None:
-        dest_quality = _team_strength_proxy(destination_team, ctx)
-        dest_market = _market_size(destination_team)
-        dest_window = str(getattr(destination_team, "gm_window", None) or getattr(destination_team, "window", "") or "").lower()
-    else:
-        dest_quality, dest_market, dest_window = 0.5, "medium", ""
-    chance = 0.38 + (dest_quality - 0.45) * 0.55
-    if dest_market == "large":
-        chance += 0.10
-    elif dest_market == "small":
-        chance -= 0.14
-    if "contend" in dest_window:
-        chance += 0.12
-    if "rebuild" in dest_window or "tank" in dest_window:
-        chance -= 0.16
-    if dest_quality + 0.08 < src_quality:
-        chance -= 0.10
-    age = _player_age(player)
-    if age >= 33:
-        chance -= 0.08
-    elif age <= 26:
-        chance += 0.04
-    chance += float(rel_adj or 0.0)
-    if clause.get("nmc"):
-        chance *= NMC_CHANCE_SCALE
-    return max(0.03, min(0.88, chance))
+    return float(waive_outlook(
+        player, source_team=source_team, destination_team=destination_team, context=context, rel_adj=rel_adj,
+    )["chance"])
 
 
-def preview_waiver_chance(session: Any, player: Any, source_team: Any) -> Dict[str, Any]:
+def _with_session(session: Any, context: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    ctx = dict(context or {})
+    ctx.setdefault("session", session)
+    ctx.setdefault("standings", getattr(session, "standings", None))
+    ctx.setdefault("season_year", getattr(session, "season_calendar_year", None))
+    ctx.setdefault("clause_window_key", waiver_window(session)["key"])
+    return ctx
+
+
+def preview_waiver_chance(session: Any, player: Any, source_team: Any, context: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Read-only odds for a general (any-destination) waiver ask, with the reasons."""
-    adj, notes = _relationship_adjustment(session, player, source_team)
-    chance = destination_chance(player, source_team=source_team, destination_team=None, rel_adj=adj)
-    return {"chance": round(chance, 3), "notes": notes}
+    ctx = _with_session(session, context)
+    rel = _relationship_factors(session, player, source_team)
+    leaving = leaving_factors(player, source_team=source_team, context=ctx)
+    bonus = _leak_bonus(session, str(getattr(player, "id", "") or ""))
+    out = waive_outlook(player, source_team=source_team, context=ctx, rel_adj=sum(f["delta"] for f in rel) + bonus, leaving=leaving)
+    factors = sorted([*rel, *leaving, *([_factor("leak", bonus, "read that he isn't in your plans")] if bonus >= 0.01 else [])], key=lambda f: -abs(f["delta"]))
+    return {"chance": round(out["chance"], 3), "notes": [f["text"] for f in factors[:4]], "factors": factors}
+
+
+def _leak_bonus(session: Any, player_id: str) -> float:
+    """A media leak ("not in our plans") pushes him toward waiving."""
+    try:
+        from services.gm_powers import ntc_leak_bonus
+
+        return float(ntc_leak_bonus(session, player_id))
+    except Exception:
+        return 0.0
+
+
+def _things_changed(session: Any, player_id: str, row: Dict[str, Any], dest: Optional[str], today: str) -> bool:
+    """He said no, but the season has moved since: his odds are clearly better now."""
+    before = row.get("chance")
+    asked = str(row.get("iso") or "")
+    if before is None or not today or today < (_add_days(asked, CHANGED_MIND_DAYS) or "9999"):
+        return False
+    clubs = getattr(session, "team_by_id", None) or {}
+    club = clubs.get(str(getattr(session, "user_team_id", "") or ""))
+    player = next((p for p in list(getattr(club, "roster", None) or []) if str(getattr(p, "id", "") or "") == str(player_id)), None)
+    if player is None:
+        return False
+    ctx = _with_session(session, None)
+    adj, _ = _relationship_adjustment(session, player, club)
+    now = destination_chance(
+        player, source_team=club, destination_team=clubs.get(str(dest)) if dest else None,
+        context=ctx, rel_adj=adj + _leak_bonus(session, player_id),
+    )
+    return now >= float(before) + CHANGED_MIND_GAIN
 
 
 def ask_status(
@@ -608,7 +855,11 @@ def ask_status(
     pid = str(player_id or "")
     dest = str(destination_team_id or "") or None
     entry = active_consent(session, pid, source_team_id=source_team_id)
-    if entry is not None and (dest is None or consent_allows(entry, dest, window_key=win["key"], source_team_id=source_team_id)):
+    entry_is_any = entry is not None and not entry.get("allowed_team_ids") and not entry.get("destination_team_id")
+    if entry is not None and (
+        (dest is None and entry_is_any)
+        or (dest is not None and consent_allows(entry, dest, window_key=win["key"], source_team_id=source_team_id))
+    ):
         return {
             "can_ask": False,
             "status": "granted",
@@ -620,13 +871,26 @@ def ask_status(
     hist = list(book.get("history") or [])
     today = str(win.get("today_iso") or "")
     in_window = [h for h in hist if str(h.get("window_key") or "") == win["key"]]
-    declines_now = [h for h in in_window if not h.get("accepted")]
+    # A club he turned down while saying yes to others ("partial") blocks only that club.
+    declines_now = [
+        h for h in in_window
+        if not h.get("accepted") and not h.get("partial")
+        and not _things_changed(session, pid, h, str(h.get("destination_team_id") or "") or None, today)
+    ]
     blocking: List[Dict[str, Any]] = []
     for h in hist:
         if h.get("accepted"):
             continue
+        h_list = [str(x) for x in (h.get("destination_team_ids") or []) if str(x)]
         h_dest = str(h.get("destination_team_id") or "") or None
-        same_question = h_dest is None or dest is None or h_dest == dest
+        if h_list:
+            same_question = dest is not None and dest in h_list
+        elif h.get("partial"):
+            same_question = dest is not None and h_dest == dest
+        else:
+            same_question = h_dest is None or dest is None or h_dest == dest
+        if same_question and _things_changed(session, pid, h, dest or h_dest, today):
+            continue
         same_window = str(h.get("window_key") or "") == win["key"]
         reask = str(h.get("reask_after_iso") or "")
         too_soon = bool(reask and today and today < reask)
@@ -655,7 +919,7 @@ def ask_status(
 
 
 def _window_snapshot(session: Any, player: Any, source_team: Any, win: Dict[str, Any]) -> Dict[str, Any]:
-    """Seeded roll + mood snapshot, fixed at the first ask of the window."""
+    """Mood snapshot, fixed at the first ask of the window."""
     pid = str(getattr(player, "id", "") or "")
     book = _ask_store(session).setdefault(pid, {"history": [], "windows": {}})
     wins = book.setdefault("windows", {})
@@ -664,7 +928,7 @@ def _window_snapshot(session: Any, player: Any, source_team: Any, win: Dict[str,
         return snap
     rel_adj, notes = _relationship_adjustment(session, player, source_team)
     snap = {
-        "roll": round(_stable_unit_roll(f"clause-waive|{pid}|{win['season_year']}|{win['key']}"), 6),
+        "roll": round(_ask_roll(), 6),
         "rel_adj": round(rel_adj, 4),
         "notes": notes,
         "asks": 0,
@@ -673,36 +937,15 @@ def _window_snapshot(session: Any, player: Any, source_team: Any, win: Dict[str,
     return snap
 
 
-_ACCEPT_REASONS = (
-    ("contend", "Sees a better chance to win elsewhere"),
-    ("fresh_start", "Open to a fresh start"),
-    ("big_market", "Attracted to the destination market"),
-    ("term_left", "Wants to play out his deal somewhere that values him"),
-)
-_DECLINE_REASONS = (
-    ("desire_to_stay", "Wants to stay with his current club"),
-    ("family", "Family situation — not prepared to relocate"),
-    ("direction", "Unconvinced about the destination's direction"),
-)
-
-
-def _reason(accepted: bool, roll: float, destination_team: Any, notes: List[str]) -> Tuple[str, str]:
-    pool = _ACCEPT_REASONS if accepted else _DECLINE_REASONS
-    code, text = pool[int(roll * 1000) % len(pool)]
-    if destination_team is not None:
-        window = str(getattr(destination_team, "gm_window", None) or "").lower()
-        market = _market_size(destination_team)
-        if accepted and "contend" in window:
-            code, text = "contend", "Sees a better chance to win with the destination"
-        elif accepted and market == "large":
-            code, text = "big_market", "Attracted to the destination market"
-        elif not accepted and ("rebuild" in window or "tank" in window):
-            code, text = "team_bad", "Not interested in joining a rebuilding club"
-        elif not accepted and market == "small":
-            code, text = "small_market", "Does not want to move to a small market"
-    if notes:
-        text = f"{text} ({notes[0]})"
-    return code, text
+def _reason(accepted: bool, outlook: Dict[str, Any]) -> Tuple[str, str]:
+    """The biggest thing behind this answer, in plain words."""
+    side = [f for f in (outlook.get("factors") or []) if (f["delta"] > 0) == bool(accepted)]
+    texts = [f["text"] for f in side[:2]]
+    if not texts:
+        texts = ["only for the right club"] if accepted else ["wants to stay where he is"]
+    code = str(side[0]["key"]) if side else ("fresh_start" if accepted else "desire_to_stay")
+    text = " and ".join(texts)
+    return code, text[:1].upper() + text[1:]
 
 
 def request_clause_waiver(
@@ -716,7 +959,7 @@ def request_clause_waiver(
     context: Optional[Dict[str, Any]] = None,
     apply_mood: bool = True,
 ) -> Dict[str, Any]:
-    """Ask a protected player to waive. Deterministic per player + window; never re-rolls.
+    """Ask a protected player to waive. A fresh chance each ask; a "no" locks the re-ask.
 
     ``destination_team=None`` is a general ask (meetings): yes means any team for a full
     NTC / NMC, or a list of acceptable teams for a modified NTC.
@@ -762,21 +1005,23 @@ def request_clause_waiver(
             "value_penalty_pct": float((entry or {}).get("value_penalty_pct") or 0.0),
         }
 
-    ctx = dict(context or {})
+    ctx = _with_session(session, context)
     snap = _window_snapshot(session, player, source_team, win)
-    dest_id = _team_id(destination_team)
-    roll = round(_stable_unit_roll(f"clause-waive|{pid}|{win['season_year']}|{win['key']}|{dest_id}"), 6)
-    rel_adj = float(snap.get("rel_adj") or 0.0)
-    try:
-        # A media leak ("not in our plans") pushes him toward waiving.
-        from services.gm_powers import ntc_leak_bonus
-
-        rel_adj += float(ntc_leak_bonus(session, str(getattr(player, "id", "") or "")))
-    except Exception:
-        pass
-    chance = destination_chance(player, source_team=source_team, destination_team=destination_team, context=ctx, rel_adj=rel_adj)
+    roll = round(_ask_roll(), 6)
+    # His mood is read on the day you ask, not frozen at the first ask of the window.
+    rel = _relationship_factors(session, player, source_team)
+    rel_adj = sum(f["delta"] for f in rel) + _leak_bonus(session, pid)
+    outlook = waive_outlook(player, source_team=source_team, destination_team=destination_team, context=ctx, rel_adj=rel_adj)
+    outlook["factors"] = sorted([*outlook["factors"], *rel], key=lambda f: -abs(f["delta"]))
+    chance = float(outlook["chance"])
     accepted = roll < chance
-    code, reason = _reason(accepted, roll, destination_team, list(snap.get("notes") or []))
+    named: List[str] = []
+    if not accepted and dest_id is None and roll < chance + COUNTER_MARGIN:
+        # Close to a yes: he won't go just anywhere, but he will name a few clubs.
+        clubs = team_by_id or ctx.get("team_by_id") or {}
+        named = _named_clubs(player, source_team, clubs, ctx, rel_adj)
+        accepted = bool(named)
+    code, reason = _reason(accepted, outlook)
 
     # Mood cost — every ask spends goodwill; repeated asks in a window spend more.
     asks_before = int(snap.get("asks") or 0)
@@ -800,6 +1045,7 @@ def request_clause_waiver(
         "origin": origin,
         "reason": reason,
         "reask_after_iso": reask,
+        "chance": round(chance, 3),
     })
 
     consent: Optional[Dict[str, Any]] = None
@@ -814,6 +1060,8 @@ def request_clause_waiver(
                 scope = "teams"
                 if dest_id not in allowed:
                     allowed.append(dest_id)
+        elif named:
+            scope, allowed = "teams", list(dict.fromkeys([*((prev or {}).get("allowed_team_ids") or []), *named]))
         elif int(clause.get("mntc") or 0) > 0 and not clause.get("nmc"):
             # Modified NTC (a list clause): a general yes names the clubs he would accept.
             scope, allowed = "teams", _acceptable_teams(player, source_team, team_by_id or ctx.get("team_by_id") or {}, ctx, roll, rel_adj, approved)
@@ -842,8 +1090,13 @@ def request_clause_waiver(
         store[pid] = consent
     _bump_revision(session)
 
+    told: Dict[str, Any] = {}
+    if named:
+        clubs = team_by_id or ctx.get("team_by_id") or {}
+        told["message"] = f"{pname} won't go just anywhere, but he will go to {', '.join(_abbr_of(clubs.get(t)) or t for t in named)}. That stands until {win['ends_label']}."
     return {
         **base,
+        **told,
         "ok": True,
         "accepted": bool(accepted),
         "can_request": True,
@@ -853,6 +1106,8 @@ def request_clause_waiver(
         "reason_code": code,
         "accept_chance": round(chance, 3),
         "roll": round(roll, 4),
+        "named_team_ids": named,
+        "factors": outlook["factors"][:6],
         "consent": dict(consent) if consent else None,
         "reask_after_iso": reask,
         "reask_after_label": format_iso_label(reask) if reask else None,
@@ -866,6 +1121,205 @@ def request_clause_waiver(
             else f"{label} stays in force — re-ask after {format_iso_label(reask)}"
         ),
     }
+
+
+def request_clause_waiver_list(
+    session: Any,
+    player: Any,
+    *,
+    source_team: Any,
+    destination_team_ids: Iterable[Any],
+    team_by_id: Dict[str, Any],
+    origin: str = "trade_hub_list",
+    context: Optional[Dict[str, Any]] = None,
+    apply_mood: bool = True,
+) -> Dict[str, Any]:
+    """One ask covering several clubs. Each club gets its own chance, but the player
+    hears one request: one
+    trust cost, and a "no" to some clubs does not shut down asks about the others.
+    """
+    migrate_consent_store(session)
+    win = waiver_window(session)
+    pid = str(getattr(player, "id", "") or "")
+    pname = player_display_name(player)
+    src_id = _team_id(source_team)
+    clause = _clause_summary(player)
+    label = str(clause.get("label") or "None")
+    ids = [str(t) for t in dict.fromkeys(str(x) for x in (destination_team_ids or [])) if str(t) and str(t) != src_id and str(t) in (team_by_id or {})]
+    base = {
+        "player_id": pid,
+        "player_name": pname,
+        "clause_label": label,
+        "source_team_id": src_id,
+        "destination_team_ids": ids,
+        "window_key": win["key"],
+        "origin": origin,
+    }
+    if label == "None":
+        return {**base, "ok": True, "accepted": True, "asked": False, "message": f"{pname} has no trade protection — no waiver required."}
+    if not ids:
+        return {**base, "ok": False, "accepted": False, "asked": False, "message": "Pick at least one club."}
+
+    approved = [str(t) for t in (clause.get("approved_destinations") or [])]
+    already_ok: List[str] = []
+    blocked: List[Dict[str, Any]] = []
+    to_ask: List[str] = []
+    for tid in ids:
+        if not clause.get("nmc") and int(clause.get("mntc") or 0) > 0 and _dest_on_list(tid, approved):
+            already_ok.append(tid)
+            continue
+        st = ask_status(session, pid, tid, source_team_id=src_id)
+        if st["status"] == "granted":
+            already_ok.append(tid)
+        elif not st["can_ask"]:
+            blocked.append({"team_id": tid, "reason": st.get("reason") or "", "reask_after_label": st.get("reask_after_label")})
+        else:
+            to_ask.append(tid)
+    if not to_ask:
+        msg = (
+            f"{pname} already approved every club you picked."
+            if already_ok and not blocked
+            else (blocked[0]["reason"] if blocked else "Nothing to ask.")
+        )
+        return {
+            **base, "ok": bool(already_ok and not blocked), "accepted": bool(already_ok and not blocked), "asked": False,
+            "already_ok_team_ids": already_ok, "blocked": blocked, "accepted_team_ids": [], "declined_team_ids": [],
+            "message": msg,
+        }
+
+    ctx = _with_session(session, context)
+    snap = _window_snapshot(session, player, source_team, win)
+    rel = _relationship_factors(session, player, source_team)
+    rel_adj = sum(f["delta"] for f in rel) + _leak_bonus(session, pid)
+    leaving = leaving_factors(player, source_team=source_team, context=ctx)
+    accepted_ids: List[str] = []
+    declined_ids: List[str] = []
+    odds: Dict[str, float] = {}
+    answers: List[Dict[str, Any]] = []
+    for tid in to_ask:
+        dest = team_by_id.get(tid)
+        roll = _ask_roll()
+        outlook = waive_outlook(player, source_team=source_team, destination_team=dest, context=ctx, rel_adj=rel_adj, leaving=leaving)
+        chance = float(outlook["chance"])
+        yes = roll < chance
+        odds[tid] = round(chance, 3)
+        (accepted_ids if yes else declined_ids).append(tid)
+        # Judge the club first; his feelings about leaving are the same for all of them.
+        own = [f for f in outlook["factors"] if f not in leaving]
+        side = [f for f in own if (f["delta"] > 0) == yes]
+        why = _reason(yes, {"factors": side or [*rel, *leaving]})
+        answers.append({"team_id": tid, "accepted": yes, "chance": round(chance, 3), "reason_code": why[0], "reason": why[1]})
+
+    any_yes = bool(accepted_ids)
+    asks_before = int(snap.get("asks") or 0)
+    snap["asks"] = asks_before + 1
+    mood: Dict[str, float] = {"gm_trust": -ASK_TRUST_COST - (REPEAT_ASK_TRUST_COST * asks_before)}
+    if any_yes:
+        mood["gm_trust"] += ACCEPT_TRUST_GAIN
+    else:
+        mood["gm_trust"] -= DECLINE_TRUST_COST
+        mood["morale"] = -DECLINE_MORALE_COST
+    mood_receipts = _apply_mood(session, pid, mood) if apply_mood else []
+
+    first_yes = next((a for a in answers if a["accepted"]), {})
+    first_no = next((a for a in answers if not a["accepted"]), {})
+    yes_code, yes_reason = str(first_yes.get("reason_code") or ""), str(first_yes.get("reason") or "")
+    no_reason = str(first_no.get("reason") or "")
+    reask = _reask_after(win) if declined_ids else None
+    book = _ask_store(session).setdefault(pid, {"history": [], "windows": {}}).setdefault("history", [])
+    stamp = {
+        "window_key": win["key"],
+        "season_year": win["season_year"],
+        "iso": win["today_iso"],
+        "cursor": int(getattr(session, "calendar_cursor", 0) or 0),
+        "origin": origin,
+    }
+    if any_yes:
+        book.append({**stamp, "destination_team_ids": list(accepted_ids), "accepted": True, "reason": yes_reason})
+        for tid in declined_ids:
+            book.append({**stamp, "destination_team_id": tid, "accepted": False, "partial": True, "reason": no_reason, "reask_after_iso": reask, "chance": odds.get(tid)})
+    else:
+        book.append({**stamp, "destination_team_id": None, "destination_team_ids": list(declined_ids), "accepted": False, "reason": no_reason, "reask_after_iso": reask, "chance": max(odds.values() or [0.0])})
+
+    consent: Optional[Dict[str, Any]] = None
+    if any_yes:
+        prev = active_consent(session, pid, source_team_id=src_id)
+        allowed = list((prev or {}).get("allowed_team_ids") or [])
+        if (prev or {}).get("destination_team_id") and str(prev["destination_team_id"]) not in allowed:
+            allowed.append(str(prev["destination_team_id"]))
+        for tid in accepted_ids:
+            if tid not in allowed:
+                allowed.append(tid)
+        consent = {
+            "player_id": pid,
+            "player_name": pname,
+            "clause_label": label,
+            "accepted": True,
+            "status": "granted",
+            "scope": "teams",
+            "allowed_team_ids": allowed,
+            "destination_team_id": allowed[0] if len(allowed) == 1 else None,
+            "source_team_id": src_id,
+            "season_year": win["season_year"],
+            "window_key": win["key"],
+            "granted_iso": win["today_iso"],
+            "expires_iso": win["ends_iso"],
+            "expires_label": win["ends_label"],
+            "origin": origin,
+            "reason": yes_reason,
+            "reason_code": yes_code,
+            "value_penalty_pct": WAIVED_VALUE_PENALTY_PCT,
+        }
+        _consent_store(session)[pid] = consent
+    _bump_revision(session)
+
+    def _names(tids: List[str]) -> str:
+        out = []
+        for t in tids:
+            tm = team_by_id.get(t)
+            out.append(str(getattr(tm, "abbreviation", None) or getattr(tm, "abbr", None) or getattr(tm, "name", None) or t))
+        return ", ".join(out)
+
+    if any_yes and declined_ids:
+        message = f"{pname} will waive his {label} for {_names(accepted_ids)} — but not {_names(declined_ids)}. {no_reason}."
+    elif any_yes:
+        message = f"{pname} will waive his {label} for {_names(accepted_ids)}. {yes_reason}."
+    else:
+        message = f"{pname} won't waive his {label} for {_names(declined_ids)}. {no_reason}. Ask again after {format_iso_label(reask or '')}."
+    return {
+        **base,
+        "ok": True,
+        "asked": True,
+        "accepted": any_yes,
+        "accepted_team_ids": accepted_ids,
+        "declined_team_ids": declined_ids,
+        "already_ok_team_ids": already_ok,
+        "blocked": blocked,
+        "odds": odds,
+        "answers": answers,
+        "reason": yes_reason if any_yes else no_reason,
+        "consent": dict(consent) if consent else None,
+        "reask_after_iso": reask,
+        "reask_after_label": format_iso_label(reask) if reask else None,
+        "expires_label": win["ends_label"] if any_yes else None,
+        "mood": mood_receipts,
+        "message": message,
+    }
+
+
+def _named_clubs(player: Any, source_team: Any, clubs: Dict[str, Any], ctx: Dict[str, Any], rel_adj: float) -> List[str]:
+    """The one to four clubs he would go to when "anywhere" is a no."""
+    src = _team_id(source_team)
+    leaving = leaving_factors(player, source_team=source_team, context=ctx)
+    rows = []
+    for tid, team in (clubs or {}).items():
+        if str(tid) == src or team is None:
+            continue
+        out = waive_outlook(player, source_team=source_team, destination_team=team, context=ctx, rel_adj=rel_adj, leaving=leaving)
+        rows.append((float(out["chance"]), str(tid)))
+    rows.sort(reverse=True)
+    most = 2 + int(_ask_roll() * 3)
+    return [tid for ch, tid in rows[:most] if ch >= 0.30]
 
 
 def _acceptable_teams(
@@ -890,7 +1344,7 @@ def _acceptable_teams(
     window_key = str(ctx.get("clause_window_key") or f"{season}-in")
     ok = []
     for ch, tid in scored:
-        team_roll = _stable_unit_roll(f"clause-waive|{pid}|{season}|{window_key}|{tid}")
+        team_roll = _ask_roll()
         if team_roll < ch:
             ok.append(tid)
     out = list(approved)

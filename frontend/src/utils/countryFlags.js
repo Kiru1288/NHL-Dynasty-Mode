@@ -129,8 +129,10 @@ const WJC_THREE_TO_ISO = {
 export function resolveCountryCode(raw) {
   const s = String(raw || "").trim();
   if (!s) return null;
-  if (/^[A-Za-z]{2}$/.test(s)) return s.toUpperCase();
   const upper = s.toUpperCase();
+  // The flag service knows Great Britain as GB only.
+  if (upper === "UK") return "GB";
+  if (/^[A-Z]{2}$/.test(upper)) return upper;
   if (WJC_THREE_TO_ISO[upper]) return WJC_THREE_TO_ISO[upper];
   if (COUNTRY_NAME_TO_ISO[upper]) return COUNTRY_NAME_TO_ISO[upper];
   if (COUNTRY_NAME_TO_ISO[s]) return COUNTRY_NAME_TO_ISO[s];

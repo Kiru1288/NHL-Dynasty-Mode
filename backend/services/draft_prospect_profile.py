@@ -528,7 +528,7 @@ def _evidence_strengths(row: Dict[str, Any]) -> List[Dict[str, Any]]:
         if wjc_gp > 0 and wjc_pts >= 4:
             out.append({
                 "title": "WJC production",
-                "fact": f"{wjc_pts} points in {wjc_gp} WJC games",
+                "fact": f"{wjc_pts} point{'' if wjc_pts == 1 else 's'} in {wjc_gp} WJC game{'' if wjc_gp == 1 else 's'}",
                 "context": "Produced against international draft peers",
                 "confidence": "High",
             })
@@ -637,7 +637,7 @@ def _evidence_weaknesses(row: Dict[str, Any]) -> List[Dict[str, Any]]:
         elif wjc_pts <= 1:
             out.append({
                 "title": "WJC production",
-                "fact": f"{wjc_pts} points in {wjc_gp} WJC games",
+                "fact": f"{wjc_pts} point{'' if wjc_pts == 1 else 's'} in {wjc_gp} WJC game{'' if wjc_gp == 1 else 's'}",
                 "context": "Quiet tournament against draft peer competition",
                 "confidence": "Medium",
             })
@@ -892,6 +892,13 @@ def _dossier_tools_block(row: Dict[str, Any]) -> List[Dict[str, Any]]:
     out: List[Dict[str, Any]] = []
     for label, *fields in keys:
         val = _attr_val(row, *fields)
+        band = (row.get("skill_bands") or {}).get(fields[0]) if val is None else None
+        if isinstance(band, dict) and band.get("low") and band.get("high"):
+            # A part-known file has a range for each skill: grade its middle and show the range.
+            lo, hi = int(band["low"]), int(band["high"])
+            mid = (lo + hi) / 2
+            out.append({"label": label, "score": round(mid), "grade": None, "tier": _score_tier(mid), "text": f"{lo}\u2013{hi}", "locked": False, "band": True})
+            continue
         if val is None:
             continue
         score = int(round(val))
@@ -1093,7 +1100,12 @@ def _scout_report_narrative(
     peak = _f((potential or {}).get("rating") or row.get("potential_score"))
     floor = _f((potential or {}).get("floor"))
     role = str((projection or {}).get("label") or "")
-    parts = [f"{name} ({age}Y) profiles as a {arch.lower()} with a {style.lower()} game in {league}."]
+    def _a(word: str) -> str:
+        return ("an " if word[:1] in "aeiou" else "a ") + word
+
+    _role = re.sub(r"\bd$", "defenseman", re.sub(r"\bg$", "goalie", arch.lower()))
+    _game = re.sub(r"\s*(defenseman|goalie|goaltender|forward|winger|center|d|g)$", "", style.lower()) or "balanced"
+    parts = [f"{name} ({age}Y) profiles as {_a(_role)} with {_a(_game)} game in {league}."]
     if gp > 0:
         if _pos_bucket(str(row.get("position") or "")) == "G":
             sv = row.get("save_pct") or row.get("sv_pct")
@@ -2404,7 +2416,7 @@ def _largest_remainder(shares: List[float], total: int = 100) -> List[int]:
 
 
 # ---------------------------------------------------------------------------
-# NHLe (league-adjusted scoring, points per 82 NHL games)
+# NHLe (league-adjusted scoring, points per 84 NHL games)
 #
 # Prospect stats are generated from each league's scoring environment
 # (`league_scoring_profile` on the row). The old path looked the factor up from the
@@ -2438,7 +2450,7 @@ def _league_code_for_display(name: str) -> str:
 
 
 def prospect_nhle(row: Dict[str, Any], points: Any = None, gp: Any = None) -> tuple:
-    """(NHLe points per 82, factor) for a prospect row, or (None, factor)."""
+    """(NHLe points per 84, factor) for a prospect row, or (None, factor)."""
     g = _i(gp if gp is not None else (row.get("gp") or row.get("games_played")))
     pts = _f(points if points is not None else row.get("points"))
     probe = dict(row)
@@ -2466,7 +2478,7 @@ def prospect_nhle(row: Dict[str, Any], points: Any = None, gp: Any = None) -> tu
     prior_games = _NHLE_PRIOR_GAMES
     prior_ppg = 0.55 * max(0.2, scale)
     pace = (pts + prior_games * prior_ppg) / (g + prior_games)
-    return round(pace * 82.0 * factor, 1), factor
+    return round(pace * 84.0 * factor, 1), factor
 
 
 _NHLE_PRIOR_GAMES = 10.0
@@ -2613,7 +2625,7 @@ def _confidence_block(
             step = min(2, step + 1)
         development = (
             ("Narrow", "Moderate", "Wide")[step],
-            f"Ceiling band is {int(width)} points wide" + (" and he is 17, with more growth ahead." if age <= 17 else "."),
+            f"Ceiling band is {int(width)} point{'' if int(width) == 1 else 's'} wide" + (" and he is 17, with more growth ahead." if age <= 17 else "."),
         )
 
     if gp <= 0:
@@ -2678,7 +2690,7 @@ def _translation_block(row: Dict[str, Any], *, pos: str, gp: int, points: int, g
         "nhle": nhle,
         "nhle_factor": factor,
         "context_band": band,
-        "context_basis": "NHLe per 82 vs position norms" if pos != "G" else "save % with 15+ GP",
+        "context_basis": "NHLe per 84 vs position norms" if pos != "G" else "save % with 15+ GP",
         "stable": gp >= 20,
         "estimates": estimates or None,
         "estimates_label": "Model estimate" if estimates else None,
@@ -2834,11 +2846,14 @@ def _prospect_character_read(row: Dict[str, Any], player: Any = None) -> Dict[st
         }
 
     leader = char_score >= 84 or _f(row.get("leadership")) >= 82
+    weak = [t["label"].lower() for t in traits if t["tier"] in ("Bad", "Awful")]
     headline = "Recognized leader" if leader else (
         "Strong character" if char_score >= 74 else (
             "Average makeup" if char_score >= 58 else "Character questions" if char_score >= 50 else "Below average makeup"
         )
     )
+    if weak and char_score >= 58:
+        headline = f"Fine, but weak in {weak[0]}"      # "Strong character" sat above a red Leadership box
     return {
         "headline": headline if char_score > 0 else None,
         "confidence": confidence,

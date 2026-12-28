@@ -1,3 +1,4 @@
+import LegacyLink from "../components/legacy/LegacyLink";
 import React, { useMemo, useState, useEffect, useCallback, useRef, startTransition } from "react";
 import FutureClasses from "../components/draft/FutureClasses";
 import { useGameUI } from "../game/GameUIContext";
@@ -57,6 +58,7 @@ const BOARD_NAV_ITEMS = [
   { key: "forwards", label: "Forwards", title: "Forwards", icon: "fwd" },
   { key: "defensemen", label: "Defense", title: "Defensemen", icon: "dmen" },
   { key: "goalies", label: "Goalies", title: "Goalies", icon: "goalie" },
+  { key: "wjc", label: "World Juniors", title: "World Juniors participants", icon: "rank" },
 ];
 
 function normalizeProspectPosition(pos) {
@@ -112,53 +114,6 @@ const SCOUTING_ENDPOINTS = Object.freeze({
   assign: "/api/franchise/scouting/assign",
   filmStudy: "/api/franchise/scouting/film-study",
 });
-
-const COVERAGE_DEPLOY_TARGETS = Object.freeze([
-  { kind: "region", id: "north-america", label: "North America" },
-  { kind: "region", id: "europe", label: "Europe" },
-  { kind: "region", id: "scandinavia", label: "Scandinavia" },
-  { kind: "region", id: "russia-cis", label: "Russia / CIS" },
-  { kind: "country", id: "canada", label: "Canada" },
-  { kind: "country", id: "united-states", label: "United States" },
-  { kind: "country", id: "sweden", label: "Sweden" },
-  { kind: "country", id: "finland", label: "Finland" },
-]);
-
-function slugifyCoverageId(value) {
-  return String(value || "")
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "") || "unknown";
-}
-
-function prospectMatchesDeployTarget(player, target) {
-  if (!player || !target) return false;
-  if (target.kind === "country") {
-    const country = slugifyCoverageId(player.country || player.nationality || "");
-    return country === slugifyCoverageId(target.id);
-  }
-  const region = slugifyCoverageId(player.region || regionForCountry(player.country));
-  return region === slugifyCoverageId(target.id);
-}
-
-function countDeployTargets(prospects, target) {
-  return (prospects || []).filter((p) => prospectMatchesDeployTarget(p, target)).length;
-}
-
-async function runCoverageDeploy(target, { intensity = "normal" } = {}) {
-  const body = {
-    action: "region_sweep",
-    target_type: target.kind,
-    target_id: target.id,
-    intensity,
-  };
-  if (target.kind === "country") {
-    body.country_id = target.id;
-  }
-  const res = await api.post(SCOUTING_ENDPOINTS.focus, body);
-  return res?.data || {};
-}
 
 function seededNumber(seed) {
   let value = seed;
@@ -314,7 +269,7 @@ const COUNTRY_NAME_TO_ISO = {
 function resolveCountryCode(raw) {
   const s = String(raw || "").trim();
   if (!s) return null;
-  if (/^[A-Za-z]{2}$/.test(s)) return s.toUpperCase();
+  if (/^[A-Za-z]{2}$/.test(s)) return s.toUpperCase() === "UK" ? "GB" : s.toUpperCase();
   const upper = s.toUpperCase();
   if (COUNTRY_NAME_TO_ISO[upper]) return COUNTRY_NAME_TO_ISO[upper];
   if (COUNTRY_NAME_TO_ISO[s]) return COUNTRY_NAME_TO_ISO[s];
@@ -413,6 +368,12 @@ function potentialTier(value) {
   const n = Number(value);
   if (!Number.isFinite(n) || n <= 0) return null;
   return POTENTIAL_TIERS.find((t) => n >= t.min) || null;
+}
+
+/** Tier for a rating exactly as printed ("72–82", "~77", "84"): a range is judged by its middle. */
+function printedRatingTier(text) {
+  const nums = (String(text ?? "").match(/\d+/g) || []).slice(0, 2).map(Number);
+  return nums.length ? potentialTier(nums.reduce((sum, n) => sum + n, 0) / nums.length) : null;
 }
 
 /**
@@ -851,10 +812,18 @@ function normalizeLeagueCode(code) {
     CHL_QMJHL: "QMJHL",
     EU_J_SHL: "J20 Nationell",
     EU_J_LIIGA: "U20 SM-sarja",
-    EU_J_DEL: "DEL",
-    EU_J_SWISS: "NL",
-    EU_J_CZ: "Czech Extraliga",
-    EU_J_SK: "Slovak Extraliga",
+    EU_J_DEL: "DNL U20",
+    EU_J_SWISS: "U20 Elit",
+    EU_J_CZ: "Czech U20",
+    EU_J_SK: "Slovak U20",
+    SHL: "SHL",
+    LIIGA: "Liiga",
+    KHL: "KHL",
+    NL: "NL",
+    DEL: "DEL",
+    CZE: "Czech Extraliga",
+    SVK: "Slovak Extraliga",
+    EUROPE_PRO: "Europe Pro",
     EU_J_KHL_JR: "MHL",
     EU_J_NOR: "Norway",
     EU_J_DEN: "Denmark",
@@ -864,9 +833,6 @@ function normalizeLeagueCode(code) {
     OHL: "OHL",
     WHL: "WHL",
     QMJHL: "QMJHL",
-    SHL: "SHL",
-    LIIGA: "Liiga",
-    DEL: "DEL",
     CZECHIA: "Czech Extraliga",
   };
   return map[raw] || raw || "Unknown";
@@ -934,12 +900,18 @@ function resolveProjectedStatsRow(row) {
   };
 }
 
+const SKILL_FIELDS = new Set(["skating", "shooting", "passing", "defense", "physical", "hockey_iq"]);
+
 function attrFromBackend(row, base, snakeKey, camelKey) {
   const raw = coalesce(row?.[snakeKey], row?.[camelKey]);
   if (raw !== undefined && raw !== null && Number.isFinite(Number(raw))) {
     return Math.round(Number(raw));
   }
-  return base[camelKey];
+  // The server fogs a half-scouted skill into a low-high band: use its middle. No band means nobody knows yet,
+  // so say nothing instead of showing a stock number that is the same for everyone.
+  const band = row?.skill_bands?.[snakeKey];
+  if (band && Number.isFinite(Number(band.low)) && Number.isFinite(Number(band.high))) return Math.round((Number(band.low) + Number(band.high)) / 2);
+  return SKILL_FIELDS.has(snakeKey) ? null : base[camelKey];
 }
 
 function characterScoreFromRow(row, base) {
@@ -1181,6 +1153,9 @@ function mapBackendDraftBoard(entries, dateContext) {
       lastName: nm.lastName,
       position: pos,
       age: Number(coalesce(row?.age, base.age)) || base.age,
+      // Age on draft day: late-birthday first-years read 17; 19+ are overage re-entries.
+      draftDayAge: Number(row?.draft_day_age) || null,
+      overage: Boolean(row?.overage),
       country,
       countryCode,
       region,
@@ -1211,6 +1186,8 @@ function mapBackendDraftBoard(entries, dateContext) {
       classTier: row?.class_tier || row?.classTier || null,
       classIndicators: row?.class_indicators || row?.classIndicators || null,
       hometown: coalesce(row?.hometown, row?.birth_city, row?.birthCity),
+      family: row?.family || "",
+      school: row?.school || "",
       birthday: coalesce(row?.birthday, base.birthday),
       birthCity: coalesce(row?.hometown, row?.birth_city, row?.birthCity, country),
       height: coalesce(row?.height, row?.height_display, base.height),
@@ -1343,19 +1320,26 @@ const FRANCHISE_TIER_LABELS = {
 };
 
 function normalizeBackendDraftStock(row, rank = 0) {
+  const seasonMoveRaw = coalesce(row?.season_rank_movement, row?.seasonRankMovement);
+  const seasonMove = seasonMoveRaw != null && Number.isFinite(Number(seasonMoveRaw)) ? Number(seasonMoveRaw) : null;
   const nested = row?.draft_stock || row?.draftStock;
   if (nested && typeof nested === "object" && nested.source === "backend") {
     const direction = String(nested.direction || "UNKNOWN").toUpperCase();
-    const unit = String(nested.stock_unit || nested.stockUnit || (String(nested.stock_mode || nested.stockMode) === "rank_change" ? "rank" : "heat"));
-    const mode = String(nested.stock_mode || nested.stockMode || (unit === "rank" ? "rank_change" : "weekly_heat"));
+    const mode = String(nested.stock_mode || nested.stockMode || (seasonMove != null && Math.abs(seasonMove) >= 1 ? "season_rank" : "rank_change"));
+    const unit = String(nested.stock_unit || nested.stockUnit || (mode === "weekly_heat" ? "heat" : "rank"));
+    const nestedDelta = Number(nested.delta_rank ?? nested.deltaRank ?? nested.display_delta);
+    const deltaRank = Number.isFinite(nestedDelta)
+      ? nestedDelta
+      : (seasonMove != null ? seasonMove : 0);
     return {
       direction,
-      deltaRank: Number(nested.delta_rank ?? nested.deltaRank ?? nested.display_delta) || 0,
-      rankDelta: Number(nested.rank_delta ?? nested.rankDelta) || 0,
+      deltaRank: deltaRank || 0,
+      rankDelta: Number(nested.rank_delta ?? nested.rankDelta ?? deltaRank) || 0,
+      seasonRankMovement: seasonMove,
       stockHeat: Number(nested.stock_heat ?? nested.stockHeat) || 0,
       stockMode: mode,
       stockUnit: unit,
-      previousRank: nested.previous_rank ?? nested.previousRank ?? null,
+      previousRank: nested.previous_rank ?? nested.previousRank ?? row?.preseason_rank ?? row?.preseasonRank ?? null,
       currentRank: Number(nested.current_rank ?? nested.currentRank ?? rank) || rank,
       label: String(nested.label || "No Movement Data"),
       reason: String(nested.reason || ""),
@@ -1366,6 +1350,7 @@ function normalizeBackendDraftStock(row, rank = 0) {
     };
   }
   const hasFlat = coalesce(row?.stock_change, row?.stockChange, row?.stock_delta, row?.stockDelta) != null
+    || seasonMove != null
     || coalesce(row?.stock_label, row?.stockLabel, row?.stock_reason, row?.stockReason) != null
     || coalesce(row?.trend, row?.stock_direction, row?.stockDirection);
   if (!hasFlat) {
@@ -1373,9 +1358,10 @@ function normalizeBackendDraftStock(row, rank = 0) {
       direction: "UNKNOWN",
       deltaRank: 0,
       rankDelta: 0,
+      seasonRankMovement: null,
       stockHeat: 0,
       stockMode: "none",
-      stockUnit: "heat",
+      stockUnit: "rank",
       previousRank: null,
       currentRank: rank,
       label: "No Movement Data",
@@ -1389,14 +1375,18 @@ function normalizeBackendDraftStock(row, rank = 0) {
   const trend = String(row?.trend || row?.stock_direction || row?.stockDirection || "SAME").toUpperCase();
   const directionMap = { UP: "UP", DOWN: "DOWN", SAME: "STABLE", NEW: "NEW", FLAT: "STABLE", RISING: "UP", FALLING: "DOWN" };
   const direction = directionMap[trend] || "UNKNOWN";
-  const delta = Number(coalesce(row?.stock_change, row?.stockChange, row?.stock_delta, row?.stockDelta)) || 0;
-  const prev = row?.previous_rank ?? row?.previousRank ?? row?.rank_prev ?? row?.rankPrev;
-  const mode = String(coalesce(row?.stock_mode, row?.stockMode) || "weekly_heat");
-  const unit = String(coalesce(row?.stock_unit, row?.stockUnit) || (mode === "rank_change" ? "rank" : "heat"));
+  const flatDelta = Number(coalesce(row?.stock_change, row?.stockChange, row?.stock_delta, row?.stockDelta));
+  const delta = Number.isFinite(flatDelta)
+    ? flatDelta
+    : (seasonMove != null ? seasonMove : 0);
+  const prev = row?.previous_rank ?? row?.previousRank ?? row?.preseason_rank ?? row?.preseasonRank ?? row?.rank_prev ?? row?.rankPrev;
+  const mode = String(coalesce(row?.stock_mode, row?.stockMode) || (seasonMove != null && Math.abs(seasonMove) >= 1 ? "season_rank" : "rank_change"));
+  const unit = String(coalesce(row?.stock_unit, row?.stockUnit) || (mode === "weekly_heat" ? "heat" : "rank"));
   return {
     direction,
-    deltaRank: delta,
-    rankDelta: Number(coalesce(row?.rank_delta, row?.rankDelta, row?.rank_change, row?.rankChange)) || 0,
+    deltaRank: delta || 0,
+    rankDelta: Number(coalesce(row?.rank_delta, row?.rankDelta, row?.rank_change, row?.rankChange, delta)) || 0,
+    seasonRankMovement: seasonMove,
     stockHeat: Number(coalesce(row?.stock_heat, row?.stockHeat, row?.weekly_stock_delta, row?.weeklyStockDelta)) || 0,
     stockMode: mode,
     stockUnit: unit,
@@ -2024,7 +2014,7 @@ function sortProspectsForLeaderMode(prospects, leaderMode) {
 }
 
 /**
- * League-adjusted scoring. NHLe is points per 82 NHL games (the backend translates
+ * League-adjusted scoring. NHLe is points per 84 NHL games (the backend translates
  * each league's scoring environment, OHL factor 0.30). Adj PPG restates it as an
  * OHL-equivalent points per game so a Liiga 0.6 and an OHL 1.4 read on one scale.
  */
@@ -2032,7 +2022,7 @@ function leagueAdjusted(player) {
   if (!player || isGoaliePosition(player.position)) return { nhle: null, adjPpg: null };
   const n = Number(player.nhle);
   if (player.nhle == null || !Number.isFinite(n)) return { nhle: null, adjPpg: null };
-  return { nhle: Math.round(n * 10) / 10, adjPpg: Math.round((n / 82 / 0.3) * 100) / 100 };
+  return { nhle: Math.round(n * 10) / 10, adjPpg: Math.round((n / 84 / 0.3) * 100) / 100 };
 }
 
 function buildLeaderDisplayRow(player, profilesById) {
@@ -2365,8 +2355,6 @@ function TopHeader({ onBack, dateContext, franchiseState, workspace, setWorkspac
   const draftValue = resolveHudEventDisplay(franchiseState, hud, { eventKey: "draft", hudRow: hud?.events?.draft, draftLive });
   const lotValue = resolveHudEventDisplay(franchiseState, hud, { eventKey: "draft_lottery", hudRow: hud?.events?.lottery });
   const wjcValue = resolveHudEventDisplay(franchiseState, hud, { eventKey: "wjc_start", hudRow: hud?.events?.wjc });
-  const status = hud?.team_status?.label || "Middling";
-  const period = hud?.coverage_label || hud?.scouting_coverage || dateContext?.periodLabel || "";
   const clock = (label, value, tone, onClick) => {
     const inner = (
       <>
@@ -2392,7 +2380,7 @@ function TopHeader({ onBack, dateContext, franchiseState, workspace, setWorkspac
           <strong>Class of {dateContext?.draftYear || "—"}</strong>
           <em>
             {ownedPickCount == null ? "Picks loading" : `${ownedPickCount} pick${ownedPickCount === 1 ? "" : "s"}`}
-            {firstPick ? ` · first ${firstPick.estimated ? "~" : ""}#${firstPick.overall}` : ""} · {record} · {status}{period ? ` · ${period}` : ""}
+            {firstPick ? `, first at ${firstPick.estimated ? "about " : ""}#${firstPick.overall}` : ""}. Record {record}
           </em>
         </span>
       </div>
@@ -2407,38 +2395,19 @@ function TopHeader({ onBack, dateContext, franchiseState, workspace, setWorkspac
         {clock("Draft", draftValue, "yellow")}
         {clock("Lottery", lotValue, "blue")}
         {clock("World Juniors", wjcValue, "red", onOpenWjc)}
+        <LegacyLink page="drafts">Draft history</LegacyLink>
       </div>
     </header>
   );
 }
 
-const SCOUT_FAQ = [
-  ["What is scouting?", "Building a private file on each draft prospect. The fuller his file, the more of his real ratings you see. Everyone else only sees the public board."],
-  ["What am I scouting?", "The next draft class: every draft-eligible prospect in North America, Scandinavia, Europe and Russia / CIS. They're on the Scout Board."],
-  ["What does the file % mean?", "How much your staff knows about him. 30%: tier words. 72%: an OVR range. 92%: his exact OVR. 100%: the full file (ceiling, character, medical)."],
-  ["How do I scout a player?", "Assign him a scout (free, and his file grows every day), send a scout visit (+10% right away), or run film study (+12%, needs a scout or a shortlist star). Shortlisting adds a little every day."],
-  ["How long does a file take?", "An average scout reaches 72% in about 2½ months on his own. A scout working his own region is 25% faster. After 14 days with a scout, a file can go all the way to 100%."],
-  ["Why is a file stuck at 62%?", "Without a scout, a file stops growing at 62% (78% for a target). Files your staff runs automatically stop at 86%. Assign your own scout to finish the file."],
-  ["Which scouts do I have?", "Five: four regional scouts and a goalie scout. Each one has a quality rating (speed and accuracy), a home region and a workload. They're on the staff cards."],
-  ["Does the scout I pick matter?", "Yes. A scout in his own region, or the goalie scout on a goalie, builds files 25% faster. \"Assign best scout\" picks the right one for you."],
-  ["How many players can my scouts cover?", "Your scouts share a fixed number of assignment slots. The slot counter is up top. Free a slot by recalling a scout from a prospect."],
-  ["What is staff auto-scouting?", "When it's on, your staff fills open slots every week with the best prospects near your pick. Their files stop at 86%. Turn it off if you want to pick everyone yourself."],
-  ["Where does my budget come from?", "The owner funds scouting out of team revenue: about $2.5M at a typical club, anywhere from $1.2M to $6M."],
-  ["What costs money?", "Scout visits, film study and region coverage. Coverage also charges a weekly crew salary while it's live, and every live coverage makes all prices 14% higher. Assigning scouts and shortlisting are free."],
-  ["How do I get more budget?", "Grow revenue (winning, crowds, playoff runs), or pass the Board of Governors rule \"Bigger scouting budgets\". The budget refills to full when the new draft class arrives after the draft."],
-  ["What happens when I run out?", "Paid actions are blocked and live coverage comes home. Assigned scouts keep working for free, so files still grow."],
-  ["What is region coverage?", "A 28-day crew in one region. Everyone there gets +6% on their file right away, then +0.1% a day."],
-  ["When is coverage worth it?", "When you want rough reads on a lot of players at once, like a region where you have no files yet. For a handful of players, a scout visit costs less."],
-  ["What is my goal?", "Get 72%+ files on the prospects around your projected pick, plus everyone on your shortlist, before the draft in June. The goal ring tracks it."],
-  ["Where do I see what scouting did?", "The Results feed lists every visit, assignment, unlocked file and discovery, with dates."],
-  ["What is a discovery?", "The public board has some prospects wrong (late bloomers, early flamers). When one of their files reaches 72%, you find out, and your scout reputation goes up."],
-  ["What does scout reputation do?", "It tracks how many of those discoveries you've made. Right now it's a score; it doesn't change prices or speed yet."],
-  ["Shortlist, Target or DND?", "Shortlist: follows you onto the draft floor and adds a little every day. Target: your draft-day priority, and his file can grow to 78% without a scout. DND: hidden from auto-picks."],
-  ["Does scouting change the draft?", "It changes what you know. You see true OVR and ceiling instead of the public guess, and your shortlist and targets go with you to the draft floor. CPU teams scout on their own."],
-  ["What is the public board?", "The consensus ranking everyone sees. Reads on the top 45 are fairly clear. Deeper in the class it's foggy, and that's where your own files pay off."],
-  ["When should I scout?", "Early season: put scouts on your draft range. Midseason: visits and film on risers. Spring: push your shortlist to 92%+ before June."],
-  ["Does scouting stop in summer?", "It slows down in July. After the draft the class turns over, files start fresh and the budget resets."],
-];
+/** A scout visit costs a flight too, unless someone is pinned where he plays. */
+function scoutBudgetWithTravel(budget, desk, prospectId) {
+  const place = (desk?.places || []).find((p) => p.id === desk?.prospect_places?.[prospectId]);
+  const base = budget?.prices?.player_focus;
+  if (!place || !base) return budget;
+  return { ...budget, prices: { ...budget.prices, player_focus: base + (Number(place.travel) || 0) } };
+}
 
 function opsMoney(n) {
   const v = Number(n) || 0;
@@ -2447,801 +2416,481 @@ function opsMoney(n) {
   return `$${Math.round(v)}`;
 }
 
-const SXQ_TIERS = [[30, "Tier"], [72, "OVR range"], [92, "Exact OVR"], [100, "Full file"]];
+/* ------------------------------------------------------------------ scouting globe
+   Hand-drawn coastlines (lon, lat pairs), rasterised once to a half-degree land mask,
+   then painted onto a tiny canvas that CSS scales up so every pixel stays chunky. */
+const GLOBE_LAND = [
+  [-168,66,-162,70,-156,71,-141,70,-128,70,-115,68,-108,68,-96,68,-94,72,-88,70,-82,69,-82,67,-87,65,-93,62,-94,59,-92,57,-85,55,-82,53,-80,51,-79,54,-77,57,-78,62,-72,62,-69,59,-65,60,-61,56,-56,53,-58,51,-66,50,-65,48,-61,46,-66,44,-70,43,-70,41,-74,40,-76,37,-76,35,-81,31,-80,26,-82,28,-84,30,-90,29,-97,28,-97,22,-94,18,-90,21,-87,21,-88,16,-83,15,-83,10,-78,9,-80,7,-85,10,-92,14,-98,16,-105,20,-109,25,-113,31,-114,29,-110,23,-117,32,-121,35,-124,40,-124,48,-128,51,-133,56,-140,60,-150,60,-153,57,-162,55,-158,58,-165,61],
+  [-80,73,-72,71,-62,66,-66,62,-73,64,-78,66,-86,70,-90,73], [-117,73,-105,73,-101,69,-115,69], [-125,74,-116,74,-120,71],
+  [-90,77,-75,78,-62,82,-75,83,-92,81], [-95,76,-81,76,-80,74.6,-95,74.6], [-59,48,-56,51.5,-53,47,-56,46.8],
+  [-85,22,-77,20,-74,20,-80,23], [-74,18,-69,18,-69,19.5,-73,20],
+  [-72,78,-60,82,-32,83.5,-18,80,-20,74,-26,69,-40,65,-43,60,-50,62,-54,68,-54,71,-60,76],
+  [-78,9,-72,12,-62,10,-52,5,-50,0,-35,-6,-39,-14,-41,-22,-48,-26,-54,-34,-58,-38,-65,-42,-68,-50,-68,-55,-75,-50,-73,-37,-70,-18,-76,-14,-81,-5,-80,0],
+  [-24,65.5,-18,66.5,-14,65,-19,63.4,-22,64], [-5,50,1,51,0,53,-2,56,-2,57.5,-4,58.6,-6,57,-3,54.5,-5,52], [-10,52,-6,52.2,-6,55,-10,54],
+  [-9,37,-9,43,-2,43.5,-1,46,-5,48.5,2,51,5,53,8,54,8,57,10.5,57.5,11,54,14,54,19,54.5,21,57,24,57,24,59,30,60,23,60,21,61,21,63,25,65,22,65.7,17,61,19,60,16,57,14,55.5,12.5,56,11,59,7,58,5,60,6,62.5,13,66,18,69.5,25,71,31,70,41,67,40,65,35,64.5,38,64,44,66,44,68,54,68.5,60,69,68,68,67,73,80,73,87,75,104,77.5,113,74,130,71,140,72.5,160,70,170,70,180,69,180,65,177,62,163,60,162,56,157,51,156,57,162,61,155,59,142,59,135,54,141,52,140,48,135,43,130,42,129,36,126,35,125,39,121,40,118,38,122,37,120,33,122,30,118,24,110,21,106,20,109,13,105,9,100,13,103,1,98,8,97,16,92,22,87,21,80,15,80,11,77,8,73,17,72,21,67,25,57,26,50,30,48,30,52,24,59,23,55,17,44,12.5,39,21,35,28,35,33,36,36.5,30,36.5,27,38,29,41,37,41,42,42,38,45,35,45,33,46,30,46,28,43,27,41,23,40,24,38,22,36.5,19,41,14,45,12.5,45,18,40,16,38,10,44,4,43.5,3,42,0,39,-2,36.7],
+  [-6,36,10,37,11,33,20,31,32,31,34,27,37,21,43,12,51,12,41,-2,40,-15,35,-24,32,-29,27,-34,18,-34,12,-17,13,-6,9,4,-8,4,-17,15,-16,22,-10,30],
+  [130,32,135,34,140,35,142,40,145,44,141,45,140,41,137,37,132,35], [52,71,58,71,68,76.5,60,76], [11,79,25,80,18,76.7],
+  [114,-22,122,-18,130,-12,136,-12,140,-17,142,-11,146,-19,153,-27,150,-37,143,-39,136,-35,129,-32,116,-35],
+  [109,1,117,6,118,0,114,-4], [95,5,105,-5,103,0], [132,-1,141,-3,150,-10,141,-9,135,-4], [44,-16,50,-15,47,-25,44,-22],
+];
+const GLOBE_WATER = [
+  [-92,47,-88,48.8,-84.5,47,-88,46.3], [-88,45.5,-85.5,45.5,-86.5,41.8,-87.8,42], [-84,46,-80,45,-82,43.2,-83.8,43.8],
+  [-83,42,-79,43,-76.5,43.8,-79,42.5], [47,45,53,46,54,40,54,37,49,37,50,41],
+];
+const GLOBE_VIEWS = {
+  world: { name: "Whole world", lon: -36, lat: 60, zoom: 1.12 },
+  america: { name: "North America", lon: -92, lat: 47, zoom: 2.2 },
+  europe: { name: "Europe", lon: 24, lat: 55.5, zoom: 3.1 },
+};
+const GLOBE_W = 236;
+const GLOBE_H = 126;
+const RAD = Math.PI / 180;
+/** Which side of the dot each name sits on, so neighbours don't overlap. */
+const SPOT_SIDE = { "west-canada": "left", ontario: "left", quebec: "right", usa: "left", sweden: "left", finland: "right", "central-europe": "right", alps: "left", russia: "right" };
 
-const SXQ_GEM_LINE = 64;
-
-function sxqTagHit(p) {
-  const tags = [...(Array.isArray(p?.scoutTags) ? p.scoutTags : []), ...(Array.isArray(p?.profile?.tags) ? p.profile.tags : [])];
-  return tags.some((t) => /gem|sleeper/i.test(String(t)));
-}
-
-/** Pre-scouting lead score: only things anyone can see (production, age, stock, your own board). */
-function sxqGemLead(p) {
-  const chips = [];
-  let score = 0;
-  const pos = String(p?.position || "").toUpperCase();
-  const ppg = prospectPpgValue(p);
-  if (pos !== "G" && ppg > 0) {
-    const adj = isDefensemanPosition(pos) ? ppg * 1.6 : ppg;
-    score += adj * 30;
-    if (adj >= 0.85) chips.push({ t: `${ppg.toFixed(2)} PPG`, k: "prod" });
-  }
-  const age = Number(p?.age);
-  if (age && age <= 17) { score += 8; chips.push({ t: "Age 17", k: "young" }); } else if (age >= 19) score -= 8;
-  const wk = Number(p?.draftStock?.deltaRank) || 0;
-  if (wk > 0) { score += Math.min(10, wk); chips.push({ t: `▲${wk}`, k: "up" }); }
-  const dv = p?.boardDivergence;
-  if (dv && dv.delta < 0) { score += Math.min(15, -dv.delta / 3); chips.push({ t: `Your #${dv.scoutRank}`, k: "board" }); }
-  if (sxqTagHit(p)) { score += 20; chips.push({ t: "Scout: sleeper", k: "tag" }); }
-  return { score, chips: chips.slice(0, 3) };
-}
-
-/** After a 72% file the ceiling range is visible: that is when a late pick can be called a gem. */
-function sxqGemVerdict(p, pct) {
-  if (pct < 72) return null;
-  const est = resolvePotentialEstimate(p);
-  const v = Number(est?.value) || 0;
-  const dv = p?.boardDivergence;
-  if (sxqTagHit(p) || v >= 82) return { key: "gem", label: "Gem", est, v };
-  if (v >= 77 || (dv && dv.delta <= -15)) return { key: "maybe", label: "Maybe", est, v };
-  return { key: "pass", label: "Pass", est, v };
-}
-
-/** Older wire rows were written as field unlocks ("Files unlocked — exact OVR: X").
- *  Read them back as scouting news. */
-function wireText(raw) {
-  let s = String(raw || "");
-  if (!/^Files unlocked/i.test(s)) return s;
-  s = s.replace(/^Files unlocked\s*[—-]\s*/i, "");
-  return s
-    .split(" · ")
-    .map((part) => part
-      .replace(/^OVR range:\s*/i, "First full evaluations in on ")
-      .replace(/^exact OVR:\s*/i, "Second viewings confirm the read on ")
-      .replace(/^full file:\s*/i, "Final dossiers delivered for ")
-      .replace(/\s\+(\d+)$/, " and $1 more"))
-    .join(" · ");
-}
-
-function sxqBulkCost(price, n) {
-  return n > 0 ? price * (1 + 0.55 * (n - 1)) : 0;
-}
-
-function ScoutingOps({ prospects, scoutingStore, activeDeployments, onDeploy, deployBusy, deployNotice, onBulk, bulkBusy, bulkNote, onOpenProspect, franchiseState, desk, onAuto, onObjective }) {
-  const cursor = Number(franchiseState?.calendar_cursor || 0);
-  const st = franchiseState?.scouting_state || {};
-  const d = desk || {};
-  const budget = Number(d.budget ?? st.budget ?? 0);
-  const used = Number(d.used_budget ?? st.used_budget ?? 0);
-  const left = Math.max(0, budget - used);
-  const deployments = d.active_deployments || activeDeployments || [];
-  const mult = Number(d.price_multiplier) || (1 + 0.14 * deployments.length);
-  const weeklySalary = deployments.length * Number(d.deployment_salary_per_week || 48000);
-  const costs = d.action_costs || {};
-  const visitPrice = Number(costs?.player_focus?.normal) || Math.round(40000 * mult);
-  const filmPrice = Number(costs?.film_study?.normal) || Math.round(44400 * mult);
-  const scouts = Array.isArray(d.scouts) ? d.scouts : [];
-  const slotsUsed = Number(d.assignment_slots_used ?? 0);
-  const slotsMax = Number(d.assignment_slot_limit ?? 62);
-  const slotsFree = Math.max(0, slotsMax - slotsUsed);
-  const slotsFull = slotsFree === 0;
-  const autoOn = d.auto_manage !== undefined ? Boolean(d.auto_manage) : Boolean(st.auto_manage);
-  const weeksLeft = d.weeks_until_draft;
-  const pick = Number(d?.desk?.projected_pick) || 16;
-  const ownedPicks = Array.isArray(d?.desk?.owned_picks) ? d.desk.owned_picks : [];
-  const log = Array.isArray(d.log) ? [...d.log].reverse() : [];
-  const discoveries = Array.isArray(d.discoveries) ? d.discoveries : [];
-  const rep = Number(d.scout_reputation ?? 50);
-
-  const rankOf = (p) => p.boardRank || prospectRank(p);
-  const fileOf = (p) => prospectDedicatedPct(p) || 0;
-  const lo = Math.max(1, pick - 4);
-  const hi = pick + 8;
-  const shortlist = prospects.filter((p) => getScoutingMeta(scoutingStore, p.id).watchlist);
-  const rangeList = useMemo(
-    () => prospects.filter((p) => { const r = rankOf(p); return r >= lo && r <= hi; }).sort((a, b) => rankOf(a) - rankOf(b)),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [prospects, lo, hi]
-  );
-  const goalSet = useMemo(() => {
-    const m = new Map();
-    [...rangeList, ...shortlist].forEach((p) => m.set(p.id, p));
-    return [...m.values()];
-  }, [rangeList, shortlist]);
-  const goalDone = goalSet.filter((p) => fileOf(p) >= 72).length;
-  const goalNoScout = goalSet.filter((p) => !getScoutingMeta(scoutingStore, p.id).assignedScout && fileOf(p) < 72).map((p) => p.id);
-
-  const regions = useMemo(() => {
-    const keys = ["North America", "Scandinavia", "Europe", "Russia / CIS"];
-    return keys.map((name) => {
-      const list = prospects.filter((p) => regionForCountry(p.country || p.nationality || "") === name);
-      const slug = slugifyCoverageId(name);
-      const dep = deployments.find((x) => x.kind === "region" && slugifyCoverageId(x.id) === slug);
-      const daysLeft = dep ? Math.max(0, 28 - (cursor - Number(dep.since_cursor || cursor))) : null;
-      const files = list.map((p) => fileOf(p));
-      const avg = files.length ? Math.round(files.reduce((a, b) => a + b, 0) / files.length) : 0;
-      const ready = files.filter((f) => f >= 72).length;
-      const top = list.filter((p) => rankOf(p) <= 64);
-      const unassignedTop = top.filter((p) => !getScoutingMeta(scoutingStore, p.id).assignedScout).slice(0, 5);
-      const best = [...list].sort((a, b) => rankOf(a) - rankOf(b)).slice(0, 3);
-      const price = Number(d.region_costs?.[slug]) || Math.round((31200 + Math.max(0, list.length - 1) * 1500) * mult);
-      const scout = scouts.find((sc) => String(sc.region || "") === name);
-      return { name, slug, list, dep, daysLeft, avg, ready, top, unassignedTop, best, price, scout };
-    });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [prospects, deployments, cursor, scoutingStore, d.region_costs, mult, scouts]);
-
-  const shortIds = shortlist.map((p) => p.id);
-  const unassignedShort = shortlist.filter((p) => !getScoutingMeta(scoutingStore, p.id).assignedScout).map((p) => p.id);
-  const note = bulkNote || deployNotice;
-  const [faqOpen, setFaqOpen] = useState(false);
-  const goalieList = prospects.filter((p) => String(p.position).toUpperCase() === "G");
-
-  const scoutCards = scouts.map((sc) => {
-    const region = String(sc.region || "");
-    const pool = region === "Goaltending" ? goalieList : prospects.filter((p) => regionForCountry(p.country || p.nationality || "") === region);
-    const open = pool
-      .filter((p) => !getScoutingMeta(scoutingStore, p.id).assignedScout && fileOf(p) < 72)
-      .sort((a, b) => rankOf(a) - rankOf(b))
-      .slice(0, 5);
-    return { sc, open };
-  });
-
-  const scoutForProspect = (p) => {
-    const a = getScoutingMeta(scoutingStore, p.id).assignedScout;
-    if (!a) return null;
-    const key = typeof a === "object" ? (a.id ?? a.name) : a;
-    return scouts.find((s) => String(s.id) === String(key) || String(s.name) === String(key)) || { name: typeof a === "string" ? a : (a?.name || "Scout") };
-  };
-  const forecastFor = (p) => {
-    const pct = fileOf(p);
-    const next = SXQ_TIERS.find(([t]) => pct < t);
-    if (!next) return { tone: "done", text: "Full file" };
-    const sc = scoutForProspect(p);
-    if (!sc) {
-      if (pct >= 86) return { tone: "stall", text: `Staff file at ${pct}% · a scout finishes it` };
-      if (pct >= 62) return { tone: "stall", text: `Holding at ${pct}% · a scout takes it further` };
-      return { tone: "warn", text: `${next[1]} at ${next[0]}% · no scout` };
+let globeMask = null;
+function getGlobeMask() {
+  if (globeMask) return globeMask;
+  const mask = new Uint8Array(720 * 360);
+  const fill = (poly, v) => {
+    for (let row = 0; row < 360; row += 1) {
+      const lat = 89.75 - row / 2;
+      const hits = [];
+      for (let i = 0; i < poly.length; i += 2) {
+        const j = (i + 2) % poly.length;
+        const y1 = poly[i + 1]; const y2 = poly[j + 1];
+        if ((y1 > lat) !== (y2 > lat)) hits.push(poly[i] + ((lat - y1) / (y2 - y1)) * (poly[j] - poly[i]));
+      }
+      hits.sort((a, b) => a - b);
+      for (let k = 0; k + 1 < hits.length; k += 2) {
+        const a = Math.max(0, Math.ceil((hits[k] + 180) * 2)); const b = Math.min(719, Math.floor((hits[k + 1] + 180) * 2));
+        for (let c = a; c <= b; c += 1) mask[row * 720 + c] = v;
+      }
     }
-    const isG = String(p.position).toUpperCase() === "G";
-    const home = String(sc.region || "");
-    const rate = (isG && home === "Goaltending") || home === regionForCountry(p.country || p.nationality || "") ? 1.25 : 1;
-    return { tone: "go", text: `${next[1]} in ~${Math.max(1, Math.ceil((next[0] - pct) / rate))}d` };
   };
+  GLOBE_LAND.forEach((p) => fill(p, 1));
+  GLOBE_WATER.forEach((p) => fill(p, 0));
+  globeMask = mask;
+  return mask;
+}
 
-  const pubRankOf = (p) => Number(p.publicRank) || rankOf(p);
-  const hasScout = (p) => Boolean(getScoutingMeta(scoutingStore, p.id).assignedScout);
-  const filmOk = (p) => hasScout(p) || Boolean(getScoutingMeta(scoutingStore, p.id).watchlist);
-  const gemPool = prospects.filter((p) => pubRankOf(p) > SXQ_GEM_LINE);
-  const gemLeadsAll = gemPool
-    .filter((p) => !hasScout(p) && fileOf(p) < 72)
-    .map((p) => ({ p, lead: sxqGemLead(p) }))
-    .sort((a, b) => b.lead.score - a.lead.score);
-  const gemLeads = gemLeadsAll.slice(0, 8);
-  const gemChecking = gemPool
-    .filter((p) => hasScout(p) && fileOf(p) < 72)
-    .sort((a, b) => fileOf(b) - fileOf(a))
-    .slice(0, 8);
-  const verdictOrder = { gem: 0, maybe: 1, pass: 2 };
-  const gemVerdicts = gemPool
-    .map((p) => ({ p, v: sxqGemVerdict(p, fileOf(p)) }))
-    .filter((x) => x.v)
-    .sort((a, b) => (verdictOrder[a.v.key] - verdictOrder[b.v.key]) || (b.v.v - a.v.v))
-    .slice(0, 8);
-  const gemsFound = gemVerdicts.filter((x) => x.v.key === "gem");
-  const gemsToStar = gemsFound.filter((x) => !getScoutingMeta(scoutingStore, x.p.id).watchlist).map((x) => x.p.id);
-  const leadIds = gemLeads.map((x) => x.p.id);
-  const checkIds = gemChecking.map((p) => p.id);
-
-  const [bulkGroup, setBulkGroup] = useState("range");
-  const [bulkAction, setBulkAction] = useState("assign");
-  const topN = (n) => prospects.filter((p) => rankOf(p) <= n).sort((a, b) => rankOf(a) - rankOf(b));
-  const bulkGroups = [
-    { key: "range", label: "Draft range", sub: `#${lo}–#${hi}`, list: rangeList },
-    { key: "short", label: "Shortlist", sub: "★ starred", list: shortlist },
-    { key: "r1", label: "Round 1", sub: "top 32", list: topN(32) },
-    { key: "r2", label: "Rounds 1–2", sub: "top 64", list: topN(64) },
-    { key: "blind", label: "No scout yet", sub: "top 100", list: topN(100).filter((p) => !hasScout(p) && fileOf(p) < 100) },
-    { key: "unread", label: "Not read yet", sub: "top 100 under 72%", list: topN(100).filter((p) => fileOf(p) < 72) },
-    { key: "gems", label: "Gem leads", sub: "rounds 3–7", list: gemLeadsAll.slice(0, 20).map((x) => x.p) },
-    ...regions.map((r) => ({ key: `reg-${r.slug}`, label: r.name, sub: "top 64", list: r.top })),
-  ];
-  const bulkActions = [
-    { key: "assign", label: "Assign scouts", sub: "free · ~1%/day", price: 0 },
-    { key: "scout", label: "Scout visit", sub: "+10% each", price: visitPrice },
-    { key: "film", label: "Film study", sub: "+12% · scouted or ★ only", price: filmPrice },
-    { key: "shortlist", label: "Star them", sub: "add to shortlist", price: 0 },
-  ];
-  const grp = bulkGroups.find((g) => g.key === bulkGroup) || bulkGroups[0];
-  const [bulkPos, setBulkPos] = useState("all");
-  const posOk = (p) => {
-    if (bulkPos === "all") return true;
-    const pos = String(p.position || "").toUpperCase();
-    if (bulkPos === "G") return pos === "G";
-    if (bulkPos === "D") return isDefensemanPosition(pos);
-    return pos !== "G" && !isDefensemanPosition(pos);
+/** Orthographic projection in canvas pixels. `front` is false on the far side. */
+function globeProject(view, lon, lat) {
+  const R = (GLOBE_H / 2 - 5) * view.zoom;
+  const dl = (lon - view.lon) * RAD;
+  const f = lat * RAD; const f0 = view.lat * RAD;
+  const z = Math.sin(f0) * Math.sin(f) + Math.cos(f0) * Math.cos(f) * Math.cos(dl);
+  return {
+    x: GLOBE_W / 2 + R * Math.cos(f) * Math.sin(dl),
+    y: GLOBE_H / 2 - R * (Math.cos(f0) * Math.sin(f) - Math.sin(f0) * Math.cos(f) * Math.cos(dl)),
+    front: z > 0.08,
   };
-  const grpList = grp.list.filter(posOk);
-  const act = bulkActions.find((a) => a.key === bulkAction) || bulkActions[0];
-  const bulkTargets = (() => {
-    const base = grpList.filter((p) => fileOf(p) < 100);
-    if (act.key === "assign") return base.filter((p) => !hasScout(p)).slice(0, slotsFree);
-    if (act.key === "shortlist") return grpList.filter((p) => !getScoutingMeta(scoutingStore, p.id).watchlist);
-    if (act.key === "film") return base.filter(filmOk).slice(0, 40);
-    return base.slice(0, 40);
-  })();
-  const bulkCost = act.key === "film" ? filmPrice * bulkTargets.length : act.price ? sxqBulkCost(act.price, bulkTargets.length) : 0;
-  const trips = Array.isArray(d.trips) ? d.trips : [];
-  const [tripOpt, setTripOpt] = useState({});
-  const tripView = (t) => {
-    const opts = Array.isArray(t.options) ? t.options : [];
-    const chosen = opts.find((o) => String(o.id) === String(tripOpt[t.id])) || opts[0] || null;
-    return { opts, chosen, cost: Number(opts.length ? chosen?.cost : t.cost) || 0, files: Number(opts.length ? chosen?.files : t.files) || 0 };
+}
+
+function paintGlobe(canvas, view, { lit = [], hot = null, route = null }) {
+  let ctx = null;
+  try { ctx = canvas?.getContext?.("2d"); } catch (e) { ctx = null; }
+  if (!ctx?.createImageData) return;
+  const mask = getGlobeMask();
+  const img = ctx.createImageData(GLOBE_W, GLOBE_H);
+  const px = img.data;
+  const kind = new Uint8Array(GLOBE_W * GLOBE_H);
+  const R = (GLOBE_H / 2 - 5) * view.zoom;
+  const sf = Math.sin(view.lat * RAD); const cf = Math.cos(view.lat * RAD);
+  const put = (i, hex) => { px[i] = hex >> 16; px[i + 1] = (hex >> 8) & 255; px[i + 2] = hex & 255; px[i + 3] = 255; };
+  const near = (p, lon, lat, d) => { const dx = (lon - p.lon) * Math.cos(p.lat * RAD); const dy = lat - p.lat; return dx * dx + dy * dy < d * d; };
+  const landAt = (lon, lat) => {
+    const c = Math.floor(((lon + 540) % 360) * 2); const r = Math.floor((90 - lat) * 2);
+    return mask[Math.min(359, Math.max(0, r)) * 720 + Math.min(719, Math.max(0, c))];
   };
-  const sleeperTrip = trips.find((t) => t.id === "sleeper_hunt");
-  const sleeperView = sleeperTrip ? tripView(sleeperTrip) : null;
-  const bulkBlocked = bulkBusy || !bulkTargets.length || bulkCost > left;
-  const runBulkConsole = () => onBulk(act.key, bulkTargets.map((p) => p.id));
-  const bulkSummary = !bulkTargets.length
-    ? (act.key === "assign" ? (slotsFull ? `scout slots full (${slotsUsed}/${slotsMax})` : "all already have a scout") : act.key === "shortlist" ? "all already starred" : act.key === "film" ? "film needs a scout or ★ first" : "nothing left to scout")
-    : act.price ? `~${opsMoney(bulkCost)}${bulkCost > left ? " · over budget" : ""}${act.key !== "assign" && act.key !== "shortlist" && grpList.length > 40 ? " · max 40" : ""}` : "free";
-  const POS_CHIPS = [["all", "All"], ["F", "Forwards"], ["D", "Defence"], ["G", "Goalies"]];
+  for (let y = 0; y < GLOBE_H; y += 1) {
+    for (let x = 0; x < GLOBE_W; x += 1) {
+      const nx = (x + 0.5 - GLOBE_W / 2) / R; const ny = -(y + 0.5 - GLOBE_H / 2) / R;
+      const rr = nx * nx + ny * ny;
+      const at = y * GLOBE_W + x;
+      if (rr > 1) { if (rr < 1 + 5 / R) put(at * 4, 0x15112b); continue; }
+      const nz = Math.sqrt(1 - rr);
+      const lat = Math.asin(Math.max(-1, Math.min(1, nz * sf + ny * cf))) / RAD;
+      const lon = view.lon + Math.atan2(nx, nz * cf - ny * sf) / RAD;
+      const light = -0.42 * nx + 0.5 * ny + 0.76 * nz + (((x + y) & 1) ? 0.035 : -0.035);
+      const tone = light > 0.78 ? 0 : light > 0.45 ? 1 : light > 0.12 ? 2 : 3;
+      if (!landAt(lon, lat)) { put(at * 4, [0x4fb0ff, 0x3a93f2, 0x2a73d6, 0x1f57ad][tone]); continue; }
+      kind[at] = 1;
+      const wrapped = ((lon + 540) % 360) - 180;
+      const ice = lat > 73 || (lat > 61 && wrapped > -56 && wrapped < -18);
+      let c = ice ? [0xffffff, 0xeaf3ff, 0xc9dbf2, 0xa4bbdc][tone]
+        : lat > 60 ? [0xa9e07a, 0x8ccb62, 0x6dad4d, 0x528a3d][tone]
+          : [0x7ddc5b, 0x5cc247, 0x449f38, 0x357e30][tone];
+      if (((x + y) & 1) && lit.some((p) => near(p, wrapped, lat, 5))) c = [0xffe777, 0xffcf1f, 0xe5b010, 0xc08f0c][tone];
+      if (((x + y) & 1) && hot && near(hot, wrapped, lat, 6)) c = [0xff9a6b, 0xff7a3d, 0xe35f27, 0xb9481a][tone];
+      put(at * 4, c);
+    }
+  }
+  // Ink the coast one pixel wide so land reads as a drawing.
+  for (let y = 1; y < GLOBE_H - 1; y += 1) {
+    for (let x = 1; x < GLOBE_W - 1; x += 1) {
+      const at = y * GLOBE_W + x;
+      if (!kind[at] && px[at * 4 + 3] && (kind[at + 1] || kind[at - 1] || kind[at + GLOBE_W] || kind[at - GLOBE_W])) put(at * 4, 0x1b3f86);
+    }
+  }
+  if (route) {
+    const vec = (p) => [Math.cos(p.lat * RAD) * Math.cos(p.lon * RAD), Math.cos(p.lat * RAD) * Math.sin(p.lon * RAD), Math.sin(p.lat * RAD)];
+    const a = vec(route[0]); const b = vec(route[1]);
+    for (let i = 0; i <= 160; i += 1) {
+      if (i % 8 > 4) continue;
+      const t = i / 160;
+      const v = a.map((q, k) => q * (1 - t) + b[k] * t);
+      const m = Math.hypot(...v) || 1;
+      const q = globeProject(view, Math.atan2(v[1], v[0]) / RAD, Math.asin(v[2] / m) / RAD);
+      const qx = Math.round(q.x); const qy = Math.round(q.y);
+      if (!q.front || qx < 1 || qy < 1 || qx > GLOBE_W - 2 || qy > GLOBE_H - 2) continue;
+      put((qy * GLOBE_W + qx) * 4, 0xffffff);
+      put((qy * GLOBE_W + qx + 1) * 4, 0xffffff);
+      put(((qy + 1) * GLOBE_W + qx) * 4, 0x15112b);
+      put(((qy + 1) * GLOBE_W + qx + 1) * 4, 0x15112b);
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+}
 
-  const wall = (() => {
-    const m = new Map();
-    rangeList.slice(0, 13).forEach((p) => m.set(p.id, { p, starred: false }));
-    shortlist.forEach((p) => { const cur = m.get(p.id); if (cur) cur.starred = true; else m.set(p.id, { p, starred: true }); });
-    return [...m.values()].sort((a, b) => rankOf(a.p) - rankOf(b.p));
-  })();
-  const maxLoad = Math.max(1, ...scouts.map((s) => Number(s.workload) || 0));
-  const goalPct = goalSet.length ? Math.round((goalDone / goalSet.length) * 100) : 0;
-  const budgetPct = budget ? Math.min(100, (left / budget) * 100) : 0;
-  const [opsTab, setOpsTabRaw] = useState(() => { try { return window.sessionStorage.getItem("dk-ops-tab") || "range"; } catch (e) { return "range"; } });
-  const setOpsTab = (t) => { setOpsTabRaw(t); try { window.sessionStorage.setItem("dk-ops-tab", t); } catch (e) { /* storage off */ } };
+const SCOUT_COLOURS = ["#ee3b2f", "#2f6bff", "#2fc25b", "#ffcf1f", "#b06bff"];
+const initialsOf = (name) => String(name || "?").split(" ").map((x) => x[0]).join("").slice(0, 2);
 
-  // ---- Hero: where things stand, and the next three things worth doing.
-  const slowFiles = goalSet.filter((p) => hasScout(p) && fileOf(p) < 50).sort((a, b) => rankOf(a) - rankOf(b));
-  const slowIds = slowFiles.slice(0, 12).map((p) => p.id);
-  const slowCost = sxqBulkCost(visitPrice, slowIds.length);
-  const busiest = [...scouts].sort((a, b) => (Number(b.workload) || 0) - (Number(a.workload) || 0));
-  const avgLoad = scouts.length ? scouts.reduce((a, sc) => a + (Number(sc.workload) || 0), 0) / scouts.length : 0;
-  const assignN = Math.min(20, slotsFree, goalNoScout.length);
-  const nextMoves = [];
-  if (goalNoScout.length) {
-    nextMoves.push({
-      key: "assign", tone: "red",
-      title: `${goalNoScout.length} key file${goalNoScout.length === 1 ? " has" : "s have"} no scout`,
-      sub: slotsFull
-        ? `All ${slotsMax} scout slots are in use.${autoOn ? " Turn auto-scout off to pick who they follow." : " Free a slot first."}`
-        : "These are the players around your pick. Assigning a scout is free.",
-      label: slotsFull ? "Slots full" : `Assign ${assignN} · free`,
-      disabled: bulkBusy || slotsFull || !assignN,
-      run: () => onBulk("assign", goalNoScout.slice(0, assignN)),
-    });
-  }
-  if (gemsToStar.length) {
-    nextMoves.push({
-      key: "gems", tone: "gold",
-      title: `Scouts flag ${gemsToStar.length} late prospect${gemsToStar.length === 1 ? "" : "s"} as possibly underrated`,
-      sub: "Their files read higher than the public boards. That's a hunch, not a promise: star the ones you believe in.",
-      label: `★ Star ${gemsToStar.length}`,
-      disabled: bulkBusy,
-      run: () => onBulk("shortlist", gemsToStar),
-    });
-  }
-  if (slowIds.length && (weeksLeft == null || Number(weeksLeft) <= 14)) {
-    nextMoves.push({
-      key: "slow", tone: "blue",
-      title: `${slowFiles.length} file${slowFiles.length === 1 ? " is" : "s are"} under 50% with the draft ${weeksLeft != null ? `${Math.round(weeksLeft)} weeks` : "coming"} out`,
-      sub: "A scout visit adds +10% right now. Worth it on the players you might actually pick.",
-      label: `Visit ${slowIds.length} · ${opsMoney(slowCost)}`,
-      disabled: bulkBusy || slowCost > left,
-      run: () => onBulk("scout", slowIds),
-    });
-  }
-  if (!shortlist.length) {
-    nextMoves.push({
-      key: "short", tone: "plain",
-      title: "Your shortlist is empty",
-      sub: "Star a few prospects on the Scout Board. Starred players gain a little file every day and come with you to the draft.",
-      label: null,
-    });
-  }
-  if (busiest.length > 1 && avgLoad > 0 && (Number(busiest[0].workload) || 0) >= avgLoad * 2 && (Number(busiest[0].workload) || 0) >= 12) {
-    const light = busiest[busiest.length - 1];
-    nextMoves.push({
-      key: "load", tone: "plain",
-      title: `${busiest[0].name} is carrying ${Math.round(Number(busiest[0].workload) || 0)} files`,
-      sub: `A busy scout reads slowly. ${light?.name || "Another scout"} has ${Math.round(Number(light?.workload) || 0)} — even it out on the Scouts & regions tab.`,
-      label: null,
-    });
-  }
-  const heroState = goalSet.length && goalPct >= 90
-    ? { tone: "good", line: "Your board is ready for the draft.", sub: "Every priority file has a full evaluation. Spend what's left on late-round long shots." }
-    : goalNoScout.length
-      ? { tone: "bad", line: `${goalNoScout.length} priority file${goalNoScout.length === 1 ? " needs" : "s need"} coverage`, sub: `Players around your pick (#${lo}–#${hi}) and your shortlist.` }
-      : { tone: "ok", line: `Scouts are on every priority file. ${goalDone} of ${goalSet.length} are ready.`, sub: "Keep simming, or send scouts to the slow ones." };
+function ScoutGlobe({ places, scouts, clubXy, pickedPlace, pickedScout, onPickPlace, onDropScout, onPickScout }) {
+  const canvasRef = useRef(null);
+  const [view, setView] = useState(GLOBE_VIEWS.world);
+  const [viewKey, setViewKey] = useState("world");
+  const viewRef = useRef(view);
+  const spinRef = useRef(null);
+  const dragRef = useRef(null);
+  viewRef.current = view;
+
+  const flyTo = useCallback((next) => {
+    window.cancelAnimationFrame(spinRef.current);
+    const from = viewRef.current;
+    const t0 = Date.now();
+    const step = () => {
+      const t = Math.min(1, (Date.now() - t0) / 480);
+      const e = 1 - (1 - t) ** 3;
+      setView({ lon: from.lon + (next.lon - from.lon) * e, lat: from.lat + (next.lat - from.lat) * e, zoom: from.zoom + (next.zoom - from.zoom) * e });
+      if (t < 1) spinRef.current = window.requestAnimationFrame(step);
+    };
+    step();
+  }, []);
+  useEffect(() => () => window.cancelAnimationFrame(spinRef.current), []);
+
+  const hot = places.find((p) => p.id === pickedPlace) || null;
+  const lit = useMemo(() => places.filter((p) => scouts.some((s) => s.post?.place === p.id)), [places, scouts]);
+  const mover = scouts.find((s) => s.id === pickedScout) || null;
+  const origin = places.find((p) => p.id === mover?.post?.place) || clubXy;
+  const showRoute = Boolean(hot && mover && origin && mover.post?.place !== hot.id);
+  useEffect(() => {
+    paintGlobe(canvasRef.current, view, { lit, hot, route: showRoute ? [origin, hot] : null });
+  }, [view, lit, hot, origin, showRoute]);
+
+  const onDown = (e) => {
+    if (e.target.closest?.("button")) return;
+    window.cancelAnimationFrame(spinRef.current);
+    dragRef.current = { x: e.clientX, y: e.clientY, from: viewRef.current, w: e.currentTarget.clientWidth || 1 };
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+  };
+  const onMove = (e) => {
+    const d = dragRef.current;
+    if (!d) return;
+    const k = 150 / d.w / d.from.zoom;
+    setViewKey("");
+    setView({ ...d.from, lon: d.from.lon - (e.clientX - d.x) * k, lat: Math.max(-10, Math.min(85, d.from.lat + (e.clientY - d.y) * k)) });
+  };
+  const onUp = () => { dragRef.current = null; };
+  const inBox = (q) => q.front && q.x > 4 && q.x < GLOBE_W - 4 && q.y > 6 && q.y < GLOBE_H - 4;
 
   return (
-    <div className="dks sxq">
-      <section className={`sxr-bar is-${heroState.tone}`} aria-label="Scouting headquarters">
-        <div className="sxr-goal">
-          <div className="sxq-mission__ring" style={{ "--p": goalPct }}>
-            <b>{goalDone}</b><small>of {goalSet.length}</small>
-          </div>
-          <div className="sxr-goal__txt">
-            <em>{ownedPicks.length ? `Picks ${ownedPicks.slice(0, 4).map((x) => `${x.estimated ? "~" : ""}#${x.overall}`).join(", ")}${ownedPicks.length > 4 ? ` +${ownedPicks.length - 4}` : ""}` : `Pick #${pick}`} · priority files ready</em>
-            <h2>{heroState.line}</h2>
-            <p>{heroState.sub}</p>
-          </div>
-        </div>
-        <div className="sxr-stats">
-          <div className="sxr-stat">
-            <em>Draft in</em>
-            {weeksLeft != null && Number(weeksLeft) < 1 ? (
-              <strong>{Math.max(0, Math.round(Number(weeksLeft) * 7))}<small>{Math.round(Number(weeksLeft) * 7) === 1 ? "day" : "days"}</small></strong>
-            ) : (
-              <strong>{weeksLeft != null ? Math.round(weeksLeft) : "—"}<small>wks</small></strong>
-            )}
-            <span>{d.period_label || "Scouting season"}</span>
-          </div>
-          <div className="sxr-stat is-cash">
-            <em>Budget</em>
-            <strong>{opsMoney(left)}<small>/ {opsMoney(budget)}</small></strong>
-            <i className="sxq-fuel"><s style={{ width: `${budgetPct}%` }} /></i>
-            {weeklySalary ? <span>Crews {opsMoney(weeklySalary)}/wk · prices +{Math.round((mult - 1) * 100)}%</span> : null}
-          </div>
-          <div className="sxr-stat">
-            <em>Scout slots</em>
-            <strong className={slotsFull ? "is-full" : ""}>{slotsUsed}<small>/ {slotsMax}</small></strong>
-            <label className={`sxq-toggle${autoOn ? " is-on" : ""}`} title={autoOn ? "Staff fill open slots weekly. Their files stop at 86%." : "You choose every assignment."}>
-              <input type="checkbox" checked={autoOn} onChange={(e) => onAuto?.({ action: "toggle", enabled: e.target.checked })} />
-              <i aria-hidden="true" /><span>Auto {autoOn ? "on" : "off"}</span>
-            </label>
-          </div>
-          <div className="sxr-stat">
-            <em>Reputation</em>
-            <strong>{Math.round(rep)}</strong>
-            <span>{discoveries.length} discover{discoveries.length === 1 ? "y" : "ies"}</span>
-          </div>
-          <button type="button" className={`sxr-help${faqOpen ? " is-on" : ""}`} onClick={() => setFaqOpen((v) => !v)} title="How scouting works">?</button>
-        </div>
-      </section>
-
-      <section className={`sxr-next${nextMoves.length ? "" : " is-clear"}`} aria-label="Do this next">
-        <b className="sxr-next__tag">{nextMoves.length ? "Do this next" : "✓ On track"}</b>
-        {nextMoves.length ? nextMoves.slice(0, 3).map((m) => (
-          <article key={m.key} className={`sxr-move is-${m.tone}`}>
-            <div><strong>{m.title}</strong><span>{m.sub}</span></div>
-            {m.label ? <button type="button" className="dkb-dock-btn is-go" disabled={m.disabled} onClick={m.run}>{m.label}</button> : null}
-          </article>
-        )) : <p className="sxr-next__clear">Sim ahead and let the scouts work. Come back when the wire turns something up.</p>}
-      </section>
-
-      <section className="sxr-quick" aria-label="Quick bulk scout">
-        <b className="sxr-quick__tag">Bulk find</b>
-        <label className="sxr-quick__who">
-          <span>Who</span>
-          <select value={grp.key} onChange={(e) => setBulkGroup(e.target.value)}>
-            {bulkGroups.map((g) => <option key={g.key} value={g.key}>{g.label} · {g.sub} ({g.list.length})</option>)}
-          </select>
-        </label>
-        <div className="sxr-quick__seg" role="group" aria-label="Position">
-          {POS_CHIPS.map(([k, label]) => (
-            <button key={k} type="button" className={bulkPos === k ? "is-on" : ""} aria-pressed={bulkPos === k} onClick={() => setBulkPos(k)}>{label}</button>
-          ))}
-        </div>
-        <div className="sxr-quick__seg is-acts" role="group" aria-label="What to do">
-          {bulkActions.map((a) => (
-            <button key={a.key} type="button" className={a.key === act.key ? "is-on" : ""} aria-pressed={a.key === act.key} title={a.price ? `${opsMoney(a.price)} each · ${a.sub}` : a.sub} onClick={() => setBulkAction(a.key)}>{a.label}</button>
-          ))}
-        </div>
-        <p className="sxr-quick__sum"><strong>{bulkTargets.length}</strong> prospect{bulkTargets.length === 1 ? "" : "s"}<small>{bulkSummary}</small></p>
-        <button type="button" className="dkb-dock-btn is-go sxr-quick__go" disabled={bulkBlocked} onClick={runBulkConsole}>{act.label} →</button>
-      </section>
-      {faqOpen ? (
-        <section className="sxq-drawer">
-          <ol className="sxq-steps">
-            <li><b>1</b><strong>Pick who to watch</strong><p>Star prospects for your shortlist, or mark a target. Both add a little to their file every day.</p></li>
-            <li><b>2</b><strong>Assign a scout</strong><p>Free. His file grows about 1% a day, 25% faster if the scout works that region. Without a scout, files stop at 62%.</p></li>
-            <li><b>3</b><strong>Speed it up</strong><p>Scout visit +10% · Film study +12% · Region coverage gives +6% to the whole region, then +0.1% a day.</p></li>
-            <li><b>4</b><strong>Read the file</strong><p>30% shows the tier · 72% the OVR range · 92% the exact OVR · 100% the full file.</p></li>
-          </ol>
-          <dl className="dks-faq__list">
-            {SCOUT_FAQ.map(([q, a], i) => (
-              <div key={q}><dt><i>{i + 1}</i>{q}</dt><dd>{a}</dd></div>
+    <div className="gsc-globe" onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp}>
+      <canvas ref={canvasRef} width={GLOBE_W} height={GLOBE_H} aria-hidden="true" />
+      {places.map((p) => {
+        const q = globeProject(view, p.lon, p.lat);
+        if (!inBox(q)) return null;
+        const men = scouts.filter((s) => s.post?.place === p.id);
+        return (
+          <div key={p.id} className={`gsc-spot is-${SPOT_SIDE[p.id] || "right"}${p.id === pickedPlace ? " is-hot" : ""}${men.length ? " has-men" : ""}${view.zoom < 1.5 ? " is-far" : ""}`}
+            style={{ left: `${(q.x / GLOBE_W) * 100}%`, top: `${(q.y / GLOBE_H) * 100}%` }}>
+            <button type="button" className="gsc-spot__go" onClick={() => onPickPlace(p.id)}
+              onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); onDropScout(e.dataTransfer.getData("text/plain"), p.id); }}
+              title={`${p.label}: ${p.prospects} prospects, ${p.top64} in the top 64`}>
+              <i aria-hidden="true" /><b>{p.label}</b>
+            </button>
+            {men.map((s, i) => (
+              <button key={s.id} type="button" className={`gsc-pin${s.id === pickedScout ? " is-on" : ""}`} style={{ "--c": s.colour, "--i": i - (men.length - 1) / 2 }}
+                onClick={() => onPickScout(s.id)} title={`${s.name}, ${p.label}`}>
+                <span>{initialsOf(s.name)}</span>
+              </button>
             ))}
-          </dl>
-        </section>
-      ) : null}
-
-      {note ? <p className="sxq-note" aria-live="polite">{note}</p> : null}
-      {slotsFull ? (
-        <p className="sxq-note is-warn">
-          All {slotsMax} scout slots are in use, so new assignments will be refused.{autoOn ? " Auto-scout fills every open slot each week. Turn it off if you want to pick who your scouts follow." : ""}
-        </p>
-      ) : null}
-
-      <nav className="sxr-tabs" role="tablist" aria-label="Scouting sections">
-        {[
-          ["range", "Draft range", `${goalDone}/${goalSet.length}`],
-          ["gems", "Long shots", gemsFound.length ? `${gemsFound.length} flagged` : `${gemLeads.length} leads`],
-          ["staff", "Scouts & regions", `${scouts.length} scouts`],
-          ["wire", "Scout wire", log.length ? String(Math.min(log.length, 99)) : ""],
-          ["bulk", "Bulk & trips", ""],
-        ].map(([k, label, count]) => (
-          <button key={k} type="button" role="tab" aria-selected={opsTab === k} className={`sxr-tab${opsTab === k ? " is-on" : ""}`} onClick={() => setOpsTab(k)}>
-            <span>{label}</span>{count ? <small>{count}</small> : null}
-          </button>
+          </div>
+        );
+      })}
+      <div className="gsc-views" role="group" aria-label="Globe view">
+        {Object.entries(GLOBE_VIEWS).map(([k, v]) => (
+          <button key={k} type="button" className={viewKey === k ? "is-on" : ""} onClick={() => { setViewKey(k); flyTo(v); }}>{v.name}</button>
         ))}
-      </nav>
-      {opsTab === "bulk" ? <section className="sxq-bulk" aria-label="Bulk scout">
-        <h3 className="sxq-bulk__title"><span>Bulk</span>scout</h3>
-        <div className="sxq-bulk__step">
-          <em><b>1</b> Who</em>
-          <div className="sxq-seg">
-            {bulkGroups.map((g) => (
-              <button key={g.key} type="button" className={g.key === grp.key ? "is-on" : ""} onClick={() => setBulkGroup(g.key)}>
-                <strong>{g.label}</strong><small>{g.sub} · {g.list.length}</small>
-              </button>
-            ))}
-          </div>
-        </div>
-        <div className="sxq-bulk__step">
-          <em><b>·</b> Position</em>
-          <div className="sxq-seg">
-            {POS_CHIPS.map(([k, label]) => (
-              <button key={k} type="button" className={bulkPos === k ? "is-on" : ""} onClick={() => setBulkPos(k)}><strong>{label}</strong></button>
-            ))}
-          </div>
-        </div>
-        <div className="sxq-bulk__step">
-          <em><b>2</b> What</em>
-          <div className="sxq-seg is-acts">
-            {bulkActions.map((a) => (
-              <button key={a.key} type="button" className={`is-${a.key}${a.key === act.key ? " is-on" : ""}`} onClick={() => setBulkAction(a.key)}>
-                <strong>{a.label}</strong><small>{a.price ? `${opsMoney(a.price)} · ${a.sub}` : a.sub}</small>
-              </button>
-            ))}
-          </div>
-        </div>
-        <div className="sxq-bulk__go">
-          <em><b>3</b> Go</em>
-          <p>
-            <strong>{bulkTargets.length}</strong> prospect{bulkTargets.length === 1 ? "" : "s"}
-            <small>
-              {bulkSummary}
-            </small>
-          </p>
-          <button type="button" className="dkb-dock-btn is-go sxq-big" disabled={bulkBlocked} onClick={runBulkConsole}>{act.label} →</button>
-        </div>
-        {trips.length ? (
-          <div className="sxq-trips">
-            <em>Or send a scouting trip <small>small gains across many files, up to each trip's cap</small></em>
-            <div className="sxq-trips__row">
-              {trips.map((t) => {
-                const v = tripView(t);
-                return (
-                  <article key={t.id} className={`sxq-trip is-${t.id}`}>
-                    <strong>{t.label}</strong>
-                    <p>{t.blurb}</p>
-                    {v.opts.length ? (
-                      <select value={v.chosen?.id ?? ""} onChange={(e) => setTripOpt((o) => ({ ...o, [t.id]: e.target.value }))}>
-                        {v.opts.map((o) => <option key={o.id} value={o.id}>{o.label} ({o.files})</option>)}
-                      </select>
-                    ) : null}
-                    <small>{v.files} files · up to {Math.round(Number(t.file_cap) || 0)}%</small>
-                    <button type="button" disabled={bulkBusy || !v.files || v.cost > left} onClick={() => onBulk("trip", [t.id, v.chosen?.id])}>Go · {opsMoney(v.cost)}</button>
-                  </article>
-                );
-              })}
-            </div>
-          </div>
-        ) : null}
-      </section> : null}
+      </div>
+    </div>
+  );
+}
 
-      {opsTab === "range" ? (
-      <section className="sxq-wall">
-        <header className="sxq-wall__head">
-          <div className="sxq-mission">
-            <div className="sxq-mission__ring" style={{ "--p": goalPct }}>
-              <b>{goalDone}</b><small>of {goalSet.length}</small>
-            </div>
-            <div className="sxq-mission__txt">
-              <em>Mission · before the draft</em>
-              <h2>Your draft range</h2>
-              <p>Get every file around pick <b>#{pick}</b> (#{lo}–#{hi}) and your shortlist to <b>72%</b>, the point where you can see the OVR range.</p>
-            </div>
-          </div>
-          <div className="sxq-wall__cta">
-            <button type="button" className="dkb-dock-btn is-go sxq-big" disabled={bulkBusy || !goalNoScout.length || slotsFull} onClick={() => onBulk("assign", goalNoScout.slice(0, Math.min(20, slotsFree)))}>
-              {!goalNoScout.length ? "Every file has a scout ✓" : slotsFull ? "Scout slots full: free one up first" : `Assign scouts to ${Math.min(20, slotsFree, goalNoScout.length)} open files · free`}
+const FILE_STEPS = [[30, "a rough idea"], [72, "an overall range"], [92, "his exact overall"], [100, "everything"]];
+
+function ScoutingOps({ prospects, scoutingStore, onOpenProspect, onToggleWatch, desk, onAuto, onCommand, busy, note }) {
+  const d = desk || {};
+  const places = useMemo(() => (Array.isArray(d.places) ? d.places : []), [d.places]);
+  const scouts = useMemo(() => (Array.isArray(d.scouts) ? d.scouts : []).map((s, i) => ({ ...s, colour: SCOUT_COLOURS[i % SCOUT_COLOURS.length] })), [d.scouts]);
+  const topics = Array.isArray(d.topics) ? d.topics : [];
+  const where = d.prospect_places || {};
+  const budget = Number(d.budget) || 0;
+  const left = Math.max(0, budget - (Number(d.used_budget) || 0));
+  const weekly = Number(d.weekly_spend) || 0;
+  const weeksLeft = d.weeks_until_draft == null ? null : Number(d.weeks_until_draft);
+  const lasts = weekly ? Math.floor(left / weekly) : null;
+  const pick = Number(d?.desk?.projected_pick) || 16;
+  const placeOf = (id) => places.find((p) => p.id === id) || null;
+  const rankOf = (p) => p.boardRank || prospectRank(p);
+  const metaOf = (p) => getScoutingMeta(scoutingStore, p.id);
+  const fileOf = (p) => Math.max(prospectDedicatedPct(p) || 0, Math.round(Number(metaOf(p).file) || 0));
+
+  const [scoutId, setScoutId] = useState("");
+  const [placeId, setPlaceId] = useState("");
+  const [brief, setBrief] = useState("best");
+  const [listKey, setListKey] = useState("near");
+  const [query, setQuery] = useState("");
+  const [prospectId, setProspectId] = useState("");
+
+  const scout = scouts.find((s) => s.id === scoutId) || null;
+  const place = placeOf(placeId);
+  const pickScout = (id) => {
+    setScoutId(id);
+    const post = scouts.find((s) => s.id === id)?.post;
+    setPlaceId(post?.place || "");
+    setBrief(post?.brief || "best");
+  };
+  const pickPlace = (id) => {
+    setPlaceId(id);
+    if (!scoutId) {
+      // Nobody chosen yet: offer the free scout who knows this place best.
+      const region = placeOf(id)?.region;
+      const free = scouts.filter((s) => !s.post);
+      setScoutId((free.find((s) => s.region === region) || free[0] || scouts[0])?.id || "");
+    }
+  };
+
+  const near = useMemo(() => prospects.filter((p) => Math.abs(rankOf(p) - pick) <= 10).sort((a, b) => rankOf(a) - rankOf(b)), [prospects, pick]);
+  const ready = near.filter((p) => fileOf(p) >= 72).length;
+  const lists = {
+    near: { name: `Near your pick (#${pick})`, rows: near },
+    star: { name: "Your shortlist", rows: prospects.filter((p) => metaOf(p).watchlist) },
+    ...(place ? { place: { name: `Playing in ${place.label}`, rows: prospects.filter((p) => where[p.id] === place.id) } } : {}),
+    top: { name: "Top 100", rows: prospects.filter((p) => rankOf(p) <= 100) },
+    late: { name: "Late rounds", rows: prospects.filter((p) => rankOf(p) > 64 && rankOf(p) <= 224) },
+  };
+  const list = lists[listKey] || lists.near;
+  const q = query.trim().toLowerCase();
+  const rows = (q ? prospects.filter((p) => `${p.firstName} ${p.lastName}`.toLowerCase().includes(q)) : list.rows)
+    .slice().sort((a, b) => rankOf(a) - rankOf(b)).slice(0, 40);
+  const target = prospects.find((p) => String(p.id) === String(prospectId)) 
+    || (!q && listKey === "near" ? near.slice().sort((a, b) => Math.abs(rankOf(a) - pick) - Math.abs(rankOf(b) - pick))[0] : rows[0]) || null;
+
+  const flight = scout && place ? Number(scout.flights?.[place.id]) || 0 : 0;
+  const perWeek = scout && place ? Number(scout.weekly?.[place.id]) || 0 : 0;
+  const staying = Boolean(scout && place && scout.post?.place === place.id);
+  const sameJob = staying && scout.post?.brief === brief;
+  const atHomeThere = Boolean(scout && place && (scout.region === place.region || (scout.region === "Goaltending" && brief === "goalie")));
+  const send = (sid = scoutId, pid = placeId) => onCommand({ action: "pin_scout", scout_id: sid, context: { place: pid, brief } });
+
+  const tp = target ? placeOf(where[target.id]) : null;
+  const tScout = tp ? scouts.find((s) => s.post?.place === tp.id) : null;
+  const known = target ? metaOf(target).topics || {} : {};
+  const tFile = target ? fileOf(target) : 0;
+  const nextStep = FILE_STEPS.find(([t]) => tFile < t);
+  const starred = target ? Boolean(metaOf(target).watchlist) : false;
+
+  const table = Array.isArray(d.departments) ? d.departments : [];
+  const mine = table.find((r) => r.mine);
+  const shownTeams = table.filter((r) => r.rank <= 3 || r.rank > table.length - 3 || (mine && Math.abs(r.rank - mine.rank) <= 1));
+  const log = Array.isArray(d.log) ? [...d.log].reverse().slice(0, 7) : [];
+  const pickNo = (p) => `#${rankOf(p)}`;
+
+  if (!places.length) {
+    return (
+      <div className="gsc gsc--wait">
+        <p>{desk ? "Restart the game server to load the new scouting map." : "Unrolling the map…"}</p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="gsc">
+      <section className="gsc-sum" aria-label="Scouting budget and goal">
+        <div className="is-cash">
+          <em>Budget left</em>
+          <strong>{opsMoney(left)}</strong>
+          <i><s style={{ width: `${budget ? Math.min(100, (left / budget) * 100) : 0}%` }} /></i>
+          <span>of {opsMoney(budget)} this season</span>
+        </div>
+        <div>
+          <em>Scouts on the road</em>
+          <strong>{opsMoney(weekly)} a week</strong>
+          <span>{!weekly ? "Nobody is travelling" : weeksLeft != null && lasts >= weeksLeft ? "The money lasts to the draft" : `The money runs out in ${lasts} week${lasts === 1 ? "" : "s"}`}</span>
+        </div>
+        <div>
+          <em>Near your pick</em>
+          <strong>{ready} of {near.length} read</strong>
+          <span>{ready >= near.length ? "You know everyone in your range" : "Read means a 72% file or better"}</span>
+        </div>
+        <div>
+          <em>Draft in</em>
+          <strong>{weeksLeft == null ? "Not set" : weeksLeft < 1 ? `${Math.max(0, Math.round(weeksLeft * 7))} days` : `${Math.round(weeksLeft)} weeks`}</strong>
+          <span>{mine ? `Your scouts rank ${mine.rank} of ${table.length}` : ""}</span>
+        </div>
+      </section>
+
+      {note ? <p className="gsc-note" aria-live="polite">{note}</p> : null}
+
+      <section className="gsc-map" aria-label="Scout map">
+        <header><h2>Pin your scouts</h2><p>Pick a scout, then a place. He builds files there until you call him home.</p></header>
+        <div className="gsc-men" role="group" aria-label="Your scouts">
+          {scouts.map((s) => (
+            <button key={s.id} type="button" draggable className={`gsc-man${s.id === scoutId ? " is-on" : ""}`} style={{ "--c": s.colour }} aria-pressed={s.id === scoutId}
+              onClick={() => pickScout(s.id)} onDragStart={(e) => { e.dataTransfer.setData("text/plain", s.id); setScoutId(s.id); }}
+              title={s.personality?.blurb || ""}>
+              <i>{initialsOf(s.name)}</i>
+              <span>
+                <b>{s.name}</b>
+                <small>Knows {s.region === "Goaltending" ? "goalies" : s.region === "Russia / CIS" ? "Russia" : s.region}</small>
+                <small className={s.post ? "is-out" : ""}>{s.post ? s.post.label : "At home"}</small>
+              </span>
+              <strong title="Scout rating">{s.quality}</strong>
             </button>
-            <div className="sxq-ladder" aria-label="What each file level unlocks">
-              {SXQ_TIERS.map(([t, label]) => <span key={t} className={`is-t${t}`}><b>{t}%</b>{label}</span>)}
-            </div>
-          </div>
-        </header>
-
-        <ul className="sxq-cards">
-          {wall.length ? wall.map(({ p, starred }) => {
-            const pct = fileOf(p);
-            const rank = rankOf(p);
-            const sc = scoutForProspect(p);
-            const fc = forecastFor(p);
-            const state = pct >= 72 ? "read" : sc ? "onfile" : "open";
-            const fog = Math.max(0, Math.min(1, (72 - pct) / 72));
-            return (
-              <li key={p.id} className={`sxq-card is-${state}${rank === pick ? " is-pick" : ""}`} style={{ "--fog": fog.toFixed(2) }}>
-                {rank === pick ? <span className="sxq-card__ribbon">Your pick</span> : null}
-                <button type="button" className="sxq-card__face" onClick={() => onOpenProspect(p)} title="Open the full dossier">
-                  <span className="sxq-card__rank">#{rank}</span>
-                  {starred ? <span className="sxq-card__star" title="On your shortlist">★</span> : null}
-                  <span className="sxq-card__photo"><DraftClassHeadshot player={p} size="md" /></span>
-                  <span className="sxq-card__stamp">{sc ? "Scouting" : state === "read" ? "Read · no scout" : pct >= 30 ? "Seen · no scout" : "No scout"}</span>
-                  <strong><small>{p.firstName}</small>{p.lastName}</strong>
-                  <em>{p.position} · {p.league || "—"}</em>
+          ))}
+        </div>
+        <div className="gsc-send">
+          {!scout ? <p className="gsc-send__idle">Pick a scout to start.</p> : !place ? <p className="gsc-send__idle">Now click a place on the globe for {scout.name}.</p> : (
+            <>
+              <div className="gsc-send__what">
+                <strong>{staying ? `${scout.name} is in ${place.label}` : `${scout.name} to ${place.label}`}</strong>
+                <span>{place.prospects} prospects, {place.top64} in the top 64. {atHomeThere ? "He knows this region, so files grow 25% faster." : `He builds ${d.post_workload || 8} files at a time.`}</span>
+              </div>
+              <div className="gsc-send__job">
+                <span id="gsc-job">Look for</span>
+                <select aria-labelledby="gsc-job" value={brief} onChange={(e) => setBrief(e.target.value)}>
+                  {(d.post_briefs || []).map((b) => <option key={b.key} value={b.key}>{b.label}</option>)}
+                </select>
+              </div>
+              <div className="gsc-send__cost">
+                {staying ? null : <span>Flight <b>{opsMoney(flight)}</b></span>}
+                <span>Each week <b>{opsMoney(perWeek)}</b></span>
+              </div>
+              <div className="gsc-send__go">
+                {scout.post ? <button type="button" className="is-plain" disabled={busy} onClick={() => onCommand({ action: "recall_scout", scout_id: scout.id }).then(() => setPlaceId(""))}>Call home</button> : null}
+                <button type="button" disabled={busy || sameJob || (!staying && flight + perWeek > left)} onClick={() => send()}>
+                  {sameJob ? "Working" : staying ? "Change job" : flight + perWeek > left ? "Can't afford it" : "Send him"}
                 </button>
-                <div className="sxq-meter" aria-label={`File ${pct}%`}>
-                  <i><s style={{ width: `${pct}%` }} /><u style={{ left: "30%" }} /><u className="is-key" style={{ left: "72%" }} /><u style={{ left: "92%" }} /></i>
-                  <b>{pct}%</b>
-                </div>
-                <p className={`sxq-card__fc is-${fc.tone}`}>{fc.text}</p>
-                <div className="sxq-card__acts">
-                  {!sc && pct < 100 ? (
-                    <button type="button" className="is-assign" disabled={bulkBusy || slotsFull} title={slotsFull ? `All ${slotsMax} scout slots are in use` : "Put a scout on this file (free)"} onClick={() => onBulk("assign", [p.id])}>Assign</button>
-                  ) : (
-                    <span className="sxq-card__who" title={sc ? `${sc.name} is on this file` : ""}>{sc ? String(sc.name || "Scout").split(" ").slice(-1)[0] : "Done"}</span>
-                  )}
-                  <button type="button" className="is-visit" disabled={bulkBusy || pct >= 100 || visitPrice > left} onClick={() => onBulk("scout", [p.id])}>Visit {opsMoney(visitPrice)}</button>
-                </div>
-              </li>
-            );
-          }) : <li className="sxq-empty">The board is still loading.</li>}
+              </div>
+            </>
+          )}
+        </div>
+        <ScoutGlobe places={places} scouts={scouts} clubXy={d.club_xy} pickedPlace={placeId} pickedScout={scoutId}
+          onPickPlace={pickPlace} onPickScout={pickScout} onDropScout={(sid, pid) => { if (sid) setScoutId(sid); setPlaceId(pid); }} />
+        <div className="gsc-auto">
+          <span>Let your staff pick extra players to follow, by phone and video</span>
+          <button type="button" role="switch" aria-label="Staff picks extra players" aria-checked={Boolean(d.auto_manage)} className={d.auto_manage ? "is-on" : ""} onClick={() => onAuto?.({ action: "toggle", enabled: !d.auto_manage })}>{d.auto_manage ? "On" : "Off"}</button>
+        </div>
+      </section>
+
+      <section className="gsc-file" aria-label="Scout a prospect">
+        <header><h2>Scout a prospect</h2><p>Ask one question at a time. Each look narrows the answer.</p></header>
+        <div className="gsc-find">
+          <select aria-label="Which prospects" value={lists[listKey] ? listKey : "near"} onChange={(e) => { setListKey(e.target.value); setQuery(""); setProspectId(""); }}>
+            {Object.entries(lists).map(([k, l]) => <option key={k} value={k}>{l.name} ({l.rows.length})</option>)}
+          </select>
+          <input type="search" placeholder="Find a name" aria-label="Find a prospect by name" value={query} onChange={(e) => setQuery(e.target.value)} />
+        </div>
+        <ul className="gsc-names">
+          {rows.length ? rows.map((p) => (
+            <li key={p.id}>
+              <button type="button" className={target && p.id === target.id ? "is-on" : ""} aria-pressed={Boolean(target && p.id === target.id)} onClick={() => setProspectId(p.id)}>
+                <b>{pickNo(p)}</b><span>{p.lastName}</span><small>{p.position}</small>
+                <i title={`File ${fileOf(p)}%`}><s style={{ width: `${fileOf(p)}%` }} /></i>
+              </button>
+            </li>
+          )) : <li className="is-none">{listKey === "star" ? "Star players on the Scout Board to see them here." : "Nobody matches."}</li>}
         </ul>
-
-        <footer className="sxq-wall__foot">
-          <span><b>★ Shortlist</b> {shortlist.length} starred · they follow you to the draft floor. Star more on the Scout Board.</span>
-          <div className="dko-actions">
-            <button type="button" className="dkb-dock-btn is-blue" disabled={bulkBusy || !unassignedShort.length} onClick={() => onBulk("assign", unassignedShort)}>Assign shortlist ({unassignedShort.length})</button>
-            <button type="button" className="dkb-dock-btn" disabled={bulkBusy || !shortIds.length} onClick={() => onBulk("scout", shortIds.slice(0, 40))}>
-              Visit shortlist · {opsMoney(visitPrice * Math.max(1, 1 + 0.55 * (shortIds.length - 1)))}
-            </button>
-          </div>
-        </footer>
-      </section>
-      ) : null}
-
-      {opsTab === "gems" ? (
-      <section className="sxq-gems">
-        <header className="sxq-gems__head">
-          <div>
-            <em>Rounds 3–7 · past public #{SXQ_GEM_LINE}</em>
-            <h2>◆ Late-round long shots</h2>
-            <p>Late prospects your scouts think deserve a second look. Some will be real finds, some won't.</p>
-          </div>
-          <div className="sxq-gems__count"><b>{gemsFound.length}</b><small>flagged by scouts</small></div>
-        </header>
-
-        <div className="sxq-hunt">
-          <article className="sxq-stage is-lead">
-            <header><b>1</b><div><strong>Worth a look</strong><small>Nobody on him yet, but something stands out: production, age, a rising stock, or your own board</small></div></header>
-            <ul>
-              {gemLeads.length ? gemLeads.map(({ p, lead }) => (
-                <li key={p.id} className="sxq-gem">
-                  <button type="button" onClick={() => onOpenProspect(p)}>
-                    <b>#{pubRankOf(p)}</b>
-                    <span>{p.firstName} {p.lastName}<em>{p.position} · {p.league || "—"}</em></span>
-                    <i>{lead.chips.length ? lead.chips.map((c) => <u key={c.t} className={`is-${c.k}`}>{c.t}</u>) : <u className="is-none">no signal</u>}</i>
-                  </button>
-                </li>
-              )) : <li className="sxq-empty">No open leads. Every late prospect worth a look has a scout.</li>}
-            </ul>
-            <div className="sxq-stage__acts">
-              <button type="button" className="dkb-dock-btn is-go" disabled={bulkBusy || !leadIds.length || slotsFull} onClick={() => onBulk("assign", leadIds.slice(0, slotsFree))}>{slotsFull ? "Slots full" : `Assign ${Math.min(leadIds.length, slotsFree)} · free`}</button>
-              <button type="button" className="dkb-dock-btn" disabled={bulkBusy || !leadIds.length} onClick={() => onBulk("shortlist", leadIds)}>★ Star {leadIds.length}</button>
-              {sleeperView ? (
-                <button type="button" className="dkb-dock-btn is-blue" title={sleeperTrip.blurb} disabled={bulkBusy || !sleeperView.files || sleeperView.cost > left} onClick={() => onBulk("trip", ["sleeper_hunt"])}>
-                  Sleeper hunt · {sleeperView.files} files · {opsMoney(sleeperView.cost)}
-                </button>
-              ) : null}
+        {target ? (
+          <div className="gsc-one">
+            <div className="gsc-one__who">
+              <span className="gsc-one__face"><DraftClassHeadshot player={target} size="md" /></span>
+              <div>
+                <h3>{target.firstName} {target.lastName}</h3>
+                <p>{pickNo(target)}, {target.position}, {target.leagueDisplay || target.league || "no league"}{tp ? `, ${tp.label}` : ""}</p>
+                <p className={tScout ? "is-there" : "is-away"}>{tScout ? `${tScout.name} is already there, so no flights to pay.` : tp ? `No scout in ${tp.label}. In-person looks need a ${opsMoney(tp.travel)} flight.` : ""}</p>
+              </div>
+              <div className="gsc-one__side">
+                <button type="button" className={starred ? "is-on" : ""} onClick={() => onToggleWatch?.(target.id)}>{starred ? "★ On shortlist" : "☆ Shortlist"}</button>
+                <button type="button" onClick={() => onOpenProspect(target)}>Open full file</button>
+              </div>
             </div>
-          </article>
-
-          <span className="sxq-hunt__arrow" aria-hidden="true">➜</span>
-
-          <article className="sxq-stage is-check">
-            <header><b>2</b><div><strong>Being watched</strong><small>A scout is on him. Visits and film bring a report back sooner.</small></div></header>
-            <ul>
-              {gemChecking.length ? gemChecking.map((p) => {
-                const pct = fileOf(p);
+            <div className="gsc-one__bar" title="How much your staff knows about him">
+              <span>File {tFile}%</span><i><s style={{ width: `${tFile}%` }} />{FILE_STEPS.slice(0, 3).map(([t]) => <u key={t} style={{ left: `${t}%` }} />)}</i>
+              <small>{nextStep ? `${nextStep[0]}% shows ${nextStep[1]}` : "You know everything"}</small>
+            </div>
+            <ul className="gsc-asks">
+              {topics.map((t) => {
+                const r = known[t.key] || null;
+                const looks = Number(r?.looks) || 0;
+                const trip = t.travel && tp && !tScout ? Number(tp.travel) || 0 : 0;
+                const price = (Number(t.prices?.[Math.min(looks, 2)]) || 0) + trip;
+                const done = looks >= 3;
                 return (
-                  <li key={p.id} className="sxq-gem">
-                    <button type="button" onClick={() => onOpenProspect(p)}>
-                      <b>#{pubRankOf(p)}</b>
-                      <span>{p.firstName} {p.lastName}<em>{forecastFor(p).text}</em></span>
-                      <i className="sxq-gem__pct"><s style={{ width: `${(pct / 72) * 100}%` }} /><small>{pct}%</small></i>
-                    </button>
-                  </li>
-                );
-              }) : <li className="sxq-empty">Nobody yet. Assign scouts to your leads.</li>}
-            </ul>
-            <div className="sxq-stage__acts">
-              <button type="button" className="dkb-dock-btn is-blue" disabled={bulkBusy || !checkIds.length || sxqBulkCost(visitPrice, checkIds.length) > left} onClick={() => onBulk("scout", checkIds)}>Visit {checkIds.length} · {opsMoney(sxqBulkCost(visitPrice, checkIds.length))}</button>
-              <button type="button" className="dkb-dock-btn" disabled={bulkBusy || !checkIds.length || filmPrice * checkIds.length > left} onClick={() => onBulk("film", checkIds)}>Film {checkIds.length} · {opsMoney(filmPrice * checkIds.length)}</button>
-            </div>
-          </article>
-
-          <span className="sxq-hunt__arrow" aria-hidden="true">➜</span>
-
-          <article className="sxq-stage is-verdict">
-            <header><b>3</b><div><strong>Scout's call</strong><small>The scout has seen enough to give an opinion. It can still be wrong.</small></div></header>
-            <ul>
-              {gemVerdicts.length ? gemVerdicts.map(({ p, v }) => (
-                <li key={p.id} className={`sxq-gem is-${v.key}`}>
-                  <button type="button" onClick={() => onOpenProspect(p)}>
-                    <b>#{pubRankOf(p)}</b>
-                    <span>{p.firstName} {p.lastName}<em>{v.key === "gem" ? "Scout believes he goes higher than the public has him" : v.key === "maybe" ? "Something there, more viewings needed" : "Doesn't stand out"}</em></span>
-                    <i><u className={`sxq-verdict is-${v.key}`}>{v.key === "gem" ? "Push him up" : v.key === "maybe" ? "Worth a flyer" : "Pass"}</u></i>
-                  </button>
-                </li>
-              )) : <li className="sxq-empty">No verdicts yet. Late files land here at 72%.</li>}
-            </ul>
-            <div className="sxq-stage__acts">
-              <button type="button" className="dkb-dock-btn is-go" disabled={bulkBusy || !gemsToStar.length} onClick={() => onBulk("shortlist", gemsToStar)}>★ Star {gemsToStar.length} flagged</button>
-            </div>
-          </article>
-        </div>
-      </section>
-      ) : null}
-
-      {opsTab === "staff" ? (
-      <div className="sxq-lower is-staff">
-        <section className="sxq-block sxq-block--map">
-          <header className="sxq-block__head"><h3>Regions</h3><span>A coverage crew sweeps a region for 28 days · +6% to every file there</span></header>
-          <div className="sxq-regions">
-            {regions.map((r) => (
-              <article key={r.slug} className={`sxq-region${r.dep ? " is-live" : ""}`}>
-                <div className="sxq-radar" style={{ "--p": r.avg }}>
-                  <i aria-hidden="true" />
-                  <b>{r.avg}%</b><small>avg file</small>
-                </div>
-                <div className="sxq-region__body">
-                  <header>
-                    <strong>{r.name}</strong>
-                    <span className={`sxq-lamp${r.dep ? " is-on" : ""}`}>{r.dep ? `Crew live · ${r.daysLeft}d` : "No crew"}</span>
-                  </header>
-                  <p className="sxq-region__facts"><b>{r.list.length}</b> prospects · <b>{r.top.length}</b> in top 64 · <b>{r.ready}</b> read</p>
-                  <p className="sxq-region__scout">{r.scout ? <>Region scout: <b>{r.scout.name}</b></> : <>No region scout</>}</p>
-                  <ul className="sxq-region__best">
-                    {r.best.map((p) => (
-                      <li key={p.id}><button type="button" onClick={() => onOpenProspect(p)}><b>#{rankOf(p)}</b> {p.lastName} <em>{fileOf(p)}%</em></button></li>
-                    ))}
-                  </ul>
-                  <div className="sxq-region__acts">
-                    <button type="button" className="dkb-dock-btn is-go" disabled={deployBusy || !r.list.length || r.price > left} onClick={() => onDeploy({ kind: "region", id: r.slug, label: r.name })}>
-                      {r.dep ? "Re-sweep" : "Send crew"} · {opsMoney(r.price)}
-                    </button>
-                    <button type="button" className="dkb-dock-btn is-blue" disabled={bulkBusy || !r.unassignedTop.length} onClick={() => onBulk("assign", r.unassignedTop.map((p) => p.id))}>
-                      Assign top {r.unassignedTop.length || 0}
-                    </button>
-                    <button type="button" className="dkb-dock-btn" disabled={bulkBusy || !r.top.length} onClick={() => onBulk("scout", r.top.slice(0, 6).map((p) => p.id))}>
-                      Visit top {Math.min(6, r.top.length)}
-                    </button>
-                  </div>
-                </div>
-              </article>
-            ))}
-          </div>
-        </section>
-
-        <section className="sxq-block sxq-block--bench">
-          <header className="sxq-block__head"><h3>Scout bench</h3><span>Give a scout an objective and he picks his own files in his region</span></header>
-          <ul className="sxq-bench">
-            {scoutCards.length ? scoutCards.map(({ sc, open }) => {
-              const load = Number(sc.workload) || 0;
-              const heavy = load >= Math.max(20, maxLoad * 0.8);
-              const tr = sc.track_record || null;
-              const per = sc.personality || null;
-              const catalog = Array.isArray(d.objective_catalog) ? d.objective_catalog : [];
-              const working = (sc.objective?.working || []).map((id) => prospects.find((p) => String(p.id) === String(id))).filter(Boolean);
-              return (
-                <li key={sc.id} className={`sxq-scout${heavy ? " is-heavy" : ""}${sc.objective ? " has-objective" : ""}`}>
-                  <span className="sxq-scout__badge">{String(sc.name || sc.title || "?").split(" ").map((x) => x[0]).join("").slice(0, 2)}</span>
-                  <div className="sxq-scout__id">
-                    <strong>{sc.name || sc.title}</strong>
-                    <small>{sc.region}{per ? <> · <span className="sxq-scout__per" title={per.blurb}>{per.label}</span></> : ` · ${sc.scout_tier || "Scout"}`}</small>
-                  </div>
-                  {tr ? (
-                    <div className="sxq-scout__record" title={`Best find: ${tr.best_find}\nBiggest miss: ${tr.biggest_miss}`}>
-                      <b>{tr.hit_rate}%</b><small>hit rate · {tr.years} yrs · {tr.calls} calls</small>
+                  <li key={t.key} className={`is-${t.key}${r ? " is-known" : ""}`}>
+                    <div className="gsc-asks__name"><b>{t.label}</b><span className="gsc-looks" aria-label={`${looks} of 3 looks`}>{[0, 1, 2].map((i) => <i key={i} className={i < looks ? "is-on" : ""} />)}</span></div>
+                    <div className="gsc-asks__say">
+                      {r ? <><strong>{r.headline}</strong><p>{r.detail}</p><small>{r.confidence}, {r.scout}</small></> : <p className="is-ask">{t.ask}</p>}
                     </div>
-                  ) : null}
-                  {catalog.length && onObjective ? (
-                    <label className="sxq-scout__obj">
-                      <span>Objective</span>
-                      <select value={sc.objective?.key || "none"} onChange={(e) => onObjective(sc.id, e.target.value)}>
-                        <option value="none">None (your list)</option>
-                        {catalog.map((o) => <option key={o.key} value={o.key} title={o.blurb}>{o.label}</option>)}
-                      </select>
-                    </label>
-                  ) : null}
-                  {sc.objective ? (
-                    <p className="sxq-scout__working">
-                      {working.length ? <>On: {working.map((p, i) => <button key={p.id} type="button" onClick={() => onOpenProspect?.(p)}>{p.lastName}{i < working.length - 1 ? "," : ""}</button>)}</> : "Nothing left in his region for this objective."}
-                      {sc.season?.reports ? <em> · {sc.season.reports} report{sc.season.reports === 1 ? "" : "s"} filed</em> : null}
-                    </p>
-                  ) : null}
-                  <span className="sxq-scout__q" title="Scout quality"><b>{sc.quality || "—"}</b><small>skill</small></span>
-                  <div className="sxq-scout__load">
-                    <i><s style={{ width: `${(load / maxLoad) * 100}%` }} /></i>
-                    <small>{load} files · ~{sc.speed_days_to_72 || "—"}d to 72%</small>
-                  </div>
-                  <button type="button" className="dkb-dock-btn" disabled={bulkBusy || !open.length} onClick={() => onBulk("assign", open.map((p) => p.id))} title={open.length ? `Give him his region's top ${open.length} unscouted files` : "No open files in his region"}>
-                    {open.length ? `+${open.length}` : "—"}
-                  </button>
-                </li>
-              );
-            }) : <li className="sxq-empty">Loading your staff…</li>}
-          </ul>
-          <button type="button" className="dkb-dock-btn is-blue sxq-fill" onClick={() => onAuto?.({ action: "fill" })}>Fill every open slot now</button>
-
-          <div className="sxq-menu" aria-label="Price list">
-            <em>Price list</em>
-            <ul>
-              <li><span>Assign / shortlist</span><i /><b>Free</b><small>grows daily</small></li>
-              <li><span>Scout visit</span><i /><b>{opsMoney(visitPrice)}</b><small>+10% file</small></li>
-              <li><span>Film study</span><i /><b>{opsMoney(filmPrice)}</b><small>+12% file</small></li>
-              <li><span>Coverage crew</span><i /><b>{opsMoney(48000)}/wk</b><small>per region</small></li>
-            </ul>
-          </div>
-        </section>
-
-      </div>
-      ) : null}
-
-      {opsTab === "wire" ? (
-      <div className="sxq-lower is-wire">
-        {Array.isArray(d.objective_reports) && d.objective_reports.length ? (
-          <section className="sxq-block sxq-block--reports">
-            <header className="sxq-block__head"><h3>Objective reports</h3><span>What your scouts found on their own</span></header>
-            <ul className="sxq-reports">
-              {d.objective_reports.slice(0, 10).map((r) => {
-                const p = prospects.find((x) => String(x.id) === String(r.prospect_id));
-                const tone = /better/i.test(r.verdict) ? "up" : /beware/i.test(r.verdict) ? "down" : "flat";
-                return (
-                  <li key={`${r.prospect_id}-${r.date}`} className={`tone-${tone}`}>
-                    <button type="button" onClick={() => p && onOpenProspect?.(p)} disabled={!p}>
-                      <b>{r.name}</b><small>#{r.rank} {r.position} · {r.league}</small>
+                    <button type="button" disabled={busy || done || price > left} onClick={() => onCommand({ action: "scout_topic", prospect_id: String(target.id), context: { topic: t.key } })}>
+                      {done ? "Done" : <><b>{looks ? "Look again" : "Scout"}</b><small>{opsMoney(price)}</small></>}
                     </button>
-                    <span>{r.verdict}</span>
-                    <em>{r.scout}{r.date ? ` · ${String(r.date).slice(5)}` : ""}</em>
                   </li>
                 );
               })}
             </ul>
-          </section>
+          </div>
         ) : null}
+      </section>
 
-        <section className="sxq-block sxq-block--wire">
-          <header className="sxq-block__head"><h3>Scout wire</h3><span>What your scouting has turned up</span></header>
-          <ul className="sxq-wire">
-            {log.length ? log.slice(0, 14).map((row, i) => (
-              <li key={`${row.cursor}-${i}`} className={`is-${row.kind}`}>
-                <time>{String(row.date || "").slice(5) || "—"}</time>
-                <span>{wireText(row.text)}</span>
-                {row.cost ? <b>−{opsMoney(row.cost)}</b> : null}
-              </li>
-            )) : (
-              <li className="sxq-empty">
-                {Array.isArray(d.log) ? "Nothing yet. Assign a scout or send a visit, then sim a few days." : "The results feed appears after the game server restarts with the new build."}
-              </li>
-            )}
-          </ul>
-        </section>
-      </div>
-      ) : null}
+      <section className="gsc-foot gsc-wire" aria-label="Latest reports">
+        <h2>Latest reports</h2>
+        {log.length ? (
+          <ul>{log.map((r, i) => <li key={`${r.cursor}-${i}`}><time>{String(r.date || "").slice(5).replace("-", "/")}</time><span>{r.text}</span>{r.cost ? <b>{opsMoney(r.cost)}</b> : null}</li>)}</ul>
+        ) : <p>Nothing yet. Pin a scout or scout a prospect to get a report.</p>}
+      </section>
+
+      <section className="gsc-foot gsc-clubs" aria-label="Scouting staffs around the league">
+        <h2>Scouting around the league</h2>
+        <p>Strong staffs find the right players. Weak ones reach and miss, and leave value for you.</p>
+        <ol>
+          {shownTeams.map((r, i) => (
+            <li key={r.team_id} className={`${r.mine ? "is-mine" : ""}${i && r.rank - shownTeams[i - 1].rank > 1 ? " is-gap" : ""}`}>
+              <b>{r.rank}</b><span>{r.mine ? "You" : r.name}</span><i><s style={{ width: `${r.quality}%` }} /></i><strong>{r.quality}</strong>
+            </li>
+          ))}
+        </ol>
+      </section>
+
+      <section className="gsc-foot gsc-help" aria-label="How scouting works">
+        <h2>How it works</h2>
+        <ul>
+          <li>Far places cost more to fly to and live in. A short hop between neighbours is cheap.</li>
+          <li>A scout in his own region is 25% faster. A higher rating means closer guesses, and a bigger bill.</li>
+          <li>Out of money? Scouts come home, and your staff keeps a slow eye on things by phone.</li>
+        </ul>
+      </section>
     </div>
   );
 }
@@ -3465,7 +3114,9 @@ function scoutTraitWord(v, hi, mid, lo) {
  * deep enough, then the read only your file adds: player type, character, floor, sleeper /
  * bust flags and why his stock moved.
  */
-function ScoutReadCell({ player, you, star }) {
+const SCOUT_TOOL_NAMES = { SKT: "skating", SHT: "shot", PAS: "passing", IQ: "hockey sense", DEF: "defence", PHY: "strength", RFX: "reflexes", POS: "positioning", GLV: "glove", BLK: "blocker", REB: "rebounds", ATH: "athleticism" };
+
+function ScoutReadCell({ player, you, star, publicRead = "", risk = false }) {
   const pos = player.position || "";
   const goalie = isGoaliePosition(pos);
   const tools = SCOUT_READ_TOOLS[goalie ? "goalie" : "skater"];
@@ -3473,7 +3124,10 @@ function ScoutReadCell({ player, you, star }) {
   const known = star || youPct >= 40;
   const sharp = star || youPct >= 72;
   const vals = tools.map(([k]) => Number(player?.[k]));
-  const best = known ? Math.max(...vals.filter((v) => Number.isFinite(v))) : null;
+  // Three plain facts instead of six abbreviated grades: the two best tools and the weakest one.
+  const graded = known
+    ? tools.map(([, label], i) => ({ label: SCOUT_TOOL_NAMES[label] || String(label).toLowerCase(), v: vals[i] })).filter((t) => Number.isFinite(t.v) && t.v > 0).sort((x, y) => y.v - x.v)
+    : [];
   const hand = String(player.handedness || "").trim();
   const frame = [
     player.height ? String(player.height) : "",
@@ -3502,7 +3156,7 @@ function ScoutReadCell({ player, you, star }) {
     notes.push(
       goalie
         ? (f >= 72 ? "Safe bet to be an NHL backup or better" : f >= 64 ? "Projects as a pro goalie" : "Long development road in net")
-        : (f >= 72 ? "High floor — likely NHLer" : f >= 64 ? "Projectable floor" : "Low floor — long road")
+        : (f >= 72 ? "Safe bet to play in the NHL" : f >= 64 ? "Good chance to play in the NHL" : "Long shot")
     );
   }
   if (player.isGem && !star) notes.push("Sleeper: your staff has him higher than the market");
@@ -3512,38 +3166,30 @@ function ScoutReadCell({ player, you, star }) {
   if (player.potentialTrendLabel && (player.potentialTrend === "rising" || player.potentialTrend === "falling")) notes.push(String(player.potentialTrendLabel));
   return (
     <span className="dkb-intel">
-      {frame.length ? <span className="dkb-intel__frame">{frame.join(" · ")}</span> : null}
-      {known ? (
-        <span className="dkb-tools" title={sharp ? "Tool grades from your file" : "Rough grades — a fuller file sharpens them"}>
-          {tools.map(([k, label], i) => {
-            const v = vals[i];
-            const ok = Number.isFinite(v);
-            const w = ok ? Math.max(8, Math.min(100, ((v - 35) / 60) * 100)) : 0;
-            return (
-              <span key={k} className={`dkb-tool${ok && v === best ? " is-best" : ""}`} title={ok ? `${label} ${sharp ? Math.round(v) : toolLetter(v)}` : `${label} unknown`}>
-                <em>{label}</em>
-                <i className="dkb-tool__bar"><s style={{ width: `${w}%` }} /></i>
-                <b>{ok ? toolLetter(v) : "–"}</b>
-              </span>
-            );
-          })}
+      {graded.length ? (
+        <span className="dkb-tools" title={sharp ? "Grades from your file" : "Rough grades. More scouting makes them exact."}>
+          <span className="is-best">Best: {graded.slice(0, 2).map((t) => `${t.label} ${toolLetter(t.v)}`).join(", ")}</span>
+          {graded.length > 3 ? <span className="is-worst">Weakest: {graded[graded.length - 1].label} {toolLetter(graded[graded.length - 1].v)}</span> : null}
         </span>
-      ) : (
-        <span className="dkb-intel__locked">Tool grades unlock at a 40% file · yours is {youPct}%</span>
-      )}
-      {notes.length ? <span className="dkb-intel__notes">{notes.slice(0, 3).join(" · ")}</span> : null}
+      ) : null}
+      <span className="dkb-intel__notes">
+        {risk ? <b className="is-risk" title={CHARACTER_RISK_TIP}>Character worry. </b> : null}
+        {(known && notes.length ? notes.slice(0, 2).join(". ") : publicRead) || (risk ? "" : "Nothing yet")}
+      </span>
     </span>
   );
 }
 
-function ProspectBoardRow({ player, index, selected, onSelect, onOpen, onPrefetch, meta, showConsensus, checked = false, onToggleCheck, onToggleWatch }) {
+function ProspectBoardRow({ player, index, selected, onSelect, onOpen, onPrefetch, meta, showConsensus, checked = false, onToggleCheck, onToggleWatch, podium = 0 }) {
   const star = Boolean(player?.isTranscendent);
   const nowCount = useCountUp(99, star);
   const ceilCount = useCountUp(99, star);
   const rank = player.boardRank || prospectRank(player, index);
   const countryCode = normalizeCountryCode(player);
   const pub = prospectPublicPct(player);
-  const you = prospectDedicatedPct(player);
+  const you = Math.max(prospectDedicatedPct(player) || 0, Math.round(Number(meta?.file) || 0));
+  // An answer you paid for in Scouting Ops beats the public guess until the file is exact.
+  const asked = !star && you < 92 ? meta?.topics || {} : {};
   const ceilingHidden = Boolean(player?.ceilingHidden);
   const profile = player?.profile || null;
   const ovr = resolveCurrentEstimate(player, profile, ceilingHidden, Boolean(profile?.dedicatedScoutFile));
@@ -3557,17 +3203,19 @@ function ProspectBoardRow({ player, index, selected, onSelect, onOpen, onPrefetc
   const tier = player.pyramidTier;
   const reasonLabel = humanizeScoutReason(Array.isArray(player.draftRankReasonCodes) ? player.draftRankReasonCodes[0] : null);
   const divergence = player.boardDivergence;
-  const potKey = pot.tier?.key || "fog";
+  // Colour follows the number on screen: a paid scouting answer replaces the public range.
+  const nowText = star ? "99" : asked.current?.headline || ovr.text;
+  const potText = star ? "99" : asked.potential?.headline || pot.text;
+  const nowTier = printedRatingTier(nowText);
+  const potTier = printedRatingTier(potText);
   const rankTone = rank <= 5 ? "gold" : rank <= 16 ? "purple" : rank <= 32 ? "blue" : rank <= 64 ? "green" : "slate";
   const wasRank = Number(player?.draftStock?.previousRank || player?.previousRank || player?.rank_prev || 0);
-  const posGroup = isGoaliePosition(pos) ? "g" : isDefensemanPosition(pos) ? "d" : "f";
   const watch = Boolean(meta?.watchlist);
   const statLine = (() => {
     const gp = Number(player?.gp ?? player?.gamesPlayed ?? 0);
     if (!gp) return "";
     if (isGoaliePosition(pos)) return `${gp} GP${player?.savePct ? ` · ${player.savePct} SV%` : ""}`;
-    const adj = leagueAdjusted(player);
-    return `${player?.goals ?? 0}G ${player?.assists ?? 0}A ${player?.points ?? 0}P · ${gp} GP${adj.nhle != null ? ` · NHLe ${adj.nhle.toFixed(0)}` : ""}`;
+    return `${player?.goals ?? 0} G, ${player?.assists ?? 0} A in ${gp} GP`;
   })();
   const projection = String(player.scoutProjection || "").replace(/ Projection$/i, "");
 
@@ -3575,7 +3223,7 @@ function ProspectBoardRow({ player, index, selected, onSelect, onOpen, onPrefetc
     <div
       role="button"
       tabIndex={0}
-      className={`dkb-row rank-${rankTone}${selected ? " is-open" : ""}${checked ? " is-checked" : ""}${meta?.doNotDraft ? " is-dnd" : ""}${star ? " is-transcendent" : ""}`}
+      className={`dkb-row rank-${rankTone}${selected ? " is-open" : ""}${checked ? " is-checked" : ""}${meta?.doNotDraft ? " is-dnd" : ""}${star ? " is-transcendent" : ""}${podium ? ` is-podium is-place-${podium}` : ""}`}
       onClick={onSelect}
       onDoubleClick={() => (onOpen || onSelect)?.()}
       onKeyDown={(e) => { if (e.key === "Enter") (onOpen || onSelect)?.(); else if (e.key === " ") { e.preventDefault(); onSelect?.(); } }}
@@ -3604,51 +3252,30 @@ function ProspectBoardRow({ player, index, selected, onSelect, onOpen, onPrefetc
           {meta?.target ? <i className="dkb-target" title="Draft-day target">TARGET</i> : null}
         </span>
         <span className="dkb-sub">
-          <span>{player.teamDisplay || player.team || league}</span>
-          <span>{player.age || "—"} yrs</span>
-          {statLine ? <span className="dkb-stat">{statLine}</span> : null}
+          {[pos, player.teamDisplay || player.team, league !== "—" && league !== (player.teamDisplay || player.team) ? league : null, `age ${player.draftDayAge || player.age || "—"}`].filter(Boolean).join(" · ")}
         </span>
-        {star ? null : (() => {
-          // Two observations at most; the rest live in the dossier.
-          const chips = [
-            player.characterConcerns ? { k: "char", cls: "is-bad is-charrisk", t: "⚠ Character risk", title: CHARACTER_RISK_TIP } : null,
-            divergence ? { k: "div", cls: "is-div", t: `You #${divergence.scoutRank} · Pub #${divergence.publicRank}` } : null,
-            player.overager ? { k: "over", cls: "is-warn", t: "Overager" } : null,
-            projection ? { k: "proj", cls: "is-proj", t: projection } : null,
-            Array.isArray(player.scoutTags) && player.scoutTags[0] ? { k: "tag", cls: "", t: player.scoutTags[0] } : null,
-            reasonLabel ? { k: "why", cls: "", t: reasonLabel } : null,
-          ].filter(Boolean).slice(0, 2);
-          return chips.length ? (
-            <span className="dkb-chips">
-              {chips.map((c) => <i key={c.k} className={`dkb-chip ${c.cls}`.trim()} title={c.title || undefined}>{c.t}</i>)}
-            </span>
-          ) : null;
-        })()}
+        {player.family ? <span className="dkb-bro">Brother: {player.family}</span> : null}
+        {player.school ? <span className="dkb-bro">{player.school}</span> : null}
       </span>
-      <ScoutReadCell player={player} you={you} star={star} />
-      <span className={`dkb-pos pos-${posGroup}`}>{pos}</span>
-      <span className="dkb-league" title={league}><LeagueBadge league={league} /></span>
-      <span className="dkb-now" title={ovr.detail || "Present ability"}>
-        <em>NOW</em>
-        <b>{star ? nowCount : ovr.text}</b>
+      <span className="dkb-stat">{statLine || "No games yet"}</span>
+      <ScoutReadCell player={player} you={you} star={star} publicRead={[projection, Array.isArray(player.scoutTags) ? player.scoutTags[0] : null, reasonLabel].filter(Boolean)[0] || ""} risk={!star && player.characterConcerns} />
+      <span className={`dkb-now tier-${nowTier?.key || "fog"}`} title={ovr.detail || "Present ability"}>
+        <em>Now</em>
+        <b>{star ? nowCount : nowText}</b>
       </span>
-      <span className={`dkb-ceil tier-${potKey}`} title={`${pot.tier ? `${pot.tier.label} · ` : ""}${pot.detail}`}>
-        <em>CEILING</em>
-        <b>{star ? ceilCount : pot.text}</b>
+      <span className={`dkb-ceil tier-${potTier?.key || "fog"}`} title={`${potTier ? `${potTier.label} · ` : ""}${pot.detail}`}>
+        <em>Could become</em>
+        <b>{star ? ceilCount : potText}</b>
         {player.potentialTrend === "rising" || player.potentialTrend === "falling" ? (
           <i className={`dkb-trend is-${player.potentialTrend}`}>{player.potentialTrend === "rising" ? "▲" : "▼"}</i>
         ) : null}
       </span>
-      <span className="dkb-window">{projectionForRank(rank)}</span>
-      <span className="dkb-file" title={`Public file ${pub ?? "—"}% · your file ${you ?? 0}%`}>
+      <span className={`dkb-file${you ? "" : " is-empty"}`} title={`Public file ${pub ?? "—"}% · your file ${you ?? 0}%`}>
         <i className="dkb-file-bar">
           <s className="is-pub" style={{ width: `${pub || 0}%` }} />
           <s className="is-you" style={{ width: `${you || 0}%` }} />
         </i>
-        <span><b>{you ?? 0}%</b> you · {pub ?? "—"}% pub</span>
-      </span>
-      <span className={`dkb-stock${delta > 0 ? " is-up" : delta < 0 ? " is-down" : ""}`} title="Weekly stock">
-        {delta > 0 ? `+${delta}` : delta < 0 ? `${delta}` : "—"}
+        <span>{you >= 92 ? "Complete" : you ? `${you}% known` : "Not scouted"}</span>
       </span>
       {showConsensus ? <span className="dkb-pub">#{player.publicRank || player.rank}</span> : null}
       <button
@@ -3663,61 +3290,12 @@ function ProspectBoardRow({ player, index, selected, onSelect, onOpen, onPrefetc
   );
 }
 
-function CoverageDeployPanel({ prospects, activeDeployments, onDeploy, busy, notice }) {
-  const [open, setOpen] = useState(false);
-  const activeKeys = new Set(
-    (activeDeployments || []).map((d) => `${d.kind}:${slugifyCoverageId(d.id)}`)
-  );
-
-  return (
-    <div className="dc-coverage-deploy">
-      <button
-        type="button"
-        className={`dc-coverage-deploy__toggle${open ? " is-open" : ""}`}
-        onClick={() => setOpen((v) => !v)}
-        title="Deploy regional scouting coverage — passive daily file growth plus an instant sweep"
-      >
-        Deploy coverage {activeDeployments?.length ? `(${activeDeployments.length})` : ""}
-      </button>
-      {notice ? <span className="dc-coverage-deploy__notice">{notice}</span> : null}
-      {open ? (
-        <div className="dc-coverage-deploy__menu">
-          <p className="dc-coverage-deploy__hint">
-            Sweep a region now (+6% each) and keep scouts on passive coverage. Max 4 active deployments.
-            Assign scouts to your shortlist for passive daily growth — full file after 14 days assigned.
-          </p>
-          {COVERAGE_DEPLOY_TARGETS.map((target) => {
-            const count = countDeployTargets(prospects, target);
-            const active = activeKeys.has(`${target.kind}:${slugifyCoverageId(target.id)}`);
-            const sweepTotal = count * 6;
-            return (
-              <button
-                key={`${target.kind}-${target.id}`}
-                type="button"
-                className={`dc-coverage-deploy__opt${active ? " is-active" : ""}`}
-                disabled={busy || count <= 0}
-                onClick={() => onDeploy(target)}
-                title={`Deploy coverage — ${count} prospect${count === 1 ? "" : "s"} · +6% each (${sweepTotal}% total)`}
-              >
-                <strong>{target.label}</strong>
-                <span>
-                  {count} on board · +6% ea ({sweepTotal}% total){active ? " · active" : ""}
-                </span>
-              </button>
-            );
-          })}
-        </div>
-      ) : null}
-    </div>
-  );
-}
-
 const BOARD_LIST_FILTERS = [
-  ["all", "Everyone"],
-  ["shortlist", "Shortlist"],
-  ["assigned", "Scout on file"],
-  ["unscouted", "No file yet"],
-  ["risers", "Risers"],
+  ["all", "All prospects"],
+  ["shortlist", "My shortlist"],
+  ["assigned", "Being scouted"],
+  ["unscouted", "Not scouted"],
+  ["risers", "Climbing"],
 ];
 
 function BulkDock({ count, busy, note, onAction, onClear, onCompare = null }) {
@@ -3779,7 +3357,7 @@ function ProspectCompareModal({ players, scoutingStore, onClose, onOpen, onRemov
   const num = (t) => { const n = parseFloat(String(t ?? "").replace(/[^\d.]/g, "")); return Number.isFinite(n) ? n : null; };
   const rows = [
     ["Board rank", facts.map((x) => `#${x.f.rank}`), best(facts.map((x) => x.f.rank), "min")],
-    ["Position · age", facts.map((x) => `${x.p.position} · ${x.p.age || "—"}`), -1],
+    ["Position · age", facts.map((x) => `${x.p.position} · ${x.p.draftDayAge || x.p.age || "—"}${x.p.overage ? " OA" : ""}`), -1],
     ["League", facts.map((x) => x.f.league), -1],
     ["Now", facts.map((x) => x.f.now), best(facts.map((x) => num(x.f.now)))],
     ["Ceiling", facts.map((x) => x.f.ceiling), best(facts.map((x) => num(x.f.ceiling)))],
@@ -3850,24 +3428,21 @@ function ProspectBoardPanel({
   setShowConsensus,
   pyramidMode,
   setPyramidMode,
-  activeDeployments,
-  onDeployCoverage,
-  deployBusy,
-  deployNotice,
   onToggleWatch,
   onBulk,
   bulkBusy = false,
   bulkNote = "",
+  boardLoading = false,
 }) {
   const [listFilter, setListFilter] = useState("all");
   const [region, setRegion] = useState("all");
   const [query, setQuery] = useState("");
-  const [limit, setLimit] = useState(120);
+  const [limit, setLimit] = useState(60);
   const [checked, setChecked] = useState(() => new Set());
   const [focusId, setFocusId] = useState(selectedProspectId || null);
   const [compareIds, setCompareIds] = useState([]);
   const [compareOpen, setCompareOpen] = useState(false);
-  useEffect(() => { setLimit(120); }, [activeBoardView, listFilter, region, query, boardSource, showConsensus]);
+  useEffect(() => { setLimit(60); }, [activeBoardView, listFilter, region, query, boardSource, showConsensus]);
   useEffect(() => { if (selectedProspectId) setFocusId(selectedProspectId); }, [selectedProspectId]);
   const toggleCompare = (id) => setCompareIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : prev.length >= 3 ? prev : [...prev, id]));
 
@@ -3908,7 +3483,9 @@ function ProspectBoardPanel({
   const shortlistCount = prospects.filter((p) => getScoutingMeta(scoutingStore, p.id).watchlist).length;
 
   const groups = pyramidMode ? groupByPyramid(visible) : null;
-  const renderRow = (player, index) => (
+  // The top three stand on the podium. Searching or grouping goes back to a plain list.
+  const podiumCount = !groups && !query.trim() && visible.length >= 3 ? 3 : 0;
+  const renderRow = (player, index, podium = 0) => (
     <ProspectBoardRow
       key={player.id}
       player={player}
@@ -3922,6 +3499,7 @@ function ProspectBoardPanel({
       checked={checked.has(player.id)}
       onToggleCheck={() => toggle(player.id)}
       onToggleWatch={() => onToggleWatch?.(player.id)}
+      podium={podium}
     />
   );
 
@@ -3935,77 +3513,55 @@ function ProspectBoardPanel({
             </button>
           ))}
         </div>
-        <div className="dkb-chips-row">
-          {BOARD_LIST_FILTERS.map(([key, label]) => (
-            <button key={key} type="button" className={`dkb-fchip${listFilter === key ? " is-on" : ""}`} onClick={() => setListFilter(key)}>
-              {label}
-              {key === "shortlist" ? <small>{shortlistCount}</small> : null}
-            </button>
-          ))}
-        </div>
+        <select className="dkb-select" value={listFilter} onChange={(e) => setListFilter(e.target.value)} aria-label="Which prospects">
+          {BOARD_LIST_FILTERS.map(([key, label]) => <option key={key} value={key}>{key === "shortlist" ? `${label} (${shortlistCount})` : label}</option>)}
+        </select>
+        <select className="dkb-select" value={boardSource} onChange={(e) => setBoardSource(e.target.value)} aria-label="Whose ranking">
+          {BOARD_SOURCES.map((src) => <option key={src.id} value={src.id}>{src.label} ranking</option>)}
+        </select>
         <select className="dkb-select" value={region} onChange={(e) => setRegion(e.target.value)} aria-label="Region">
           <option value="all">All regions</option>
           {regions.map(([r, c]) => <option key={r} value={r}>{r} ({c})</option>)}
         </select>
         <input className="dkb-search" type="search" placeholder="Search name, team, league" value={query} onChange={(e) => setQuery(e.target.value)} />
+        <button type="button" className={`dkb-fchip${pyramidMode ? " is-on" : ""}`} onClick={() => setPyramidMode((v) => !v)} aria-pressed={pyramidMode}>Group by talent</button>
+        <button type="button" className={`dkb-fchip${showConsensus ? " is-on" : ""}`} onClick={() => setShowConsensus((v) => !v)} aria-pressed={showConsensus}>Show public rank</button>
       </div>
-      <div className="dkb-toolbar is-second">
-        <div className="dkb-sources">
-          <span className="dkb-kicker">Board</span>
-          {BOARD_SOURCES.map((src) => (
-            <button key={src.id} type="button" className={boardSource === src.id ? "is-on" : ""} onClick={() => setBoardSource(src.id)}>
-              {src.label}
-            </button>
-          ))}
-        </div>
-        <div className="dkb-toggles">
-          <CoverageDeployPanel
-            prospects={prospects}
-            activeDeployments={activeDeployments}
-            onDeploy={onDeployCoverage}
-            busy={deployBusy}
-            notice={deployNotice}
-          />
-          <button type="button" className={`dkb-toggle${pyramidMode ? " is-on" : ""}`} onClick={() => setPyramidMode((v) => !v)} aria-pressed={pyramidMode}>Tiers</button>
-          <button type="button" className={`dkb-toggle${showConsensus ? " is-on" : ""}`} onClick={() => setShowConsensus((v) => !v)} aria-pressed={showConsensus}>Public rank</button>
+      <div className="dkb-body">
+      <div className="dkb-list">
+        {podiumCount ? (
+          <div className="dkb-podium" aria-label="Top three prospects">
+            {visible.slice(0, podiumCount).map((player, index) => renderRow(player, index, index + 1))}
+          </div>
+        ) : null}
+        <div className="dkb-head">
           <button
             type="button"
-            className="dkb-toggle"
+            className="dkb-pickall"
+            title="Select the first 25"
+            aria-label="Select the first 25 prospects"
             onClick={() => setChecked((prev) => {
               const next = new Set(prev);
               visible.slice(0, 25).forEach((p) => next.add(p.id));
               return next;
             })}
-            title="Select the first 25 rows in this view"
-          >
-            Select 25
-          </button>
-        </div>
-      </div>
-
-      <div className="dkb-body">
-      <div className="dkb-list">
-        <div className="dkb-head" aria-hidden="true">
+          />
+          <span>Rank</span>
           <span />
-          <span>#</span>
-          <span />
-          <span>Prospect · {shown.length} shown</span>
-          <span>Scout read</span>
-          <span>Pos</span>
-          <span>League</span>
+          <span>{shown.length.toLocaleString()} {shown.length === 1 ? "prospect" : "prospects"}</span>
+          <span>Season</span>
+          <span>What scouts see</span>
           <span>Now</span>
-          <span>Ceiling</span>
-          <span>Window</span>
-          <span>Your file</span>
-          <span>Stock</span>
-          {showConsensus ? <span>Pub</span> : null}
+          <span>Could become</span>
+          <span>We know</span>
+          {showConsensus ? <span>Public</span> : null}
           <span />
         </div>
 
         {!shown.length ? (
           <div className="dkb-empty">
-            <strong>{listFilter === "shortlist" ? "Your shortlist is empty" : "No prospects match"}</strong>
-            <span>{listFilter === "shortlist" ? "Tap ☆ on any row to pin a prospect here." : "Loosen a filter to see more of the class."}</span>
+            <strong>{boardLoading ? "Loading draft class…" : (listFilter === "shortlist" ? "Your shortlist is empty" : "No prospects match")}</strong>
+            <span>{boardLoading ? "Building the board from the latest junior stats." : (listFilter === "shortlist" ? "Tap ☆ on any row to pin a prospect here." : "Loosen a filter to see more of the class.")}</span>
           </div>
         ) : groups ? (
           groups.map((group) => (
@@ -4018,7 +3574,7 @@ function ProspectBoardPanel({
             </div>
           ))
         ) : (
-          visible.map((player, index) => renderRow(player, index))
+          visible.slice(podiumCount).map((player, index) => renderRow(player, index + podiumCount))
         )}
         {shown.length > limit ? (
           <button type="button" className="dkb-more" onClick={() => setLimit((v) => v + 150)}>
@@ -4249,45 +3805,6 @@ function ProspectProfileModal({
         )}
       />
     </div>
-  );
-}
-
-function IntelFeed({ prospects }) {
-  // Movement that matters first: top-64 players, crossings of the first-round line,
-  // and moves that come with a reason. A wall of identical capped -10s says nothing.
-  const movers = useMemo(() => {
-    const byId = new Map((prospects || []).map((p) => [p.id, p]));
-    return weeklyStockMovers(prospects, { minAbs: 2, limit: 200 })
-      .map((row) => {
-        const p = byId.get(row.key) || {};
-        const was = row.rank - row.delta;
-        const crossed = was > 32 && row.rank <= 32 ? "into the first round" : was <= 32 && row.rank > 32 ? "out of the first round" : "";
-        const why = String(p.stockReason || p.draftStock?.reason || "").trim();
-        const weight = Math.abs(row.delta) * (row.rank <= 32 ? 3 : row.rank <= 64 ? 2 : row.rank <= 128 ? 1 : 0.4) + (crossed ? 40 : 0) + (why ? 6 : 0);
-        return { ...row, crossed, why, weight };
-      })
-      .sort((a, b) => b.weight - a.weight)
-      .slice(0, 18);
-  }, [prospects]);
-  const star = (prospects || []).find((p) => p.isTranscendent);
-  const idle = !movers.length && !star;
-  return (
-    <footer className={`dc-intel-feed dc-intel-feed--weekly${idle ? " is-idle" : ""}${star ? " is-transcendent" : ""}`}>
-      <h3>Weekly stock</h3>
-      <ul>
-        {star ? <li className="is-star">{star.firstName} {star.lastName} · Franchise talent · 99</li> : null}
-        {idle ? (
-          <li>No weekly movement reported yet</li>
-        ) : (
-          movers.map((row) => (
-            <li key={row.key} className={row.delta > 0 ? "is-up" : "is-down"} title={row.why || undefined}>
-              #{row.rank} {row.name} {row.delta > 0 ? `+${row.delta}` : row.delta}
-              {row.crossed ? ` · ${row.crossed}` : row.why ? ` · ${row.why}` : ""}
-            </li>
-          ))
-        )}
-      </ul>
-    </footer>
   );
 }
 
@@ -4527,7 +4044,7 @@ function LeagueLeadersModal({
 
 
 
-export default function DraftClass() {
+export default function DraftClass({ startOn = "board" }) {
   const {
     franchiseState,
     setScreen,
@@ -4564,8 +4081,8 @@ export default function DraftClass() {
   const [boardSource, setBoardSource] = useState("scout");
   const [showConsensus, setShowConsensus] = useState(false);
   const [pyramidMode, setPyramidMode] = useState(false);
-  const [workspace, setWorkspaceRaw] = useState("board");
-  const [visitedWs, setVisitedWs] = useState({ board: true });
+  const [workspace, setWorkspaceRaw] = useState(startOn);
+  const [visitedWs, setVisitedWs] = useState({ board: true, [startOn]: true });
   const setWorkspace = useCallback((next) => {
     setVisitedWs((v) => (v[next] ? v : { ...v, [next]: true }));
     startTransition(() => setWorkspaceRaw(next));
@@ -4591,7 +4108,6 @@ export default function DraftClass() {
   const profileFetchRef = useRef(0);
   const profileCacheRef = useRef({});
   profileCacheRef.current = profileCache;
-  const [deployBusy, setDeployBusy] = useState(false);
   const [deployNotice, setDeployNotice] = useState("");
   const [scoutActionBusy, setScoutActionBusy] = useState(false);
   const [scoutActionNote, setScoutActionNote] = useState("");
@@ -4631,6 +4147,8 @@ export default function DraftClass() {
               assignedScout: m?.assigned_scout || null,
               target: Boolean(m?.target),
               doNotDraft: Boolean(m?.do_not_draft),
+              topics: m?.topics || {},
+              file: Number(m?.file) || 0,
             };
           });
           return next;
@@ -4659,11 +4177,6 @@ export default function DraftClass() {
     }).catch(() => {});
     return () => { live = false; };
   }, [franchiseState?.session_id, franchiseState?.scouting_state?.used_budget, deskTick]);
-
-  const activeDeployments = useMemo(
-    () => franchiseState?.scouting_state?.active_deployments || [],
-    [franchiseState?.scouting_state?.active_deployments]
-  );
 
   const patchProspectMeta = useCallback(async (prospectId, localPatch, apiPatch) => {
     if (!prospectId) return;
@@ -4774,21 +4287,29 @@ export default function DraftClass() {
     }
   }, [selectedProspect?.id, scoutActionBusy, refreshFranchise, requestProspectProfile, bumpDesk]);
 
-  const handleDeployCoverage = useCallback(async (target) => {
-    if (!target || deployBusy) return;
-    setDeployBusy(true);
+  const [opsBusy, setOpsBusy] = useState(false);
+  /** Pin a scout, call him home, or ask one question about a prospect. */
+  const runScoutCommand = useCallback(async (body) => {
+    setOpsBusy(true);
     setDeployNotice("");
     try {
-      const result = await runCoverageDeploy(target);
-      setDeployNotice(result?.ok === false ? (result?.message || "Coverage deploy failed.") : (result?.message || `Coverage deployed to ${target.label}.`));
-      await refreshFranchise();
-      bumpDesk();
+      const res = await api.post(SCOUTING_ENDPOINTS.assign, body);
+      setDeployNotice(res?.data?.message || "Done.");
+      const { report, file } = res?.data || {};
+      if (report?.topic && body.prospect_id) {
+        setScoutingStore((prev) => {
+          const m = getScoutingMeta(prev, body.prospect_id);
+          return { ...prev, [body.prospect_id]: { ...m, file, topics: { ...(m.topics || {}), [report.topic]: report } } };
+        });
+        refetchOpenProfileRef.current?.(body.prospect_id);
+      }
     } catch (err) {
-      setDeployNotice(err?.response?.data?.detail || err?.message || "Coverage deploy failed.");
+      setDeployNotice(err?.response?.data?.detail || err?.message || "That didn't go through. Try again.");
     } finally {
-      setDeployBusy(false);
+      setOpsBusy(false);
+      bumpDesk();
     }
-  }, [deployBusy, refreshFranchise, bumpDesk]);
+  }, [bumpDesk]);
 
   const runScoutAuto = useCallback(async (body) => {
     setDeployNotice("");
@@ -4801,16 +4322,6 @@ export default function DraftClass() {
     refreshFranchise();
     bumpDesk();
   }, [refreshFranchise, bumpDesk]);
-
-  const setScoutObjective = useCallback(async (scoutId, objective) => {
-    try {
-      const res = await api.post(SCOUTING_ENDPOINTS.assign, { action: "set_objective", scout_id: scoutId, context: { scout_id: scoutId, objective } });
-      setDeployNotice(res?.data?.message || "Objective set.");
-    } catch (err) {
-      setDeployNotice(err?.response?.data?.detail || err?.message || "Couldn't set that objective.");
-    }
-    bumpDesk();
-  }, [bumpDesk]);
 
   const [bulkBusy, setBulkBusy] = useState(false);
   const [bulkNote, setBulkNote] = useState("");
@@ -4924,6 +4435,10 @@ export default function DraftClass() {
     const withProfiles = mapped.map((p) => ({ ...p, profile: profiles[p.id] || null }));
     return enrichProspectsForWarRoom(withProfiles, profiles);
   }, [franchiseState?.draft_class_rankings?.entries, franchiseState?.draft_class_hud?.prospect_profiles_by_id, dateContext]);
+  const boardLoading = !(
+    Array.isArray(franchiseState?.draft_class_rankings?.entries)
+    && franchiseState.draft_class_rankings.entries.length
+  );
   const transcendentOnBoard = rawProspects.some((p) => p.isTranscendent);
   const revealStartedRef = useRef(false);
   const [transcendentReveal, setTranscendentReveal] = useState(null);
@@ -5002,10 +4517,21 @@ export default function DraftClass() {
     setScoutingStore((prev) => mergeScoutingStores(fromBoard, prev));
   }, [rawProspects]);
 
+  const wjcIds = useMemo(() => new Set((franchiseState?.wjc_tournament?.tournament_prospects || [])
+    .map(p => String(p.draft_prospect_id || p.player_id))), [franchiseState?.wjc_tournament]);
+  useEffect(() => {
+    if (pendingDraftProspectId === "__wjc__") {
+      setActiveBoardView("wjc");
+      setPendingDraftProspectId(null);
+    } else if (pendingDraftProspectId) setActiveBoardView("rank");
+  }, [pendingDraftProspectId, setPendingDraftProspectId]);
+
   const filteredProspects = useMemo(() => {
     let list = [...rawProspects];
 
-    if (activeBoardView === "forwards") {
+    if (activeBoardView === "wjc") {
+      list = list.filter(p => wjcIds.has(String(p.id)));
+    } else if (activeBoardView === "forwards") {
       list = list.filter((p) => isForwardPosition(p.position));
     } else if (activeBoardView === "defensemen") {
       list = list.filter((p) => isDefensemanPosition(p.position));
@@ -5015,7 +4541,7 @@ export default function DraftClass() {
 
     const source = showConsensus ? "consensus" : boardSource;
     return rankProspectsForSource(list, source);
-  }, [rawProspects, activeBoardView, boardSource, showConsensus]);
+  }, [rawProspects, activeBoardView, boardSource, showConsensus, wjcIds]);
 
   const selectedProspectId = selectedProspect?.id ?? null;
 
@@ -5127,6 +4653,7 @@ export default function DraftClass() {
           <div className={`dk-pane${workspace === "board" ? " is-on" : ""}`} aria-hidden={workspace !== "board"}>
             <ProspectBoardPanelMemo
               prospects={filteredProspects}
+              boardLoading={boardLoading}
               selectedProspectId={selectedProspectId}
               onOpenProspect={openProspect}
               onPrefetchProspect={prefetchProspectProfile}
@@ -5139,10 +4666,6 @@ export default function DraftClass() {
               setPyramidMode={setPyramidMode}
               showConsensus={showConsensus}
               setShowConsensus={setShowConsensus}
-              activeDeployments={activeDeployments}
-              onDeployCoverage={handleDeployCoverage}
-              deployBusy={deployBusy}
-              deployNotice={deployNotice}
               onToggleWatch={toggleProspectWatchlist}
               onBulk={runBulk}
               bulkBusy={bulkBusy}
@@ -5152,21 +4675,16 @@ export default function DraftClass() {
           {visitedWs.ops ? (
             <div className={`dk-pane${workspace === "ops" ? " is-on" : ""}`} aria-hidden={workspace !== "ops"}>
               <ScoutingOpsMemo
-              prospects={rawProspects}
-              scoutingStore={scoutingStore}
-              activeDeployments={activeDeployments}
-              onDeploy={handleDeployCoverage}
-              deployBusy={deployBusy}
-              deployNotice={deployNotice}
-              onBulk={runBulk}
-              bulkBusy={bulkBusy}
-              bulkNote={bulkNote}
-              onOpenProspect={openProspect}
-              franchiseState={franchiseState}
-              desk={scoutDesk}
-              onAuto={runScoutAuto}
-              onObjective={setScoutObjective}
-            />
+                prospects={rawProspects}
+                scoutingStore={scoutingStore}
+                onOpenProspect={openProspect}
+                onToggleWatch={toggleProspectWatchlist}
+                desk={scoutDesk}
+                onAuto={runScoutAuto}
+                onCommand={runScoutCommand}
+                busy={opsBusy}
+                note={deployNotice}
+              />
             </div>
           ) : null}
           {visitedWs.stats ? (
@@ -5188,7 +4706,6 @@ export default function DraftClass() {
             </div>
           ) : null}
 
-          <IntelFeed prospects={filteredProspects} />
         </main>
 
         {selectedProspect ? (
@@ -5211,7 +4728,7 @@ export default function DraftClass() {
             scoutActionBusy={scoutActionBusy}
             scoutActionNote={scoutActionNote}
             scoutStaff={scoutStaff}
-            scoutBudget={scoutBudgetRef.current}
+            scoutBudget={scoutBudgetWithTravel(scoutBudgetRef.current, scoutDesk, selectedProspect.id)}
           />
         ) : null}
 

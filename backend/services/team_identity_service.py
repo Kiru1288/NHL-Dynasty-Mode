@@ -110,8 +110,8 @@ def refresh_team_identities(session: Any, *, force: bool = False) -> Dict[str, D
     cached = getattr(session, "_team_identity_cache", None)
     day = int(getattr(session, "calendar_cursor", 0) or 0)
     # Identities drift slowly; a call-up or two shouldn't rebuild all 32 (about 1 s each
-    # time, and it ran several times per sim day). Rebuild at most every 3 days.
-    if not force and isinstance(cached, dict) and cached.get("data") and 0 <= day - int(cached.get("day", -99)) < 3:
+    # time, and it ran several times per sim day). Once a week is plenty.
+    if not force and isinstance(cached, dict) and cached.get("data") and 0 <= day - int(cached.get("day", -99)) < 7:
         return cached.get("data") or {}
     sig = _roster_signature(session, teams)
     if not force and isinstance(cached, dict) and cached.get("sig") == sig:

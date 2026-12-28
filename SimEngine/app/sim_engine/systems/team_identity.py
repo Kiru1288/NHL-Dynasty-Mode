@@ -653,7 +653,7 @@ def compute_league_identities(
             why["basis"] = "on_ice" if play_w >= 0.65 else "roster_and_on_ice"
         else:
             # Roster read only: say which attribute groups drive it.
-            why["roster"] += [f"{g.title()} rating: {_pct(z.get(g, 0.0))}th percentile" for g in
+            why["roster"] += [f"{g.title()} rating: better than {_pct(z.get(g, 0.0))}% of clubs" for g in
                               sorted(GROUPS, key=lambda g: -abs(z.get(g, 0.0)))[:2]]
         ident["why"] = why
         out[tid] = ident

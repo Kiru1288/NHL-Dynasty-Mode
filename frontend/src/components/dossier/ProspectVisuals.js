@@ -207,7 +207,7 @@ export function ClassIndicators({ indicators }) {
         {tier.label ? <TierBadge tier={{ key: tier.key, label: tier.label, color }} /> : null}
         {ci.consensus_rank != null ? <strong>Consensus #{ci.consensus_rank}</strong> : null}
         {ci.class_percentile != null ? <span>{percentileLabel(ci.class_percentile)} of class</span> : null}
-        {ci.nhle != null ? <span>NHLe {ci.nhle} pts / 82</span> : null}
+        {ci.nhle != null ? <span>NHLe {ci.nhle} pts / 84</span> : null}
       </div>
       <div className="pv-class__line">
         {line.league ? <span><b>LEAGUE</b>{line.league}</span> : null}
@@ -905,7 +905,7 @@ function PerfTile({ label, value, tone }) {
  * Performance tab body: season totals (counting + analytics), game log, WJC.
  * `log` is the `/game-log` payload; `onOpenGame(gameId)` opens a box score.
  */
-export function PlayerPerformanceLog({ log, onOpenGame, scope: scopeProp }) {
+export function PlayerPerformanceLog({ log, onOpenGame, scope: scopeProp, logOnly = false }) {
   const totalsByScope = log?.totals || {};
   const scopes = Object.keys(totalsByScope);
   const [scope, setScope] = React.useState(scopeProp || "regular_season");
@@ -928,7 +928,7 @@ export function PlayerPerformanceLog({ log, onOpenGame, scope: scopeProp }) {
           ))}
         </div>
       ) : null}
-      {t ? (
+      {logOnly && t ? null : t ? (
         goalie ? (
           <div className="bxs-tiles">
             <PerfTile label="GP / GS" value={`${t.gp} / ${t.gs}`} />
@@ -992,7 +992,7 @@ export function PlayerPerformanceLog({ log, onOpenGame, scope: scopeProp }) {
 
       {games.length ? (
         <>
-          <h4 className="bxs-h">Game log · {log.season}</h4>
+          {logOnly ? null : <h4 className="bxs-h">Game log · {log.season}</h4>}
           <div className="bxs-table-wrap bxs-log">
             <table className="bxs-table">
               <thead>

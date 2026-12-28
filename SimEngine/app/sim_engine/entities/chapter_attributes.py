@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import copy
 import random
+import zlib
 from dataclasses import dataclass
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
@@ -546,6 +547,8 @@ def generate_hidden_profile(
     Does NOT flatten players or force uniform hidden values.
     """
     ptype = player_type or player_type_for_position(position)
+    if isinstance(seed, str) and not seed.isdigit():
+        seed = zlib.crc32(seed.encode("utf-8"))  # real players' ids look like "NHL_8476341"
     rng = random.Random(int(seed if seed is not None else random.randint(1, 2_000_000_000)))
     hidden: Dict[str, float] = {}
     chapter_defs = _chapter_by_id(ptype)

@@ -57,6 +57,15 @@ def _name(p: Any) -> str:
     return str(getattr(ident, "name", None) or getattr(p, "name", "") or "?")
 
 
+def _mens_label(p: Any) -> str:
+    code = str(getattr(p, "_mens_league", None) or "")
+    if not code:
+        return ""
+    from app.sim_engine.generation.prospect_league_teams import league_display_name
+
+    return league_display_name(code)
+
+
 def build_prospect_ledger(session: Any) -> Dict[str, Any]:
     # Same as the draft board: bring prospect lines to today before reading them.
     try:
@@ -156,8 +165,8 @@ def build_prospect_ledger(session: Any) -> Dict[str, Any]:
                     "name": _name(p),
                     "age": age,
                     "position": pos,
-                    "league_code": code,
-                    "league": lname,
+                    "league_code": getattr(p, "_mens_league", None) or code,
+                    "league": _mens_label(p) or lname,
                     "club": club,
                     "gp": gp,
                     "g": g,

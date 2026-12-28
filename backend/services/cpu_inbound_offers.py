@@ -39,6 +39,65 @@ def _cursor(session: Any) -> int:
     return int(getattr(session, "calendar_cursor", 0) or getattr(session, "calendar_idx", 0) or 0)
 
 
+_REGULAR_PHASES = ("regular", "regular_season", "in_season")
+_CLOSED_PHASES = ("playoff_ready", "playoffs", "postseason")
+
+
+def _deadline_idx(session: Any) -> Optional[int]:
+    """Calendar index of deadline day (trades still allowed while the cursor is on it)."""
+    try:
+        from services.franchise_sim import _calendar_trade_deadline_index
+
+        idx = _calendar_trade_deadline_index(session)
+        if idx is not None:
+            return int(idx)
+    except Exception:
+        _log.debug("deadline index lookup failed", exc_info=True)
+    league = getattr(getattr(session, "sim", None), "league", None)
+    pub = getattr(league, "_trade_deadline_day_idx", None)
+    try:
+        return int(pub) if pub is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def trading_closed_for_calls(session: Any, cursor: Optional[int] = None) -> bool:
+    """True from the day after the trade deadline until trading reopens in the offseason
+    (draft / summer). No club phones with an NHL deal then, and open calls are dead."""
+    phase = str(getattr(session, "phase", "") or "").lower()
+    if phase in _CLOSED_PHASES:
+        return True
+    if phase in _REGULAR_PHASES:
+        dl = _deadline_idx(session)
+        cur = _cursor(session) if cursor is None else int(cursor)
+        if dl is not None and cur > dl:
+            return True
+    return False
+
+
+def prune_dead_trade_call_popups(session: Any, live_ids: Optional[set] = None) -> int:
+    """Drop queued trade-call popups whose offer can no longer be taken (expired at the
+    deadline, declined, accepted, or its players moved). A call made on deadline day used
+    to pop up the morning after the deadline, when no deal could be made."""
+    pending = list(getattr(session, "pending_ui_popups", None) or [])
+    if not pending:
+        return 0
+    if live_ids is None:
+        live_ids = {str(o.get("offer_id")) for o in active_inbound_offers(session, _prune_popups=False)}
+    keep = []
+    dropped = 0
+    for p in pending:
+        offer = p.get("trade_offer") if isinstance(p, dict) else None
+        oid = str((offer or {}).get("offer_id") or "") if isinstance(offer, dict) else ""
+        if oid and oid not in live_ids:
+            dropped += 1
+            continue
+        keep.append(p)
+    if dropped:
+        session.pending_ui_popups = keep
+    return dropped
+
+
 def _ovr(p: Any) -> float:
     """Shown overall. Player.ovr is a method, so a plain attribute read is always 0
     and no club ever looks like it needs the user."""
@@ -57,10 +116,19 @@ def _pos(p: Any) -> str:
     return str(getattr(raw, "value", raw) or "")
 
 
-def active_inbound_offers(session: Any) -> List[Dict[str, Any]]:
+def active_inbound_offers(session: Any, *, _prune_popups: bool = True) -> List[Dict[str, Any]]:
     """Live offers, pruned of expired ones and ones whose assets have moved."""
     now = _cursor(session)
     rows = list(getattr(session, "cpu_inbound_trade_offers", None) or [])
+    if rows and trading_closed_for_calls(session, now):
+        # Past the deadline (or in the playoffs): every open call is dead.
+        for o in rows:
+            if isinstance(o, dict) and str(o.get("status") or "open") == "open":
+                o["status"] = "expired"
+        session.cpu_inbound_trade_offers = []
+        if _prune_popups:
+            prune_dead_trade_call_popups(session, set())
+        return []
     league = getattr(getattr(session, "sim", None), "league", None)
     owners: Dict[str, str] = {}
     for t in list(getattr(league, "teams", None) or []):
@@ -107,6 +175,8 @@ def active_inbound_offers(session: Any) -> List[Dict[str, Any]]:
         if ok:
             keep.append(o)
     session.cpu_inbound_trade_offers = keep
+    if _prune_popups:
+        prune_dead_trade_call_popups(session, {str(o.get("offer_id")) for o in keep})
     return keep
 
 
@@ -292,7 +362,18 @@ def decline_inbound_offer(session: Any, offer_id: str) -> Dict[str, Any]:
         if str(row.get("offer_id")) == str(offer_id):
             row["declined"] = True
     session.cpu_inbound_trade_offers = rows
-    return {"ok": True, "offers": inbound_offers_for_ui(session)}
+    # Close the call's popup on the server too, so it can't come back on the next refresh
+    # (also when the offer had already expired: declining a dead call just closes it).
+    pending = list(getattr(session, "pending_ui_popups", None) or [])
+    left = [
+        p for p in pending
+        if not (isinstance(p, dict) and isinstance(p.get("trade_offer"), dict)
+                and str(p["trade_offer"].get("offer_id") or "") == str(offer_id))
+    ]
+    closed = [str(p.get("id") or "") for p in pending if p not in left]
+    if len(left) != len(pending):
+        session.pending_ui_popups = left
+    return {"ok": True, "offer_id": str(offer_id), "closed_popups": closed, "offers": inbound_offers_for_ui(session)}
 
 
 CALL_LOG_KEEP = 400
@@ -829,10 +910,13 @@ def _call_window(session: Any, idx: int, days_left: int) -> int:
     Calls used to come in through the holiday freeze and lapse inside it, and calls in
     deadline week stayed "open" after the deadline: either way they could never be
     accepted. The window now ends the day before the freeze and on deadline day."""
-    if _in_freeze(session, idx):
+    # The call is made while day ``idx`` is simmed; the GM first sees it the next morning
+    # (cursor idx + 1) and can act through ``idx + window``. A call made on deadline day
+    # (or the eve of the freeze) was already dead when it popped up.
+    if int(days_left) < 1 or _in_freeze(session, idx + 1):
         return -1
-    window = min(OFFER_LIFETIME_DAYS, max(0, int(days_left)))
-    for k in range(1, window + 1):
+    window = min(OFFER_LIFETIME_DAYS, int(days_left))
+    for k in range(2, window + 1):
         if _in_freeze(session, idx + k):
             return k - 1
     return window
@@ -879,8 +963,11 @@ def maybe_generate_inbound_offer(session: Any, calendar_idx: int, *, _pass: int 
         dphase = float(_dphase(league, int(calendar_idx), max_d) or 0.0)
     except Exception:
         days_left, dphase = 99, 0.0
-    if days_left < 0:
-        return None
+    _dl = _deadline_idx(session)
+    if _dl is not None:
+        days_left = int(_dl) - int(calendar_idx)
+    if days_left < 1 or trading_closed_for_calls(session, int(calendar_idx) + 1):
+        return None  # deadline day or later: the GM would only see it once trading is closed
     window = _call_window(session, int(calendar_idx), days_left)
     if window < 0:
         return None  # holiday roster freeze: nobody can make a deal, so nobody calls
@@ -976,10 +1063,10 @@ def maybe_generate_inbound_offer(session: Any, calendar_idx: int, *, _pass: int 
         gets = _join([_asset_phrase(a) for a in list(offer.get("user_gets") or [])[:3]]) or "a package"
         gives = _join([_asset_phrase(a) for a in list(offer.get("user_gives") or [])[:3]]) or "nothing"
         why = str((offer.get("desperation") or {}).get("reason") or "")
-        if window <= 0:
+        if window <= 1:
             open_for = "today only"
         else:
-            open_for = f"for {window + 1} days" if window < OFFER_LIFETIME_DAYS else f"for {OFFER_LIFETIME_DAYS} days"
+            open_for = f"for {window} days"
         why_short = ""
         if window < OFFER_LIFETIME_DAYS:
             why_short = " (the deadline is close)" if days_left <= OFFER_LIFETIME_DAYS else " (the holiday freeze starts soon)"

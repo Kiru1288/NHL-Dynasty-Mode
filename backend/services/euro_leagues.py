@@ -1269,7 +1269,7 @@ def nhle_per82(r: Dict[str, Any]) -> Optional[float]:
     code = r.get("league")
     if code not in LEAGUES or r.get("bucket") == "G" or int(r.get("gp") or 0) <= 0:
         return None
-    return round(r["p"] / r["gp"] * LEAGUES[code]["nhle"] * 82.0, 1)
+    return round(r["p"] / r["gp"] * LEAGUES[code]["nhle"] * 84.0, 1)
 
 
 def _raise(p: Any, gain: float) -> float:
@@ -1833,7 +1833,7 @@ def build_europe_player_payload(session: Any, pid: str) -> Dict[str, Any]:
     cur = (st.get("players") or {}).get(k)
     lines = []
     for x in car:
-        lines.append({**x, "nhle82": round(x["p"] / x["gp"] * LEAGUES.get(x.get("league"), {}).get("nhle", 0.5) * 82, 1)
+        lines.append({**x, "nhle82": round(x["p"] / x["gp"] * LEAGUES.get(x.get("league"), {}).get("nhle", 0.5) * 84, 1)
                       if x.get("gp") and x.get("bucket") != "G" else None})
     if cur and cur.get("gp"):
         lines.append({"season": int(st["season"]), "league": cur["league"], "club": club_label(cur["club"]), "current": True,

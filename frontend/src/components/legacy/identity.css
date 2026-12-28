@@ -1,0 +1,184 @@
+/* Franchise Identity + jersey maker: solid, readable surfaces.
+   game.css already targets these screens with four stacked ids, so this file uses five
+   (":not(#a#b#c#d#e)") to sit on top without !important. */
+
+/* ---------- screen: one solid page, no artwork behind text ---------- */
+html:not(#a#b#c#d#e) .fi-screen { background: #0f1d52 !important; color: #ffffff; } /* a shared screen rule paints brown wood here with !important */
+html:not(#a#b#c#d#e) .fi-screen .fi-backdrop { display: none; }
+html:not(#a#b#c#d#e) .fi-top { background: color-mix(in srgb, var(--team-1) 55%, #071233); }
+html:not(#a#b#c#d#e) .fi-tabs { background: #071233; }
+html:not(#a#b#c#d#e) .fi-tabs button:hover:not(.is-on) { background: #24398c; }
+html:not(#a#b#c#d#e) .fi-top__title small { color: #ffffff; }
+html:not(#a#b#c#d#e) .fi-callout { background: #3b3a1c; border-bottom-color: #ffe23a; color: #ffffff; }
+
+/* ---------- text colours ---------- */
+html:not(#a#b#c#d#e) .fi-screen :is(.fi-muted, .fi-off, .fi-obs, .fi-swatches span, .fi-row > span, .fi-row > b small,
+  .fi-strip small, .fi-hero__stats dt, .fi-hero__stats dd small, .fi-leader small, .fi-slot small, .fi-cand__str, .fi-cand__name small,
+  .fi-versions small, .fi-sellers b, .fi-league li:not(.is-me), .fi-todo li) { color: #d5def8; }
+html:not(#a#b#c#d#e) .fi-row { border-bottom-color: #2c3f86; }
+html:not(#a#b#c#d#e) .fi-row.is-off { opacity: 1; }
+html:not(#a#b#c#d#e) .fi-row.is-off > b { color: #a9b8ec; }
+html:not(#a#b#c#d#e) :is(.fi-sellers li, .fi-league li, .fi-cand, .fi-versions li) { border-bottom-color: #2c3f86; }
+html:not(#a#b#c#d#e) .fi-btn:disabled { opacity: 1; background: #c5cfe8; color: #3a4668; box-shadow: inset 0 0 0 3px #3a4668; }
+html:not(#a#b#c#d#e) .fi-strip small, html:not(#a#b#c#d#e) .fi-hero__stats dt { font-size: 10.5px; }
+
+/* A global label rule repaints anything named "kicker"/"label" pale blue with !important. */
+html:not(#a#b#c#d#e) .fi-screen > :not(.fi-modal) .fi-kicker {
+  font: 400 16px/1.2 "Luckiest Guy", sans-serif !important; letter-spacing: .03em !important; color: #ffe23a !important;
+}
+
+/* ---------- overview ---------- */
+html:not(#a#b#c#d#e) .fi-ov__info { background: #0f1d52; border-left: 4px solid var(--team-2); }
+html:not(#a#b#c#d#e) .fi-sec + .fi-sec { border-top-color: #2c3f86; }
+html:not(#a#b#c#d#e) .fi-strip > span:not(.fi-grade) { border-left-color: #2c3f86; }
+html:not(#a#b#c#d#e) .fi-ov__stage { overflow: hidden; }
+html:not(#a#b#c#d#e) .fi-rack { left: 0; right: 0; bottom: 0; padding: 12px 18px; background: #071233; }
+html:not(#a#b#c#d#e) .fi-ov__stage > .lh-studio-canvas { inset: 0 0 118px 0; }
+
+html:not(#a#b#c#d#e) .fi-rack > button:not(.fi-rack__tool) { gap: 5px; padding: 6px 6px 7px; background: #fff3dc; }
+html:not(#a#b#c#d#e) .fi-rack > button.is-on:not(.fi-rack__tool) { background: #ffe23a; }
+html:not(#a#b#c#d#e) .fi-rack > button .ds-jersey { display: block; flex: none; width: 62px; height: 66px; }
+html:not(#a#b#c#d#e) .fi-rack > button span { font: 800 11px/1.1 "Nunito", sans-serif; text-transform: none; }
+html:not(#a#b#c#d#e) .fi-rack .fi-rack__tool { align-self: center; font: 800 13px/1 "Nunito", sans-serif; text-transform: none; padding: 11px 14px; }
+
+/* ---------- brand & sales, captaincy, club story ---------- */
+html:not(#a#b#c#d#e) .fi-bars i, html:not(#a#b#c#d#e) .fi-cand__score i { background: #071233; }
+html:not(#a#b#c#d#e) :is(.fi-hero, .fi-reach) { border-color: #2c3f86; }
+html:not(#a#b#c#d#e) :is(.fi-cols > section + section, .fi-hero__stats > div, .fi-club > div + div, .fi-cap__list) { border-left-color: #2c3f86; }
+html:not(#a#b#c#d#e) .fi-cap__list, html:not(#a#b#c#d#e) .fi-club__rec { background: #14266a; }
+html:not(#a#b#c#d#e) .fi-cand.has-C, html:not(#a#b#c#d#e) .fi-versions li.is-current { background: #3b3a1c; }
+html:not(#a#b#c#d#e) .fi-cand.has-A { background: #1f4478; }
+html:not(#a#b#c#d#e) .fi-slot.is-empty .fi-letter { color: #a9b8ec; box-shadow: inset 0 0 0 3px #7f92d6; }
+html:not(#a#b#c#d#e) .fi-ph button { background: #1c3079; color: #ffffff; }
+html:not(#a#b#c#d#e) .fi-ph button:hover:not(.is-on):not(:disabled) { background: #2b45a3; }
+html:not(#a#b#c#d#e) .fi-ph button::before { box-shadow: inset 0 0 0 2.5px #a9b8ec; }
+html:not(#a#b#c#d#e) .fi-ph button.is-on { background: #ffe23a; color: #071233; }
+html:not(#a#b#c#d#e) .fi-flag { background: #5a3410; color: #ffffff; }
+
+/* ---------- studio: controls that are off look off, but stay readable ---------- */
+html:not(#a#b#c#d#e) .fi-screen :is(.ds-tool, .js-addbtn, .ds-mini, .ds-unveil, .ds-kits button, .js-shapes button):disabled {
+  opacity: 1; filter: none; cursor: default; background: #d7deee; color: #465274; box-shadow: inset 0 0 0 2px #8a96b8;
+}
+html:not(#a#b#c#d#e) .js-slots button.is-empty { opacity: 1; background: #ffffff; }
+html:not(#a#b#c#d#e) .js-slots button.is-empty.is-on { background: #ffe23a; }
+html:not(#a#b#c#d#e) .js-slots button.is-empty i { background: repeating-linear-gradient(45deg, #ffffff 0 3px, #8a96b8 3px 5px) !important; }
+html:not(#a#b#c#d#e) .fi-screen .ds-dim { background: #d7deee; }
+html:not(#a#b#c#d#e) .fi-screen :is(.js-left, .js-right, .ds-panel) .ds-label { color: #071233 !important; font-size: 11px; line-height: 1.25; }
+html:not(#a#b#c#d#e) .fi-screen :is(.js-left, .js-right, .ds-panel) .ds-hint { color: #2b3657; opacity: 1; }
+html:not(#a#b#c#d#e) .js-layers li { box-shadow: inset 0 0 0 2px #b4bdd6; }
+
+/* plain bold lettering instead of 9px pixel type on everything you press or read */
+html:not(#a#b#c#d#e) .fi-screen :is(.ds-toolbar, .js) :is(.ds-tool, .ds-chips button) { font: 800 12.5px/1.1 "Nunito", sans-serif; text-transform: none; letter-spacing: 0; }
+html:not(#a#b#c#d#e) .fi-screen .js .ds-chips button::first-letter { text-transform: uppercase; }
+html:not(#a#b#c#d#e) .ds-3d__pick { font: 800 13px/1.2 "Nunito", sans-serif; text-transform: none; }
+html:not(#a#b#c#d#e) .fi-screen .ds-toolbar .ds-tool { font-size: 13.5px; }
+html:not(#a#b#c#d#e) .fi-screen .js .ds-label { font: 800 13px/1.25 "Nunito", sans-serif !important; text-transform: none !important; letter-spacing: 0 !important; margin-top: 10px; }
+html:not(#a#b#c#d#e) .fi-screen .js .ds-row > span { font: 800 12.5px/1.2 "Nunito", sans-serif; text-transform: none; letter-spacing: 0; color: #071233; }
+
+html:not(#a#b#c#d#e) .fi-screen :is(.fi-sellers b, .fi-bars b) { font: 800 13px/1 "Nunito", sans-serif; }
+html:not(#a#b#c#d#e) .fi-screen .ds-side :is(.ds-row > span, .ds-tool) { font: 800 12.5px/1.2 "Nunito", sans-serif; text-transform: none; letter-spacing: 0; color: #071233; }
+html:not(#a#b#c#d#e) .fi-screen .ds-tips li { opacity: 1; color: #2b3657; }
+html:not(#a#b#c#d#e) .fi-screen .ds-tips li.is-done { color: #071233; }
+html:not(#a#b#c#d#e) .fi-screen .ds-locker__hook.is-empty { opacity: 1; background: #d7deee; }
+html:not(#a#b#c#d#e) .fi-screen .ds-locker__hook em { font: 800 12px/1 "Nunito", sans-serif; text-transform: none; padding: 5px 9px; }
+
+html:not(#a#b#c#d#e) .fi-cand__roles button:not(.is-on) { opacity: 1; color: #ffffff; background: #24398c; box-shadow: inset 0 0 0 2px #a9b8ec; }
+html:not(#a#b#c#d#e) :is(.fi-hero__stats dt, .fi-strip small) { font: 800 12px/1.1 "Nunito", sans-serif; text-transform: none; }
+
+/* selection on the flat jersey: a crisp line, never a glow that stains the next panel */
+html:not(#a#b#c#d#e) .ds-jersey .ds-hit.is-active { filter: none; }
+html:not(#a#b#c#d#e) .ds-ring { stroke: #ffe23a; stroke-width: 2.5; stroke-dasharray: 9 6; }
+
+/* ---------- jersey stage ---------- */
+/* the 8px hard shadow ran over the captions under small jerseys */
+html:not(#a#b#c#d#e) .fi-screen .ds-jersey { filter: none; }
+html:not(#a#b#c#d#e) .fi-screen .js-zoom .ds-jersey { filter: drop-shadow(0 10px 10px rgba(7, 18, 51, .35)); }
+html:not(#a#b#c#d#e) .js-stage.is-light .js-zoom figcaption { color: #071233; }
+html:not(#a#b#c#d#e) .js-stage.is-dark .js-zoom figcaption { color: #ffffff; }
+html:not(#a#b#c#d#e) .js-backdrops { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+html:not(#a#b#c#d#e) .js-backdrops > span { font: 800 13px/1 "Nunito", sans-serif; color: #ffffff; }
+html:not(#a#b#c#d#e) .js-backdrops button {
+  display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px 6px 6px; border: 0; border-radius: 9px; cursor: pointer;
+  font: 800 12px/1 "Nunito", sans-serif; color: #071233; background: #ffffff; box-shadow: inset 0 0 0 2px #071233;
+}
+html:not(#a#b#c#d#e) .js-backdrops button i { width: 18px; height: 18px; border-radius: 5px; box-shadow: inset 0 0 0 1.5px #071233; }
+html:not(#a#b#c#d#e) .js-backdrops button.is-on { background: #ffe23a; }
+html:not(#a#b#c#d#e) .js-read {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 9px 12px; border-radius: 10px;
+  font: 700 13.5px/1.35 "Nunito", sans-serif; color: #071233; background: #ffd9a0; box-shadow: inset 0 0 0 2px #071233;
+}
+html:not(#a#b#c#d#e) .js-read .ds-tool { flex: none; background: #ffe23a; }
+
+/* ---------- add panel: stripe sets and shapes ---------- */
+html:not(#a#b#c#d#e) .js-left .ds-kits .ds-jersey { height: 62px; }
+html:not(#a#b#c#d#e) .js-left .ds-kits span, html:not(#a#b#c#d#e) .js-shapes span { font: 800 10.5px/1.15 "Nunito", sans-serif; text-transform: none; color: #071233; text-align: center; }
+html:not(#a#b#c#d#e) .js-left .ds-kits button.is-clear { justify-content: center; background: #ffe1dc; }
+html:not(#a#b#c#d#e) .js-shapes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+html:not(#a#b#c#d#e) .js-shapes button {
+  display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 6px 3px; border: 0; border-radius: 9px; cursor: pointer;
+  background: #ffffff; box-shadow: inset 0 0 0 2px #071233, 0 2px 0 #071233;
+}
+html:not(#a#b#c#d#e) .js-shapes button:hover:not(:disabled) { background: #fff3b0; }
+html:not(#a#b#c#d#e) .js-shapes svg { width: 100%; height: 34px; }
+
+/* ---------- small screens ---------- */
+@media (max-width: 1200px) {
+  html:not(#a#b#c#d#e) .fi-ov__info { border-left: 0; border-top: 4px solid var(--team-2); overflow: visible; }
+  html:not(#a#b#c#d#e) .fi-ov__stage { height: 520px; }
+  html:not(#a#b#c#d#e) :is(.fi-cap, .fi-club) { display: block; }
+  html:not(#a#b#c#d#e) :is(.fi-cap, .fi-club) > div { overflow: visible; min-height: auto; }
+  html:not(#a#b#c#d#e) .fi-top { grid-template-columns: auto auto minmax(0, 1fr); }
+  html:not(#a#b#c#d#e) .fi-tabs { grid-column: 1 / -1; overflow-x: auto; scrollbar-width: none; }
+}
+@media (max-width: 760px) {
+  html:not(#a#b#c#d#e) .fi-top { gap: 8px 10px; padding: 8px 12px; }
+  html:not(#a#b#c#d#e) .fi-top__crest, html:not(#a#b#c#d#e) .fi-top__crest :is(img, svg) { width: 40px; height: 40px; }
+  html:not(#a#b#c#d#e) .fi-top__title h1 { font-size: 20px; }
+  html:not(#a#b#c#d#e) .fi-tabs button { padding: 11px 12px 9px; }
+  html:not(#a#b#c#d#e) .fi-ov__stage { height: 440px; min-height: 440px; }
+  html:not(#a#b#c#d#e) .fi-ov__info { padding: 16px; }
+  html:not(#a#b#c#d#e) .fi-strip { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  html:not(#a#b#c#d#e) .fi-strip > span:not(.fi-grade) { padding: 0 0 0 10px; }
+  html:not(#a#b#c#d#e) .fi-brand { padding: 16px; }
+  html:not(#a#b#c#d#e) .fi-hero, html:not(#a#b#c#d#e) .fi-cols { grid-template-columns: minmax(0, 1fr); }
+  html:not(#a#b#c#d#e) .fi-hero__stats { flex-wrap: wrap; gap: 12px 0; }
+  html:not(#a#b#c#d#e) .fi-cols { gap: 24px; }
+  html:not(#a#b#c#d#e) .fi-cols > section, html:not(#a#b#c#d#e) .fi-cols > section + section { padding: 0; border-left: 0; }
+  html:not(#a#b#c#d#e) :is(.fi-cap, .fi-club) > div { padding: 16px; border-left: 0; }
+  html:not(#a#b#c#d#e) .fi-cand { grid-template-columns: minmax(0, 1fr) auto; gap: 8px 12px; }
+  html:not(#a#b#c#d#e) .fi-cand__roles { grid-column: 2; grid-row: 1; }
+  html:not(#a#b#c#d#e) .fi-cand__str, html:not(#a#b#c#d#e) .fi-cand__score { grid-column: 1 / -1; }
+  html:not(#a#b#c#d#e) .fi-screen .ds-root { overflow-y: auto; overflow-x: hidden; }
+  html:not(#a#b#c#d#e) .fi-screen .ds-root { display: block; }
+  html:not(#a#b#c#d#e) .fi-screen .ds-root > * + * { margin-top: 10px; }
+  /* one swipeable row per toolbar, so the jersey is on the first screen */
+  html:not(#a#b#c#d#e) .ds-toolbar { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  html:not(#a#b#c#d#e) :is(.ds-toolbar__group, .js-slots, .js-ctools .ds-btnrow, .js-backdrops) {
+    display: flex; flex-wrap: nowrap; justify-content: flex-start; max-width: 100%; min-width: 0; overflow-x: auto; scrollbar-width: none; padding: 2px 2px 5px;
+  }
+  html:not(#a#b#c#d#e) :is(.ds-toolbar__group, .js-slots, .js-ctools .ds-btnrow, .js-backdrops) > * { flex: none; white-space: nowrap; }
+  html:not(#a#b#c#d#e) .ds-toolbar__group:last-child { flex-wrap: wrap; }
+  html:not(#a#b#c#d#e) .fi-screen .ds-body { display: flex; flex-direction: column; height: auto; }
+  html:not(#a#b#c#d#e) .fi-screen .ds-body > .ds-stage { order: -1; flex: none; width: 100%; height: auto; min-height: 420px; }
+  html:not(#a#b#c#d#e) .fi-screen .ds-body > .ds-side { flex: none; width: 100%; max-height: none; overflow: visible; }
+  html:not(#a#b#c#d#e) :is(.ds-locker, .ds-crest-wrap) { position: relative; inset: auto; height: auto; overflow: visible; }
+  html:not(#a#b#c#d#e) .ds-locker { display: flex; flex-direction: column; height: auto; }
+  html:not(#a#b#c#d#e) .ds-locker__stage { flex: none; height: 320px; }
+  html:not(#a#b#c#d#e) .ds-locker__rack { display: grid; grid-template-columns: 1fr 1fr; flex: none; height: auto; overflow: visible; }
+  html:not(#a#b#c#d#e) .fi-screen .ds-stage { overflow: visible; }
+  html:not(#a#b#c#d#e) .lm { display: flex; flex-direction: column; height: auto; }
+  html:not(#a#b#c#d#e) .lm > * { flex: none; width: 100%; max-height: none; overflow: visible; }
+  html:not(#a#b#c#d#e) .lm > .lm-stage { order: -1; height: 460px; overflow: hidden; }
+  html:not(#a#b#c#d#e) .js-ctools { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; justify-content: flex-start; }
+  html:not(#a#b#c#d#e) .js-ctools > * { flex: none; max-width: none; }
+  html:not(#a#b#c#d#e) .js-slots { flex: 1 1 100%; }
+  html:not(#a#b#c#d#e) .js-kitname { flex: 1 1 140px; min-width: 0; }
+  html:not(#a#b#c#d#e) :is(.js, .js-body) { min-height: auto; }
+  html:not(#a#b#c#d#e) .js-body { display: flex; flex-direction: column; align-items: stretch; }
+  html:not(#a#b#c#d#e) .js-canvas { order: -1; }
+  html:not(#a#b#c#d#e) .js-stage { height: 330px; min-height: 330px; }
+  html:not(#a#b#c#d#e) .js-zoom { gap: 6px; padding: 8px; }
+  html:not(#a#b#c#d#e) :is(.js-left, .js-right) { max-height: none; position: static; overflow: visible; flex: none; }
+  html:not(#a#b#c#d#e) .js-right { order: 0; }
+  html:not(#a#b#c#d#e) .js-left { order: 1; }
+}

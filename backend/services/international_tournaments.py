@@ -80,8 +80,12 @@ WORLDS_ROTATION = ["CZE", "FIN", "SWE", "SUI", "GER", "SVK", "LAT", "DEN", "NOR"
 WORLDS_CORE = ["CAN", "USA", "SWE", "FIN", "CZE", "SUI", "GER", "SVK", "LAT", "DEN", "NOR", "AUT", "FRA", "KAZ"]
 WORLDS_PROMOTED = ["SLO", "HUN", "GBR", "ITA", "POL", "UKR", "JPN"]
 
-ROSTER_SIZE = {"four_nations": (13, 7, 3), "olympics": (14, 8, 3), "worlds": (14, 8, 3)}
-KIND_LABEL = {"four_nations": "4 Nations Face-Off", "olympics": "Winter Olympics", "worlds": "IIHF World Championship"}
+ROSTER_SIZE = {"four_nations": (13, 7, 3), "world_cup": (13, 7, 3), "olympics": (14, 8, 3), "worlds": (14, 8, 3)}
+# The World Cup of Hockey is back in February 2028: eight countries, group games and one knockout
+# game each in Calgary and Prague, semifinals and final in Edmonton. (year: host, label, second host)
+WORLD_CUP_HOSTS = {2028: ("CAN", "Calgary, Edmonton & Prague", "CZE"), 2032: ("USA", "New York, Boston & Stockholm", "SWE"),
+                   2036: ("CAN", "Toronto, Montreal & Helsinki", "FIN")}
+KIND_LABEL = {"four_nations": "4 Nations Face-Off", "world_cup": "World Cup of Hockey", "olympics": "Winter Olympics", "worlds": "IIHF World Championship"}
 
 # Summer youth tournaments, played by the real future draft classes (youth_pipeline).
 # offset = draft year minus the season year: the U18s are next summer's draft-year kids.
@@ -99,6 +103,14 @@ for _k, _v in YOUTH_KINDS.items():
     KIND_LABEL[_k] = _v["label"]
 
 
+def _nth(n: int) -> str:
+    return f"{n}" + ("th" if 10 <= n % 100 <= 20 else {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th"))
+
+
+# Tournaments with a champion and no medals.
+NO_MEDALS = ("four_nations", "world_cup")
+
+
 def is_youth(kind: str) -> bool:
     return str(kind or "") in YOUTH_KINDS
 
@@ -114,7 +126,13 @@ def _second_weekday(year: int, month: int, weekday: int, nth: int = 2) -> date:
 
 def four_nations_year(end_year: int) -> bool:
     end_year = int(end_year)
-    return end_year == 2025 or (end_year >= 2028 and end_year % 4 == 0)
+    return end_year == 2025
+
+
+def world_cup_year(end_year: int) -> bool:
+    """The best-on-best between two Olympics: 2028, 2032, ..."""
+    end_year = int(end_year)
+    return end_year >= 2028 and end_year % 4 == 0
 
 
 def olympic_year(end_year: int) -> bool:
@@ -136,6 +154,11 @@ def olympic_dates(end_year: int) -> Tuple[date, date]:
     return start, start + timedelta(days=11)
 
 
+def world_cup_dates(end_year: int) -> Tuple[date, date]:
+    start = _second_weekday(int(end_year), 2, 2)
+    return start, start + timedelta(days=12)
+
+
 def worlds_dates(end_year: int) -> Tuple[date, date]:
     if int(end_year) in WORLDS_DATES:
         return WORLDS_DATES[int(end_year)]
@@ -151,6 +174,9 @@ def nhl_break_window(kind: str, end_year: int) -> Tuple[Optional[date], Optional
     if kind == "four_nations" and four_nations_year(end_year):
         s, e = four_nations_dates(end_year)
         return s - timedelta(days=2), e
+    if kind == "world_cup" and world_cup_year(end_year):
+        s, e = world_cup_dates(end_year)
+        return s - timedelta(days=3), e + timedelta(days=1)
     return None, None
 
 
@@ -163,6 +189,11 @@ def tournaments_for_season(season_start_year: int) -> List[Dict[str, Any]]:
         host = ("CAN", "Montreal & Boston") if ey == 2025 else (("USA", "Boston & Toronto") if ey % 8 == 0 else ("CAN", "Toronto & Boston"))
         out.append({"id": f"four_nations_{ey}", "kind": "four_nations", "year": ey, "start": s.isoformat(), "end": e.isoformat(),
                     "host": host[0], "host_label": host[1]})
+    if world_cup_year(ey):
+        s, e = world_cup_dates(ey)
+        host = WORLD_CUP_HOSTS.get(ey, WORLD_CUP_HOSTS[2028 + (ey // 4) % 3 * 4])
+        out.append({"id": f"world_cup_{ey}", "kind": "world_cup", "year": ey, "start": s.isoformat(), "end": e.isoformat(),
+                    "host": host[0], "host_label": host[1], "host2": host[2]})
     if olympic_year(ey):
         s, e = olympic_dates(ey)
         host = OLYMPIC_HOSTS.get(ey, (WORLDS_ROTATION[ey % len(WORLDS_ROTATION)], "TBD"))
@@ -189,7 +220,7 @@ def calendar_markers(season_start_year: int) -> List[Dict[str, Any]]:
     for t in tournaments_for_season(season_start_year):
         nm = KIND_LABEL[t["kind"]]
         where = t.get("host_label") or ""
-        final_word = "Gold Medal Game" if t["kind"] != "four_nations" else "Championship Game"
+        final_word = "Gold Medal Game" if t["kind"] not in NO_MEDALS else "Championship Game"
         rows.append((f"{t['id']}_start", t["start"], f"intl_{t['kind']}_start", f"{nm} Begins", "CRITICAL",
                      f"{nm}{f' · {where}' if where else ''}. Open the International hub for rosters and results."))
         rows.append((f"{t['id']}_final", t["end"], f"intl_{t['kind']}_final", f"{nm} {final_word}", "CRITICAL",
@@ -207,6 +238,17 @@ def _state(session: Any) -> Dict[str, Any]:
     st.setdefault("tournaments", {})
     st.setdefault("history", [])
     return st
+
+
+def season_metas(session: Any, season: int) -> List[Dict[str, Any]]:
+    """This season's tournaments, for this save. A save already playing a 4 Nations in a
+    World Cup year (made before the World Cup existed here) keeps the one it started."""
+    out = tournaments_for_season(season)
+    ey = int(season) + 1
+    old = _state(session)["tournaments"].get(f"four_nations_{ey}")
+    if isinstance(old, dict) and old.get("games"):
+        out = [{k: old.get(k) for k in ("id", "kind", "year", "start", "end", "host", "host_label", "name")} if m["kind"] == "world_cup" else m for m in out]
+    return out
 
 
 def _rng(*parts: Any) -> random.Random:
@@ -269,7 +311,15 @@ def _player_row(p: Any, team: Any, level: str, user_tid: str) -> Dict[str, Any]:
     }
 
 
-def _pool_by_nation(session: Any, alive_team_ids: Optional[set] = None, include_minors: bool = True) -> Dict[str, List[Tuple[Any, Dict[str, Any]]]]:
+def hurt_games(p: Any) -> int:
+    """NHL games a player still has to miss."""
+    try:
+        return max(int(getattr(p, "_world_injury_games_remaining", 0) or 0), int(getattr(p, "injury_games_remaining", 0) or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _pool_by_nation(session: Any, alive_team_ids: Optional[set] = None, include_minors: bool = True, skip_hurt: bool = False) -> Dict[str, List[Tuple[Any, Dict[str, Any]]]]:
     league = getattr(getattr(session, "sim", None), "league", None)
     user_tid = str(getattr(session, "user_team_id", "") or "")
     pool: Dict[str, List[Tuple[Any, Dict[str, Any]]]] = {}
@@ -293,6 +343,8 @@ def _pool_by_nation(session: Any, alive_team_ids: Optional[set] = None, include_
         if alive_team_ids and tid in alive_team_ids:
             continue
         for p in list(getattr(t, "roster", None) or []) + list(getattr(t, "injured_reserve", None) or []):
+            if skip_hurt and hurt_games(p) > 3:
+                continue
             add(p, t, "NHL")
         if include_minors:
             for p in list(getattr(t, "ahl_roster", None) or []):
@@ -320,20 +372,20 @@ DOMESTIC_LEAGUE = {"SWE": "SHL", "FIN": "Liiga", "CZE": "Extraliga", "SUI": "Nat
                    "BLR": "Extraleague", "JPN": "Asia League", "CAN": "Europe", "USA": "Europe"}
 
 
+def _will_go(session: Any, tid: str, r: Dict[str, Any]) -> bool:
+    """The Worlds come after a long season: some of the best say no."""
+    if r["ovr"] >= 86 and _rng(_salt(session), tid, r["id"], "decline").random() < 0.5:
+        return False
+    return not (r["level"] == "NHL" and r["ovr"] >= 80 and _rng(_salt(session), tid, r["id"], "decline2").random() < 0.25)
+
+
 def _pick_roster(session: Any, code: str, cands: List[Tuple[Any, Dict[str, Any]]], kind: str, tid: str,
                  nhl_only: bool, decline_stars: bool) -> List[Dict[str, Any]]:
     nf, nd, ng = ROSTER_SIZE[kind]
     rng = _rng(_salt(session), tid, code, "roster")
     rows = [r for _, r in cands if (not nhl_only or r["level"] == "NHL")]
     if decline_stars:
-        kept = []
-        for r in rows:
-            if r["ovr"] >= 86 and _rng(_salt(session), tid, r["id"], "decline").random() < 0.5:
-                continue
-            if r["level"] == "NHL" and r["ovr"] >= 80 and _rng(_salt(session), tid, r["id"], "decline2").random() < 0.25:
-                continue
-            kept.append(r)
-        rows = kept
+        rows = [r for r in rows if _will_go(session, tid, r)]
     out: List[Dict[str, Any]] = []
     for grp, n in (("F", nf), ("D", nd), ("G", ng)):
         g = sorted((r for r in rows if r["pos"] == grp), key=lambda r: -r["ovr"])[:n]
@@ -378,6 +430,12 @@ def _field(session: Any, meta: Dict[str, Any], strengths: Dict[str, float]) -> D
     allowed = [c for c in NATIONS if c != "BLR"]
     if kind == "four_nations":
         return {"RR": ["CAN", "USA", "SWE", "FIN"]}
+    if kind == "world_cup":
+        h2 = str(meta.get("host2") or "SWE")
+        rest = sorted((c for c in allowed if c not in ("CAN", "USA", h2) and c != "OAR"), key=lambda c: -strengths.get(c, 0))[:5]
+        # North America plays one group, Europe the other. The third and fifth best Europeans travel.
+        away = [rest[2], rest[4]]
+        return {"A": ["CAN", "USA"] + away, "B": [h2] + [c for c in rest if c not in away]}
     if kind == "olympics":
         if ey == 2026:
             # Real Milano Cortina groups, with OAR taking the weakest non-host slot.
@@ -433,11 +491,16 @@ def _pick_weighted(rng: random.Random, rows: List[Dict[str, Any]], wfn) -> Dict[
 
 
 def _sim_game(rng: random.Random, a: str, b: str, rosters: Dict[str, List[Dict[str, Any]]], strengths: Dict[str, float],
-              knockout: bool, host: str = "") -> Dict[str, Any]:
+              knockout: bool, host: str = "", tweak: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     sa, sb = strengths[a] + (0.8 if a == host else 0), strengths[b] + (0.8 if b == host else 0)
     # Best-on-best mismatches still end around 5-1, not 12-0.
     lam_a = max(0.9, min(4.8, 2.8 * math.exp((sa - sb) / 15.0)))
     lam_b = max(0.9, min(4.8, 2.8 * math.exp((sb - sa) / 15.0)))
+    tw = tweak or {}
+    if tw:
+        # A bench the user runs: {"team", "for", "against", "goalie"}.
+        up, down = float(tw.get("for", 1.0)), float(tw.get("against", 1.0))
+        lam_a, lam_b = (lam_a * up, lam_b * down) if tw.get("team") == a else (lam_a * down, lam_b * up)
     ga, gb = _poisson(rng, lam_a), _poisson(rng, lam_b)
     decided = "REG"
     if ga == gb:
@@ -469,6 +532,8 @@ def _sim_game(rng: random.Random, a: str, b: str, rosters: Dict[str, List[Dict[s
     for side in (a, b):
         gs = sorted((r for r in rosters[side] if r["pos"] == "G"), key=lambda r: -r["ovr"])
         goalies[side] = (gs[0] if (len(gs) < 2 or rng.random() < 0.8) else gs[1])["id"] if gs else ""
+        if tw.get("team") == side and any(r["id"] == tw.get("goalie") for r in gs):
+            goalies[side] = tw["goalie"]
     shots = {a: max(ga + 12, int(round(30 * math.exp((sa - sb) / 25.0) + rng.uniform(-5, 5)))),
              b: max(gb + 12, int(round(30 * math.exp((sb - sa) / 25.0) + rng.uniform(-5, 5))))}
     return {"home": a, "away": b, "home_score": ga, "away_score": gb, "decided": decided, "goals": goals,
@@ -515,23 +580,50 @@ def _rr_pairs(codes: List[str]) -> List[List[Tuple[str, str]]]:
     return rounds
 
 
+def _bench(session: Any, meta: Dict[str, Any], a: str, b: str, day: date) -> Optional[Dict[str, Any]]:
+    try:
+        from services.national_team import bench
+
+        return bench(session, meta["id"], a, b, day.isoformat())
+    except Exception:
+        _log.exception("national team bench failed")
+        return None
+
+
 def _simulate(session: Any, meta: Dict[str, Any], groups: Dict[str, List[str]], rosters: Dict[str, List[Dict[str, Any]]],
               strengths: Dict[str, float]) -> Dict[str, Any]:
-    rng = _rng(_salt(session), meta["id"], "games")
     start = date.fromisoformat(meta["start"])
     end = date.fromisoformat(meta["end"])
     host = meta.get("host", "")
     games: List[Dict[str, Any]] = []
 
     def play(a: str, b: str, day: date, stage: str, label: str, knockout: bool) -> Dict[str, Any]:
-        g = _sim_game(rng, a, b, rosters, strengths, knockout, host)
+        # Each game has its own dice: changing the plan for Friday never rewrites Wednesday.
+        rng = _rng(_salt(session), meta["id"], "game", len(games))
+        g = _sim_game(rng, a, b, rosters, strengths, knockout, host, _bench(session, meta, a, b, day))
         g.update({"date": day.isoformat(), "stage": stage, "label": label, "id": f"{meta['id']}_{len(games)}"})
         games.append(g)
         return g
 
     kind = meta["kind"]
     placements: List[str] = []
-    if kind == "four_nations":
+    third = None
+    if kind == "world_cup":
+        standings = {}
+        for gname, codes in groups.items():
+            for ri, pairs in enumerate(_rr_pairs(codes)):
+                for a, b in pairs:
+                    play(a, b, start + timedelta(days=ri * 2 + (1 if gname == "B" else 0)), f"group_{gname}", f"Group {gname}", False)
+            standings[gname] = _table(codes, [g for g in games if g["stage"] == f"group_{gname}"])
+        A, B = [r["code"] for r in standings["A"]], [r["code"] for r in standings["B"]]
+        # Group winners wait in the semifinals.
+        qa = play(A[1], A[2], start + timedelta(days=7), "quarterfinal", "Quarterfinal", True)
+        qb = play(B[1], B[2], start + timedelta(days=7), "quarterfinal", "Quarterfinal", True)
+        s1 = play(A[0], qb["winner"], start + timedelta(days=10), "semifinal", "Semifinal", True)
+        s2 = play(B[0], qa["winner"], start + timedelta(days=10), "semifinal", "Semifinal", True)
+        fin = play(s1["winner"], s2["winner"], end, "final", "Championship game", True)
+        placements = [fin["winner"], fin["loser"], s1["loser"], s2["loser"], qa["loser"], qb["loser"], A[3], B[3]]
+    elif kind == "four_nations":
         codes = groups["RR"]
         # 2025 order: CAN-SWE, USA-FIN, SWE-FIN, CAN-USA, CAN-FIN, USA-SWE
         sched = [(("CAN", "SWE"), 0), (("USA", "FIN"), 1), (("SWE", "FIN"), 3), (("CAN", "USA"), 3), (("CAN", "FIN"), 5), (("USA", "SWE"), 5)]
@@ -638,12 +730,18 @@ def _season_alive_playoff_teams(session: Any) -> set:
 
 def build_rosters(session: Any, meta: Dict[str, Any], alive: Optional[set] = None) -> Tuple[Dict[str, List[str]], Dict[str, List[Dict[str, Any]]], Dict[str, float]]:
     kind = meta["kind"]
-    pool = _pool_by_nation(session, alive_team_ids=alive if kind == "worlds" else None, include_minors=kind != "four_nations")
+    pool = _pool_by_nation(session, alive_team_ids=alive if kind == "worlds" else None, include_minors=kind not in NO_MEDALS, skip_hurt=True)
     nations = list(NATIONS)
     rosters: Dict[str, List[Dict[str, Any]]] = {}
     for code in nations:
-        rosters[code] = _pick_roster(session, code, pool.get(code, []), kind, meta["id"], nhl_only=(kind == "four_nations"),
+        rosters[code] = _pick_roster(session, code, pool.get(code, []), kind, meta["id"], nhl_only=(kind in NO_MEDALS),
                                      decline_stars=(kind == "worlds"))
+    try:
+        from services.national_team import apply_picks
+
+        apply_picks(session, meta, rosters)
+    except Exception:
+        _log.exception("national team picks failed")
     strengths = {c: _strength(r) for c, r in rosters.items()}
     groups = _field(session, meta, strengths)
     entered = {c for g in groups.values() for c in g}
@@ -743,7 +841,7 @@ def _senior_confidence_delta(kind: str, place: int, stats: Dict[str, Any], is_go
     """Lasting confidence from a senior international tournament, on the 0–1 scale."""
     if kind == "olympics":
         medal = {0: 0.16, 1: 0.10, 2: 0.07}.get(place, -0.04)
-    elif kind == "four_nations":
+    elif kind in NO_MEDALS:
         medal = {0: 0.12, 1: 0.06}.get(place, -0.03)
     else:
         medal = {0: 0.12, 1: 0.07, 2: 0.04}.get(place, 0.0)
@@ -793,8 +891,8 @@ def _apply_senior_tournament_confidence(
     # MVP is chosen after the placement loop; production already carries the weight.
     delta = _senior_confidence_delta(kind, place, stats, is_goalie, mvp)
     places = {0: "Gold", 1: "Silver", 2: "Bronze"}
-    result = places.get(place, f"{place + 1}th")
-    label = {"olympics": "Olympics", "four_nations": "4 Nations", "worlds": "Worlds"}.get(kind, name)
+    result = places.get(place, _nth(place + 1))
+    label = {"olympics": "Olympics", "four_nations": "4 Nations", "world_cup": "World Cup", "worlds": "Worlds"}.get(kind, name)
     summary = f"{result} at the {year} {label}. Confidence {'up' if delta >= 0 else 'down'}."
     apply_player_confidence(
         player, delta,
@@ -961,7 +1059,7 @@ def complete_tournament(session: Any, b: Dict[str, Any]) -> None:
     name = KIND_LABEL[kind]
     pl = b.get("placements") or []
     medals = {0: "Gold", 1: "Silver", 2: "Bronze"}
-    big = kind in ("olympics", "four_nations")
+    big = kind in ("olympics",) + NO_MEDALS
     user_tid = str(getattr(session, "user_team_id", "") or "")
     user_lines = []
     for idx, code in enumerate(pl):
@@ -970,16 +1068,16 @@ def complete_tournament(session: Any, b: Dict[str, Any]) -> None:
                 continue
             if idx in medals:
                 _bump_morale(session, r["id"], {0: 6.0, 1: 3.0, 2: 3.0}[idx] * (1.0 if big else 0.6))
-                if kind == "four_nations" and idx == 0:
-                    _add_award(session, r["id"], "4 Nations Face-Off Champion", year)
-                elif kind != "four_nations":
+                if kind in NO_MEDALS and idx == 0:
+                    _add_award(session, r["id"], f"{name} Champion", year)
+                elif kind not in NO_MEDALS:
                     _add_award(session, r["id"], f"{'Olympic' if kind == 'olympics' else 'World Championship'} {medals[idx]}", year)
             elif big and code in ("CAN", "USA", "SWE", "FIN"):
                 _bump_morale(session, r["id"], -2.0)
             st = (b.get("stats") or {}).get(r["id"]) or {}
             _apply_senior_tournament_confidence(session, r, st, kind=kind, year=year, place=idx, name=name)
             if r.get("is_user"):
-                place = medals.get(idx, f"{idx + 1}th")
+                place = medals.get(idx, _nth(idx + 1))
                 user_lines.append(f"{r['name']} ({code}, {place.lower() if idx in medals else place})")
     mvp = _mvp(b)
     if mvp and not mvp.get("npc"):
@@ -993,19 +1091,37 @@ def complete_tournament(session: Any, b: Dict[str, Any]) -> None:
                 result="MVP",
                 summary=f"Named MVP of the {year} {name}.",
             )
-        _add_award(session, mvp["id"], f"{'Olympic' if kind == 'olympics' else '4 Nations' if kind == 'four_nations' else 'World Championship'} MVP", year)
+        _add_award(session, mvp["id"], f"{ {'olympics': 'Olympic', 'four_nations': '4 Nations', 'world_cup': 'World Cup'}.get(kind, 'World Championship')} MVP", year)
     b["mvp"] = mvp
     if pl:
         gold = NATIONS.get(pl[0], (pl[0],))[0]
         silver = NATIONS.get(pl[1], (pl[1],))[0] if len(pl) > 1 else ""
         fin = next((g for g in b["games"] if g["stage"] == "final"), None)
         score = f" {max(fin['home_score'], fin['away_score'])}-{min(fin['home_score'], fin['away_score'])}{' in overtime' if fin and fin['decided'] == 'OT' else ''}" if fin else ""
-        word = "gold" if kind != "four_nations" else "the 4 Nations title"
+        word = {"four_nations": "the 4 Nations title", "world_cup": "the World Cup"}.get(kind, "gold")
         _storyline(session, f"{gold} wins {word} at the {year} {name}",
                    f"{gold} beat {silver}{score}." + (f" Tournament MVP: {mvp['name']}." if mvp else ""), heat=80 if big else 60)
     if user_lines:
         _storyline(session, f"Your players at the {name}", "; ".join(user_lines[:8]) + ".", team_id=user_tid, heat=55)
     _apply_tension(session, b)
+    try:
+        from services.national_team import on_complete
+
+        on_complete(session, b)
+    except Exception:
+        _log.exception("national team result failed")
+    from services.legacy_hall import ensure_legacy, _blank_player
+    archive = ensure_legacy(session)["players"]
+    for nation, medal in zip(pl[:3], ("Gold", "Silver", "Bronze")):
+        for member in b["rosters"].get(nation, []):
+            pid = str(member.get("id") or "")
+            if pid:
+                pr = archive.setdefault(pid, _blank_player(pid))
+                pr.setdefault("name", member.get("name"))
+                honor = dict(title=f"{name} · {medal}", team=nation, season=year-1)
+                if honor not in pr.setdefault("medals", []):
+                    pr["medals"].append(honor)
+                    pr["international_medals"] = len(pr["medals"])
     st = _state(session)
     st["history"] = (st["history"] + [{"id": b["id"], "kind": kind, "year": year, "name": b.get("name"), "podium": pl[:3],
                                        "mvp": (mvp or {}).get("name"), "tension": bool((b.get("tension") or {}).get("heated"))}])[-40:]
@@ -1021,7 +1137,7 @@ def daily_tick(session: Any, iso: str) -> None:
     except Exception:
         return
     sy = int(getattr(session, "season_calendar_year", 0) or 0)
-    for meta in tournaments_for_season(sy):
+    for meta in season_metas(session, sy):
         if meta["kind"] == "worlds" or is_youth(meta["kind"]):
             continue  # Worlds run off the playoff bracket; youth events off the summer (youth_tick)
         s, e = date.fromisoformat(meta["start"]), date.fromisoformat(meta["end"])
@@ -1029,14 +1145,26 @@ def daily_tick(session: Any, iso: str) -> None:
             b = ensure_tournament(session, meta)
             if today >= e and not b.get("applied"):
                 complete_tournament(session, b)
+    try:
+        from services.national_team import on_day
+
+        on_day(session, today.isoformat())
+    except Exception:
+        _log.exception("national team day failed")
 
 
 def playoff_tick(session: Any, current_round: int, completed: bool = False) -> None:
     """The Worlds start once the second round is under way: rosters come from eliminated clubs."""
     sy = int(getattr(session, "season_calendar_year", 0) or 0)
+    try:
+        from services.national_team import on_playoffs
+
+        on_playoffs(session, 9 if completed else int(current_round or 1))
+    except Exception:
+        _log.exception("national team playoffs failed")
     if int(current_round or 1) < 2 and not completed:
         return
-    for meta in tournaments_for_season(sy):
+    for meta in season_metas(session, sy):
         if meta["kind"] != "worlds":
             continue
         b = ensure_tournament(session, meta)
@@ -1051,7 +1179,7 @@ def catch_up(session: Any) -> None:
     if phase not in ("offseason", "post_cup", "complete"):
         return
     today = _today(session)
-    for meta in tournaments_for_season(sy):
+    for meta in season_metas(session, sy):
         if is_youth(meta["kind"]):
             continue
         # Only events whose dates have passed. At next_season_reveal the season year
@@ -1074,7 +1202,7 @@ def finish_season_events(session: Any) -> None:
     Called at season rollover, before the season year moves on.
     """
     sy = int(getattr(session, "season_calendar_year", 0) or 0)
-    for meta in tournaments_for_season(sy):
+    for meta in season_metas(session, sy):
         try:
             b = ensure_tournament(session, meta)
             if not b.get("applied"):
@@ -1262,9 +1390,10 @@ def complete_youth(session: Any, b: Dict[str, Any]) -> None:
         setattr(p, "_youth_stock", round(float(getattr(p, "_youth_stock", 0.0) or 0.0) + delta, 1))
         if delta >= 3.0:
             try:
-                pot = int(p.ratings.get("dev_potential") or 0)
+                r = getattr(p, "ratings", None) or {}  # a draft prospect has no pro ratings yet
+                pot = int(r.get("dev_potential") or 0)
                 if 0 < pot < 99:
-                    p.ratings["dev_potential"] = pot + 1
+                    r["dev_potential"] = pot + 1
             except Exception:
                 _log.debug("youth potential bump failed", exc_info=True)
         if b["kind"] == "u18":
@@ -1297,7 +1426,7 @@ def youth_tick(session: Any, *, finish_all: bool = False) -> None:
     today = youth_today(session)
     if not today:
         return
-    for meta in tournaments_for_season(sy):
+    for meta in season_metas(session, sy):
         if not is_youth(meta["kind"]):
             continue
         if finish_all or today >= (date.fromisoformat(meta["start"]) - timedelta(days=1)).isoformat():
@@ -1361,7 +1490,7 @@ def hub_payload(session: Any, season: Optional[int] = None) -> Dict[str, Any]:
     st = _state(session)
     today = _today(session)
     rows = []
-    for meta in tournaments_for_season(sy):
+    for meta in season_metas(session, sy):
         b = st["tournaments"].get(meta["id"]) or {}
         if sy < cur and not b:
             continue  # a past season keeps only what was actually played
@@ -1423,7 +1552,7 @@ def tournament_payload(session: Any, tid: str) -> Dict[str, Any]:
     if str(tid).startswith("wjc_"):
         return _wjc_payload(session, tid)
     sy = int(getattr(session, "season_calendar_year", 0) or 0)
-    metas = {m["id"]: m for k in (0, 1) for m in tournaments_for_season(sy + k)}
+    metas = {m["id"]: m for k in (0, 1) for m in season_metas(session, sy + k)}
     st = _state(session)
     b = st["tournaments"].get(tid)
     if b is None and tid not in metas:
@@ -1441,6 +1570,11 @@ def tournament_payload(session: Any, tid: str) -> Dict[str, Any]:
                 "games": [], "standings": {}, "leaders": [], "placements": []}
     complete = bool(b.get("completed"))
     reveal_all = complete or b["kind"] == "worlds"
+    from services.national_team import state as _national
+
+    job = _national(session).get("job")
+    if job and job.get("id") == tid and not complete:
+        today = str(job.get("through") or "")  # you run a team here: no score before the day is played
     visible = [g for g in b["games"] if reveal_all or (today and g["date"] <= today)]
     upcoming = [] if reveal_all else [{k: g[k] for k in ("date", "stage", "label", "home", "away", "id")} for g in b["games"] if not (today and g["date"] <= today)]
     names = {r["id"]: r for rs in b["rosters"].values() for r in rs}
@@ -1530,7 +1664,7 @@ def summer_tourneys_payload(session: Any, season: Optional[int] = None) -> Dict[
         sy = done[0] if done else (seasons[0] if seasons else cur)
     st = _state(session)
     events: List[Dict[str, Any]] = []
-    for meta in tournaments_for_season(sy):
+    for meta in season_metas(session, sy):
         if meta["kind"] not in SUMMER_KINDS:
             continue
         b = st["tournaments"].get(meta["id"]) or {}

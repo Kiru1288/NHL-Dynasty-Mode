@@ -52,10 +52,10 @@ def S(sid, group, label, desc, lo, hi, step, default, unit, channel, key, *, low
 
 SLIDERS: List[Dict[str, Any]] = [
     # ── On the ice ─────────────────────────────────────────────────────────
-    S("scoring_pace", "ice", "Scoring Pace", "Goals per game across the league.", -80, 250, 5, 0, "%", "gov", "scoring_pace", low="Dead puck", high="Pinball"),
+    S("scoring_pace", "ice", "Scoring Pace", "How many goals are scored in every game.", -80, 250, 5, 0, "%", "gov", "scoring_pace", low="Dead puck", high="Pinball"),
     S("penalty_rate", "ice", "Ref Whistle", "How often penalties get called.", -90, 200, 10, 0, "%", "gov", "penalty_rate", low="No whistles", high="Penalty box"),
-    S("pp_efficiency", "ice", "Power Play Punch", "How dangerous a man advantage is.", -80, 200, 10, 0, "%", "gov", "pp_efficiency", low="Toothless", high="Automatic"),
-    S("home_ice", "ice", "Home Ice", "How much the home crowd helps.", -100, 300, 10, 0, "%", "gov", "home_ice", low="Neutral site", high="Fortress"),
+    S("pp_efficiency", "ice", "Power Play Punch", "How often power plays score.", -80, 200, 10, 0, "%", "gov", "pp_efficiency", low="Toothless", high="Automatic"),
+    S("home_ice", "ice", "Home Ice", "How much of an edge the home team gets.", -100, 300, 10, 0, "%", "gov", "home_ice", low="Neutral site", high="Fortress"),
     S("injury_rate", "ice", "Injury Rate", "How often players get hurt.", -90, 250, 10, 0, "%", "gov", "injury_rate", low="Bubble wrap", high="MASH unit"),
     S("ot_minutes", "ice", "Overtime Length", "Minutes of 3-on-3 before a shootout.", 1, 60, 1, 5, " min", "abs", "ot_minutes", low="One minute", high="Full period"),
     S("ties_allowed", "ice", "Ties Allowed", "Games can end tied after overtime.", 0, 1, 1, 0, "", "abs", "ties_allowed", low="Off", high="On", fmt="toggle"),
@@ -63,47 +63,47 @@ SLIDERS: List[Dict[str, Any]] = [
     S("pts_ot_win", "ice", "Points: OT Win", "Standings points for an overtime or shootout win.", 0, 8, 1, 2, " pts", "abs", "pts_ot_win"),
     S("pts_otl", "ice", "Loser Point", "Standings points for losing in overtime.", 0, 4, 1, 1, " pts", "abs", "pts_otl"),
     # ── Player growth ──────────────────────────────────────────────────────
-    S("prog_growth", "growth", "Growth Speed", "How fast good seasons raise overall.", 0, 500, 10, 100, "%", "knob", "prog_growth", low="Frozen", high="Superstar factory"),
+    S("prog_growth", "growth", "Growth Speed", "How much a good NHL season raises overall (8 points is the most in one year).", 0, 500, 10, 100, "%", "knob", "prog_growth", low="Frozen", high="Superstar factory"),
     S("prog_decline", "growth", "Slump Penalty", "How hard bad seasons drop overall.", 0, 500, 10, 100, "%", "knob", "prog_decline", low="No penalty", high="Career over"),
-    S("aging_curve", "growth", "Aging Curve", "How hard veterans (31+) decline.", 0, 500, 10, 100, "%", "knob", "aging_curve", low="Ageless", high="Falls off a cliff"),
-    S("prospect_growth", "growth", "Prospect Growth", "Junior and AHL development speed.", 0, 500, 10, 100, "%", "knob", "prospect_growth", low="Never develops", high="NHL overnight"),
+    S("aging_curve", "growth", "Aging Curve", "How fast players 31 and older drop after a weak year.", 0, 500, 10, 100, "%", "knob", "aging_curve", low="Ageless", high="Falls off a cliff"),
+    S("prospect_growth", "growth", "Prospect Growth", "How fast junior and AHL players improve.", 0, 500, 10, 100, "%", "knob", "prospect_growth", low="Never develops", high="NHL overnight"),
     S("goalie_growth", "growth", "Goalie Growth", "How fast goalies develop.", 0, 500, 10, 100, "%", "knob", "goalie_growth", low="Stuck", high="Vezina in a year"),
     S("production_weight", "growth", "Points Matter", "How much scoring above or below expectation moves overall.", 0, 500, 10, 100, "%", "knob", "production_weight", low="Ignore box score", high="Points are everything"),
     S("defense_point_credit", "growth", "D-Man Points Credit", "How much a defenceman's points count toward his rating.", 0, 400, 25, 100, "%", "knob", "defense_point_credit", low="Points don't count", high="Offence is the job"),
     S("era_normalize", "growth", "Era-Adjust Production", "Judge points against the league's scoring level, so a high-scoring league does not inflate ratings.", 0, 1, 1, 1, "", "knob", "era_normalize", low="Raw points", high="Era-adjusted", fmt="toggle"),
     S("offseason_growth", "growth", "Summer Work", "Extra overall a good season adds over the summer.", 0, 500, 25, 100, "%", "knob", "offseason_growth", low="None", high="Transform"),
-    S("wjc_impact", "growth", "World Juniors Impact", "How much the WJC moves draft stock.", 0, 600, 25, 100, "%", "knob", "wjc_impact", low="Ignored", high="One tournament, one career"),
+    S("wjc_impact", "growth", "World Juniors Impact", "How much the tournament moves draft rank, ratings and confidence.", 0, 600, 25, 100, "%", "knob", "wjc_impact", low="Ignored", high="One tournament, one career"),
     # ── League life ────────────────────────────────────────────────────────
-    S("chaos", "chaos", "Upset Factor", "Game-to-game randomness and upsets.", 0, 400, 10, 100, "%", "knob", "chaos", low="Chalk", high="Coin flip"),
-    S("morale_volatility", "chaos", "Mood Swings", "How fast locker-room morale swings.", 0, 400, 10, 100, "%", "knob", "morale_volatility", low="Stone", high="Meltdown"),
+    S("chaos", "chaos", "Upset Factor", "How often the weaker team wins.", 0, 400, 10, 100, "%", "knob", "chaos", low="Chalk", high="Coin flip"),
+    S("morale_volatility", "chaos", "Mood Swings", "How hard wins and losses move player morale.", 0, 400, 10, 100, "%", "knob", "morale_volatility", low="Stone", high="Meltdown"),
     S("trade_volume", "chaos", "Trade Frenzy", "How often clubs make trades.", -90, 300, 10, 0, "%", "gov", "trade_volume", low="No trades", high="New team weekly"),
     S("trade_demand_rate", "chaos", "Trade Requests", "How often unhappy players ask out.", -90, 300, 10, 0, "%", "gov", "trade_demand_rate", low="Loyal", high="Everyone wants out"),
     S("political_tension", "chaos", "International Tension", "Chance a tournament turns political.", 0, 800, 25, 100, "%", "knob", "political_tension", low="Peaceful", high="Every tournament"),
     S("death_rate", "chaos", "Tragedy Odds", "Chance of a player death in a season.", 0, 1000, 25, 100, "%", "knob", "death_rate", low="Never", high="Grim"),
     S("disaster_rate", "chaos", "Disaster Odds", "Chance of a team disaster and emergency draft.", 0, 1500, 50, 100, "%", "knob", "disaster_rate", low="Never", high="Cursed league"),
-    S("plot_heat", "chaos", "Investigator Heat", "How likely a cap-dump plot gets caught.", 0, 500, 10, 100, "%", "knob", "plot_heat", low="Nobody looks", high="Caught every time"),
+    S("plot_heat", "chaos", "Investigator Heat", "How likely you get caught in a cap-dump plot.", 0, 500, 10, 100, "%", "knob", "plot_heat", low="Nobody looks", high="Caught every time"),
     S("goofy_events", "chaos", "Goofy Events", "Mystery boxes, wild promos and silly moments.", 0, 1, 1, 1, "", "knob", "goofy_events", low="Off", high="On", fmt="toggle"),
-    S("scouting_budget", "chaos", "Scouting Budget", "League-wide scouting spend and accuracy.", -80, 150, 5, 0, "%", "gov", "scouting_budget", low="Blind", high="Sees everything"),
+    S("scouting_budget", "chaos", "Scouting Budget", "Your scouting money. More means faster, sharper reports.", -80, 150, 5, 0, "%", "gov", "scouting_budget", low="Blind", high="Sees everything"),
     # ── Money & cap ────────────────────────────────────────────────────────
-    S("cap_growth", "money", "Cap Growth", "Extra yearly salary-cap growth.", -6, 12, 0.5, 0, " pts", "gov", "cap_growth", low="Cap crash", high="Cap explosion"),
-    S("floor_ratio", "money", "Cap Floor", "Shift the payroll floor as a share of the cap.", -0.25, 0.25, 0.01, 0, "", "gov", "floor_ratio", low="No floor", high="Spend it all", fmt="pct"),
-    S("max_salary_pct", "money", "Max Contract", "Shift the max salary share of the cap.", -0.15, 0.25, 0.01, 0, "", "gov", "max_salary_pct", low="League-minimum stars", high="One player, half the cap", fmt="pct"),
-    S("min_salary_m", "money", "League Minimum", "Raise or lower the minimum salary.", -0.5, 2.0, 0.05, 0, "M", "gov", "min_salary_m", low="Almost free", high="Rich minimum", fmt="money"),
-    S("bonus_pct", "money", "Bonus Room", "How much of a deal can be bonuses.", -0.4, 0.6, 0.05, 0, "", "gov", "bonus_pct", low="No bonuses", high="All bonus", fmt="pct"),
+    S("cap_growth", "money", "Cap Growth", "Added to how much the salary cap rises each summer.", -6, 12, 0.5, 0, " pts", "gov", "cap_growth", low="Cap crash", high="Cap explosion"),
+    S("floor_ratio", "money", "Cap Floor", "The least a club must spend on players.", -0.25, 0.25, 0.01, 0, "", "gov", "floor_ratio", low="No floor", high="Spend it all", fmt="pct"),
+    S("max_salary_pct", "money", "Max Contract", "The most one player can earn.", -0.15, 0.25, 0.01, 0, "", "gov", "max_salary_pct", low="League-minimum stars", high="Nearly half the cap", fmt="pct"),
+    S("min_salary_m", "money", "League Minimum", "The least any NHL player can earn.", -0.5, 2.0, 0.05, 0, "M", "gov", "min_salary_m", low="Almost free", high="Rich minimum", fmt="money"),
+    S("bonus_pct", "money", "Bonus Room", "How much of a contract can be paid as a signing bonus.", -0.4, 0.6, 0.05, 0, "", "gov", "bonus_pct", low="No bonuses", high="All bonus", fmt="pct"),
     S("fa_bonus_demand", "money", "Free-Agent Bonus Ask", "How hard free agents push for bonuses.", -80, 200, 5, 0, "%", "gov", "fa_bonus_demand", low="No ask", high="Bonus or nothing"),
     S("contract_asks", "money", "Contract Asks", "Every player's salary ask, up or down.", 20, 350, 5, 100, "%", "knob", "contract_asks", low="Pennies", high="Extortion"),
-    S("retention_slots", "money", "Retention Slots", "Retained-salary slots per club.", -2, 6, 1, 0, "", "gov", "retention_slots", low="Almost none", high="A pile"),
-    S("retention_max_pct", "money", "Max Retention", "How much salary can be retained in trades.", -45, 45, 5, 0, "%", "gov", "retention_max_pct", low="A sliver", high="Almost the whole deal"),
+    S("retention_slots", "money", "Retention Slots", "How many traded salaries a club can keep paying part of.", -2, 6, 1, 0, "", "gov", "retention_slots", low="Almost none", high="A pile"),
+    S("retention_max_pct", "money", "Max Retention", "The most salary a club can keep on a player it trades.", -45, 45, 5, 0, "%", "gov", "retention_max_pct", low="A sliver", high="Almost the whole deal"),
     S("rev_all", "money", "League Revenue", "Revenue for every club.", -50, 100, 1, 0, "%", "gov", "rev_all", low="Broke", high="Printing money"),
     S("revenue_share", "money", "Revenue Sharing", "How much rich clubs share with poor ones.", -20, 30, 1, 0, "%", "gov", "revenue_share", low="Every club alone", high="One pot"),
     S("opex", "money", "Operating Costs", "Cost of running a club.", -25, 40, 0.5, 0, "%", "gov", "opex", low="Shoestring", high="Bleeding cash"),
     S("star_rev", "money", "Star Power", "Extra revenue stars bring in.", -80, 200, 5, 0, "%", "gov", "star_rev", low="Stars mean nothing", high="One star pays the bills"),
     S("playoff_rev", "money", "Playoff Gate", "Revenue from home playoff games.", -90, 250, 10, 0, "%", "gov", "playoff_rev", low="Empty barn", high="Jackpot"),
-    S("fan", "money", "Fan Patience", "Fan sentiment baseline.", -80, 80, 5, 0, "", "gov", "fan", low="Empty building", high="Sold out forever"),
+    S("fan", "money", "Fan Patience", "How happy fans are to start with. Happy fans spend more.", -80, 80, 5, 0, "", "gov", "fan", low="Empty building", high="Sold out forever"),
     # ── Front office world ────────────────────────────────────────────────
     S("value_growth", "world", "Franchise Values", "How fast franchise values grow.", -8, 12, 0.5, 0, " pts", "gov", "value_growth", low="Worthless", high="Bubble"),
     S("relocation_ease", "world", "Relocation Risk", "How easily struggling clubs move.", -0.5, 0.6, 0.05, 0, "", "gov", "relocation_ease", low="Nailed down", high="Musical cities", fmt="pct"),
-    S("expansion_pressure", "world", "Expansion Pressure", "How hard new cities push for teams.", -90, 250, 10, 0, "%", "gov", "expansion_pressure", low="Closed forever", high="A team a year"),
+    S("expansion_pressure", "world", "Expansion Pressure", "How often the league adds a new club.", -90, 250, 10, 0, "%", "gov", "expansion_pressure", low="Closed forever", high="Constant expansion"),
     S("rev_small", "world", "Small-Market Boost", "Revenue for small-market clubs.", -40, 80, 1, 0, "%", "gov", "rev_small", low="Starved", high="Small markets print money"),
     S("rev_large", "world", "Big-Market Boost", "Revenue for big-market clubs.", -40, 80, 1, 0, "%", "gov", "rev_large", low="Big markets bleed", high="Empires"),
 ]
@@ -258,7 +258,45 @@ def apply(session: Any) -> Dict[str, Any]:
     return apply_runtime(session)
 
 
+class SeasonLocked(ValueError):
+    """Sliders are frozen while games count."""
+
+
+def _games_played(session: Any) -> int:
+    recs = getattr(getattr(session, "standings", None), "records", None) or {}
+    best = 0
+    for rec in (recs.values() if isinstance(recs, dict) else recs):
+        gp = getattr(rec, "gp", None)
+        if gp is None:
+            gp = sum(int(getattr(rec, k, 0) or 0) for k in ("wins", "losses", "ot_losses", "ties"))
+        try:
+            best = max(best, int(gp or 0))
+        except (TypeError, ValueError):
+            continue
+    return best
+
+
+def lock_state(session: Any) -> Dict[str, Any]:
+    """League rules can be set in the summer and through camp. From the first
+    regular-season game until the Cup is handed out they are frozen."""
+    phases = {str(getattr(session, k, "") or "").lower() for k in ("phase", "season_phase")}
+    if phases & {"playoffs", "playoff_ready"}:
+        return {"locked": True, "stage": "playoffs", "title": "Locked for the playoffs",
+                "note": "Settings open again once the Cup is won."}
+    if "complete" in phases:
+        return {"locked": True, "stage": "regular", "title": "Locked until the season ends",
+                "note": "Settings open again once the Cup is won."}
+    if "regular" in phases and _games_played(session) > 0:
+        return {"locked": True, "stage": "regular", "title": "Locked for the season",
+                "note": "Settings open again once the Cup is won."}
+    return {"locked": False, "stage": "open", "title": "Open for changes",
+            "note": "Settings lock at the first regular season game and stay locked through the playoffs."}
+
+
 def set_values(session: Any, updates: Dict[str, Any], *, preset: str = "", replace: bool = False) -> Dict[str, Any]:
+    lock = lock_state(session)
+    if lock["locked"]:
+        raise SeasonLocked(f"{lock['title']}. {lock['note']}")
     st = ensure_state(session)
     cur = {} if replace else dict(st.get("values") or {})
     changed: List[str] = []
@@ -320,6 +358,37 @@ def environment_summary(session: Any) -> Dict[str, Any]:
     }
 
 
+def rule_bases(league: Any) -> Dict[str, float]:
+    """The normal league number behind a rule slider, so the screen can show
+    "20% of the cap" instead of an unexplained 0%."""
+    out: Dict[str, float] = {"retention_slots": 3.0, "retention_max_pct": 50.0}
+    try:
+        from app.sim_engine.economy.cap_engine import NHL_CAP_FLOOR_RATIO
+        from services.contract_economy import MAX_SALARY_SHARE_OF_CAP, league_minimum_aav
+
+        delta = float((getattr(league, "governance_modifiers", None) or {}).get("min_salary_m", 0.0) or 0.0)
+        out["floor_ratio"] = round(float(NHL_CAP_FLOOR_RATIO), 2)
+        out["max_salary_pct"] = float(MAX_SALARY_SHARE_OF_CAP)
+        out["min_salary_m"] = round(max(0.775, float(league_minimum_aav(league)) - delta), 3)
+    except Exception:
+        _log.debug("rule bases failed", exc_info=True)
+    return out
+
+
+def _team_label(session: Any) -> str:
+    """Club name for the header (the id alone printed as "7")."""
+    tid = str(getattr(session, "user_team_id", "") or "")
+    try:
+        from services.franchise_sim import _display_team
+
+        team = (getattr(session, "team_by_id", None) or {}).get(tid)
+        if team is not None:
+            return str(_display_team(team) or tid)
+    except Exception:
+        _log.debug("team label failed", exc_info=True)
+    return str(getattr(session, "user_team_name", "") or tid)
+
+
 def payload(session: Any) -> Dict[str, Any]:
     st = ensure_state(session)
     vals = values(session)
@@ -331,18 +400,20 @@ def payload(session: Any) -> Dict[str, Any]:
         gov_rules = dict(rules_for(league))
     except Exception:
         pass
+    bases = rule_bases(league)
     changed = sum(1 for s in SLIDERS if abs(vals[s["id"]] - float(s["default"])) > 1e-9)
     return {
         "ok": True,
         "groups": [{"id": g, "label": l, "blurb": b} for g, l, b in GROUPS],
-        "sliders": [dict(s, value=vals[s["id"]]) for s in SLIDERS],
+        "sliders": [dict(s, value=vals[s["id"]], **({"base": bases[s["id"]]} if s["id"] in bases else {})) for s in SLIDERS],
         "presets": [{k: p[k] for k in ("id", "label", "blurb")} for p in PRESETS],
         "preset": st.get("preset") or "standard",
         "changed": changed,
+        "lock": lock_state(session),
         "history": list(st.get("history") or [])[:12],
         "environment": environment_summary(session),
         "rules": gov_rules,
-        "team": str(getattr(session, "user_team_name", "") or getattr(session, "user_team_id", "") or ""),
+        "team": _team_label(session),
         "season": getattr(session, "season_calendar_year", None),
         "saves": list_saves(),
         "pending_new_sim": bool(_read_pending()),
@@ -378,7 +449,7 @@ def _slug(name: str) -> str:
 def _meta_for(session: Any, name: str) -> Dict[str, Any]:
     return {
         "name": str(name or "Franchise")[:60],
-        "team": str(getattr(session, "user_team_name", "") or getattr(session, "user_team_id", "") or ""),
+        "team": _team_label(session),
         "team_id": str(getattr(session, "user_team_id", "") or ""),
         "season": getattr(session, "season_calendar_year", None),
         "date": str(getattr(session, "current_date", "") or getattr(session, "calendar_date", "") or ""),
@@ -396,8 +467,16 @@ def save_to_disk(session: Any, name: str = "") -> Dict[str, Any]:
     meta["slot"] = slot
     tmp = os.path.join(d, f".{slot}.tmp")
     with _SAVE_LOCK:
-        with open(tmp, "wb") as fh:
-            pickle.dump(session, fh, protocol=pickle.HIGHEST_PROTOCOL)
+        # A background job may still be filling a list on the session: wait for it and write again.
+        for attempt in range(10):
+            try:
+                with open(tmp, "wb") as fh:
+                    pickle.dump(session, fh, protocol=pickle.HIGHEST_PROTOCOL)
+                break
+            except RuntimeError as exc:
+                if "during iteration" not in str(exc) or attempt == 9:
+                    raise
+                time.sleep(0.2 * (attempt + 1))
         os.replace(tmp, os.path.join(d, f"{slot}.pkl"))
         with open(os.path.join(d, f"{slot}.json"), "w", encoding="utf-8") as fh:
             json.dump(meta, fh)

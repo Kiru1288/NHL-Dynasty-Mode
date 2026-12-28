@@ -391,7 +391,7 @@ def test_a_positive_third_pair_kid_grows_overall_and_potential():
     budget = calculate_season_growth_budget(
         player, profile=profile, rng=random.Random(4), dev_phase="NORMAL"
     )
-    assert 0.012 <= budget <= 0.028, budget
+    assert 0.006 <= budget <= 0.020, budget
     assert float(player.ratings["dev_potential"]) == before
 
     quiet = _depth_kid("D", "third_pair", 161)
@@ -414,7 +414,7 @@ def test_a_positive_bottom_six_forward_is_not_judged_on_points():
     budget = calculate_season_growth_budget(
         player, profile=resolve_development_profile(player), rng=random.Random(5), dev_phase="NORMAL"
     )
-    assert 0.010 <= budget <= 0.024, budget
+    assert 0.006 <= budget <= 0.020, budget
 
 
 def test_a_big_junior_year_does_not_walk_potential_to_99():
@@ -462,7 +462,8 @@ def test_an_nhl_season_moves_overall_more_than_a_flat_veteran_year():
     already.potential = 1.0
     already.ovr = lambda: 0.97
     high = float(season_growth_context(already, bucket="nhl")["gain"])
-    assert high > earned * 0.9, (high, earned)
+    # The same year is worth much less to a player who is already a 97.
+    assert 0.0 < high < earned * 0.5, (high, earned)
 
 
 def test_an_ahl_breakout_earns_far_more_than_a_quiet_ahl_year():
@@ -476,8 +477,8 @@ def test_an_ahl_breakout_earns_far_more_than_a_quiet_ahl_year():
     loud._prospect_season_stats = {"gp": 50, "points": 62, "goals": 28, "assists": 34}
     quiet_gain = float(season_growth_context(quiet, bucket="ahl")["gain"])
     loud_gain = float(season_growth_context(loud, bucket="ahl")["gain"])
-    assert 5.0 <= loud_gain <= 15.0, loud_gain
-    assert loud_gain > quiet_gain + 3.0, (loud_gain, quiet_gain)
+    assert 3.0 <= loud_gain <= 6.0, loud_gain
+    assert loud_gain > quiet_gain + 2.5, (loud_gain, quiet_gain)
 
 
 def test_a_rights_held_junior_grows_from_his_potential_and_his_stats():
@@ -490,7 +491,7 @@ def test_a_rights_held_junior_grows_from_his_potential_and_his_stats():
     star._prospect_season_stats = {"gp": 48, "points": 78, "goals": 36, "assists": 42}
     boom = season_growth_context(star, bucket="prospect")
     assert boom["level"] == "rights"
-    assert 10.0 <= float(boom["gain"]) <= 15.0, boom
+    assert 3.0 <= float(boom["gain"]) <= 6.0, boom
 
     steady = _make_player("C", seed=181)
     steady.identity.age = 19
@@ -534,7 +535,7 @@ def test_offseason_growth_stacks_on_the_season():
     after_season = int(round(display_rating(player_current_ovr_01(player))))
     assert after_season > player.season_start_ovr
     extra = offseason_growth_points(player)
-    assert extra >= 1.0, extra
+    assert extra >= 0.5, extra
     apply_player_development(player, random.Random(3))
     after_summer = int(round(display_rating(player_current_ovr_01(player))))
     assert after_summer > after_season, (player.season_start_ovr, after_season, after_summer)

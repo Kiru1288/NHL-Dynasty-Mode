@@ -606,12 +606,13 @@ def _expansion_candidate(
     if n >= MAX_LEAGUE_TEAMS:
         return None
     last = max([int(j.get("season") or 0) for j in exp.get("joined") or []] + [0])
-    if last and _season(session) - last < 4:
-        return None
     pressure = gov_mod(session, "expansion_pressure")
+    # Four quiet years after an expansion; heavy pressure shortens that to one.
+    if last and _season(session) - last < max(1, int(round(4 - max(0.0, pressure) / 80.0))):
+        return None
     profits = [t["profit"] for t in traits.values()]
     losing = sum(1 for p in profits if p < 0)
-    chance = _clamp(0.18 + pressure / 100.0 + (0.08 if losing <= 6 else -0.08), 0.02, 0.85)
+    chance = _clamp(0.18 + pressure / 100.0 + (0.08 if losing <= 6 else -0.08), 0.0 if pressure <= -90 else 0.02, 0.98)
     # League option: put an expansion bid on the agenda every N seasons.
     every = int(exp.get("schedule_every") or 0)
     if every > 0:
@@ -937,7 +938,7 @@ def _expansion_probability(prop: Dict[str, Any], t: Dict[str, Any], session: Any
     p = 0.50
     yes_r, no_r = f"Takes the ${share_m:.0f}M fee share", "Doesn't want to share revenue"
     p += _clamp((share_m - 40.0) / 200.0, -0.10, 0.15)
-    p += _clamp(gov_mod(session, "expansion_pressure") / 250.0, -0.16, 0.20)
+    p += _clamp(gov_mod(session, "expansion_pressure") / 400.0, -0.24, 0.62)
     if n_teams > 32:
         p -= 0.06 * (n_teams - 32)
         no_r = f"Already {n_teams} clubs; the talent is thin enough"
@@ -1595,6 +1596,9 @@ def finalize_board_meeting(session: Any) -> Dict[str, Any]:
         joined = run_pending_expansion(session, _season(session) + 1)
         if joined:
             announce_expansion(session, joined, _season(session) + 1)
+            from services.expansion_club import offer_desk
+
+            offer_desk(session, joined)
     except Exception:
         _swallowed_log.exception("expansion draft failed")
     return build_governance_payload(session)
@@ -1834,7 +1838,10 @@ def revenue_scouting_budget(session: Any, team_id: str, rows: Optional[Dict[str,
         idx = 1.0
     budget = DEFAULT_SCOUTING_BUDGET_DOLLARS * (max(60.0, rev) / (185.0 * idx)) ** 0.8
     budget *= 1.0 + gov_mod(session, "scouting_budget") / 100.0
-    return int(round(_clamp(budget, 1_200_000, 6_000_000) / 10_000.0) * 10_000)
+    fx = getattr((getattr(session, "team_by_id", None) or {}).get(str(team_id)), "_building_fx", None)
+    if isinstance(fx, dict):
+        budget *= float(fx.get("scouting", 1.0))         # the analytics room
+    return int(round(_clamp(budget, 300_000, 8_000_000) / 10_000.0) * 10_000)
 
 
 def apply_revenue_scouting_budget(session: Any, rows: Optional[Dict[str, Dict[str, Any]]] = None) -> int:
@@ -1874,10 +1881,11 @@ def fa_bonus_demand_pct(player: Any, league: Any = None) -> float:
     age = int(_player_age(player) or 27)
     share = 0.45 + gov_mod(league, "fa_bonus_demand") / 100.0
     u = _unit("fa-bonus", _player_id(player))
+    size = max(1.0, share)  # once every star asks, the asks themselves grow
     if ovr >= 85 and u < share:
-        return round(0.08 + (ovr - 85) * 0.006 + u * 0.05, 3)
+        return round((0.08 + (ovr - 85) * 0.006 + u * 0.05) * size, 3)
     if ovr >= 80 and age >= 30 and u < share * 0.5:
-        return round(0.06 + u * 0.04, 3)
+        return round((0.06 + u * 0.04) * size, 3)
     return 0.0
 
 
@@ -2091,6 +2099,8 @@ def _exposure_eligible(p: Any, session: Any) -> bool:
         return False
     if _pos_group(p) == "G":
         return True
+    if not (getattr(session, "player_season_stats", None) or {}) and not _career_gp(p):
+        return _age(p) >= 23 and _ovr(p) >= 75.0  # a franchise that has not played a game yet: go by who is a regular
     return _season_gp(p, session) >= EXPOSE_GP_SEASON or _career_gp(p) >= EXPOSE_GP_TWO_YEAR
 
 
@@ -2115,7 +2125,9 @@ def _org_players(team: Any) -> List[Any]:
 def _protect_value(p: Any) -> float:
     """CPU protection priority: rating, with a lean toward players in their prime."""
     age = _age(p)
-    return _ovr(p) + (2.0 if age <= 26 else 0.0) - max(0, age - 31) * 1.2
+    # Nobody leaves the face of the club open, however old he is.
+    face = 8.0 if str(getattr(p, "captaincy", "") or "").upper() == "C" or getattr(p, "is_captain", False) else 0.0
+    return _ovr(p) + (2.0 if age <= 26 else 0.0) - max(0, age - 31) * 1.2 + face
 
 
 def _protected_ids(
@@ -2125,6 +2137,7 @@ def _protected_ids(
     scheme: str = "7-3-1",
     session: Any = None,
     autofill: bool = True,
+    waived: Optional[set] = None,
 ) -> set:
     """7F / 3D / 1G or 8 skaters + 1G. No-move-clause players must be protected and use a
     slot; first- and second-year pros are exempt. ``chosen`` = the user's own list
@@ -2139,7 +2152,7 @@ def _protected_ids(
     for p in org:
         if _exempt_young_pro(p):
             keep.add(str(getattr(p, "id", "")))
-    for p in sorted([p for p in org if _has_nmc(p)], key=_ovr, reverse=True):
+    for p in sorted([p for p in org if _has_nmc(p) and str(getattr(p, "id", "")) not in (waived or ())], key=_ovr, reverse=True):
         s = _slot(_pos_group(p), scheme)
         pid = str(getattr(p, "id", ""))
         if pid not in keep and used[s] < limits[s]:
@@ -2188,12 +2201,26 @@ def exposure_report(team: Any, keep: set, session: Any = None) -> Dict[str, Any]
     return {"need": dict(EXPANSION_EXPOSE), "have": have, "ok": all(have[g] >= n for g, n in EXPANSION_EXPOSE.items())}
 
 
+def _asked_to_waive(team: Any) -> set:
+    """Men whose no-move clause would cost the club a much better player. Two in three say yes, as Marc-Andre Fleury did in 2017."""
+    org = [p for p in _org_players(team) if not _exempt_young_pro(p)]
+    out = set()
+    for grp, n in EXPANSION_PROTECT.items():
+        ranked = sorted((p for p in org if _pos_group(p) == grp), key=_protect_value, reverse=True)
+        line = _protect_value(ranked[n - 1]) if len(ranked) >= n else 0.0
+        for p in ranked[n:]:
+            if _has_nmc(p) and line - _protect_value(p) >= 3.0 and _unit("waive", getattr(p, "id", "")) < 0.67:
+                out.add(str(getattr(p, "id", "")))
+    return out
+
+
 def cpu_protection(team: Any, session: Any = None) -> Tuple[str, set]:
     """CPU clubs pick whichever scheme leaves the weakest best-available player exposed
     (you only lose one), breaking ties on total protected value."""
     best: Optional[Tuple[Tuple[float, float], str, set]] = None
+    waived = _asked_to_waive(team)
     for scheme in EXPANSION_SCHEMES:
-        keep = _protected_ids(team, None, scheme=scheme, session=session)
+        keep = _protected_ids(team, None, scheme=scheme, session=session, waived=waived)
         org = _org_players(team)
         exposed = [_protect_value(p) for p in org if str(getattr(p, "id", "")) not in keep and _has_contract(p)]
         kept = sum(_protect_value(p) for p in org if str(getattr(p, "id", "")) in keep and not _exempt_young_pro(p))
@@ -2376,6 +2403,7 @@ def run_pending_expansion(session: Any, next_season_year: int) -> List[Dict[str,
             taken_names = {str(getattr(t, "name", "")) for t in list(league.teams) + new_teams}
             nick_pool = [n for n in EXPANSION_NICKNAMES if n not in taken_names]
             nickname = nick_pool[int(rng.random() * len(nick_pool)) % len(nick_pool)] if nick_pool else "Expansion"
+            nickname = str(c.get("nickname") or nickname)
             team = Team(team_id=new_id, city=c["city"], name=nickname, division=division, conference=conf, archetype="balanced", rng=random.Random(rng.random()))
             team.abbr = c["abbr"]
             try:
@@ -3705,8 +3733,8 @@ def _open_talks(session: Any, cba: Dict[str, Any]) -> None:
     _gov_popup(session, f"cba_open:{cba['term'][1]}", {
         "source_label": "Labour", "theme": "warning", "headline": "CBA talks open",
         "body": f"The agreement expires Sept 15 {cba['term'][1]}. Owners and the NHLPA are at the table. "
-                "Set your stance on each issue in the Season Timeline. Hard lines win better terms but risk a lockout.",
-        "actions": [{"id": "season_hub", "label": "Open CBA talks", "primary": True}],
+                "Set your stance on each issue at the Negotiation Table. Hard lines win better terms but risk a lockout.",
+        "actions": [{"id": "negotiations", "label": "Go to the table", "primary": True}],
     })
 
 
@@ -3801,7 +3829,7 @@ def _start_lockout(session: Any, cba: Dict[str, Any]) -> None:
         "source_label": "Labour", "theme": "warning", "headline": "LOCKOUT",
         "body": "No deal by the deadline. The owners have locked out the players. Every game day without a deal is cancelled. "
                 "Revenue, fans and player morale suffer the longer it lasts.",
-        "interrupt_sim": True, "actions": [{"id": "season_hub", "label": "Open CBA talks", "primary": True}],
+        "interrupt_sim": True, "actions": [{"id": "negotiations", "label": "Go to the table", "primary": True}],
     })
 
 
@@ -3825,7 +3853,8 @@ def lockout_cancels_day(session: Any, idx: int, slots: List[Any]) -> bool:
         st = getattr(session, "standings", None)
         if st is not None and by_team:
             avg = sum(by_team.values()) / max(1, len(by_team))
-            st.season_games = max(40, 82 - int(round(avg)))
+            full = int(getattr(session, "games_per_team_schedule", 84) or 84)
+            st.season_games = max(40, full - int(round(avg)))
     except Exception:
         pass
     return True
@@ -3885,7 +3914,7 @@ def cba_at_rollover(session: Any, new_sy: int) -> None:
     try:
         st = getattr(session, "standings", None)
         if st is not None and cba["status"] != "lockout":
-            st.season_games = 82
+            st.season_games = int(getattr(session, "games_per_team_schedule", 84) or 84)
     except Exception:
         pass
 

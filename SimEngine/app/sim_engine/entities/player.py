@@ -84,13 +84,13 @@ RATING_MAX = 99
 
 # NHL active-roster balance targets.
 # Ratings are 20–99. Player.ovr() returns 0.0–1.0.
-NHL_MIN_ACTIVE_OVR = 74.0
+NHL_MIN_ACTIVE_OVR = 64.0  # was 74: that lifted almost half the league onto one number
 NHL_SUPERSTAR_OVR = 90.0
 NHL_TARGET_SUPERSTARS_90_PLUS = 15
 
 # Context-sensitive OVR floors (0–100 scale). Non-NHL pools must not inherit the NHL floor.
 POOL_OVR_FLOORS: Dict[str, float] = {
-    "nhl": 72.0,
+    "nhl": 62.0,
     # v2: floors sit under each level's spawn band so they catch outliers instead of
     # flattening the whole league onto one number (AHL was 60-61 for 95% of players).
     "ahl": 50.0,
@@ -405,7 +405,6 @@ DEFENSE_ATTRS: List[str] = [
     "def_defensive_iq",
     "def_interception_skill",
     "def_board_battles",
-    "def_faceoffs",
     "def_net_coverage",
     "def_backchecking_effort",
     "def_defensive_reads",
@@ -512,6 +511,7 @@ ATTRIBUTE_KEYS: List[str] = (
     OFFENSE_ATTRS
     + PLAYMAKING_ATTRS
     + DEFENSE_ATTRS
+    + ["def_faceoffs"]  # a trade of its own: not part of defending or of the overall
     + PHYSICAL_ATTRS
     + SKATING_ATTRS
     + IQ_ATTRS
@@ -878,6 +878,21 @@ def _skater_category_raw_avgs(ratings: Dict[str, Any]) -> Dict[str, float]:
     }
 
 
+# Same categories, keys and order as _skater_category_raw_avgs.
+_OVR_CATEGORY_KEYS = (
+    ("offense", OFFENSE_ATTRS),
+    ("playmaking", PLAYMAKING_ATTRS),
+    ("defense", DEFENSE_ATTRS),
+    ("skating", SKATING_ATTRS),
+    ("physical", _physical_ovr_keys),
+    ("iq", _iq_ovr_keys),
+    ("skill", SKILL_ATTRS),
+    ("hidden", DEV_ATTRS),
+    ("personality", PERSONALITY_ATTRS),
+    ("special", SPECIAL_ATTRS),
+)
+
+
 def _group_avgs(ratings: Dict[str, Any], position: Position) -> Dict[str, float]:
     """Backward-compatible group averages for chemistry / debug."""
     if position == Position.G:
@@ -932,7 +947,12 @@ def compute_ovr(ratings: Dict[str, Any], position: Position, archetype: Optional
 
         return norm_pts(min(99.0, pts))
 
-    cats = _skater_category_raw_avgs(ratings)
+    # Only categories that carry weight: the rest were averaged and then skipped below.
+    cats = {
+        cat: _avg(ratings, keys() if callable(keys) else keys)
+        for cat, keys in _OVR_CATEGORY_KEYS
+        if OVR_CATEGORY_WEIGHTS_SKATER.get(cat, 0.0) > 0
+    }
     arch_u = resolve_ovr_archetype_key(archetype or "BALANCED")
 
     if arch_u == "ELITE_FRANCHISE":
@@ -1446,7 +1466,8 @@ class HealthState:
 
 @dataclass
 class PsychologyState:
-    morale: float = 0.5
+    # Healthy NHL resting point (~80). Midpoint 0.5 made every room look flat.
+    morale: float = 0.80
     morale_sensitivity: float = 0.5
     team_success_dependency: float = 0.5
     role_satisfaction: float = 0.5
@@ -1656,6 +1677,25 @@ class Player:
     - yearly evolution helpers
     """
 
+    #: Rebuilt on demand. A saved copy of these was a quarter of every save file.
+    _SAVE_SKIP = ("_slot_memo", "_ovr_memo", "_gm_runtime_cache")
+
+    def __getstate__(self):
+        state = dict(self.__dict__)
+        for key in self._SAVE_SKIP:
+            state.pop(key, None)
+        rng = state.get("_rng")
+        if isinstance(rng, random.Random):
+            words = rng.getstate()[1]
+            state["_rng"] = (words[0] << 64) ^ (words[-2] << 32) ^ words[1] ^ words[-1]
+        return state
+
+    def __setstate__(self, state):
+        rng = state.get("_rng")
+        if isinstance(rng, int):
+            state = {**state, "_rng": random.Random(rng)}
+        self.__dict__.update(state)
+
     def __init__(
         self,
         identity: IdentityBio,
@@ -1778,12 +1818,26 @@ class Player:
                 enforce_minimum_player_ovr(self, floor)
 
     @property
+    def buried(self) -> bool:
+        """Same fact as ``is_buried``. As two stored flags they drifted apart: a recalled or
+        traded player could keep ``buried`` and sit on the NHL roster without counting."""
+        return bool(getattr(self, "is_buried", False))
+
+    @buried.setter
+    def buried(self, value: bool) -> None:
+        self.is_buried = bool(value)
+
+    @property
     def name(self) -> str:
         return self.identity.name
 
     @property
     def age(self) -> int:
         return self.identity.age
+
+    @age.setter
+    def age(self, value: int) -> None:
+        self.identity.age = int(value)
 
     @property
     def position(self) -> Position:
@@ -1844,7 +1898,9 @@ class Player:
         self.context.line_assignment = None
         self.context.special_teams_role = None
 
-        self.psych.morale = clamp01(self.psych.morale * 0.70 + 0.15)
+        # Soft pull toward a content resting point (~0.80), not the old 0.50 midpoint
+        # (m*0.70+0.15 → equilibrium 0.50 every offseason).
+        self.psych.morale = clamp01(self.psych.morale * 0.70 + 0.24)
 
         self.context.hot_cold_state = 0.5
         self.context.recent_performance_trend = 0.5

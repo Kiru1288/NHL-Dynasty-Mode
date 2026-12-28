@@ -1,0 +1,83 @@
+/* Trade trees */
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .tt { background: #fbf5e4 !important; border: 4px solid #15112b !important; box-shadow: 8px 8px 0 #15112b !important; padding: 24px !important; display: grid !important; grid-template-columns: minmax(0, 1fr) !important; gap: 22px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .tt-list { display: grid !important; gap: 14px !important; min-width: 0 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .tt-list__find { display: flex !important; flex-wrap: wrap !important; justify-content: space-between !important; gap: 10px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .tt-list ol { display: flex !important; gap: 10px !important; overflow-x: auto !important; padding: 0 4px 10px 0 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .tt-list li { flex: 0 0 270px !important; display: flex !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .tt-row { width: 100%; display: grid !important; grid-template-columns: auto 1fr !important; gap: 4px 12px !important; align-items: center !important; padding: 12px 10px 9px !important; text-align: left !important; color: #15112b !important; background: #fff !important; border: 3px solid #15112b !important; box-shadow: none !important; cursor: pointer !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .tt-row:hover { background: #fff3bf !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .tt-row.is-on { background: #ffcf1f !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .tt-row__logos { grid-row: 1 / 3 !important; display: flex !important; gap: 2px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .tt-row__logos img { width: 36px; height: 36px; object-fit: contain !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .tt-row b { font-size: 17px !important; line-height: 1.15 !important; overflow: hidden !important; display: -webkit-box !important; -webkit-line-clamp: 2 !important; -webkit-box-orient: vertical !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .tt > div { min-width: 0 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .tt h2 { font-size: 34px !important; padding-top: 6px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .tt-tools { display: flex !important; align-items: center !important; justify-content: space-between !important; flex-wrap: wrap !important; gap: 8px 18px !important; margin: 6px 0 12px !important; padding-bottom: 12px !important; border-bottom: 4px solid #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .tt-tools > span { display: flex !important; gap: 10px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .tt-scroll { overflow: auto !important; padding: 6px 6px 22px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .tt-tree { width: max-content; min-width: 100% !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .tt-tree ul { position: relative !important; display: flex !important; justify-content: center !important; align-items: flex-start !important; padding: 30px 0 0 !important; margin: 0 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .tt-tree > ul { padding-top: 0 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .tt-tree ul::before { content: "" !important; position: absolute !important; left: calc(50% - 2px); top: 0; width: 4px; height: 30px; background: #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .tt-tree > ul::before { display: none !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .tt-tree li { position: relative !important; display: flex !important; flex-direction: column !important; align-items: center !important; padding: 26px 6px 0 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .tt-tree > ul > li { padding-top: 0 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .tt-tree li::before { content: "" !important; position: absolute !important; left: calc(50% - 2px); top: 0; width: 4px; height: 26px; background: #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .tt-tree li::after { content: "" !important; position: absolute !important; left: 0; right: 0; top: 0; height: 4px; background: #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .tt-tree li:first-child::after { left: calc(50% - 2px); }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .tt-tree li:last-child::after { right: calc(50% - 2px); }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .tt-tree li:only-child::after, html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .tt-tree > ul > li::before, html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .tt-tree > ul > li::after { display: none !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .tt-root, html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .tt-club, html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .tt-deal { display: flex !important; align-items: center !important; gap: 14px !important; border: 3px solid #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) :is(.tt-root, .tt-club, .tt-deal) > span { display: flex !important; flex-direction: column !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .tt-root { padding: 14px 20px 10px !important; background: #15112b !important; color: #fff !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .tt-root > .tt-root__logos { flex-direction: row !important; gap: 6px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .tt-root__logos img { width: 54px; height: 54px; object-fit: contain !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .tt-root b { font-size: 26px !important; line-height: 1 !important; color: #fff !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .tt-root small { font-size: 17px !important; color: #d9d3ee !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .tt-root strong { padding: 11px 14px 6px !important; font-size: 20px !important; line-height: 1 !important; color: #15112b !important; background: #ffcf1f !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .tt-club { padding: 12px 18px 8px !important; background: #fff !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .tt-club.is-ahead { background: #ffcf1f !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .tt-club img { width: 50px; height: 50px; object-fit: contain !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .tt-club b { font-size: 23px !important; line-height: 1 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .tt-club.is-ahead small { color: #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .tt-club > .tt-club__value { align-items: flex-end !important; margin-left: 10px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .tt-club__value b { font-size: 30px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .tt-deal { flex-wrap: wrap !important; max-width: 232px !important; padding: 9px 12px 5px !important; gap: 2px 10px !important; background: #6b34dc !important; color: #fff !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .tt-deal img { width: 34px; height: 34px; object-fit: contain !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .tt-deal b { font-size: 18px !important; line-height: 1.1 !important; color: #fff !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .tt-deal small { font-size: 15px !important; color: #e8dfff !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .tt-deal > .tt-deal__with { flex: 1 1 100% !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .tt-card { width: 232px; display: grid !important; grid-template-columns: 78px minmax(0, 1fr) !important; gap: 8px 12px !important; align-items: start !important; padding: 10px !important; text-align: left !important; color: #15112b !important; background: #fff !important; border: 3px solid #15112b !important; box-shadow: 4px 4px 0 #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) button.tt-card { cursor: pointer !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) button.tt-card:hover { background: #fff3bf !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .tt-card.is-gone { background: #eee8d8 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .tt-face { width: 78px; height: 90px; overflow: hidden !important; background: #2a3f8f !important; border: 3px solid #15112b !important; display: grid !important; place-items: center !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .tt-face > * { width: 100%; height: 100%; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .tt-face.is-pick { height: 64px; background: #6b34dc !important; color: #ffcf1f !important; font-size: 28px !important; line-height: 1 !important; padding-top: 6px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .tt-face.is-pick span { width: auto; height: auto; text-align: center !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .tt-card__who { display: flex !important; flex-direction: column !important; gap: 3px !important; min-width: 0 !important; padding-top: 3px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .tt-card__who strong { font-size: 20px !important; line-height: 1.05 !important; overflow-wrap: anywhere !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .tt-card__who em { font-size: 15px !important; line-height: 1.1 !important; color: #157a33 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .tt-card__who em.is-down { color: #c4271b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .tt-card .dk-rate { gap: 8px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .tt-card__facts { grid-column: 1 / -1 !important; display: grid !important; gap: 3px !important; font-size: 16px !important; line-height: 1.2 !important; color: #57507a !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .tt-card__facts b { font-size: 17px !important; color: #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .tt-card__status { grid-column: 1 / -1 !important; padding: 8px 0 0 !important; border-top: 2px solid #d6cfba !important; font-size: 17px !important; line-height: 1.1 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .tt-card.is-here .tt-card__status { color: #157a33 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .tt-card__value { grid-column: 1 / -1 !important; font-size: 16px !important; line-height: 1 !important; color: #57507a !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .tt-card__value b { font-size: 20px !important; color: #15112b !important; }
+@media (max-width: 1100px) {
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .tt { padding: 16px !important; box-shadow: none !important; }
+}
+@media (max-width: 760px) {
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .tt-tree { width: 100%; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .tt-tree ul { flex-direction: column !important; align-items: stretch !important; padding: 0 0 0 16px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .tt-tree > ul { padding-left: 0 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .tt-tree ul::before { left: 5px; width: 4px; height: calc(100% - 30px); }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .tt-tree li { align-items: stretch !important; padding: 14px 0 0 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .tt-tree li::before { left: -11px; top: 44px; width: 11px; height: 4px; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .tt-tree li::after { display: none !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .tt-card, html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .tt-deal { width: 100%; max-width: none !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .tt-root { flex-wrap: wrap !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .tt-club > .tt-club__value { margin-left: auto !important; }
+}

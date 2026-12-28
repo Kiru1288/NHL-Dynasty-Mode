@@ -413,7 +413,7 @@ export const AWARD_FAN_REACTION_TEMPLATES = {
     "{winner} set the pace all year. Now the real pressure starts.",
     "The Presidents' Trophy is nice, but {winner} knows nobody relaxes until the playoffs are done.",
     "{winner} fans should enjoy this for about five minutes before everyone starts yelling about the curse.",
-    "{winner} was the standard for 82 games. That matters, even if people pretend it does not.",
+    "{winner} was the standard for 84 games. That matters, even if people pretend it does not.",
     "Regular season monsters. Now {winner} has to make it mean something.",
     "The league spent months chasing {winner}. This award is not complicated.",
   ],

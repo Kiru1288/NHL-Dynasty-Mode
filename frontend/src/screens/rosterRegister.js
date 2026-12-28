@@ -2,16 +2,16 @@ import React, { useState } from "react";
 
 export const ROSTER_VIEWS = [
   { id: "overview", label: "Overview" },
-  { id: "performance", label: "Performance" },
-  { id: "financial", label: "Financial" },
-  { id: "development", label: "Development" },
-  { id: "deployment", label: "Deployment" },
-  { id: "health", label: "Health" },
-  { id: "relationships", label: "Relationships" },
-  { id: "transactions", label: "Transactions" },
+  { id: "stats", label: "Stats" },
+  { id: "contracts", label: "Contracts" },
+  { id: "growth", label: "Growth" },
+  { id: "usage", label: "Usage" },
+  { id: "mood", label: "Health & mood" },
   { id: "attributes", label: "Attributes" },
-  { id: "depth", label: "Depth" },
+  { id: "depth", label: "Depth chart" },
 ];
+
+export const POS_GROUPS = ["Forwards", "Defence", "Goalies"];
 
 /** Attribute search keys — match backend PLAYER_ATTR_GROUPS (player row ``attr``). */
 export const ATTR_SEARCH_OPTIONS = [
@@ -88,7 +88,7 @@ export function contractRead(player) {
     tone = "concern";
     label = "Heavy for his play";
   }
-  if (term > 0 && term <= 1) {
+  if (player?.contract?.isSigned && term <= 1) {
     if (tone !== "concern") tone = "expiring";
     label = tone === "concern" ? "Heavy, and it ends this year" : "Decision this summer";
   }
@@ -96,10 +96,19 @@ export function contractRead(player) {
     tone = "fair";
     label = "Unsigned";
   }
-  return { tone, label, cap, expected, term };
+  return { tone, label, cap, expected, term, signed: Boolean(player?.contract?.isSigned) };
 }
 
-function posGroup(position) {
+// Same wording everywhere on the board. `term` is years left (the Cap Ledger's
+// number); 0 on a signed deal is a July 1 free agent in the offseason.
+function termWords(money, long = false) {
+  if (!money?.signed && !money?.term) return "";
+  if (money.term <= 0) return "Expiring";
+  if (money.term <= 1) return "Final year";
+  return long ? `${money.term} years left` : `${money.term} yrs`;
+}
+
+export function posGroup(position) {
   const pos = String(position || "").toUpperCase();
   if (pos === "G") return "Goalies";
   if (pos === "D" || pos === "LD" || pos === "RD") return "Defence";
@@ -143,7 +152,7 @@ export function expiryGroups(players) {
   const groups = { "This year": 0, "Next year": 0, "Later": 0 };
   (players || []).forEach((player) => {
     const term = num(player?.contract?.term);
-    if (!player?.contract?.isSigned || term <= 0) return;
+    if (!player?.contract?.isSigned) return;
     if (term <= 1) groups["This year"] += 1;
     else if (term === 2) groups["Next year"] += 1;
     else groups.Later += 1;
@@ -159,7 +168,7 @@ function remember(map, id, patch) {
   map.set(key, row);
 }
 
-function unitLines(node) {
+export function unitLines(node) {
   if (!node || typeof node !== "object") return null;
   if (node.forwards || node.defense || node.goalies) return node;
   if (node.lines && typeof node.lines === "object") return unitLines(node.lines);
@@ -251,142 +260,193 @@ function moraleLine(player) {
   if (fromFile) return fromFile;
   const morale = num(player?.morale);
   if (!morale) return "";
-  if (morale >= 70) return "Content";
-  if (morale >= 45) return "Even";
+  if (morale >= 80) return "Content";
+  if (morale >= 60) return "Even";
   return "Unhappy";
 }
 
-export function viewHeaders(view, attrKey = "") {
-  if (view === "attributes") {
-    const first = attrKey && !["phy", "ht", "wt"].includes(attrKey) ? attrLabel(attrKey) : "Physicality";
-    return ["Player", "Pos", "OVR · POT", first, "Skating", "Shoot / GK", "Size"];
+/**
+ * The season a player's numbers come from: this one, his minor-league/junior one, or
+ * the last completed one before the puck drops. `from` is "now", a league, or a season label.
+ */
+export function seasonLine(player) {
+  const s = stats(player);
+  if (num(s.gp)) return { ...s, from: "now" };
+  const m = player?.minor_season;
+  if (m && num(m.gp)) {
+    return {
+      gp: num(m.gp), g: num(m.g), a: num(m.a), pts: num(m.pts), ppg: num(m.pts) / num(m.gp),
+      wins: num(m.w ?? m.wins), losses: num(m.l ?? m.losses), otl: num(m.otl),
+      svPct: num(m.sv_pct), gaa: num(m.gaa), from: text(m.league, "Junior"), minor: true,
+    };
   }
-  if (view === "performance") return ["Player", "Pos", "OVR · POT", "GP", "G / W", "A / SV%", "PTS / GAA"];
-  if (view === "financial") return ["Player", "Pos", "OVR · POT", "Cap hit", "Term", "Clause", "Read"];
-  if (view === "development") return ["Player", "Pos", "OVR · POT", "Age", "Outlook", "Trend", "Stage"];
-  if (view === "deployment") return ["Player", "Pos", "OVR · POT", "Slot", "Unit", "Special teams", "Calibre"];
-  if (view === "health") return ["Player", "Pos", "OVR · POT", "Status", "Fatigue", "Morale", "Injury"];
-  if (view === "relationships") return ["Player", "Pos", "OVR · POT", "Morale", "Trait", "Coach", "Role fit"];
-  if (view === "transactions") return ["Player", "Pos", "OVR · POT", "Clause", "Waivers", "Trade", "Status"];
-  return ["Player", "Pos", "OVR · POT", "Age", "Cap hit", "Stage", "Season"];
+  const all = Array.isArray(player?.career_seasons) ? player.career_seasons : [];
+  const done = all.filter((r) => !r?.is_current_season);
+  const pool = done.length ? done : all;
+  const r = pool[pool.length - 1];
+  const gp = num(r?.gp ?? r?.games_played);
+  if (!r || !gp) return null;
+  const pts = num(r.pts ?? r.points);
+  return {
+    gp, g: num(r.g ?? r.goals), a: num(r.a ?? r.assists), pts, ppg: pts / gp,
+    plusMinus: r.plus_minus ?? r.plusMinus ?? null,
+    shots: num(r.shots ?? r.sog), hits: num(r.hits), blocks: num(r.blocks ?? r.blk),
+    wins: num(r.wins ?? r.w), losses: num(r.losses ?? r.l), otl: num(r.otl),
+    svPct: num(r.sv_pct ?? r.save_pct), gaa: num(r.gaa), shutouts: num(r.shutouts ?? r.so),
+    from: text(r.season ?? r.year, "last season"),
+  };
 }
 
-export function viewCells(player, view, deploy, attrKey = "") {
-  const s = stats(player);
-  const goalie = String(player?.position || "").toUpperCase() === "G";
-  const money = contractRead(player);
-  const clause = text(player?.contract?.clauseDisplay || player?.contract?.clause, "None");
-  const growth = num(player?.growth);
-  const trend = Math.abs(growth) < 0.3 ? "Holding" : growth > 0 ? "Rising" : "Slipping";
-  const blank = "—";
+const NO = { v: "" };
+const stat = (key, label, w, read, sort) => ({
+  key, label, w, sort,
+  cell: (p, ctx) => {
+    const line = ctx.season(p);
+    return line ? { v: read(line) } : NO;
+  },
+});
+const some = (v) => (num(v) ? v : "");
+const pct3 = (v) => {
+  const n = num(v) > 1 ? num(v) / 100 : num(v);
+  return n ? n.toFixed(3).replace(/^0/, "") : "";
+};
+const record = (s) => `${num(s.wins)}-${num(s.losses)}-${num(s.otl)}`;
+const signed = (v) => (v == null || v === "" ? "" : num(v) > 0 ? `+${num(v)}` : String(num(v)));
 
-  if (view === "attributes") {
-    const shown = attrKey && !["phy", "ht", "wt"].includes(attrKey) ? attrKey : "phy";
-    const v = (k) => {
-      const x = attrValue(player, k);
-      return x == null ? blank : String(x);
-    };
-    return [v(shown), goalie ? blank : v("skt"), goalie ? v("gk") : v("sht"), sizeLine(player) || blank];
-  }
-  if (view === "performance") {
-    if (goalie) {
-      return [
-        s.gp || blank,
-        s.wins != null ? `${s.wins}-${s.losses || 0}-${s.otl || 0}` : blank,
-        s.svPct ? Number(s.svPct).toFixed(3) : blank,
-        s.gaa ? Number(s.gaa).toFixed(2) : blank,
-      ];
+const GP = {
+  key: "gp", label: "GP", w: "minmax(36px,.45fr)", sort: "gp_desc",
+  cell: (p, ctx) => {
+    const line = ctx.season(p);
+    return line ? { v: line.gp, sub: line.minor ? line.from : "" } : { v: "", sub: "No games" };
+  },
+};
+const AGE = { key: "age", label: "Age", w: "minmax(36px,.45fr)", sort: "age_asc", cell: (p) => ({ v: num(p?.age) ? Math.round(num(p.age)) : "" }) };
+const moneyTone = { surplus: "good", concern: "bad", expiring: "warn" };
+const CAP = {
+  key: "cap", label: "Cap hit", w: "minmax(88px,.95fr)", sort: "salary_desc",
+  cell: (p) => {
+    const m = contractRead(p);
+    if (!m.signed && !m.cap) return { v: "Unsigned", tone: "warn" };
+    return { v: m.cap ? `$${m.cap.toFixed(2)}M` : "", sub: termWords(m), tone: m.signed && m.term <= 1 ? "warn" : "" };
+  },
+};
+const MOOD = {
+  key: "mood", label: "Mood", w: "minmax(70px,.8fr)", sort: "morale_desc", text: true,
+  cell: (p) => {
+    const m = num(p?.morale);
+    return { v: moraleLine(p), tone: !m ? "" : m >= 80 ? "good" : m >= 60 ? "" : "bad" };
+  },
+};
+const LINEUP = {
+  key: "lineup", label: "Line", w: "minmax(96px,1fr)", text: true,
+  cell: (p, ctx) => {
+    const d = ctx.deploy(p);
+    if (d.unit || d.slot) {
+      const units = [...new Set((d.special || []).map((x) => String(x).split(" · ")[0]))];
+      return { v: d.unit === "Goal" ? d.slot : d.unit, sub: units.slice(0, 2).join(" + ") };
     }
-    const gp = num(s.gp);
-    const pts = num(s.pts);
-    return [gp || blank, s.g ?? blank, s.a ?? blank, gp ? `${pts} (${(pts / gp).toFixed(2)}/g)` : pts || blank];
+    return ctx.dressed ? { v: "Not dressed", tone: "warn", sub: text(p?.stage) } : { v: ctx.role(p) };
+  },
+};
+const words = (key, label, w, cell, sort) => ({ key, label, w, cell, sort, text: true });
+
+function coachWords(p) {
+  const raw = p?.coach_trust ?? p?.coachTrust ?? p?.raw?.coach_trust ?? p?.source?.coach_trust;
+  return levelWords(text(p?.humanDossier?.trusts?.coach), raw, "Trusts him", "Earning it", "On a short leash");
+}
+function roleWords(p) {
+  const raw = p?.role_satisfaction ?? p?.roleSatisfaction ?? p?.raw?.role_satisfaction ?? p?.source?.role_satisfaction;
+  return levelWords(text(p?.humanDossier?.current_state?.role_satisfaction || p?.humanDossier?.state?.role_satisfaction), raw, "Happy", "Accepts it", "Wants more");
+}
+function levelWords(known, raw, hi, mid, lo) {
+  const has = raw != null && raw !== "" && Number.isFinite(Number(raw));
+  const n = Number(raw);
+  const tone = !has ? "" : n >= 70 ? "good" : n >= 45 ? "" : "bad";
+  return { v: known || (has ? (n >= 70 ? hi : n >= 45 ? mid : lo) : ""), tone };
+}
+function waiverWords(p) {
+  const exempt = p?.waiver_exempt ?? p?.waiverExempt;
+  if (exempt === true) return "Exempt";
+  if (exempt === false) return "Needs waivers";
+  return text(p?.waiver_status || p?.waiverStatus);
+}
+
+const ATTR = (key, label) => ({
+  key: `a-${key}`, label: label || attrLabel(key), w: "minmax(50px,.7fr)", sort: `attr:${key}`,
+  cell: (p) => {
+    const v = attrValue(p, key);
+    return { v: v == null ? "" : v, tone: v == null ? "" : v >= 85 ? "good" : v < 65 ? "bad" : "" };
+  },
+});
+const SIZE = { key: "size", label: "Size", w: "minmax(100px,1fr)", sort: "height_desc", text: true, cell: (p) => ({ v: sizeLine(p) }) };
+
+/** Columns after Player / Pos / OVR / Potential. ctx: { season, deploy, role, dressed, nameOf, health }. */
+export function boardColumns(view, goalie, attrKey = "", hasLines = false) {
+  const n = "minmax(38px,.5fr)";
+  if (view === "stats") {
+    return goalie
+      ? [GP, stat("rec", "Record", "minmax(84px,.8fr)", record, "wins_desc"), stat("sv", "Save %", "minmax(70px,.7fr)", (s) => pct3(s.svPct), "sv_desc"), stat("gaa", "GAA", "minmax(60px,.6fr)", (s) => (num(s.gaa) ? num(s.gaa).toFixed(2) : "")), stat("so", "Shutouts", "minmax(80px,.7fr)", (s) => s.shutouts ?? ""), stat("saves", "Saves", "minmax(66px,.6fr)", (s) => some(s.saves))]
+      : [GP, stat("g", "G", n, (s) => s.g, "goals_desc"), stat("a", "A", n, (s) => s.a, "assists_desc"), stat("pts", "PTS", n, (s) => s.pts, "points_desc"), stat("ppg", "Per game", "minmax(62px,.6fr)", (s) => num(s.ppg).toFixed(2), "ppg_desc"), stat("pm", "+/-", n, (s) => signed(s.plusMinus)), stat("sog", "Shots", "minmax(48px,.5fr)", (s) => some(s.shots)), stat("hits", "Hits", n, (s) => some(s.hits)), stat("blk", "Blocks", "minmax(52px,.5fr)", (s) => some(s.blocks)), stat("toi", "Ice time", "minmax(62px,.6fr)", (s) => clock(s.toi))];
   }
-  if (view === "financial") {
+  if (view === "contracts") {
     return [
-      money.cap ? `$${money.cap.toFixed(2)}M` : blank,
-      money.term ? (money.term <= 1 ? "Final year" : `${money.term} yrs`) : blank,
-      clause,
-      money.label,
+      { ...CAP, cell: (p) => ({ ...CAP.cell(p), sub: "" }) },
+      words("term", "Years left", "minmax(76px,.8fr)", (p) => { const m = contractRead(p); return { v: termWords(m), tone: m.signed && m.term <= 1 ? "warn" : "" }; }, "term_desc"),
+      words("value", "Value", "minmax(104px,1.5fr)", (p) => { const m = contractRead(p); return { v: m.label, tone: moneyTone[m.tone] || "" }; }),
+      words("clause", "Clause", "minmax(62px,1fr)", (p) => ({ v: text(p?.contract?.clauseDisplay || p?.contract?.clause, "None") })),
+      words("waivers", "Waivers", "minmax(84px,1fr)", (p) => ({ v: waiverWords(p) })),
+      words("trade", "Wants out?", "minmax(78px,1fr)", (p) => { const t = text(p?.tradeStabilityConcern?.label); return { v: t || "No", tone: t ? "bad" : "" }; }),
     ];
   }
-  if (view === "development") {
-    return [player?.age || blank, "", trend, player?.stage || blank];
-  }
-  if (view === "deployment") {
+  if (view === "growth") {
     return [
-      deploy?.slot || "Not dressed",
-      deploy?.unit || blank,
-      (deploy?.special || []).slice(0, 2).join(", ") || text(player?.specialTeams, "Even strength"),
-      player?.stage || blank,
+      AGE,
+      { key: "room", label: "Room", w: "minmax(60px,.5fr)", sort: "room_desc", cell: (p) => { const d = Math.round(num(p?.potentialScore)) - Math.round(num(p?.ovr)); return d > 0 ? { v: `+${d}`, tone: d >= 5 ? "good" : "" } : { v: "0" }; } },
+      words("stage", "Career stage", "minmax(160px,1.5fr)", (p) => ({ v: text(p?.stage) })),
+      GP,
     ];
   }
-  if (view === "health") {
-    const fatigue = num(player?.fatigue);
+  if (view === "usage") {
     return [
-      text(player?.status, "Available"),
-      fatigue ? `${Math.round(fatigue)}` : blank,
-      moraleLine(player) || blank,
-      text(player?.injury_status || player?.injuryStatus, "Healthy"),
+      words("slot", "Line", "minmax(104px,1fr)", (p, ctx) => { const d = ctx.deploy(p); return d.slot ? { v: d.slot } : ctx.dressed ? { v: "Not dressed", tone: "warn" } : NO; }),
+      words("special", "Special teams", "minmax(110px,1.2fr)", (p, ctx) => ({ v: (ctx.deploy(p).special || []).slice(0, 2).join(", ") })),
+      words("mates", "Plays with", "minmax(130px,1.7fr)", (p, ctx) => ({ v: (ctx.deploy(p).mates || []).map(ctx.nameOf).filter(Boolean).join(", ") })),
+      stat("toi", "Ice time", "minmax(62px,.6fr)", (s) => clock(s.toi)),
+      GP,
     ];
   }
-  if (view === "relationships") {
-    const word = (v, hi, mid, lo) => (v == null || v === "" || !Number.isFinite(Number(v)) ? "" : Number(v) >= 70 ? hi : Number(v) >= 45 ? mid : lo);
-    const trustRaw = player?.coach_trust ?? player?.coachTrust ?? player?.raw?.coach_trust ?? player?.source?.coach_trust;
-    const fitRaw = player?.role_satisfaction ?? player?.roleSatisfaction ?? player?.raw?.role_satisfaction ?? player?.source?.role_satisfaction;
-    const coach = text(player?.humanDossier?.trusts?.coach) || (word(trustRaw, "Trusted", "Earning it", "On a short leash") ? `${word(trustRaw, "Trusted", "Earning it", "On a short leash")} · ${Math.round(Number(trustRaw))}` : "");
-    const fit = text(player?.humanDossier?.current_state?.role_satisfaction || player?.humanDossier?.state?.role_satisfaction) || (word(fitRaw, "Happy with his role", "Accepts it", "Wants more") ? `${word(fitRaw, "Happy with his role", "Accepts it", "Wants more")} · ${Math.round(Number(fitRaw))}` : "");
-    return [moraleLine(player) || blank, traitLine(player) || "No standout trait", coach || blank, fit || blank];
+  if (view === "mood") {
+    return [
+      words("health", "Health", "minmax(86px,1.1fr)", (p, ctx) => ctx.health(p)),
+      { key: "fatigue", label: "Fatigue", w: "minmax(58px,.6fr)", sort: "fatigue_desc", cell: (p) => { const f = Math.round(num(p?.fatigue)); return { v: `${f}%`, tone: f >= 70 ? "bad" : f >= 45 ? "warn" : "" }; } },
+      MOOD,
+      words("coach", "Coach", "minmax(84px,1fr)", coachWords),
+      words("fit", "On his role", "minmax(84px,1fr)", roleWords),
+      words("trait", "Personality", "minmax(116px,1.8fr)", (p) => ({ v: traitLine(p) })),
+    ];
   }
-  if (view === "transactions") {
-    const exempt = player?.waiver_exempt ?? player?.waiverExempt;
-    const waivers = exempt === true ? "Exempt" : exempt === false ? "Needs waivers" : text(player?.waiver_status || player?.waiverStatus, "Clear");
-    const trade = text(player?.tradeStabilityConcern?.label, "Available");
-    return [clause, waivers, trade, text(player?.status, "Active")];
+  if (view === "attributes") {
+    const base = goalie ? ["gk", "iq", "agg", "dur"] : ["spd", "skt", "sht", "pas", "def", "phy", "iq"];
+    const keys = attrKey && !["ht", "wt"].includes(attrKey) ? [attrKey, ...base.filter((k) => k !== attrKey)] : base;
+    return [...keys.map((k) => ATTR(k, k === "phy" ? "Physical" : k === "gk" ? "Goaltending" : "")), SIZE];
   }
-  return null;
+  // Lines are only saved for the user's own club; everyone else shows his career stage.
+  const role = hasLines ? LINEUP : { ...LINEUP, label: "Career stage" };
+  return goalie
+    ? [role, GP, stat("rec", "Record", "minmax(84px,.8fr)", record, "wins_desc"), stat("sv", "Save %", "minmax(66px,.6fr)", (s) => pct3(s.svPct), "sv_desc"), stat("gaa", "GAA", "minmax(52px,.5fr)", (s) => (num(s.gaa) ? num(s.gaa).toFixed(2) : "")), AGE, CAP, MOOD]
+    : [role, GP, stat("g", "G", n, (s) => s.g, "goals_desc"), stat("a", "A", n, (s) => s.a, "assists_desc"), stat("pts", "PTS", "minmax(52px,.5fr)", (s) => s.pts, "points_desc"), AGE, CAP, MOOD];
+}
+
+function clock(minutes) {
+  const m = num(minutes);
+  if (m <= 0) return "";
+  const secs = Math.round(m * 60);
+  return `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, "0")}`;
 }
 
 function playerName(players, id) {
   const row = (players || []).find((player) => String(player.id || player.player_id || player.key) === String(id));
   return row?.name || "Open";
-}
-
-export function DepthChart({ linesRoot, players, onSelect }) {
-  const lines = unitLines(linesRoot?.even_strength || linesRoot?.evenStrength) || unitLines(linesRoot);
-  if (!lines) {
-    return (
-      <div className="rreg-depth rreg-depth--empty">
-        Save a lineup once and this chart uses those slots. Until then the register cannot invent a depth chart from overall.
-      </div>
-    );
-  }
-  const block = (title, rows, slots) => (
-    <section className="rreg-depth__block" key={title}>
-      <h3>{title}</h3>
-      {rows.map((line, index) => (
-        <div className="rreg-depth__line" key={line.id || index}>
-          <span>{line.name || `${title} ${index + 1}`}</span>
-          {slots.map((slot) => {
-            const id = line.slots?.[slot];
-            const name = id ? playerName(players, id) : "Open";
-            return (
-              <button type="button" key={slot} disabled={!id} onClick={() => id && onSelect?.(id)}>
-                <small>{slot}</small>
-                {name}
-              </button>
-            );
-          })}
-        </div>
-      ))}
-    </section>
-  );
-  return (
-    <div className="rreg-depth">
-      {block("Forwards", lines.forwards || [], ["LW", "C", "RW"])}
-      {block("Defence", lines.defense || [], ["LD", "RD"])}
-      {block("Goal", lines.goalies || [], ["Starter", "Backup"])}
-    </div>
-  );
 }
 
 function row(label, value) {
@@ -458,7 +518,7 @@ export function inspectorSections(player, deploy, teammates) {
       rows: [
         row("Cap hit", money.cap ? `$${money.cap.toFixed(2)}M` : ""),
         row("Salary", salaryLine(player)),
-        row("Term", money.term ? (money.term <= 1 ? "Final year" : `${money.term} years left`) : ""),
+        row("Term", termWords(money, true)),
         row("Clause", player?.contract?.clauseDisplay || player?.contract?.clause),
         row("Read", money.label),
         row("If he leaves", money.cap ? `About $${money.cap.toFixed(2)}M comes off the cap` : ""),
@@ -550,24 +610,5 @@ export function RosterInspector({ player, deploy, teammates, onOpenFile, onTrade
         </button>
       ) : null}
     </aside>
-  );
-}
-
-export function RosterViewBar({ value, onChange }) {
-  return (
-    <div className="rreg-views" role="tablist" aria-label="Roster perspective">
-      {ROSTER_VIEWS.map((view) => (
-        <button
-          key={view.id}
-          type="button"
-          role="tab"
-          aria-selected={value === view.id}
-          className={value === view.id ? "is-active" : ""}
-          onClick={() => onChange(view.id)}
-        >
-          {view.label}
-        </button>
-      ))}
-    </div>
   );
 }

@@ -164,9 +164,10 @@ LEAGUE_SCORING_PROFILES: Dict[str, Dict[str, Any]] = {
     "EUROPE_JUNIOR": {
         "difficulty": 0.84,
         "scoring_multiplier": 0.82,
-        "elite_ppg_target": (0.70, 1.10),
-        "star_ppg_target": (0.50, 0.82),
-        "average_ppg_target": (0.24, 0.45),
+        # J20 Nationell and U20 SM-sarja leaders run at 1.2-1.6 a game.
+        "elite_ppg_target": (1.18, 1.62),
+        "star_ppg_target": (0.84, 1.18),
+        "average_ppg_target": (0.33, 0.60),
         "overager_bonus": 1.06,
         "boom_bust_bonus": 1.05,
         "character_concern_bonus": 1.04,
@@ -190,6 +191,68 @@ LEAGUE_SCORING_PROFILES: Dict[str, Dict[str, Any]] = {
         "environment_label": "Junior inflated",
     },
 }
+
+# Men's leagues a teenager can win a job in. Same clubs as the junior ladders, harder
+# minutes: 20 points in the SHL at 18 is a first-round season.
+for _code, _mult, _label in (
+    ("KHL", 0.86, "Hard pro league"),
+    ("NL", 1.04, "Hard pro league"),
+    ("DEL", 1.10, "Hard pro league"),
+    ("CZE", 1.06, "Hard pro league"),
+    ("SVK", 1.22, "Pro league"),
+    ("EUROPE_PRO", 1.32, "Pro league"),
+):
+    _p = dict(LEAGUE_SCORING_PROFILES["SHL"])
+    for _k in ("elite_ppg_target", "star_ppg_target", "average_ppg_target"):
+        _p[_k] = tuple(round(v * _mult, 3) for v in _p[_k])
+    _p["environment_label"] = _label
+    LEAGUE_SCORING_PROFILES[_code] = _p
+
+#: Junior ladder -> the men's league of the same country and clubs.
+MENS_LEAGUE_FOR: Dict[str, str] = {
+    "EU_J_SHL": "SHL",
+    "EU_J_LIIGA": "LIIGA",
+    "EU_J_DEL": "DEL",
+    "EU_J_SWISS": "NL",
+    "EU_J_CZ": "CZE",
+    "EU_J_SK": "SVK",
+    "EU_J_KHL_JR": "KHL",
+    "EU_J_NOR": "EUROPE_PRO",
+    "EU_J_DEN": "EUROPE_PRO",
+    "EU_J_AUT": "EUROPE_PRO",
+}
+
+
+def effective_league(prospect: Any, league: Any) -> Any:
+    """The league he really plays in: the men's side once he has made it."""
+    mens = getattr(prospect, "_mens_league", None)
+    if mens and str(league or "").upper().startswith("EU_J"):
+        return mens
+    return league
+
+
+#: Points per game of the same player across leagues, with the CHL as 1.0. Scouts divide
+#: by this, so a 0.55 in a European junior league reads like a 0.9 in the CHL.
+LEAGUE_PPG_SCALE: Dict[str, float] = {
+    "CHL": 1.0,
+    "OHL": 1.02,
+    "WHL": 0.96,
+    "QMJHL": 1.06,
+    "JUNIOR": 1.0,
+    "USHL": 0.95,
+    "NCAA": 0.72,
+    "EUROPE_JUNIOR": 0.86,
+    "SHL": 0.40,
+    "LIIGA": 0.45,
+    "KHL": 0.36,
+    "NL": 0.42,
+    "DEL": 0.44,
+    "CZE": 0.43,
+    "SVK": 0.48,
+    "EUROPE_PRO": 0.52,
+    "AHL": 0.52,
+}
+
 
 LEAGUE_ALIASES: Dict[str, str] = {
     "CHL": "CHL",
@@ -215,12 +278,12 @@ LEAGUE_ALIASES: Dict[str, str] = {
     "UNITED STATES HOCKEY LEAGUE": "USHL",
     "SHL": "SHL",
     "SWEDEN": "SHL",
-    "EU_J_SHL": "SHL",
-    "SWEDEN J20 / JUNIOR LADDER": "SHL",
+    "EU_J_SHL": "EUROPE_JUNIOR",
+    "SWEDEN J20 / JUNIOR LADDER": "EUROPE_JUNIOR",
     "LIIGA": "LIIGA",
     "FINLAND": "LIIGA",
-    "EU_J_LIIGA": "LIIGA",
-    "FINLAND U20 JUNIOR LADDER": "LIIGA",
+    "EU_J_LIIGA": "EUROPE_JUNIOR",
+    "FINLAND U20 JUNIOR LADDER": "EUROPE_JUNIOR",
     "AHL": "AHL",
     "ECHL": "ECHL",
     "ECHL PRO": "ECHL",
@@ -235,6 +298,13 @@ LEAGUE_ALIASES: Dict[str, str] = {
     "EU_J_NOR": "EUROPE_JUNIOR",
     "EU_J_DEN": "EUROPE_JUNIOR",
     "EU_J_AUT": "EUROPE_JUNIOR",
+    # Last on purpose: the fuzzy pass reads these in order and "NL" is inside "FINLAND".
+    "EUROPE_PRO": "EUROPE_PRO",
+    "KHL": "KHL",
+    "CZE": "CZE",
+    "SVK": "SVK",
+    "DEL": "DEL",
+    "NL": "NL",
 }
 
 # Calendar pacing: fraction of regular season complete by calendar month (0..1).
@@ -260,6 +330,12 @@ _LEAGUE_FRAC_OFFSET: Dict[str, float] = {
     "SHL": 0.06,
     "LIIGA": 0.05,
     "EUROPE_JUNIOR": 0.04,
+    "KHL": 0.08,
+    "NL": 0.05,
+    "DEL": 0.05,
+    "CZE": 0.06,
+    "SVK": 0.05,
+    "EUROPE_PRO": 0.05,
     "AHL": 0.0,
     "ECHL": 0.0,
     "JUNIOR": 0.0,
@@ -285,8 +361,15 @@ _LEAGUE_TALENT_CENTER: Dict[str, float] = {
     "QMJHL": 0.430,
     "JUNIOR": 0.430,
     "EUROPE_JUNIOR": 0.430,
-    "SHL": 0.430,
-    "LIIGA": 0.430,
+    # Men's leagues: only the kids good enough to be there are measured against it.
+    "SHL": 0.470,
+    "LIIGA": 0.470,
+    "KHL": 0.480,
+    "NL": 0.470,
+    "DEL": 0.465,
+    "CZE": 0.465,
+    "SVK": 0.455,
+    "EUROPE_PRO": 0.455,
 }
 _TALENT_SIGMA = 0.05
 
@@ -302,6 +385,12 @@ _GOALIE_ENV: Dict[str, Tuple[float, float]] = {
     "SHL": (0.905, 26.0),
     "LIIGA": (0.905, 26.0),
     "EUROPE_JUNIOR": (0.902, 26.5),
+    "KHL": (0.907, 26.0),
+    "NL": (0.903, 27.0),
+    "DEL": (0.902, 27.5),
+    "CZE": (0.904, 27.0),
+    "SVK": (0.902, 28.0),
+    "EUROPE_PRO": (0.900, 28.0),
     "AHL": (0.903, 29.0),
     "ECHL": (0.900, 30.0),
 }
@@ -438,6 +527,12 @@ NHLE_FACTORS: Dict[str, float] = {
     "AHL": 0.39,
     "SHL": 0.57,
     "LIIGA": 0.43,
+    "KHL": 0.72,
+    "NL": 0.46,
+    "DEL": 0.36,
+    "CZE": 0.42,
+    "SVK": 0.30,
+    "EUROPE_PRO": 0.26,
     "NCAA": 0.38,
     "OHL": 0.30,
     "WHL": 0.29,
@@ -1596,6 +1691,7 @@ def initialize_prospect_season(
     Build the full-season projection and a zeroed actual line for a new stint.
     Does NOT simulate the season upfront. Any previous open stint is filed to history.
     """
+    league = effective_league(prospect, league)
     if not force:
         proj = getattr(prospect, "_prospect_projected_stats", None)
         actual = getattr(prospect, "_prospect_season_stats", None)
@@ -1745,6 +1841,7 @@ def advance_prospect_stats_to_date(
 
     The result depends on the calendar date reached, not on how many updates it took.
     """
+    league = effective_league(prospect, league)
     if not isinstance(rng, random.Random):
         seed = getattr(prospect, "rng_seed", None) or getattr(prospect, "seed", None) or id(prospect)
         rng = random.Random(int(seed) & 0xFFFFFFFF)
@@ -1805,6 +1902,9 @@ def advance_prospect_stats_to_date(
         stint = begin_prospect_stint(
             prospect, league, start_frac=0.0, iso=target_iso, season_year=season_year
         )
+    elif stint.get("open", True) and key == "EUROPE_JUNIOR" and str(stint.get("league_key")) in ("SHL", "LIIGA"):
+        # The Swedish and Finnish junior ladders used to be filed under the men's league.
+        stint["league_key"] = key
     elif (not stint.get("open", True)) or str(stint.get("league_key")) != key:
         initialize_prospect_season(
             prospect,
@@ -2060,6 +2160,7 @@ def heal_inflated_prospect_line(prospect: Any, league_code: Any, calendar_iso: A
     game count are touched; rates (P/GP, G/A split) are kept and the game count is
     set to where the season stands today.
     """
+    league_code = effective_league(prospect, league_code)
     line = getattr(prospect, "_prospect_season_stats", None)
     if not isinstance(line, dict):
         return False
@@ -2334,6 +2435,9 @@ def _ppg_curve(profile: Dict[str, Any], z: float) -> float:
     return float(pts[-1][1])
 
 
+_DRAFT_YEAR_LIFT_LEAGUES = frozenset(("CHL", "OHL", "WHL", "QMJHL", "JUNIOR", "USHL", "NCAA", "EUROPE_JUNIOR"))
+
+
 def calculate_prospect_ppg_scale(
     prospect: Any,
     league: Any,
@@ -2353,6 +2457,7 @@ def calculate_prospect_ppg_scale(
     if _is_goalie(prospect):
         return 0.0
 
+    league = effective_league(prospect, league)
     profile = get_league_scoring_profile(league)
     key = str(profile.get("profile_key") or "JUNIOR")
     sy = _seed_year(prospect, season_year)
@@ -2426,7 +2531,12 @@ def calculate_prospect_ppg_scale(
     elif age <= 16:
         base *= srng.uniform(0.74, 0.84)
     elif age == 17:
-        base *= srng.uniform(0.86, 0.94)
+        base *= srng.uniform(0.94, 1.02)
+
+    if age in (17, 18) and key in _DRAFT_YEAR_LIFT_LEAGUES:
+        # Draft-year kids carry their junior teams. The better he is, the more of the
+        # offence runs through him, so the lift is mostly a first-round thing.
+        base *= 1.05 + 0.24 * _clamp((z - 1.0) / 5.0, 0.0, 1.0)
 
     if _is_boom_bust(prospect):
         base *= srng.uniform(0.88, 1.12)
@@ -2590,6 +2700,7 @@ def generate_prospect_scoring_line(
     rng: Optional[random.Random] = None,
 ) -> Dict[str, Any]:
     """Generate GP/G/A/PTS/PPG for a prospect in a given league environment."""
+    league = effective_league(prospect, league)
     if not isinstance(rng, random.Random):
         seed = getattr(prospect, "rng_seed", None) or getattr(prospect, "seed", None)
         rng = random.Random(int(seed) if seed is not None else None)
@@ -2632,6 +2743,9 @@ def generate_prospect_scoring_line(
     }
 
 
+_MENS_KEYS = frozenset(MENS_LEAGUE_FOR.values())
+
+
 def _translation_risk(prospect: Any, profile: Dict[str, Any], ppg: float, age: int) -> str:
     risk = 0.0
     if age >= 20:
@@ -2644,7 +2758,7 @@ def _translation_risk(prospect: Any, profile: Dict[str, Any], ppg: float, age: i
         risk += 0.14
     if profile["profile_key"] in ("CHL", "OHL", "WHL", "QMJHL"):
         risk += 0.12
-    if profile["profile_key"] in ("SHL", "LIIGA"):
+    if profile["profile_key"] in _MENS_KEYS:
         risk -= 0.12
     if ppg >= 1.55 and age >= 19:
         risk += 0.10
@@ -2680,12 +2794,15 @@ def attach_prospect_production_context(
     rng: Optional[random.Random] = None,
 ) -> Dict[str, Any]:
     """Attach scouting context labels — high scoring ≠ automatic NHL translation."""
+    league = effective_league(prospect, league)
     profile = get_league_scoring_profile(league)
     ppg = _safe_float(stat_line.get("ppg", stat_line.get("points_per_game")), 0.0)
     age = _player_age(prospect)
     translation = _translation_risk(prospect, profile, ppg, age)
     context = _production_context_label(prospect, profile, ppg, age)
-    adj = ppg * (1.0 - profile["difficulty"] * 0.32)
+    # League-adjusted, on the CHL's scale. This used to mark a tougher league *down*,
+    # which buried every European on the draft board.
+    adj = ppg / LEAGUE_PPG_SCALE.get(str(profile.get("profile_key") or ""), 1.0) * 0.80
     if age >= 20:
         adj *= 0.82
     if _has_character_concerns(prospect):
@@ -2721,6 +2838,7 @@ def ensure_prospect_season_stats(
     season_year: Optional[int] = None,
 ) -> Dict[str, Any]:
     """Return current actual season stats (calendar-simulated), never full-season totals."""
+    league = effective_league(prospect, league)
     if not force:
         # Left junior (called up, sent to the AHL, signed): his junior line is final. Reading
         # it used to re-advance a closed stint, which opened a fresh empty one and wiped the
@@ -2981,6 +3099,7 @@ def derive_prospect_analytics(
     Deterministic prospect analytics derived from season stats, ratings, role,
     league context, and draft profile. Stored on API payloads as `analytics`.
     """
+    league = effective_league(prospect, league)
     profile = get_league_scoring_profile(league)
     gp = max(0, _safe_int(stat_line.get("gp", stat_line.get("games_played")), 0))
     goals = max(0, _safe_int(stat_line.get("goals"), 0))
@@ -3206,6 +3325,7 @@ def prospect_stats_for_api(
     season_year: Optional[int] = None,
 ) -> Dict[str, Any]:
     """Flatten actual + projected stats for franchise API payloads."""
+    league = effective_league(prospect, league)
     if is_real_prospect(prospect):
         # Real-world prospects carry their real careers; a simulated junior line would be fiction.
         return {"stats_hidden": True, "reason": "real_prospect"}

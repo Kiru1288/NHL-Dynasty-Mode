@@ -35,6 +35,7 @@ from app.sim_engine.trades.team_assessment import (
     is_rental,
     need_fill_score,
     player_age,
+    player_form,
     player_ovr,
     player_rating,
     player_pid,
@@ -751,6 +752,12 @@ UPGRADE_MIN_GAIN_OFFSEASON = 2.5
 UPGRADE_PLANS_PER_BUYER = 2
 
 
+def _days_left(ctx: Dict[str, Any]) -> int:
+    """0 is deadline day. ``or 99`` read it as "no deadline in sight" on the busiest day."""
+    v = ctx.get("days_to_deadline")
+    return 99 if v is None else int(v)
+
+
 def _motive_market_plans(
     team_by_tid: Dict[str, Any],
     assessments: Dict[str, TeamAssessment],
@@ -820,7 +827,7 @@ def _motive_market_plans(
                     need_fill=round(min(1.0, gain / 6.0), 3),
                     premium=buyer_premium(
                         ba, deadline_phase=deadline_phase,
-                        days_to_deadline=int(ctx.get("days_to_deadline", 99) or 99), rental=is_rental(p),
+                        days_to_deadline=_days_left(ctx), rental=is_rental(p),
                     ) + (0.06 if all_in else 0.0),
                     motivated_seller=sa.status == STATUS_TANK or sa.late_seller,
                 )
@@ -841,7 +848,7 @@ def generate_plans(
     used_players: set,
 ) -> List[DealPlan]:
     deadline_phase = float(ctx.get("deadline_phase") or 0.0)
-    days_left = int(ctx.get("days_to_deadline", 99) or 99)
+    days_left = _days_left(ctx)
     team_by_tid = {team_id_of(t): t for t in teams}
     plans: List[DealPlan] = []
 
@@ -857,7 +864,12 @@ def generate_plans(
         a = assessments.get(tid)
         if a is None:
             continue
-        pool = [i.player for i in a.surplus if i.reason not in ("locker_room", "bad_contract")]
+        # A losing club's expiring veterans are always for sale: hold one and he walks for nothing.
+        walking = {player_pid(i.player) for i in a.surplus if i.reason == "expiring_veteran"}
+        pool = [
+            i.player for i in a.surplus
+            if i.reason not in ("locker_room", "bad_contract") and player_pid(i.player) not in walking
+        ]
         pool += [p for p, _ in _spare_roster_players(tm, a)]
         for p in pool:
             if not on_the_block(league, tid, p, season, block_period):
@@ -1070,6 +1082,7 @@ def build_package_for_plan(
     ba = assessments[team_id_of(plan.buyer)]
     sa = assessments[team_id_of(plan.seller)]
     if not tools.tradeable(plan.target, team_id_of(plan.buyer)):
+        plan.fail_reason = "target_not_tradeable"
         return False
     value = tools.player_value(plan.target, plan.seller, plan.buyer)
     plan.target_value = value
@@ -1373,6 +1386,10 @@ def plan_ahl_depth_swap(
             for p in cb.get(g, []):
                 if not _swappable(p):
                     continue
+                # Same player, different name: nobody picks up the phone for that.
+                same = abs(player_ovr(p) - player_ovr(pa)) < 1.5 and abs(player_age(p) - player_age(pa)) < 4
+                if same and not (player_form(p) <= -1.0 and player_form(pa) <= -1.0):
+                    continue  # unless both are struggling and need a fresh start
                 d = abs(player_ovr(p) - player_ovr(pa)) + 0.5 * abs(player_age(p) - player_age(pa))
                 if d <= 3.0 and (best is None or d < best[0]):
                     best = (d, b, p)

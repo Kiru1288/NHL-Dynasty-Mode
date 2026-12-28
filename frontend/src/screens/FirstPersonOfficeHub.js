@@ -1,3 +1,4 @@
+import { useHistoryPage } from "../components/legacy/LivingHall";
 import React, {
     Suspense,
     useCallback,
@@ -976,6 +977,20 @@ import React, {
     return null;
   }
 
+  /** Bloom/vignette only after the WebGL renderer exists — avoids EffectComposer.setRenderer(null). */
+  function HubPostFX({ enabled }) {
+    const gl = useThree((s) => s.gl);
+    const width = useThree((s) => s.size.width);
+    const height = useThree((s) => s.size.height);
+    if (!enabled || !gl || !gl.domElement || width < 2 || height < 2) return null;
+    return (
+      <EffectComposer key={`fx-${width}x${height}`} enableNormalPass={false} multisampling={2}>
+        <Bloom intensity={0.06} luminanceThreshold={0.78} luminanceSmoothing={0.88} />
+        <Vignette eskil={false} offset={0.42} darkness={0.18} />
+      </EffectComposer>
+    );
+  }
+
   /** One paint when the office is shown again, even if the demand loop is idle. */
   function WakeOnShow({ active }) {
     const invalidate = useThree((s) => s.invalidate);
@@ -1083,6 +1098,7 @@ import React, {
     DRAFT_CLASS: "draftClass",
     ROSTER: "roster",
     STANDINGS: "standings",
+    FREE_AGENCY: "freeAgency",
     GAME_DAY: "gameDay",
     TEAM_IDENTITY: "teamIdentity",
     TASKS: "tasks",
@@ -1156,6 +1172,7 @@ import React, {
 
     TEAM_PROFILE: "team-profile",
     FRANCHISE_IDENTITY: "franchise-identity",
+    NEGOTIATIONS: "negotiations",
     LEGACY_HALL: "legacy-hall",
     FANBASE: "fanbase",
     MORALE: "morale",
@@ -1315,16 +1332,28 @@ import React, {
       enabled: true,
     },
     {
+      id: "free-agency",
+      label: "Free Agency",
+      eyebrow: "The Wire",
+      description: "Open free agents, AHL/ECHL deals, and in-season depth signings.",
+      group: "primary",
+      target: "free-agency",
+      type: "navigate",
+      screen: SCREENS.FREE_AGENCY,
+      highlight: true,
+      enabled: true,
+    },
+    {
       id: "standings",
       label: "Standings",
       eyebrow: "League Table",
       description: "Division standings, playoff race, and points picture.",
-      group: "primary",
+      group: "operations",
       target: "standings",
       type: "navigate",
       screen: SCREENS.STATS,
       tab: "team",
-      highlight: true,
+      highlight: false,
       enabled: true,
     },
     {
@@ -1432,8 +1461,8 @@ import React, {
     {
       id: "gm-office",
       label: "GM Office",
-      eyebrow: "Pick terms · NTC lists · Pro scouts",
-      description: "Conditional and protected picks, three-team deals, GM relationships, no-trade lists, pro scouting, owner budget and the deadline frenzy.",
+      eyebrow: "Coaches · Pick terms · NTC lists",
+      description: "Hire and fire coaches, protected picks, three-team deals, no-trade lists, pro scouting, owner budget and the deadline frenzy.",
       group: "frontOffice",
       target: "gm-office",
       type: "navigate",
@@ -1504,6 +1533,17 @@ import React, {
       target: "league-central",
       type: "navigate",
       screen: SCREENS.LEAGUE_OPERATIONS,
+      enabled: true,
+    },
+    {
+      id: "negotiations",
+      label: "Negotiation Table",
+      eyebrow: "TV & CBA",
+      description: "Local TV rights, the national TV vote, and collective bargaining.",
+      group: "frontOffice",
+      target: "negotiations",
+      type: "navigate",
+      screen: SCREENS.NEGOTIATIONS,
       enabled: true,
     },
     {
@@ -1672,10 +1712,10 @@ import React, {
       OFFICE_NAV_TARGETS.URGENT_DECISIONS
     );
     routes[OFFICE_NAV_TARGETS.STAFF_NOTES] = ph(PLACEHOLDER_COPY.decisionDesk, OFFICE_NAV_TARGETS.STAFF_NOTES);
-    routes[OFFICE_NAV_TARGETS.AWARDS] = screenRoute(SCREENS.LEGACY_HALL);
-    routes[OFFICE_NAV_TARGETS.RECORDS] = screenRoute(SCREENS.LEGACY_HALL);
-    routes[OFFICE_NAV_TARGETS.HISTORY] = screenRoute(SCREENS.LEGACY_HALL);
-    routes[OFFICE_NAV_TARGETS.RETIRED_NUMBERS] = screenRoute(SCREENS.LEGACY_HALL);
+    routes[OFFICE_NAV_TARGETS.AWARDS] = screenRoute(SCREENS.LEGACY_HALL,{legacySection:"league"});
+    routes[OFFICE_NAV_TARGETS.RECORDS] = screenRoute(SCREENS.LEGACY_HALL,{legacySection:"pulse"});
+    routes[OFFICE_NAV_TARGETS.HISTORY] = screenRoute(SCREENS.LEGACY_HALL,{legacySection:"archive"});
+    routes[OFFICE_NAV_TARGETS.RETIRED_NUMBERS] = screenRoute(SCREENS.LEGACY_HALL,{legacySection:"honour"});
     routes[OFFICE_NAV_TARGETS.LEGACY_HALL] = screenRoute(SCREENS.LEGACY_HALL);
     routes[OFFICE_NAV_TARGETS.FRANCHISE_IDENTITY] = screenRoute(SCREENS.FRANCHISE_IDENTITY);
     routes[OFFICE_NAV_TARGETS.GAME_PREVIEW] = ph(PLACEHOLDER_COPY.arenaWindow, OFFICE_NAV_TARGETS.GAME_PREVIEW);
@@ -1685,6 +1725,7 @@ import React, {
     routes[OFFICE_NAV_TARGETS.TEAM_PROFILE] = screenRoute(SCREENS.FRANCHISE_IDENTITY);
     routes[OFFICE_NAV_TARGETS.FANBASE] = ph(PLACEHOLDER_COPY.cultureWall, OFFICE_NAV_TARGETS.FANBASE);
     routes[OFFICE_NAV_TARGETS.OWNERSHIP] = ph(PLACEHOLDER_COPY.cultureWall, OFFICE_NAV_TARGETS.OWNERSHIP);
+    routes[OFFICE_NAV_TARGETS.NEGOTIATIONS] = screenRoute(SCREENS.NEGOTIATIONS);
     routes[OFFICE_NAV_TARGETS.LEAGUE_CENTRAL] = screenRoute(SCREENS.LEAGUE_OPERATIONS);
     routes[OFFICE_NAV_TARGETS.LEAGUE_NEWS] = ph(PLACEHOLDER_COPY.leagueNews, OFFICE_NAV_TARGETS.LEAGUE_NEWS);
     routes[OFFICE_NAV_TARGETS.GAME_RECAPS] = ph(PLACEHOLDER_COPY.gameRecaps, OFFICE_NAV_TARGETS.GAME_RECAPS);
@@ -1731,6 +1772,7 @@ import React, {
     [OFFICE_PANEL_IDS.DRAFT_CLASS]: "draft-class",
     [OFFICE_PANEL_IDS.ROSTER]: "roster",
     [OFFICE_PANEL_IDS.STANDINGS]: "standings",
+    [OFFICE_PANEL_IDS.FREE_AGENCY]: "free-agency",
     [OFFICE_PANEL_IDS.GAME_DAY]: "arena-window",
     [OFFICE_PANEL_IDS.TEAM_IDENTITY]: "franchise-identity",
     [OFFICE_PANEL_IDS.TASKS]: "decision-desk",
@@ -1750,6 +1792,7 @@ import React, {
     OFFICE_PANEL_IDS.TEAM_IDENTITY,
     OFFICE_PANEL_IDS.LINES,
     OFFICE_PANEL_IDS.STANDINGS,
+    OFFICE_PANEL_IDS.FREE_AGENCY,
     OFFICE_PANEL_IDS.LEAGUE_CENTRAL,
     OFFICE_PANEL_IDS.DRAFT,
     OFFICE_PANEL_IDS.DRAFT_CLASS,
@@ -1829,12 +1872,25 @@ import React, {
       title: "Analytics Room",
       eyebrow: "Analytics Tablet",
       description:
-        "Study player performance, team analytics, xGF%, CF%, PDO, power play, penalty kill, and trends.",
+        "Study standings, player performance, team analytics, xGF%, CF%, PDO, and trends.",
       actions: [
+        ["Standings", OFFICE_NAV_TARGETS.STANDINGS],
         ["Skater Stats", OFFICE_NAV_TARGETS.SKATER_STATS],
         ["Goalie Stats", OFFICE_NAV_TARGETS.GOALIE_STATS],
         ["Team Analytics", OFFICE_NAV_TARGETS.TEAM_STATS],
         ["Advanced Metrics", OFFICE_NAV_TARGETS.ADVANCED_STATS],
+      ],
+    },
+
+    [OFFICE_PANEL_IDS.FREE_AGENCY]: {
+      title: "Free Agency Wire",
+      eyebrow: "The Market",
+      description:
+        "Unsigned players, aged-out juniors, and AHL / ECHL-only deals available to sign.",
+      actions: [
+        ["Open Wire", OFFICE_NAV_TARGETS.FREE_AGENCY],
+        ["Contracts", OFFICE_NAV_TARGETS.CONTRACTS],
+        ["Salary Cap", OFFICE_NAV_TARGETS.SALARY_CAP],
       ],
     },
   
@@ -1976,7 +2032,7 @@ import React, {
       actions: [
         ["Cap Forecast", OFFICE_NAV_TARGETS.LEAGUE_CENTRAL],
         ["Team Money", OFFICE_NAV_TARGETS.LEAGUE_CENTRAL],
-        ["CBA Desk", OFFICE_NAV_TARGETS.LEAGUE_CENTRAL],
+        ["Negotiation Table", OFFICE_NAV_TARGETS.NEGOTIATIONS],
         ["Relocation Watch", OFFICE_NAV_TARGETS.LEAGUE_CENTRAL],
       ],
     },
@@ -2034,6 +2090,10 @@ import React, {
     [OFFICE_PANEL_IDS.STANDINGS]: {
       role: "Analytics Director",
       fallback: "Playoff probability and division math are tightening every week.",
+    },
+    [OFFICE_PANEL_IDS.FREE_AGENCY]: {
+      role: "Assistant GM",
+      fallback: "Depth is always for sale — juniors aging out, AHL and ECHL money on the wire.",
     },
     [OFFICE_PANEL_IDS.GAME_DAY]: {
       role: "Head Coach",
@@ -2120,6 +2180,11 @@ import React, {
       fov: 30,
     },
     [OFFICE_PANEL_IDS.STANDINGS]: {
+      position: [2.05, 1.3, -0.85],
+      target: [3.38, 1.12, -3.32],
+      fov: 30,
+    },
+    [OFFICE_PANEL_IDS.FREE_AGENCY]: {
       position: [2.05, 1.3, -0.85],
       target: [3.38, 1.12, -3.32],
       fov: 30,
@@ -5336,7 +5401,7 @@ import React, {
     );
   }
 
-  /** Standings — vertical division ladder, user rung lit. */
+  /** Standings — podium silhouette + lit ranking bars (silhouette language, not the old ladder). */
   function StandingsDiorama({
     hovered,
     prefersReducedMotion,
@@ -5345,9 +5410,11 @@ import React, {
   }) {
     const parsedRank = parseInt(String(standingsRank || "").trim(), 10);
     const activeRow = Number.isFinite(parsedRank)
-      ? Math.min(Math.max(parsedRank - 1, 0), 4)
+      ? Math.min(Math.max(parsedRank - 1, 0), 2)
       : 1;
     const footer = safeText(record, "") || safeText(standingsRank, "");
+    const skater =
+      "M 0 -128 c 15 0 27 12 27 27 c 0 11 -6 20 -14 25 c 22 6 36 20 42 42 l 16 60 l -26 8 l -16 -50 l -6 132 l -20 0 l -6 -96 l -6 96 l -20 0 l -6 -132 l -16 50 l -26 -8 l 16 -60 c 6 -22 20 -36 42 -42 c -8 -5 -14 -14 -14 -25 c 0 -15 12 -27 27 -27 z";
     return (
       <MenuDiorama
         hovered={hovered}
@@ -5357,81 +5424,115 @@ import React, {
         accent="#8fd8f0"
       >
         <defs>
-          {/* The rungs are flat horizontal strokes, so their bounding box has
-              no height and an objectBoundingBox gradient paints nothing. */}
-          <linearGradient
-            id="sdRung"
-            gradientUnits="userSpaceOnUse"
-            x1="96"
-            y1="0"
-            x2="338"
-            y2="0"
-          >
-            <stop offset="0%" stopColor="#8fb6cb" />
-            <stop offset="100%" stopColor="#1b2f3c" />
+          <linearGradient id="sdPodium" x1="50%" y1="0%" x2="50%" y2="100%">
+            <stop offset="0%" stopColor="#2a4050" />
+            <stop offset="100%" stopColor="#060b10" />
           </linearGradient>
-          <linearGradient
-            id="sdRungLive"
-            gradientUnits="userSpaceOnUse"
-            x1="96"
-            y1="0"
-            x2="338"
-            y2="0"
-          >
-            <stop offset="0%" stopColor="#b6ecff" />
-            <stop offset="100%" stopColor="#2e708c" />
+          <linearGradient id="sdHero" x1="50%" y1="0%" x2="50%" y2="100%">
+            <stop offset="0%" stopColor="#1c2e3a" />
+            <stop offset="100%" stopColor="#030609" />
           </linearGradient>
         </defs>
 
-        {/* Ladder: rungs only, no plate behind them */}
-        <path d="M 84 56 L 84 372" stroke="#3c4c57" strokeWidth="2.5" opacity="0.5" />
+        {/* Three podium blocks */}
+        <g className="menu-mass">
+          <path d="M 70 360 L 70 260 L 160 260 L 160 360 Z" fill="url(#sdPodium)" stroke="#7fa8bd" strokeWidth="2" strokeOpacity="0.35" />
+          <path d="M 170 360 L 170 190 L 270 190 L 270 360 Z" fill="url(#sdPodium)" stroke="#b6ecff" strokeWidth="2.4" strokeOpacity="0.55" />
+          <path d="M 280 360 L 280 290 L 370 290 L 370 360 Z" fill="url(#sdPodium)" stroke="#7fa8bd" strokeWidth="2" strokeOpacity="0.35" />
+          <text x="115" y="330" textAnchor="middle" fontSize="36" fontWeight="800" fill={activeRow === 1 ? "#dff4ff" : "#6e879a"}>2</text>
+          <text x="220" y="280" textAnchor="middle" fontSize="44" fontWeight="800" fill={activeRow === 0 ? "#dff4ff" : "#9fc0d1"}>1</text>
+          <text x="325" y="340" textAnchor="middle" fontSize="32" fontWeight="800" fill={activeRow === 2 ? "#dff4ff" : "#6e879a"}>3</text>
+        </g>
 
-        {[0, 1, 2, 3, 4].map((i) => {
-          const live = i === activeRow;
-          return (
-            <g key={`sd-${i}`} className="menu-bar" style={{ "--i": i }}>
-              <path
-                d={`M 96 ${72 + i * 66} L ${338 - i * 44} ${72 + i * 66}`}
-                stroke={live ? "url(#sdRungLive)" : "url(#sdRung)"}
-                strokeWidth={live ? 22 : 16}
-                strokeLinecap="round"
-                opacity={live ? 1 : 0.82}
-              />
-              <text
-                x="52"
-                y={82 + i * 66}
-                fontSize="28"
-                fontWeight="800"
-                fill={live ? "#dff4ff" : "#6e879a"}
-              >
-                {i + 1}
-              </text>
-              {live ? (
-                <circle
-                  className="menu-alert"
-                  cx={356 - i * 44}
-                  cy={72 + i * 66}
-                  r="8"
-                  fill="#e9f8ff"
-                />
-              ) : null}
-            </g>
-          );
-        })}
+        {/* Skater silhouette on the top step */}
+        <g className="menu-hero">
+          <g transform="translate(220 168) scale(0.62)">
+            <path d={skater} fill="url(#sdHero)" stroke="#e8f2f8" strokeWidth="2.2" strokeOpacity="0.4" />
+          </g>
+        </g>
 
         {footer ? (
-          <text
-            x="96"
-            y="412"
-            fontSize="26"
-            fontWeight="800"
-            fill="#9fc0d1"
-            opacity="0.8"
-            letterSpacing="2"
-          >
+          <text x="220" y="400" textAnchor="middle" fontSize="22" fontWeight="800" fill="#9fc0d1" opacity="0.85" letterSpacing="2">
             {footer}
           </text>
         ) : null}
+      </MenuDiorama>
+    );
+  }
+
+  /** Free Agency — suited agent + skater silhouette shaking hands over a deal slip. */
+  function FreeAgencyDiorama({ hovered, prefersReducedMotion }) {
+    const skater =
+      "M 0 -128 c 15 0 27 12 27 27 c 0 11 -6 20 -14 25 c 22 6 36 20 42 42 l 16 60 l -26 8 l -16 -50 l -6 132 l -20 0 l -6 -96 l -6 96 l -20 0 l -6 -132 l -16 50 l -26 -8 l 16 -60 c 6 -22 20 -36 42 -42 c -8 -5 -14 -14 -14 -25 c 0 -15 12 -27 27 -27 z";
+    const suit =
+      "M 0 -120 c 18 0 32 15 32 34 c 0 14 -7 25 -17 30 c 28 10 43 36 46 76 l 12 106 l -38 0 l -8 -80 l -6 80 l -38 0 l -6 -80 l -8 80 l -38 0 l 12 -106 c 3 -40 18 -66 46 -76 c -10 -5 -17 -16 -17 -30 c 0 -19 14 -34 32 -34 z";
+    return (
+      <MenuDiorama
+        hovered={hovered}
+        prefersReducedMotion={prefersReducedMotion}
+        kicker="The Wire"
+        name="Free Agency"
+        accent="#ffe23a"
+        mount="ledge"
+        mountAccent="#8a7048"
+      >
+        <defs>
+          <linearGradient id="faSuit" x1="50%" y1="0%" x2="50%" y2="100%">
+            <stop offset="0%" stopColor="#121a24" />
+            <stop offset="100%" stopColor="#010305" />
+          </linearGradient>
+          <linearGradient id="faSkater" x1="50%" y1="0%" x2="50%" y2="100%">
+            <stop offset="0%" stopColor="#243642" />
+            <stop offset="100%" stopColor="#05090d" />
+          </linearGradient>
+          <linearGradient id="faPage" x1="16%" y1="0%" x2="84%" y2="100%">
+            <stop offset="0%" stopColor="#8e8878" stopOpacity="0.55" />
+            <stop offset="100%" stopColor="#26262a" stopOpacity="0.5" />
+          </linearGradient>
+        </defs>
+
+        {/* Deal slip between them */}
+        <path d="M 148 300 L 292 286 L 304 348 L 160 362 Z" fill="url(#faPage)" stroke="#c4a46a" strokeWidth="2" strokeOpacity="0.5" />
+        <path d="M 168 318 L 250 310" stroke="#1c211f" strokeWidth="5" strokeOpacity="0.28" strokeLinecap="round" />
+        <path d="M 172 336 L 236 330" stroke="#1c211f" strokeWidth="4" strokeOpacity="0.2" strokeLinecap="round" />
+
+        {/* Agent in suit (left) — reused Draft Class tailored silhouette */}
+        <g className="menu-mass menu-mass--l">
+          <g transform="translate(118 250) scale(0.72)">
+            <path d={suit} fill="url(#faSuit)" stroke="#f0dcb0" strokeWidth="2" strokeOpacity="0.28" />
+            <path d="M 0 -48 l -13 22 l 13 16 l 13 -16 z" fill="#f0e4c4" opacity="0.18" />
+          </g>
+        </g>
+
+        {/* Player skater (right) — reused Roster Board silhouette */}
+        <g className="menu-hero">
+          <g transform="translate(322 242) scale(0.7)">
+            <path d={skater} fill="url(#faSkater)" stroke="#e8f2f8" strokeWidth="2" strokeOpacity="0.34" />
+          </g>
+        </g>
+
+        {/* Clasped handshake — short arms meeting over the slip */}
+        <g className="menu-token">
+          <path
+            d="M 168 268 C 188 252 208 252 228 268 C 248 252 268 252 288 268 C 272 286 248 294 228 286 C 208 294 184 286 168 268 Z"
+            fill="#0d1218"
+            stroke="#ffe23a"
+            strokeWidth="2.4"
+            strokeOpacity="0.75"
+          />
+          <path
+            d="M 198 272 C 210 262 226 262 238 272"
+            fill="none"
+            stroke="#f0dcb0"
+            strokeWidth="3"
+            strokeOpacity="0.55"
+            strokeLinecap="round"
+          />
+        </g>
+
+        <text x="220" y="400" textAnchor="middle" fontSize="18" fontWeight="800" fill="#ffe23a" opacity="0.85" letterSpacing="3">
+          OPEN MARKET
+        </text>
       </MenuDiorama>
     );
   }
@@ -6256,6 +6357,7 @@ import React, {
     capPressure = false,
     officeWeather = null,
     lifeHeadline = "",
+    clubAccent = "#c9a86a",
   }) {
     const mood = officeMood || {};
     const [leagueOpsClickToken, setLeagueOpsClickToken] = useState(0);
@@ -6329,7 +6431,7 @@ import React, {
                 teamLogo={teamLogo}
                 teamName={teamName}
                 hovered={hovered}
-                accent={franchiseState?.franchise_identity?.colors?.primary || "#c9a86a"}
+                accent={clubAccent}
                 position={[crest.position[0], crest.position[1] + 0.1, crest.position[2] + 0.22]}
                 scale={1.12}
               />
@@ -6349,8 +6451,8 @@ import React, {
             <ContractsDiorama hovered={hovered} prefersReducedMotion={prefersReducedMotion} capSpace={capSpace} capPressure={capPressure} />
           ))}
           {plaque("teamIdentity", 3, 1, (hovered) => <IdentityDiorama hovered={hovered} prefersReducedMotion={prefersReducedMotion} />)}
-          {plaque("standings", 4, 1, (hovered) => (
-            <StandingsDiorama hovered={hovered} prefersReducedMotion={prefersReducedMotion} standingsRank={standingsRank} record={record} />
+          {plaque("freeAgency", 4, 1, (hovered) => (
+            <FreeAgencyDiorama hovered={hovered} prefersReducedMotion={prefersReducedMotion} />
           ))}
           {plaque("news", 5, 1, (hovered) => (
             <StorylinesDiorama hovered={hovered} prefersReducedMotion={prefersReducedMotion} activeStorylines={activeStorylines} />
@@ -6393,24 +6495,26 @@ import React, {
         <pointLight position={[3.6, 2.1, 0.4]} intensity={0.55} color={weather.light} distance={5.5} />
   
         {!lowPowerMode ? (
-          <AccumulativeShadows
-            temporal
-            frames={48}
-            color="#1a1814"
-            colorBlend={0.85}
-            opacity={0.18}
-            scale={8}
-            position={[0, 0.018, 0]}
-          >
-            <RandomizedLight
-              amount={4}
-              radius={2.8}
-              ambient={0.28}
-              intensity={0.62}
-              position={[1.6, 4.2, 1.8]}
-              color="#c8a868"
-            />
-          </AccumulativeShadows>
+          <React.Suspense fallback={null}>
+            <AccumulativeShadows
+              temporal
+              frames={48}
+              color="#1a1814"
+              colorBlend={0.85}
+              opacity={0.18}
+              scale={8}
+              position={[0, 0.018, 0]}
+            >
+              <RandomizedLight
+                amount={4}
+                radius={2.8}
+                ambient={0.28}
+                intensity={0.62}
+                position={[1.6, 4.2, 1.8]}
+                color="#c8a868"
+              />
+            </AccumulativeShadows>
+          </React.Suspense>
         ) : null}
 
         {USE_RETRO_OFFICE_PACK ? <RetroOfficeModel lowPowerMode={lowPowerMode} /> : null}
@@ -6651,7 +6755,7 @@ import React, {
                 teamLogo={teamLogo}
                 teamName={teamName}
                 hovered={hovered}
-                accent={franchiseState?.franchise_identity?.colors?.primary || "#c9a86a"}
+                accent={clubAccent}
                 position={[0, 0.278, 0.07]}
                 scale={0.42}
               />
@@ -6735,7 +6839,7 @@ import React, {
         </InteractiveGroup>
 
         <InteractiveGroup
-          id="standings"
+          id="freeAgency"
           label=""
           position={[MENU_COLUMNS.lowRightOuter, MENU_LANDMARK.lowerBandY, -3.32]}
           hoveredId={hoveredId}
@@ -6750,11 +6854,9 @@ import React, {
           showHoverCorners={false}
         >
           {(hovered) => (
-            <StandingsDiorama
+            <FreeAgencyDiorama
               hovered={hovered}
               prefersReducedMotion={prefersReducedMotion}
-              standingsRank={standingsRank}
-              record={record}
             />
           )}
         </InteractiveGroup>
@@ -6872,7 +6974,60 @@ import React, {
     );
   });
   
+  function OfficeSnapshot({ players, organizations, teamName, currentDate, record, nextGame, standingsRank, unreadMessages, capSpace, active, reducedMotion }) {
+    const [step, setStep] = useState(0);
+    const [focused, setFocused] = useState(false);
+    useEffect(() => {
+      if (!active || reducedMotion || focused) return undefined;
+      const timer = window.setInterval(() => {
+        if (!document.hidden) setStep(value => value + 1);
+      }, 7000);
+      return () => window.clearInterval(timer);
+    }, [active, reducedMotion, focused]);
+
+    const history=useHistoryPage(active?"pulse":null,undefined,undefined,String(currentDate));
+    const near=history?.watch?.[0];
+    const day=history?.today?.[0];
+    const moodTeams = useMemo(() => {
+      const clubs = organizations?.length ? organizations : [{ name: teamName, nhl: players }];
+      return clubs.map(org => ({
+        club: org.abbr || org.name,
+        players: (org.nhl || []).filter(p => p?.name && Number.isFinite(p.morale)),
+      })).filter(org => org.players.length);
+    }, [organizations, players, teamName]);
+    const dateOffset = Array.from(String(currentDate)).reduce((sum, c) => sum + c.charCodeAt(0), 0);
+    const turn = dateOffset + Math.floor(step / 7);
+    const moodTeam = moodTeams[turn % moodTeams.length];
+    const featured = moodTeam?.players[Math.floor(turn / moodTeams.length) % moodTeam.players.length];
+    const scorer = useMemo(() => (players || []).reduce((best, p) => {
+      const stats = p?.season_stats;
+      if (!p.name || !stats || !(stats.gp > 0) || !Number.isFinite(stats.pts)) return best;
+      return !best || stats.pts > best.season_stats.pts ? p : best;
+    }, null), [players]);
+    const cards = [
+      ["Club record", record],
+      ["Club scoring leader", scorer ? `${scorer.name} · ${scorer.season_stats.pts} PTS` : "Awaiting scoring stats"],
+      ["Player mood", featured ? `${featured.name} · ${moodTeam.club} · ${featured.morale}/100` : "Awaiting player reports"],
+      ["Next game", nextGame],
+      ["Standings", standingsRank === "Standings" ? "Awaiting standings" : standingsRank],
+      ["GM inbox", `${unreadMessages} unread`],
+      ["Cap space", formatMoney(capSpace)],
+      ...(near?[["Record watch", near.name+" · "+near.left+" "+near.stat.toUpperCase()+" to "+near.label]]:[]),
+      ...(day?[["On this day · "+day.iso.slice(0,4),day.payload.headline || day.type]]:[]),
+      ...(history?.latest?.length?[["Legacy Hall",history.latest[0].payload.headline]]:[]),
+    ];
+    const [label, detail] = cards[step % cards.length];
+    return (
+      <button type="button" className="office-snapshot" onClick={() => setStep(value => value + 1)}
+        onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
+        aria-label={`${label}: ${detail}. Next snapshot`} title={`${detail} · Next snapshot`}>
+        <small>{label}</small><strong>{detail}</strong><span aria-hidden="true">›</span>
+      </button>
+    );
+  }
+
   function OfficeHud({
+    players, organizations, standingsRank, unreadMessages, active,
     teamName,
     teamLogo,
     currentDate,
@@ -6943,8 +7098,9 @@ import React, {
         {tourOpen ? (
           <div className="office-tour">
             <p>
-              Click a station on the wall to open it. Drag to look around.
-              R returns to the middle, M opens the directory.
+              {window.matchMedia?.("(pointer: coarse)").matches || window.innerWidth < 700
+                ? "Tap a station on the wall to open it. Drag to look around."
+                : "Click a station on the wall to open it. Drag to look around. R returns to the middle, M opens the menu."}
             </p>
             <button type="button" onClick={dismissTour}>
               Got it
@@ -6952,17 +7108,6 @@ import React, {
           </div>
         ) : null}
 
-        {/* Only the war room keeps a screen-edge shortcut: it is a doorway on
-            the side wall. Draft Class and Legacy Wall are now readable
-            landmarks in the room, so duplicating them here just put floating
-            menu chips back over the composition. */}
-        <button
-          type="button"
-          className="office-edge office-edge--left"
-          onClick={() => onOpenStation?.(OFFICE_PANEL_IDS.DRAFT)}
-        >
-          Draft war room
-        </button>
         <button
           type="button"
           className="office-edge office-edge--right"
@@ -6971,10 +7116,18 @@ import React, {
           PuckGPT
         </button>
 
-        <button
-          type="button"
+        <div
+          role="button"
+          tabIndex={0}
+          aria-expanded={briefingOpen}
           className={`office-urgent-desk office-urgent-desk--compact${briefingOpen ? " is-open" : ""}`}
           onClick={() => setBriefingOpen((open) => !open)}
+          onKeyDown={(e) => {
+            if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
+              e.preventDefault();
+              setBriefingOpen((open) => !open);
+            }
+          }}
         >
           {urgent.length ? <b className="office-urgent-desk__count">{urgent.length}</b> : null}
           <span>
@@ -7008,7 +7161,7 @@ import React, {
               <p className="office-urgent-desk__empty">No open storylines.</p>
             )
           ) : null}
-        </button>
+        </div>
 
         <div
           className={`office-wire-ticker${prefersReducedMotion ? " is-static" : ""}`}
@@ -7038,10 +7191,9 @@ import React, {
         </div>
 
         <div className="office-control-bar">
-          <p className="office-control-bar__hint">Drag to look · Esc back · R home · M directory</p>
-          <button type="button" className="office-control-bar__primary" onClick={onQuickMenu}>
-            Directory
-          </button>
+          <p className="office-control-bar__hint">Drag to look · Esc back · R home · M menu</p>
+          <OfficeSnapshot {...{ players, organizations, teamName, currentDate, record, nextGame, standingsRank, unreadMessages, capSpace, active }}
+            reducedMotion={prefersReducedMotion} />
           {onExitOffice ? (
             <button type="button" className="office-control-bar__utility" onClick={onExitOffice}>
               Leave office
@@ -7491,6 +7643,7 @@ import React, {
     onSimNextGame,
     simDisabled = false,
     players = [],
+    organizations,
     active = true,
   }) {
     const setHoveredId = hoverStore.set;
@@ -7509,6 +7662,8 @@ import React, {
     const [briefingNote, setBriefingNote] = useState("");
     const canvasHostRef = useRef(null);
     const [canvasReady, setCanvasReady] = useState(false);
+    // R3F events.connect needs an HTMLElement — a RefObject can still be null under StrictMode.
+    const [pointerRoot, setPointerRoot] = useState(null);
     // WebGL context loss (GPU reset, long hidden tab, driver hiccup) left a white office until
     // a refresh. Remount the canvas with a fresh context instead.
     const [glEpoch, setGlEpoch] = useState(0);
@@ -7737,23 +7892,27 @@ import React, {
     }, []);
 
     useEffect(() => {
-      let active = true;
+      let alive = true;
 
       const enableCanvas = () => {
-        if (active && canvasHostRef.current && webglSupported) {
-          setCanvasReady(true);
-        }
+        const host = canvasHostRef.current;
+        if (!alive || !webglSupported || !host) return;
+        setPointerRoot(host);
+        setCanvasReady(true);
       };
 
       // Defer mount until the host div exists — avoids R3F connect() hitting null under StrictMode.
-      const frameId = window.requestAnimationFrame(enableCanvas);
+      const frameId = window.requestAnimationFrame(() => {
+        window.requestAnimationFrame(enableCanvas);
+      });
 
       return () => {
-        active = false;
+        alive = false;
         window.cancelAnimationFrame(frameId);
         setCanvasReady(false);
+        setPointerRoot(null);
       };
-    }, [webglSupported]);
+    }, [webglSupported, glEpoch]);
   
     useEffect(() => {
       validateOfficeNavigation();
@@ -7966,13 +8125,14 @@ import React, {
             onSimNextGame={onSimNextGame}
             simDisabled={simDisabled}
           >
-            {canvasReady ? (
+            {canvasReady && pointerRoot ? (
             <Canvas
               key={`office-gl-${glEpoch}`}
               shadows={!effectiveLowPower}
               frameloop={!active || effectiveLowPower || panelSettled || hubCovered ? "demand" : "always"}
               dpr={effectiveLowPower ? [1, 1] : [1, 1.5]}
-              eventSource={canvasHostRef}
+              eventSource={pointerRoot}
+              eventPrefix="client"
               camera={{
                 position: OFFICE_CAMERA.position,
                 fov: OFFICE_CAMERA.fov,
@@ -7989,6 +8149,7 @@ import React, {
               }}
               onCreated={(state) => {
                 const { gl } = state;
+                if (!gl || !gl.domElement) return;
                 glRef.current = gl;
                 try {
                   gl.domElement.addEventListener(
@@ -8039,20 +8200,12 @@ import React, {
                   capPressure={capPressure}
                   officeWeather={officeWeather}
                   lifeHeadline={lockerPulse.lifeStories[0]?.headline || ""}
+                  clubAccent={franchiseState?.franchise_identity?.colors?.primary || "#c9a86a"}
                 />
                 <ShaderWarmup token={effectiveLowPower ? "low" : "high"} />
                 <RedrawOnShow active={active} />
-  
-                {!effectiveLowPower ? (
-                  <EffectComposer enableNormalPass={false} multisampling={2}>
-                    <Bloom
-                      intensity={0.06}
-                      luminanceThreshold={0.78}
-                      luminanceSmoothing={0.88}
-                    />
-                    <Vignette eskil={false} offset={0.42} darkness={0.18} />
-                  </EffectComposer>
-                ) : null /* low: .office-vignette (CSS) already darkens the edges; no extra full-screen pass */}
+                {/* Post waits for a live gl + non-zero size so remounts don't crash EffectComposer. */}
+                {!hubCovered ? <HubPostFX enabled={!effectiveLowPower} /> : null}
               </Suspense>
             </Canvas>
             ) : null}
@@ -8062,6 +8215,7 @@ import React, {
         <div className="office-vignette" aria-hidden="true" />
   
         <OfficeHud
+          {...{ players, organizations, unreadMessages, active }}
           teamName={teamName}
           teamLogo={effectiveTeamLogo}
           seasonYear={seasonYear}

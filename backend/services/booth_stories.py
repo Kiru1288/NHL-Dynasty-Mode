@@ -43,7 +43,7 @@ EN: Dict[str, Dict[str, List[str]]] = {
         "s": ["Here's a number that jumped out at me today.", "I was doing some math in the hotel this afternoon.",
               "You want a pace stat? I've got one.", "Let me throw a projection at you."],
         "p": ["{player} has {g} goals in {gp} games. That's a {pace}-goal pace over a full season.", "{player} is on pace for {pace} goals, sitting at {g} through {gp}.",
-              "At {g} goals in {gp} games, {player} projects to about {pace}.", "Project {player}'s {g} goals over a full 82 games and you get {pace}."],
+              "At {g} goals in {gp} games, {player} projects to about {pace}.", "Project {player}'s {g} goals over a full season and you get {pace}."],
         "r": ["Paces are paces, but that's a serious start.", "If he stays healthy, that's a career year.", "Write that one down and check back in March."],
     },
     "league_race": {
@@ -635,7 +635,7 @@ def build_facts(session: Any, home: Any, away: Any, home_id: str, away_id: str, 
             p, r = max(sk, key=lambda x: int(x[1].get("g", 0)))
             gp = int(r["gp"])
             if int(r.get("g", 0)) >= 4 and gp >= 8:
-                pace = int(round(int(r["g"]) * 82.0 / gp))
+                pace = int(round(int(r["g"]) * 84.0 / gp))
                 add("goal_pace", _pid(p), {"player": _name(p), "g": int(r["g"]), "gp": gp, "pace": pace}, _name(p), [_pid(p)], 1.2)
             p, r = max(sk, key=lambda x: int(x[1].get("ppg", 0)))
             if int(r.get("ppg", 0)) >= 3:
@@ -1054,11 +1054,11 @@ REPLIES: Dict[str, List[str]] = {
     "sv": ["Jaså?", "Det visste jag inte.", "Det låter rimligt.", "Du har rätt."],
 }
 HANDBACKS: Dict[str, List[str]] = {
-    "en": ["Anyway, {team} bringing it up ice.", "Back to it, {team} with the puck.", "Okay, {team} coming the other way.", "Meanwhile, {team} moving it out."],
-    "fr": ["Bref, {team} remonte la rondelle.", "Revenons au jeu, {team} contrôle la rondelle."],
-    "es": ["En fin, {team} sube el disco.", "Volvemos al juego, {team} con el disco."],
-    "de": ["Jedenfalls, {team} baut auf.", "Zurück zum Spiel, {team} hat die Scheibe."],
-    "sv": ["Hur som helst, {team} för upp pucken.", "Tillbaka till spelet, {team} har pucken."],
+    "en": ["Anyway, back to the hockey.", "Alright, back to it.", "Okay, eyes back on the ice."],
+    "fr": ["Bref, revenons au jeu.", "Allez, on revient au match."],
+    "es": ["En fin, volvemos al juego.", "Bueno, de vuelta al partido."],
+    "de": ["Jedenfalls, zurück zum Spiel.", "Gut, weiter mit dem Spiel."],
+    "sv": ["Hur som helst, tillbaka till spelet.", "Nåväl, tillbaka till matchen."],
 }
 
 # ── fr / es / de / sv additions (≥50 composed each)

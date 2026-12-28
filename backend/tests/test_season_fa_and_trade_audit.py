@@ -163,6 +163,11 @@ def test_ambient_trade_packages_are_value_sane():
         gap = ex.get("fairness_gap")
         if gap is None:
             gap = (ex.get("evaluation") or {}).get("fairness_gap")
+        if gap is not None:
+            # Values are absolute, so the allowed gap grows with the size of the deal.
+            from app.sim_engine.trades.trade_value import fairness_size_scale
+
+            gap = float(gap) / fairness_size_scale(ex.get("value_breakdown") or (ex.get("evaluation") or {}).get("value_breakdown") or {})
         if gap is not None and float(gap) > 12.0:
             unfair.append((row.get("headline"), gap))
         # Also reject star leaving for only depth on the return side when we can see assets
@@ -175,7 +180,7 @@ def test_ambient_trade_packages_are_value_sane():
     assert len(unfair) == 0, f"unrealistic ambient trades: {unfair[:5]}"
 
     # Value sanity on sample roster pieces still holds after market activity
-    sample = teams[0].roster[0]
+    sample = max((p for t in teams for p in t.roster), key=lambda p: p.ovr() if callable(p.ovr) else p.ovr)
     tv = float(
         evaluate_player_asset_value(sample, teams[0], teams[1], league, context={"season_year": 2025})["total"]
     )

@@ -1,3 +1,6 @@
+import StoryCase from "../components/storylines/StoryCase";
+import "./TradeClauseMeeting.css";
+import "./PlayerMeetings.css";
 import React, { useMemo, useState, useCallback, useEffect, useRef } from "react";
 import { useGameUI } from "../game/GameUIContext";
 import { SCREENS } from "../game/constants";
@@ -20,9 +23,11 @@ import {
   getStatsCentral,
 } from "../services/franchiseService";
 import BurnerPanel from "../components/franchise/social/BurnerPanel";
-import { SocialPostCard, PlayerSocialRail } from "../components/franchise/social/PlayerSocial";
+import { BurnerWatch, ForumThreads, FrontPage, NamesInTheNews } from "../components/franchise/social/SocialFront";
+import { Tabs } from "../components/kit";
+import { PlayerSocialRail } from "../components/franchise/social/PlayerSocial";
 import { PlayerProfileModal, normalizeRosterBrowserPlayer } from "./RosterScreen";
-import { collectLockerPulse, buildHubStoryTicker, isRoutineLeagueTrade } from "../utils/lockerRoomPulse";
+import { collectLockerPulse } from "../utils/lockerRoomPulse";
 import { resolveChapterMap, chapterNumericValue } from "../utils/chapterAttributes";
 import PlayerRankings from "../components/storylines/PlayerRankings";
 import FalloutBoard from "../components/storylines/FalloutBoard";
@@ -280,23 +285,32 @@ const FILTER_EMPTY = {
 };
 
 const DEPARTMENTS = [
-  { id: "front_page", label: "Stories", glyph: "◉" },
-  { id: "rankings", label: "Hot or Not", glyph: "♛" },
-  { id: "trade_desk", label: "Trades", glyph: "⇄" },
-  { id: "player_meetings", label: "Meetings", glyph: "◫" },
-  { id: "locker_room", label: "Room & Life", glyph: "◍" },
-  { id: "consequences", label: "Fallout", glyph: "⚠" },
-  { id: "social", label: "Social", glyph: "◈" },
-  { id: "prospect_pools", label: "Prospect Pools", glyph: "▲" },
-  { id: "prospect_leaderboard", label: "Top Prospects", glyph: "★" },
-  { id: "insiders", label: "Insiders", glyph: "◇" },
-  { id: "awards_race", label: "Awards", glyph: "★" },
-  { id: "three_stars", label: "Three Stars", glyph: "✪" },
-  { id: "mailbag", label: "Mailbag", glyph: "✉" },
-  { id: "hot_seat", label: "Hot Seat", glyph: "♨" },
-  { id: "rumour_ledger", label: "Rumour Ledger", glyph: "✓" },
-  { id: "press_room", label: "Press Room", glyph: "▤" },
-  { id: "archive", label: "Archive", glyph: "▥" },
+  { id: "front_page", label: "Stories" },
+  { id: "trade_desk", label: "Trades" },
+  { id: "rumour_ledger", label: "Were the rumours right?" },
+  { id: "insiders", label: "Insiders" },
+  { id: "archive", label: "Old stories" },
+  { id: "player_meetings", label: "Player meetings" },
+  { id: "press_room", label: "Reporters" },
+  { id: "locker_room", label: "Locker room" },
+  { id: "consequences", label: "Punishments" },
+  { id: "hot_seat", label: "Coaches in trouble" },
+  { id: "social", label: "Social media" },
+  { id: "mailbag", label: "Fan mail" },
+  { id: "rankings", label: "Hot and cold players" },
+  { id: "awards_race", label: "Award races" },
+  { id: "three_stars", label: "Three stars" },
+  { id: "prospect_leaderboard", label: "Best prospects" },
+  { id: "prospect_pools", label: "Best prospect groups" },
+];
+
+/** Seventeen desks in one row was a wall of buttons: five subjects first, then the desks inside the one you picked. */
+const DEPARTMENT_GROUPS = [
+  { id: "news", label: "News", desks: ["front_page", "trade_desk", "insiders", "rumour_ledger", "archive"] },
+  { id: "team", label: "Your team", desks: ["player_meetings", "press_room", "locker_room", "consequences"] },
+  { id: "fans", label: "Fans", desks: ["social", "mailbag"] },
+  { id: "league", label: "Around the league", desks: ["rankings", "awards_race", "three_stars", "hot_seat"] },
+  { id: "prospects", label: "Prospects", desks: ["prospect_leaderboard", "prospect_pools"] },
 ];
 
 const PRIORITY_RANK = { CRITICAL: 4, HIGH: 3, MEDIUM: 2, LOW: 1 };
@@ -318,13 +332,6 @@ function findPlayerInState(state, pid) {
   }
   return null;
 }
-
-const DETAIL_TABS = [
-  { id: "details", label: "Case Notes" },
-  { id: "related", label: "Related" },
-  { id: "rumors", label: "Rumor Mill" },
-  { id: "history", label: "History" },
-];
 
 /* ------------------------------------------------------------------ */
 /* primitives                                                          */
@@ -668,14 +675,6 @@ function playerInitials(name) {
   return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
 }
 
-function arcStage(story) {
-  const st = str(story.arcStatus || story.status || "active").toLowerCase();
-  if (st === "resolved") return "Resolved";
-  if (story.repeatCount > 1 || story.escalatedFrom) return "Escalating";
-  if (story.repeatCount === 1) return "Developing";
-  return "Active";
-}
-
 function deriveFollowUp(story) {
   if (story.followUp) return story.followUp;
   const key = resolveCategoryKey(story);
@@ -687,16 +686,9 @@ function deriveFollowUp(story) {
   if (key === "performance") return "Watch next game — production trend may confirm or reverse this story.";
   if (key === "trade") return "Trade chatter may intensify if performance does not improve.";
   if (key === "draft") return "Scouts will update board ranks as season progresses.";
-  return "Monitor upcoming games for follow-up beats.";
+  return "";
 }
 
-function effectPillClass(val) {
-  const n = Number(val);
-  if (Number.isNaN(n)) return "neutral";
-  if (n > 0) return "pos";
-  if (n < 0) return "neg";
-  return "neutral";
-}
 const EFFECT_LABEL_MAP = {
   gm_trust: "Trust in you",
   coach_trust: "Trust in coach",
@@ -861,22 +853,16 @@ function MeetingStatBar({ label, value, tone = "neutral" }) {
 function MeetingRelationshipPanel({ relationship }) {
   const rel = relationship || {};
   if (!rel.label && rel.morale == null) return null;
-  const tone =
-    rel.label === "Strong" || rel.label === "Good"
-      ? "good"
-      : rel.label === "Strained" || rel.label === "Broken"
-        ? "hot"
-        : "warm";
   return (
     <div className="sl-pm-rel-panel">
       <div className="sl-pm-rel-panel__head">
         <span>Relationship snapshot</span>
-        <strong className={`sl-pm-rel is-${relToneClass(rel.tone)}`}>{str(rel.label || "Neutral")}</strong>
+        <strong className={`sl-pm-rel ${relToneClass(rel.tone)}`}>{str(rel.label || "Neutral")}</strong>
       </div>
       <div className="sl-pm-rel-panel__grid">
-        <MeetingStatBar label="Morale" value={rel.morale} tone={tone} />
-        <MeetingStatBar label="GM trust" value={rel.gm_trust} tone={tone} />
-        <MeetingStatBar label="Role satisfaction" value={rel.role_satisfaction} tone={tone} />
+        <MeetingStatBar label="Morale" value={rel.morale} tone={meterTone(rel.morale)} />
+        <MeetingStatBar label="GM trust" value={rel.gm_trust} tone={meterTone(rel.gm_trust)} />
+        <MeetingStatBar label="Role satisfaction" value={rel.role_satisfaction} tone={meterTone(rel.role_satisfaction)} />
       </div>
       {rel.detail ? <p className="sl-pm-rel-panel__note">{str(rel.detail)}</p> : null}
     </div>
@@ -1063,7 +1049,7 @@ function MeetingOutcomePanel({ outcome, onDismiss, kicker = "Meeting resolved" }
 function deriveDataPassBreakdown(story) {
   const raw = story?.raw || story;
   const effects = asObject(story?.effects);
-  const entries = Object.entries(effects);
+  const entries = Object.entries(effects).filter(([, v]) => typeof v !== "object" && v !== "" && Number(v));
   const isDataPass = str(raw?.source) === "data_storyline_engine";
   if (!isDataPass && !entries.length) return null;
   const ev = asObject(story?.evidence);
@@ -1324,7 +1310,8 @@ function normalizeStory(raw, idx, state) {
     cause: str(raw?.cause || ""),
     causeType: str(raw?.cause_type || ""),
     causeEventId: str(raw?.cause_event_id || ""),
-    sourceLabel: str(raw?.source_label || raw?.source || ""),
+    // "storyline_universe_v3" and friends are engine names, not reporters.
+    sourceLabel: [raw?.source_label, raw?.source].map(str).find((v) => v && !/^[a-z0-9]+(_[a-z0-9]+)+$/.test(v)) || "",
     culpritPlayerId: str(raw?.culprit_player_id || ""),
     culpritPlayerName: str(raw?.culprit_player_name || raw?.player_name || ""),
     affectedPlayerIds: asArray(raw?.affected_player_ids),
@@ -1334,6 +1321,7 @@ function normalizeStory(raw, idx, state) {
     effectiveOverall: raw?.effective_overall,
     impactReason: str(raw?.impact_reason || ""),
     effectSummary: str(raw?.effect_summary || ""),
+    newsOnly: Boolean(raw?.news_only),
     effects,
     evidence,
     type,
@@ -1507,15 +1495,6 @@ function credibilityLabel(v) {
   if (n < 75) return "Credible";
   return "Strongly sourced";
 }
-function knowledgeLevelLabel(level) {
-  const s = str(level).toLowerCase();
-  if (!s) return null;
-  if (s === "confirmed") return "Confirmed";
-  if (s === "widely_reported") return "Strongly sourced";
-  if (s === "rumour") return "Developing rumour";
-  if (s === "chatter") return "Early chatter";
-  return s.replace(/_/g, " ");
-}
 
 function isBreakingStory(story) {
   const p = String(story?.priority || "").toUpperCase();
@@ -1525,19 +1504,6 @@ function isBreakingStory(story) {
   if (level === "developing") return false;
   if (p === "CRITICAL" || Boolean(story?.requiresAction)) return true;
   return heat >= 78;
-}
-
-function storyScore(story) {
-  const heat = Number(story?.heat);
-  if (Number.isFinite(heat) && heat > 0) return Math.max(1, Math.min(99, Math.round(heat)));
-  const base = { CRITICAL: 90, HIGH: 72, MEDIUM: 50, LOW: 26 };
-  return base[str(story?.priority).toUpperCase()] || 50;
-}
-function scoreTone(score) {
-  if (score >= 85) return "crit";
-  if (score >= 65) return "high";
-  if (score >= 40) return "mid";
-  return "low";
 }
 
 function isRumourStory(story) {
@@ -1646,6 +1612,9 @@ function buildSocialPosts(stories, narrativeUniverse, { currentIso = null, maxAg
       agency: str(p.agency || ""),
       age: storyAgeLabel({ raw: p }, currentIso) || prettyDate(p.calendar_iso) || "—",
       text: str(p.text || ""),
+      headline: str(p.headline || ""),
+      deck: str(p.deck || ""),
+      section: str(p.section || ""),
       related: str(p.related_headline || ""),
       heat: heatLabel(p.heat),
       cred: p.knowledge_type ? str(p.knowledge_type).replace(/_/g, " ") : null,
@@ -1838,32 +1807,6 @@ function parseTradeTeams(story) {
 /* presentational pieces                                               */
 /* ------------------------------------------------------------------ */
 
-function HeatRing({ value, size = 64, label = true }) {
-  const v = Math.max(0, Math.min(100, Math.round(Number(value) || 0)));
-  const tier = heatTier(v);
-  const r = size / 2 - 5;
-  const c = 2 * Math.PI * r;
-  const dash = (v / 100) * c;
-  return (
-    <div className={`sl-ring sl-ring--${tier}`} style={{ width: size, height: size }}>
-      <svg viewBox={`0 0 ${size} ${size}`} width={size} height={size} aria-hidden="true">
-        <circle cx={size / 2} cy={size / 2} r={r} className="sl-ring__track" />
-        <circle
-          cx={size / 2}
-          cy={size / 2}
-          r={r}
-          className="sl-ring__fill"
-          strokeDasharray={`${dash} ${c}`}
-          transform={`rotate(-90 ${size / 2} ${size / 2})`}
-        />
-      </svg>
-      <div className="sl-ring__center">
-        <strong style={{ fontSize: Math.round(size * 0.3) }}>{v}</strong>
-        {label ? <span>heat</span> : null}
-      </div>
-    </div>
-  );
-}
 
 function HeatSpark({ value }) {
   const v = Math.max(0, Math.min(100, Number(value) || 0));
@@ -1875,24 +1818,7 @@ function HeatSpark({ value }) {
   );
 }
 
-function ScoreBadge({ score, size = "md" }) {
-  return (
-    <div className={`sl-score sl-score--${scoreTone(score)} sl-score--${size}`}>
-      <strong>{score}</strong>
-    </div>
-  );
-}
 
-function StatusPill({ story }) {
-  const stage = arcStage(story);
-  if (stage === "Active") return null;
-  return (
-    <span className={`sl-status-pill sl-status-pill--${stage.toLowerCase()}`}>
-      {stage === "Escalating" ? <em aria-hidden>▲</em> : null}
-      {stage}
-    </span>
-  );
-}
 
 function CategoryTag({ story, size = "sm" }) {
   const meta = categoryMeta(story);
@@ -2022,88 +1948,7 @@ function TradeSwap({ story }) {
   );
 }
 
-function ArcSpine({ beats, fallbackStory }) {
-  const nodes =
-    beats.length > 1
-      ? beats
-      : fallbackStory
-      ? [
-          {
-            id: "origin",
-            date: fallbackStory.date || fallbackStory.ageLabel,
-            headline: "First reported",
-            summary: fallbackStory.summary || "",
-          },
-        ]
-      : [];
-  if (!nodes.length) return null;
-  return (
-    <section className="sl-spine">
-      <h4>How this developed</h4>
-      <ol className="sl-spine__list">
-        {nodes.map((n, idx) => (
-          <li key={n.id || idx} className={idx === nodes.length - 1 ? "is-latest" : ""}>
-            <span className="sl-spine__dot" aria-hidden />
-            <time>{prettyDate(n.date)}</time>
-            <strong>{n.headline}</strong>
-            {n.summary ? <p>{n.summary}</p> : null}
-          </li>
-        ))}
-        <li className="is-next">
-          <span className="sl-spine__dot sl-spine__dot--ghost" aria-hidden />
-          <time>Next</time>
-          <strong>Situation still developing</strong>
-        </li>
-      </ol>
-    </section>
-  );
-}
 
-function PressureBars({ org }) {
-  if (!org) return null;
-  const rows = [
-    ["owner_confidence", "Owner confidence", false],
-    ["fan_approval", "Fan approval", false],
-    ["media_heat", "Media pressure", true],
-    ["sponsor_confidence", "Sponsor confidence", false],
-  ].filter(([key]) => org[key] != null);
-  if (!rows.length) return null;
-  return (
-    <div className="sl-bars">
-      {rows.map(([key, label, inverted]) => {
-        const pct = Math.round(Number(org[key]) * 100);
-        const tone = inverted
-          ? pct >= 70
-            ? "hot"
-            : pct >= 40
-            ? "warm"
-            : "good"
-          : pct >= 60
-          ? "good"
-          : pct >= 35
-          ? "warm"
-          : "hot";
-        return (
-          <div key={key} className="sl-bar">
-            <div className="sl-bar__label">
-              <span>{label}</span>
-              <strong>{pct}</strong>
-            </div>
-            <div className="sl-bar__track">
-              <div
-                className={`sl-bar__fill sl-bar__fill--${tone}`}
-                style={{ width: `${Math.max(0, Math.min(100, pct))}%` }}
-              />
-            </div>
-          </div>
-        );
-      })}
-      {org.revenue_modifier != null ? (
-        <p className="sl-bar__foot">Revenue modifier ×{Number(org.revenue_modifier).toFixed(2)}</p>
-      ) : null}
-    </div>
-  );
-}
 
 function DossierCard({ dossier, compact = false }) {
   if (!dossier) return null;
@@ -2146,7 +1991,7 @@ function DossierCard({ dossier, compact = false }) {
             wants.slice(0, 3).map((want) => (
               <p key={want.id || want.label}>
                 {str(want.label || want.id)}
-                {want.pressure != null ? ` · pressure ${want.pressure}` : ""}
+                {want.pressure != null ? <b>{want.pressure >= 60 ? "Urgent" : want.pressure >= 40 ? "On his mind" : "Not pressing"}</b> : null}
               </p>
             ))
           ) : (
@@ -2158,7 +2003,7 @@ function DossierCard({ dossier, compact = false }) {
           {Object.keys(trusts).length ? (
             Object.entries(trusts).slice(0, 4).map(([key, val]) => (
               <p key={key}>
-                {formatEffectLabel(key)} · {Math.round(Number(val) || 0)}
+                {key === "gm" ? "You" : formatEffectLabel(key)} <b>{Math.round(Number(val) || 0)}</b>
               </p>
             ))
           ) : (
@@ -2180,13 +2025,19 @@ function DossierCard({ dossier, compact = false }) {
   );
 }
 
-function EmptyPanel({ kicker, title, body }) {
+function EmptyPanel({ title, body, links = null, onGo }) {
   return (
     <div className="sl-empty">
-      <div className="sl-empty__mark" aria-hidden>◉</div>
-      <p className="sl-empty__kicker">{kicker}</p>
+      <i className="pxa is-phone" aria-hidden="true" />
       <h2>{title}</h2>
       <p className="sl-empty__body">{body}</p>
+      {links?.length ? (
+        <div className="sl-empty__links">
+          {links.map(([id, label]) => (
+            <button key={id} type="button" onClick={() => onGo?.(id)}>{label}</button>
+          ))}
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -2531,7 +2382,6 @@ function socialStats(posts, userTid) {
   const rows = asArray(posts);
   const mine = rows.filter((p) => asArray(p.teamIds).includes(str(userTid)) || str(p.teamId) === str(userTid));
   const eng = (p) => Number(p.likes || 0) + 2 * Number(p.reposts || 0) + Number(p.replies || 0);
-  const top = [...rows].sort((a, b) => eng(b) - eng(a))[0] || null;
   const avgSent = (list) => (list.length ? list.reduce((n, p) => n + (Number(p.sentiment) || 0), 0) / list.length : 0);
   const people = new Map();
   for (const p of rows) {
@@ -2544,150 +2394,24 @@ function socialStats(posts, userTid) {
     people.set(n, cur);
   }
   const trending = [...people.values()].sort((a, b) => b.posts - a.posts || b.eng - a.eng).slice(0, 6);
-  const voices = new Map();
-  for (const p of rows) {
-    if (!p.verified || p.authorType === "player") continue;
-    const k = p.handle;
-    const cur = voices.get(k) || { name: p.name, handle: p.handle, badge: p.badge, outlet: p.outlet, posts: 0, eng: 0 };
-    cur.posts += 1;
-    cur.eng += eng(p);
-    voices.set(k, cur);
-  }
-  const loud = [...voices.values()].sort((a, b) => b.eng - a.eng).slice(0, 5);
-  const cats = new Map();
-  for (const p of rows) {
-    const c = str(p.cat || p.kindRaw || "post").replace(/_/g, " ");
-    cats.set(c, (cats.get(c) || 0) + 1);
-  }
   return {
     total: rows.length,
-    mine: mine.length,
     players: rows.filter((p) => p.authorType === "player").length,
-    rumors: rows.filter((p) => /rumou?r|claim|speculation/i.test(`${p.cat} ${p.cred || ""}`)).length,
     mood: avgSent(mine.length ? mine : rows),
-    top,
-    topEng: top ? eng(top) : 0,
     trending,
-    loud,
-    cats: [...cats.entries()].sort((a, b) => b[1] - a[1]).slice(0, 6),
   };
 }
 
 function moodLabel(v) {
-  if (v >= 0.35) return { txt: "Buzzing", tone: "lime", face: "😄" };
-  if (v >= 0.1) return { txt: "Upbeat", tone: "lime", face: "🙂" };
-  if (v > -0.1) return { txt: "Split", tone: "gold", face: "😐" };
-  if (v > -0.35) return { txt: "Grumbling", tone: "orange", face: "😒" };
-  return { txt: "Torches out", tone: "coral", face: "😡" };
+  if (v >= 0.35) return "Buzzing";
+  if (v >= 0.1) return "Happy";
+  if (v > -0.1) return "Split";
+  if (v > -0.35) return "Grumbling";
+  return "Furious";
 }
 
-function SocialPulse({ posts, userTid, teamLabel, sub }) {
-  const st = socialStats(posts, userTid);
-  const mood = moodLabel(st.mood);
-  return (
-    <section className="sx-pulse" aria-label="Social pulse">
-      <div className="sx-pulse__brand">
-        <b>{sub === "icehole" ? "IceHole" : sub === "burner" ? "Burner" : "Puckr"}</b>
-        <span>{sub === "icehole" ? "Fan forums" : sub === "burner" ? "Your anonymous account" : "The league's timeline"}</span>
-      </div>
-      <div className="sx-pulse__tiles">
-        <div className="sx-tile">
-          <small>On the timeline</small>
-          <b>{formatCount(st.total)}</b>
-          <span>posts</span>
-        </div>
-        <div className="sx-tile is-sky">
-          <small>About {teamLabel || "your club"}</small>
-          <b>{formatCount(st.mine)}</b>
-          <span>{st.total ? `${Math.round((st.mine / st.total) * 100)}% of the noise` : "quiet"}</span>
-        </div>
-        <div className={`sx-tile is-${mood.tone}`}>
-          <small>Fan mood</small>
-          <b>
-            {mood.face} {mood.txt}
-          </b>
-          <span>{st.mood >= 0 ? "+" : ""}{st.mood.toFixed(2)} sentiment</span>
-        </div>
-        <div className="sx-tile is-orange">
-          <small>From the players</small>
-          <b>{formatCount(st.players)}</b>
-          <span>{st.rumors} rumours flying</span>
-        </div>
-      </div>
-      {st.top ? (
-        <div className="sx-pulse__top">
-          <small>Post of the day · {formatCount(st.topEng)} interactions</small>
-          <p>
-            <b>{st.top.name}</b> {st.top.text.length > 150 ? `${st.top.text.slice(0, 149)}…` : st.top.text}
-          </p>
-        </div>
-      ) : null}
-    </section>
-  );
-}
-
-function SocialTrends({ posts, userTid, onAuthor }) {
-  const st = socialStats(posts, userTid);
-  const maxP = Math.max(1, ...st.trending.map((t) => t.posts));
-  const maxC = Math.max(1, ...st.cats.map((c) => c[1]));
-  return (
-    <div className="sx-trends">
-      <section className="sx-card is-gold">
-        <h4>Trending names</h4>
-        {st.trending.length ? (
-          <ol className="sx-bars">
-            {st.trending.map((t, i) => {
-              const m = moodLabel(t.posts ? t.sent / t.posts : 0);
-              return (
-                <li key={t.name}>
-                  <span className="sx-bars__rank">{i + 1}</span>
-                  <button type="button" className="sx-bars__name" onClick={() => t.pid && onAuthor?.(t.pid)} title={`${t.posts} posts · ${m.txt}`}>
-                    {t.name}
-                  </button>
-                  <i><em style={{ width: `${Math.round((t.posts / maxP) * 100)}%` }} /></i>
-                  <b>{m.face}</b>
-                </li>
-              );
-            })}
-          </ol>
-        ) : (
-          <p className="sx-empty">Nobody's trending yet.</p>
-        )}
-      </section>
-      <section className="sx-card is-sky">
-        <h4>What people post about</h4>
-        <ol className="sx-bars is-cats">
-          {st.cats.map(([c, n]) => (
-            <li key={c}>
-              <span className="sx-bars__name">{c}</span>
-              <i><em style={{ width: `${Math.round((n / maxC) * 100)}%` }} /></i>
-              <b>{n}</b>
-            </li>
-          ))}
-        </ol>
-      </section>
-      <section className="sx-card">
-        <h4>Loudest voices</h4>
-        {st.loud.length ? (
-          <ul className="sx-voices">
-            {st.loud.map((v) => (
-              <li key={v.handle}>
-                <span className={`sx-badge is-${str(v.badge).toLowerCase() || "media"}`}>{v.badge || "media"}</span>
-                <div>
-                  <b>{v.name}</b>
-                  <small>{v.handle}{v.outlet ? ` · ${v.outlet}` : ""}</small>
-                </div>
-                <em>{formatCount(v.eng)}</em>
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <p className="sx-empty">No verified accounts posting yet.</p>
-        )}
-      </section>
-    </div>
-  );
-}
+const SOCIAL_TABS = [["puckr", "Headlines"], ["icehole", "Fan forums"], ["watch", "Burner watch"], ["burner", "Your burner"]];
+const FEED_TABS = [["all", "Everything"], ["mine", "My team"], ["players", "Players"], ["games", "Games"], ["trades", "Trades"], ["rumors", "Rumours"], ["draft", "Draft"], ["fa", "Free agency"], ["deadline", "Deadline"], ["wjc", "World Juniors"]];
 
 /** Dedicated fun strip for goofy beats (on-ice, front office, player life). */
 function RinkOddities({ stories, onOpen, onResolve, busyChoice, onShowAll, limit = 6 }) {
@@ -2773,7 +2497,7 @@ function LeadStory({ story, socialCount, onOpen, choiceOptions, onResolve, busyC
         {story.summary ? <p className="sl-lead__summary bba-lead__lede">{story.summary}</p> : null}
         <BuzzEffects lines={story.effectLines?.lines || []} days={story.effectLines?.days || 0} />
         {story.triggerReasons?.length ? (
-          <MeetingCausePanel reasons={story.triggerReasons} title="Why this story fired" />
+          <MeetingCausePanel reasons={story.triggerReasons} title="What set it off" />
         ) : null}
         <StoryEffectBreakdown story={story} />
         <div className="sl-lead__meta">
@@ -2979,6 +2703,12 @@ function MeetingChoice({ choice, disabled, onClick }) {
   );
 }
 
+/** Colour class for a conversation type; a meeting the player asked for has its own. */
+function meetingTypeClass(category) {
+  const key = str(category).toLowerCase().replace(/[^a-z_]/g, "");
+  return `pm-cat pm-cat--${key || "request"}`;
+}
+
 function MeetingRoom({ meeting, closing, busy, portrait, onChoose, onLeave, onShowOutcome, notice }) {
   const dialogue = asArray(meeting?.dialogue);
   const lines = useMemo(
@@ -3008,7 +2738,7 @@ function MeetingRoom({ meeting, closing, busy, portrait, onChoose, onLeave, onSh
         ? "mixed"
         : "good";
   return (
-    <div className={`sl-room sl-room--cinematic sl-room--meeting${closing?.walked_out ? " is-walkout" : ""}`}>
+    <div className={`sl-room sl-room--cinematic sl-room--meeting ${meetingTypeClass(meeting?.category)}${closing?.walked_out ? " is-walkout" : ""}`}>
       <div className="sl-room__vignette" aria-hidden />
       <header className="sl-room__head sl-room__head--meet">
         <button type="button" className="sl-back" onClick={onLeave}>
@@ -3102,18 +2832,7 @@ function PlayerMeetingsPanel({
   const [closing, setClosing] = useState(null);
   const [addressedPlayerIds, setAddressedPlayerIds] = useState(() => new Set());
   const [rosterQuery, setRosterQuery] = useState("");
-  const { setScreen, setPendingPromiseNav } = useGameUI();
-
-  const markPlayerAddressed = useCallback((playerId) => {
-    const pid = str(playerId);
-    if (!pid) return;
-    setAddressedPlayerIds((prev) => {
-      const next = new Set(prev);
-      next.add(pid);
-      return next;
-    });
-    detailCacheRef.current.delete(pid);
-  }, []);
+  const { setScreen, setPendingPromiseNav, setPendingTradeSeed } = useGameUI();
 
   useEffect(() => {
     if (initialPlayerId) {
@@ -3121,6 +2840,10 @@ function PlayerMeetingsPanel({
       setView("player");
     }
   }, [initialPlayerId]);
+
+  // Details load in the background (hover, after a meeting); only the open player's may show.
+  const openPlayerIdRef = useRef(str(selectedPlayerId));
+  openPlayerIdRef.current = str(selectedPlayerId);
 
   const loadPlayerDetail = useCallback((playerId, { background = false } = {}) => {
     if (!playerId) return undefined;
@@ -3137,12 +2860,13 @@ function PlayerMeetingsPanel({
         if (cancelled) return;
         const detail = res?.detail || null;
         if (detail) detailCacheRef.current.set(playerId, detail);
+        if (openPlayerIdRef.current !== str(playerId)) return;
         setPlayerDetail(detail);
         setDetailLoading(false);
       })
       .catch(() => {
-        if (!cancelled) {
-          if (!cached) setPlayerDetail(null);
+        if (!cancelled && openPlayerIdRef.current === str(playerId)) {
+          if (!cached && !background) setPlayerDetail(null);
           setDetailLoading(false);
         }
       });
@@ -3152,13 +2876,26 @@ function PlayerMeetingsPanel({
   }, []);
 
   useEffect(() => {
-    if (view !== "player" || !selectedPlayerId) {
+    if (!selectedPlayerId) {
       setPlayerDetail(null);
       setDetailLoading(false);
       return undefined;
     }
     return loadPlayerDetail(selectedPlayerId);
-  }, [view, selectedPlayerId, loadPlayerDetail]);
+  }, [selectedPlayerId, loadPlayerDetail]);
+
+  const markPlayerAddressed = useCallback((playerId) => {
+    const pid = str(playerId);
+    if (!pid) return;
+    setAddressedPlayerIds((prev) => {
+      const next = new Set(prev);
+      next.add(pid);
+      return next;
+    });
+    // The talk changed his morale, trust and promises: refetch so his file is current.
+    detailCacheRef.current.delete(pid);
+    loadPlayerDetail(pid, { background: true });
+  }, [loadPlayerDetail]);
 
   const roster = asArray(meetingsPayload?.roster);
   const portraitById = useMemo(() => {
@@ -3190,6 +2927,21 @@ function PlayerMeetingsPanel({
       `${str(r.player_name)} ${str(r.position)} ${str(r.relationship?.label)}`.toLowerCase().includes(q)
     );
   }, [roster, rosterQuery]);
+
+  // One page: the player list on the left always has someone open on the right.
+  useEffect(() => {
+    if (selectedPlayerId || !roster.length) return;
+    const first =
+      asArray(meetingsPayload?.player_requests)[0] ||
+      asArray(meetingsPayload?.needs_attention)[0] ||
+      asArray(meetingsPayload?.good_news)[0] ||
+      roster[0];
+    const pid = str(first?.player_id || first?.actor_id);
+    if (pid) {
+      setSelectedPlayerId(pid);
+      setView("player");
+    }
+  }, [selectedPlayerId, roster, meetingsPayload]);
 
   const handleStart = useCallback(
     async (playerId, interactionType) => {
@@ -3325,8 +3077,9 @@ function PlayerMeetingsPanel({
     );
   }
 
+  let pane = null;
   if (view === "meeting" && activeMeeting && (closing || activeMeeting.conversation)) {
-    return (
+    pane = (
       <>
         <MeetingRoom
           meeting={activeMeeting}
@@ -3343,10 +3096,10 @@ function PlayerMeetingsPanel({
     );
   }
 
-  if (view === "meeting" && activeMeeting) {
+  if (!pane && view === "meeting" && activeMeeting) {
     const dialogue = asArray(activeMeeting.dialogue);
-    return (
-      <div className="sl-room sl-room--cinematic">
+    pane = (
+      <div className={`sl-room sl-room--cinematic ${meetingTypeClass(activeMeeting.category)}`}>
         <div className="sl-room__vignette" aria-hidden />
         <header className="sl-room__head sl-room__head--meet">
           <button type="button" className="sl-back" onClick={() => { setActiveMeeting(null); setView("player"); }}>
@@ -3404,18 +3157,23 @@ function PlayerMeetingsPanel({
     );
   }
 
-  if (view === "player" && selected) {
+  if (!pane && selected) {
     const avail = asArray(playerDetail?.available_interactions);
     const rel = playerDetail?.relationship || selected.relationship || {};
     const openRequests = requests.filter((r) => str(r.player_id || r.actor_id) === str(selected.player_id));
     const attentionReasons = asArray(selected.attention_reasons);
-    return (
-      <div className="sl-room sl-room--cinematic">
+    const need = needs.find((n) => str(n.player_id) === str(selected.player_id));
+    const fileTone = openRequests.length
+      ? "request"
+      : need
+        ? str(need.top_severity) || "watch"
+        : asArray(selected.openings).length
+          ? "good"
+          : "calm";
+    pane = (
+      <div className={`sl-room sl-room--cinematic pm-file is-${fileTone}`}>
         <div className="sl-room__vignette" aria-hidden />
         <header className="sl-room__head sl-room__head--meet">
-          <button type="button" className="sl-back" onClick={() => { setView("home"); setSelectedPlayerId(null); }}>
-            ← Roster
-          </button>
           <div className="sl-pm-hero">
             <div className="bbc-face" style={{ "--bbc-face": "128px" }}><PlayerHeadshot player={portraitOf(str(selected.player_id))} size="lg" preferPhoto /></div>
             <div>
@@ -3606,7 +3364,7 @@ function PlayerMeetingsPanel({
             {asArray(playerDetail?.programs?.programs).map((pg) => (
               <div key={`prog-${str(pg.slot)}`} className={`pgm-card is-${str(pg.slot)}`}>
                 <div className="pgm-card__top">
-                  <span className="pgm-card__kind">{{ archetype: "Archetype conversion", skill: "Skill camp", character: "Character program" }[str(pg.slot)] || "Program"}</span>
+                  <span className="pgm-card__kind">{{ archetype: "Archetype conversion", skill: "Skill camp", character: "Character program", plan: "Plan from your meeting" }[str(pg.slot)] || "Program"}</span>
                   <strong>{str(pg.label)}</strong>
                   <em>{str(pg.accepted) === "partial" ? "Half effort" : "All in"}</em>
                 </div>
@@ -3617,6 +3375,15 @@ function PlayerMeetingsPanel({
                   {pg.games_needed ? `${pg.games || 0} / ${pg.games_needed} games` : pg.end_day ? "Away from the team in treatment" : ""}
                   {pg.target ? ` · ${String(pg.from || "").replace(/_/g, " ").toLowerCase() || "current"} → ${String(pg.target).replace(/_/g, " ").toLowerCase()}` : ""}
                 </small>
+              </div>
+            ))}
+            {asArray(playerDetail?.programs?.results).map((r, i) => (
+              <div key={`planres-${str(r.id)}-${i}`} className={`pgm-card is-result is-${str(r.result)}`}>
+                <div className="pgm-card__top">
+                  <span className="pgm-card__kind">{{ worked: "It worked", backfired: "It backfired", no_change: "No change" }[str(r.result)] || "Finished"}</span>
+                  <strong>{str(r.label)}</strong>
+                </div>
+                {r.text ? <small>{str(r.text)}</small> : null}
               </div>
             ))}
             {asArray(playerDetail?.directives).filter((d) => str(d.kind) === "goal").map((d) => (
@@ -3724,6 +3491,12 @@ function PlayerMeetingsPanel({
           </div>
         ) : (
           <div className="sl-topics">
+            {avail.some(item => item.id === "ask_ntc_waiver") && (
+              <button className="trade-meeting-link" type="button" disabled={busy} onClick={() => {
+                setPendingTradeSeed({ waiverPlayerId: str(selected.player_id) });
+                setScreen(SCREENS.TRADE);
+              }}>Build a trade & discuss a specific destination</button>
+            )}
             <MeetingOutcomePanel outcome={lastOutcome} onDismiss={() => setLastOutcome(null)} />
             {avail.length ? (
               <div className="sl-topic-board">
@@ -3742,7 +3515,7 @@ function PlayerMeetingsPanel({
                   );
                   const icon = /role|usage/i.test(cat) ? "⏱" : /perform/i.test(cat) ? "📈" : /develop|ovr/i.test(cat) ? "🏋" : /contract|future/i.test(cat) ? "✍" : /trade|move/i.test(cat) ? "⇄" : /team|relat/i.test(cat) ? "🤝" : "💬";
                   return (
-                    <section key={cat} className="sl-topic-group">
+                    <section key={cat} className={`sl-topic-group ${meetingTypeClass(items[0]?.category)}`}>
                       <header><span aria-hidden>{icon}</span><h4>{cat}</h4><em>{items.length}</em></header>
                       <div className="sl-topic-grid">
                         {items.map((item) => {
@@ -3756,7 +3529,7 @@ function PlayerMeetingsPanel({
                               onClick={() => handleStart(str(selected.player_id), str(item.id))}
                             >
                               {rec ? <span className="sl-topic__rec">Fixes his issue</span> : null}
-                              <b>{str(item.title)}</b>
+                              <b>{str(item.title)}{item.id === "ask_ntc_waiver" ? " · General request" : ""}</b>
                               {item.description || item.summary ? <span className="sl-topic__desc">{str(item.description || item.summary)}</span> : null}
                             </button>
                           );
@@ -3783,32 +3556,60 @@ function PlayerMeetingsPanel({
   const summary = asObject(meetingsPayload?.summary);
   const goodNews = asArray(meetingsPayload?.good_news).filter((row) => !addressedPlayerIds.has(str(row.player_id)));
   const openPlayer = (pid) => {
+    if (view === "meeting" && activeMeeting && !closing) return; // finish the talk first
+    setClosing(null);
+    setActiveMeeting(null);
     setSelectedPlayerId(str(pid));
     setView("player");
   };
-  const activePromises = asArray(promises.active);
-  const sevRank = { critical: 0, warning: 1, watch: 2 };
-  const sortedNeeds = [...needs].sort(
-    (a, b) => (sevRank[str(a.top_severity)] ?? 3) - (sevRank[str(b.top_severity)] ?? 3)
+  const requestIds = new Set(requests.map((r) => str(r.player_id || r.actor_id)));
+  const needById = new Map(needs.map((r) => [str(r.player_id), r]));
+  const goodIds = new Set(goodNews.map((r) => str(r.player_id)));
+  const promiseCount = new Map();
+  asArray(promises.active).forEach((p) => {
+    const k = str(p.player_id);
+    promiseCount.set(k, (promiseCount.get(k) || 0) + 1);
+  });
+  const sevRank = { critical: 1, warning: 2, watch: 3 };
+  const rowRank = (row) => {
+    const pid = str(row.player_id);
+    if (requestIds.has(pid)) return 0;
+    const need = needById.get(pid);
+    if (need) return sevRank[str(need.top_severity)] ?? 3;
+    if (goodIds.has(pid)) return 4;
+    return 5;
+  };
+  const listRows = [...visibleRoster].sort(
+    (a, b) => rowRank(a) - rowRank(b) || (Number(b.overall) || 0) - (Number(a.overall) || 0)
   );
+  const flagOf = (row) => {
+    const pid = str(row.player_id);
+    if (requestIds.has(pid)) return ["request", "Asked to see you"];
+    const need = needById.get(pid);
+    if (need) {
+      const sev = str(need.top_severity) || "watch";
+      return [sev, sev === "critical" ? "Urgent" : sev === "warning" ? "Needs a talk" : "Keep an eye"];
+    }
+    if (goodIds.has(pid)) return ["good", "Good news"];
+    return ["calm", "Content"];
+  };
 
   return (
-    <div className="sl-room sl-room--cinematic md-desk bbc-meet">
-      <header className="bbc-meet-head">
-        <div className="bbc-meet-head__title">
-          <span className="bbc-label">GM office · relationship desk</span>
+    <div className="sl-room sl-room--cinematic mtg1">
+      <header className="mtg1-head">
+        <div className="mtg1-head__title">
+          <span className="bbc-label">GM office · player meetings</span>
           <h2 className="bbc-h">Player Meetings</h2>
-          <p>Who needs a conversation, why it matters, and which talk fixes it.</p>
         </div>
-        <div className="bbc-tally" role="list">
+        <div className="mtg1-tally" role="list">
           {[
+            ["request", "Asked to see you", requests.length],
             ["critical", "Urgent", summary.critical],
             ["warning", "Needs a talk", summary.warning],
-            ["request", "Asked to see you", requests.length],
             ["good", "Good news", goodNews.length],
             ["calm", "Content", summary.content],
           ].map(([tone, label, value]) => (
-            <div key={tone} role="listitem" className={`bbc-tally__item is-${tone}${Number(value) ? "" : " is-zero"}`}>
+            <div key={tone} role="listitem" className={`mtg1-tally__item is-${tone}`}>
               <strong>{Number(value) || 0}</strong>
               <span>{label}</span>
             </div>
@@ -3816,290 +3617,96 @@ function PlayerMeetingsPanel({
         </div>
       </header>
 
-      <MeetingOutcomePanel outcome={lastOutcome} onDismiss={() => setLastOutcome(null)} />
-      {notice ? <p className="sl-notice">{notice}</p> : null}
-
-      <div className="bbc-meet-grid">
-        <div className="bbc-meet-main">
-          {requests.length ? (
-            <section className="bbc-meet-sec">
-              <div className="bbc-sechead">
-                <h3 className="bbc-h bbc-h--sm">He asked to see you</h3>
-                <span className="bbc-count">{requests.length}</span>
-              </div>
-              <div className="bbc-requests">
-                {requests.map((req) => {
-                  const tone = str(req.tone) || "neutral";
-                  const pid = str(req.player_id || req.actor_id);
-                  const conv = asObject(req.conversation);
-                  const quote = asArray(req.dialogue).find(
-                    (d) => str(d?.speaker) && !["GM", "You", "narration"].includes(str(d.speaker))
-                  );
-                  return (
-                    <article key={str(req.id)} className={`bbc-paper bbc-request is-${tone}`}>
-                      <div className="bbc-face" style={{ "--bbc-face": "112px" }}>
-                        <PlayerHeadshot player={portraitOf(pid)} size="lg" preferPhoto />
-                      </div>
-                      <div className="bbc-request__body">
-                        <span className={`bbc-stamp is-${tone}`}>
-                          {tone === "positive" ? "Good news" : tone === "negative" ? "Complaint" : "Request"} · {meetingKindLabel(req.kind)}
-                        </span>
-                        <button type="button" className="bbc-namelink" onClick={() => openPlayer(pid)}>
-                          {str(req.player_name || "Player")}
-                        </button>
-                        <strong className="bbc-request__head">{str(req.title)}</strong>
-                        {req.summary ? <p>{str(req.summary)}</p> : null}
-                        {quote ? (
-                          <blockquote>
-                            <em>{str(quote.speaker)}:</em> “{str(quote.text)}”
-                          </blockquote>
-                        ) : null}
-                        {conv.stakes ? <p className="bbc-stakes">{str(conv.stakes)}</p> : null}
-                        <div className="bbc-request__acts">
-                          {req.conversation ? (
-                            <button
-                              type="button"
-                              className="md-choice md-choice--open bbc-go"
-                              disabled={busy}
-                              onClick={() => openRequestRoom(req)}
-                            >
-                              <strong>Bring him in →</strong>
-                              <span>
-                                {str(conv.mood || "")}
-                                {conv.stature_label ? ` · ${str(conv.stature_label)}` : ""}
-                              </span>
-                            </button>
-                          ) : (
-                            asArray(req.choices).map((c) => (
-                              <button
-                                key={str(c.id)}
-                                type="button"
-                                className="md-choice bbc-go"
-                                disabled={busy}
-                                onClick={() => handleResolveRequest(str(req.id), str(c.id))}
-                              >
-                                <strong>{str(c.label)}</strong>
-                                {c.detail || c.description ? <span>{str(c.detail || c.description)}</span> : null}
-                              </button>
-                            ))
-                          )}
-                        </div>
-                      </div>
-                    </article>
-                  );
-                })}
-              </div>
-            </section>
-          ) : null}
-
-          <section className="bbc-meet-sec">
-            <div className="bbc-sechead">
-              <h3 className="bbc-h bbc-h--sm">Problems to fix</h3>
-              <span className="bbc-count is-bad">{needs.length}</span>
-              <span className="bbc-sechead__note">Worst first. Each fix opens the meeting that addresses it.</span>
-            </div>
-            {sortedNeeds.length ? (
-              <div className="bbc-problems">
-                {sortedNeeds.map((row) => {
-                  const rel = asObject(row.relationship);
-                  const sev = str(row.top_severity) || "watch";
-                  return (
-                    <article key={str(row.player_id)} className={`bbc-paper bbc-problem is-${sev}`}>
-                      <div className="bbc-problem__who">
-                        <div className="bbc-face" style={{ "--bbc-face": "88px" }}>
-                          <PlayerHeadshot player={portraitOf(str(row.player_id))} size="lg" preferPhoto />
-                        </div>
-                        <div className="bbc-problem__id">
-                          <button type="button" className="bbc-namelink" onClick={() => openPlayer(row.player_id)}>
-                            {str(row.player_name)}
-                          </button>
-                          <span>
-                            {str(row.position)} · {row.age} · OVR {row.overall}
-                          </span>
-                          <SeverityPill severity={row.top_severity} />
-                        </div>
-                        <div className="bbc-problem__meters">
-                          {[
-                            ["Morale", rel.morale],
-                            ["Trust", rel.gm_trust],
-                            ["Role", rel.role_satisfaction],
-                          ].map(([label, v]) => (
-                            <div key={label} className="bbc-problem__meter">
-                              <span>{label}</span>
-                              <MiniMeter value={v} />
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                      <ul className="bbc-issues">
-                        {asArray(row.issues).map((iss, i) => (
-                          <MeetingIssueRow
-                            key={`${str(iss.code)}-${i}`}
-                            item={iss}
-                            busy={busy}
-                            onFix={(iid) => handleStart(str(row.player_id), iid)}
-                          />
-                        ))}
-                        {row.requested_meeting && !asArray(row.issues).length ? (
-                          <li className="md-issue is-watch">
-                            <div>
-                              <strong>Asked for a meeting</strong>
-                              <p>Answer his request above.</p>
-                            </div>
-                          </li>
-                        ) : null}
-                      </ul>
-                    </article>
-                  );
-                })}
-              </div>
-            ) : (
-              <div className="bbc-paper bbc-calm">
-                <strong>No problems on the desk</strong>
-                <span>Nobody on the roster has a grievance that needs a meeting right now.</span>
-              </div>
-            )}
-          </section>
-        </div>
-
-        <aside className="bbc-meet-side">
-          <section className="bbc-meet-sec">
-            <div className="bbc-sechead">
-              <h3 className="bbc-h bbc-h--sm">Good news</h3>
-              <span className="bbc-count is-good">{goodNews.length}</span>
-            </div>
-            {goodNews.length ? (
-              <div className="bbc-goods">
-                {goodNews.map((row) => (
-                  <article key={str(row.player_id)} className="bbc-paper bbc-good">
-                    <div className="bbc-good__who">
-                      <div className="bbc-face" style={{ "--bbc-face": "72px" }}>
-                        <PlayerHeadshot player={portraitOf(str(row.player_id))} size="lg" preferPhoto />
-                      </div>
-                      <div>
-                        <button type="button" className="bbc-namelink" onClick={() => openPlayer(row.player_id)}>
-                          {str(row.player_name)}
-                        </button>
-                        <span>
-                          {str(row.position)} · {row.age} · OVR {row.overall}
-                          {row.ovr_trend === "up" ? " ↑" : ""}
-                        </span>
-                      </div>
-                    </div>
-                    <ul className="bbc-issues">
-                      {asArray(row.openings).map((op, i) => (
-                        <MeetingIssueRow
-                          key={`${str(op.code)}-${i}`}
-                          item={{ ...op, severity: "good" }}
-                          busy={busy}
-                          onFix={(iid) => handleStart(str(row.player_id), iid)}
-                        />
-                      ))}
-                    </ul>
-                  </article>
-                ))}
-              </div>
-            ) : (
-              <div className="bbc-paper bbc-calm">
-                <strong>Nothing to celebrate yet</strong>
-                <span>Hot streaks, extension windows and room leaders show up here.</span>
-              </div>
-            )}
-          </section>
-
-          <section className="bbc-meet-sec">
-            <div className="bbc-sechead">
-              <h3 className="bbc-h bbc-h--sm">Promises you owe</h3>
-              <span className="bbc-count">{activePromises.length}</span>
-            </div>
-            {activePromises.length ? (
-              <ul className="bbc-promises">
-                {activePromises.map((p) => {
-                  const left = p.games_remaining != null ? Number(p.games_remaining) : null;
-                  const who = roster.find((r) => str(r.player_id) === str(p.player_id));
-                  return (
-                    <li
-                      key={str(p.id || `${p.player_id}-${p.type}`)}
-                      className={`bbc-paper bbc-promise${left != null && left <= 3 ? " is-due" : ""}`}
-                    >
-                      <div className="bbc-face" style={{ "--bbc-face": "48px" }}>
-                        <PlayerHeadshot player={portraitOf(str(p.player_id))} size="lg" preferPhoto />
-                      </div>
-                      <div>
-                        <strong>{str(who?.player_name || p.player_name || "Player")}</strong>
-                        <span>{str(p.description || p.type)}</span>
-                      </div>
-                      <em>{left != null ? `${left} GP left` : "Open"}</em>
-                    </li>
-                  );
-                })}
-              </ul>
-            ) : (
-              <p className="bbc-quiet">You haven't promised anyone anything. Promises made in meetings are tracked here.</p>
-            )}
-          </section>
-        </aside>
-      </div>
-
-      <section className="md-section bbc-meet-roster">
-        <div className="md-section__bar">
-          <div className="bbc-sechead">
-            <h3 className="bbc-h bbc-h--sm">Full roster</h3>
-            <span className="bbc-count">{roster.length}</span>
-          </div>
+      <div className="mtg1-grid">
+        <aside className="mtg1-list" aria-label="Players">
           <input
             type="search"
-            className="sl-input"
+            className="sl-input mtg1-search"
             placeholder="Find a player…"
             value={rosterQuery}
             onChange={(e) => setRosterQuery(e.target.value)}
           />
-        </div>
-        <div className="md-table" role="table">
-          <div className="md-table__row md-table__row--head" role="row">
-            <span>Player</span>
-            <span>OVR</span>
-            <span>Morale</span>
-            <span>Trust</span>
-            <span>Role</span>
-            <span>Status</span>
-          </div>
-          {visibleRoster.map((row) => {
-            const rel = asObject(row.relationship);
-            const top = asArray(row.issues)[0] || asArray(row.openings)[0];
-            return (
-              <button
-                key={str(row.player_id)}
-                type="button"
-                role="row"
-                className={`md-table__row mood-${str(row.mood) || "neutral"}`}
-                onClick={() => openPlayer(row.player_id)}
-                onMouseEnter={() => loadPlayerDetail(str(row.player_id), { background: true })}
-              >
-                <span className="md-table__who">
-                  <span className="bbc-face" style={{ "--bbc-face": "34px" }}>
-                    <PlayerHeadshot player={portraitOf(str(row.player_id))} size="lg" preferPhoto showFlag={false} />
+          <div className="mtg1-rows">
+            {listRows.map((row) => {
+              const pid = str(row.player_id);
+              const rel = asObject(row.relationship);
+              const [tone, label] = flagOf(row);
+              const top = asArray(row.issues)[0] || asArray(row.openings)[0];
+              const owed = promiseCount.get(pid) || 0;
+              return (
+                <button
+                  key={pid}
+                  type="button"
+                  className={`mtg1-row is-${tone}${pid === str(selectedPlayerId) ? " is-active" : ""}`}
+                  onClick={() => openPlayer(pid)}
+                  onMouseEnter={() => loadPlayerDetail(pid, { background: true })}
+                >
+                  <span className="bbc-face" style={{ "--bbc-face": "46px" }}>
+                    <PlayerHeadshot player={portraitOf(pid)} size="lg" preferPhoto showFlag={false} />
                   </span>
-                  <strong>{str(row.player_name)}</strong>
-                  <em>
-                    {str(row.position)} · {row.age}
-                  </em>
-                </span>
-                <span>
-                  {row.overall}
-                  {row.ovr_trend === "up" ? " ↑" : row.ovr_trend === "down" ? " ↓" : ""}
-                </span>
-                <MiniMeter value={rel.morale} />
-                <MiniMeter value={rel.gm_trust} />
-                <MiniMeter value={rel.role_satisfaction} />
-                <span className="md-table__status">{top ? str(top.headline) : "Content"}</span>
-              </button>
-            );
-          })}
-          {!visibleRoster.length ? <p className="sl-muted">No players match that search.</p> : null}
-        </div>
-      </section>
+                  <span className="mtg1-row__body">
+                    <strong>{str(row.player_name)}</strong>
+                    <em>
+                      {str(row.position)} · {row.age} · OVR {row.overall}
+                      {row.ovr_trend === "up" ? " ↑" : row.ovr_trend === "down" ? " ↓" : ""}
+                    </em>
+                    <small>{top ? str(top.headline) : "No issues"}{owed ? ` · ${owed} promise${owed === 1 ? "" : "s"}` : ""}</small>
+                  </span>
+                  <span className="mtg1-row__side">
+                    <span className={`mtg1-flag is-${tone}`}>{label}</span>
+                    <span className="mtg1-row__meters">
+                      <MiniMeter value={rel.morale} />
+                      <MiniMeter value={rel.gm_trust} />
+                    </span>
+                  </span>
+                </button>
+              );
+            })}
+            {!listRows.length ? <p className="sl-muted">No players match that search.</p> : null}
+          </div>
+        </aside>
+
+        <section className="mtg1-pane" aria-label="Selected player">
+          {pane || (
+            <div className="bbc-paper bbc-calm">
+              <strong>Pick a player</strong>
+              <span>Choose anyone on the left to see how he feels, what needs fixing and what you can talk about.</span>
+            </div>
+          )}
+          {!pane ? <MeetingOutcomePanel outcome={lastOutcome} onDismiss={() => setLastOutcome(null)} /> : null}
+          {!pane && notice ? <p className="sl-notice">{notice}</p> : null}
+        </section>
+      </div>
+      <LeagueMeetings rows={asArray(meetingsPayload?.league_meetings)} />
     </div>
+  );
+}
+
+/** What the other clubs have been talking to their players about. */
+function LeagueMeetings({ rows }) {
+  if (!rows.length) return null;
+  const change = (row) =>
+    [["morale", "Morale"], ["confidence", "Confidence"], ["gm_trust", "Trust in GM"]]
+      .map(([k, label]) => [label, Math.round(Number(asObject(row.changes)[k]) || 0)])
+      .filter(([, n]) => n);
+  return (
+    <details className="mtg1-league">
+      <summary>Around the league <em>{rows.length} recent meetings</em></summary>
+      <ul>
+        {rows.map((row) => (
+          <li key={str(row.id)}>
+            <strong>{str(row.player_name)} <em>{str(row.team_abbr || row.team_name)}</em></strong>
+            <span>{str(row.title)}{row.answer ? `: ${str(row.answer)}` : ""}</span>
+            {row.result ? <small>{str(row.result)}</small> : null}
+            <span className="mtg1-league__fx">
+              {change(row).map(([label, n]) => (
+                <b key={label} className={n > 0 ? "is-good" : "is-critical"}>{label} {n > 0 ? `+${n}` : `−${Math.abs(n)}`}</b>
+              ))}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </details>
   );
 }
 
@@ -4109,12 +3716,6 @@ function meterTone(v) {
   if (n < 35) return "critical";
   if (n < 55) return "warning";
   return "good";
-}
-
-function SeverityPill({ severity }) {
-  const s = str(severity) || "watch";
-  const label = s === "critical" ? "Urgent" : s === "warning" ? "Needs a talk" : s === "good" ? "Opportunity" : "Keep an eye";
-  return <span className={`md-pill md-pill--${s}`}>{label}</span>;
 }
 
 function MiniMeter({ value }) {
@@ -4200,7 +3801,7 @@ function StoryImpactReport({ report }) {
                     {delta ? ` (${delta > 0 ? "+" : ""}${delta})` : ""}
                   </span>
                   {asArray(row.modifiers).slice(0, 1).map((m, i) => (
-                    <em key={i}>{str(m.reason || m.source || "Storyline")}</em>
+                    <em key={i}>{str(m.label || m.reason || "Recent events")}</em>
                   ))}
                 </div>
               );
@@ -4321,7 +3922,6 @@ export default function StorylinesScreen() {
   const [search, setSearch] = useState("");
   const [openCaseId, setOpenCaseId] = useState(null);
   const [pinnedCase, setPinnedCase] = useState(null);
-  const [activeTab, setActiveTab] = useState("details");
   const [busyChoice, setBusyChoice] = useState("");
   const [actionNotice, setActionNotice] = useState("");
   const [pressOutcome, setPressOutcome] = useState(null);
@@ -4379,7 +3979,6 @@ export default function StorylinesScreen() {
       setDepartment(isTradeDeskStory(match) ? "trade_desk" : "front_page");
       setFilter("all");
       setOpenCaseId(match.id);
-      setActiveTab("details");
       return;
     }
     const synthetic = finalizeStory(
@@ -4405,14 +4004,12 @@ export default function StorylinesScreen() {
     setPinnedCase(synthetic);
     setDepartment("front_page");
     setOpenCaseId(synthetic.id);
-    setActiveTab("details");
   }, [stories, franchiseState]);
 
   const openStory = useCallback((id) => {
     if (!id) return;
     setPinnedCase(null);
     setOpenCaseId(id);
-    setActiveTab("details");
     if (typeof window !== "undefined") {
       window.requestAnimationFrame(() => {
         scrollWithinPane(caseRef.current, "start");
@@ -4450,11 +4047,6 @@ export default function StorylinesScreen() {
     () => deskStories.filter((s) => s.requiresAction || choicesMap.has(s.storylineId) || choicesMap.has(s.id)),
     [deskStories, choicesMap]
   );
-  const yourTeamCount = deskStories.filter((s) => s.isUserTeam).length;
-
-  const orgPressure = asObject(franchiseState?.conduct_org_pressure);
-  const userOrg =
-    orgPressure[userTeamId(franchiseState)] || orgPressure[str(franchiseState?.user_team_id || "")] || null;
 
   const narrativeUniverse = asObject(franchiseState?.narrative_universe);
   // Bench Buzz feature desks (Three Stars / Mailbag / Hot Seat / Rumour Ledger). Rides on
@@ -4615,6 +4207,8 @@ export default function StorylinesScreen() {
     return leagueProspectLeaderboard.filter((p) => p.team_id === uid);
   }, [leagueProspectLeaderboard, franchiseState]);
 
+  const social = useMemo(() => socialStats(socialPosts, userTeamId(franchiseState)), [socialPosts, franchiseState]);
+  const socialClub = str(teamLabel(franchiseState)).split(/\s+/).pop();
   const redditPulse = useMemo(
     () => fanPulseTrend(narrativeUniverse?.reddit_engagement_pulse),
     [narrativeUniverse]
@@ -4679,19 +4273,6 @@ export default function StorylinesScreen() {
     return filtered.filter((s) => s.id !== leadStory.id);
   }, [filtered, leadStory]);
 
-  const tickerItems = useMemo(() => {
-    const pool = department === "trade_desk" ? tradeStories : narrativeStories;
-    const fromHub = buildHubStoryTicker(
-      { ...franchiseState, storyline_events: pool.map((s) => s.raw || s) },
-      { limit: 16 }
-    );
-    if (fromHub.length) {
-      const byId = new Map(pool.map((s) => [s.id, s]));
-      return fromHub.map((row) => byId.get(row.id) || { id: row.id, headline: row.headline, categoryKey: "" });
-    }
-    return pool.slice(0, 14);
-  }, [department, narrativeStories, tradeStories, franchiseState]);
-
   const selected = openCase;
   const selectedDossier = playerDossiers.find((d) => str(d.player_id) === str(selected?.playerId)) || null;
 
@@ -4711,11 +4292,6 @@ export default function StorylinesScreen() {
       .sort((a, b) => b.score - a.score)
       .map((r) => r.s);
   }, [selected, stories]);
-
-  const leagueRumours = useMemo(
-    () => stories.filter((s) => isRumourStory(s) && s.id !== selected?.id).slice(0, 10),
-    [stories, selected]
-  );
 
   const selectedChoice = selected ? choicesMap.get(selected.storylineId) || choicesMap.get(selected.id) : null;
 
@@ -4842,47 +4418,7 @@ export default function StorylinesScreen() {
     [stories, selected, narrativeUniverse]
   );
 
-  const keyFactors = useMemo(() => {
-    if (!selected) return [];
-    const items = [];
-    if (selected.impactReason) items.push(selected.impactReason);
-    if (selected.cause) items.push(selected.cause);
-    asArray(selected.recoveryConditions).forEach((r) => items.push(r));
-    Object.entries(selected.evidence || {})
-      .filter(([, v]) => v != null && typeof v !== "object")
-      .slice(0, 3)
-      .forEach(([k, v]) => items.push(`${formatEffectLabel(k)}: ${v}`));
-    if (!items.length) items.push(deriveFollowUp(selected));
-    return items.slice(0, 6);
-  }, [selected]);
-
-  const parties = useMemo(() => {
-    if (!selected) return [];
-    const list = [];
-    if (selected.playerName) list.push({ label: "Player", name: selected.playerName });
-    if (selected.teamName) list.push({ label: "Team", name: selected.teamName });
-    if (selected.culpritPlayerName && selected.culpritPlayerName !== selected.playerName)
-      list.push({ label: "Central figure", name: selected.culpritPlayerName });
-    if (selected.fromTeamName) list.push({ label: "From", name: selected.fromTeamName });
-    if (selected.toTeamName) list.push({ label: "To", name: selected.toTeamName });
-    if (selected.reporterName)
-      list.push({
-        label: "Reporter",
-        name: `${selected.reporterName}${selected.outletName ? ` (${selected.outletName})` : ""}`,
-      });
-    if (selected.sourceLabel && !selected.reporterName) list.push({ label: "Source", name: selected.sourceLabel });
-    return list;
-  }, [selected]);
-
   // Only scalar evidence reads as a number tile ("[object Object]" otherwise).
-  const caseEvidence = useMemo(
-    () =>
-      Object.entries(asObject(selected?.evidence)).filter(
-        ([, v]) => v != null && v !== "" && (typeof v === "number" || typeof v === "string")
-      ),
-    [selected]
-  );
-
   // Trade rows put "BOS receives: … EDM receives: … Context: …" in one run-on string; the
   // trade board already shows the assets, so only the context sentence stays as prose.
   const caseContext = useMemo(() => {
@@ -4896,22 +4432,19 @@ export default function StorylinesScreen() {
     return { label: "", text };
   }, [selected]);
 
-  const infoRows = useMemo(() => {
-    if (!selected) return [];
-    const rows = [];
-    if (selected.informationStatus) rows.push(["Information status", formatEffectLabel(selected.informationStatus)]);
-    if (credibilityLabel(selected.credibility)) rows.push(["Evidence strength", credibilityLabel(selected.credibility)]);
-    if (knowledgeLevelLabel(selected.publicKnowledgeLevel))
-      rows.push(["Public visibility", knowledgeLevelLabel(selected.publicKnowledgeLevel)]);
-    if (selected.sourceLabel) rows.push(["Leaked by", selected.sourceLabel]);
-    return rows;
-  }, [selected]);
-
   const choiceOptions = selected
     ? asArray(selectedChoice?.action_options).length
       ? selectedChoice.action_options
       : selected.actionOptions
     : [];
+
+  const caseLinks = [];
+  if (openCase && /\b(TV deal|TV rights|CBA|lockout)\b/i.test(openCase.headline || "")) {
+    caseLinks.push({ label: "Go to the Negotiation Table", note: "Counter offers, compare bids and sign.", onClick: () => setScreen(SCREENS.NEGOTIATIONS) });
+  }
+  if (openCase?.pressConferenceId && pressQueue.some((p) => str(p.id) === str(openCase.pressConferenceId))) {
+    caseLinks.push({ label: "Answer the reporters", note: "They want your side in the Press Room.", onClick: () => { setOpenCaseId(null); setDepartment("press_room"); } });
+  }
 
   const leadChoice = leadStory
     ? choicesMap.get(leadStory.storylineId) || choicesMap.get(leadStory.id) || null
@@ -4922,9 +4455,36 @@ export default function StorylinesScreen() {
       : asArray(leadStory.actionOptions)
     : [];
 
+  const utid = String(franchiseState?.user_team_id ?? "");
+  const lockerPulse = collectLockerPulse(franchiseState, { limit: 24 });
+  // Red numbers: something needs you. Grey numbers: how much there is to read.
+  const urgentCounts = {
+    player_meetings: meetingAlertCount,
+    press_room: pressQueue.length,
+    mailbag: asArray(benchBuzzFeatures?.mailbag?.letters).filter((l) => l && !l.answered).length,
+  };
+  const plainCounts = {
+    front_page: narrativeStories.length,
+    trade_desk: tradeStories.length,
+    consequences: asArray(narrativeUniverse?.team_sanctions).filter((s) => s && s.active !== false && (s.is_user != null ? s.is_user : String(s.team_id ?? "") === utid)).length,
+    locker_room: lockerPulse.lifeStories.length + stories.filter((s) => s.categoryKey === "personal_life" || s.categoryKey === "locker_room").length,
+  };
+  const activeGroup = DEPARTMENT_GROUPS.find((g) => g.desks.includes(department)) || DEPARTMENT_GROUPS[0];
+  const goToDesk = (id) => {
+    setDepartment(id);
+    setFilter("all");
+    setOpenCaseId(null);
+  };
+  const elsewhere = [
+    tradeStories.length && department !== "trade_desk" ? ["trade_desk", `${tradeStories.length} trades around the league`] : null,
+    ["rankings", "Who is hot and who is cold"],
+    ["awards_race", "Who leads each award race"],
+    ["prospect_leaderboard", "The best prospects in hockey"],
+    ["social", "What fans are saying"],
+  ].filter(Boolean).slice(0, 4);
+
   return (
-    <div className="nhlcal-sl-root storylines-skin sl-gossip">
-      {null}
+    <div className="nhlcal-sl-root storylines-skin sl-gossip bzz-root">
 
       <div className="sl-atmos" aria-hidden />
 
@@ -4938,8 +4498,8 @@ export default function StorylinesScreen() {
           <div className="sl-breaking__card" onClick={(e) => e.stopPropagation()}>
             <div className="sl-breaking__strip">
               <i aria-hidden />
-              <strong>Breaking · {str(activeBreaking.level || "major").replace(/_/g, " ")}</strong>
-              {pendingBreaking.length > 1 ? <span>{pendingBreaking.length} alerts queued</span> : null}
+              <strong>Breaking news</strong>
+              {pendingBreaking.length > 1 ? <span>{pendingBreaking.length - 1} more after this</span> : null}
             </div>
             <div className="sl-breaking__body">
               <h2>{str(activeBreaking.headline || "Major league development")}</h2>
@@ -4976,106 +4536,39 @@ export default function StorylinesScreen() {
       ) : null}
 
       <div className="sl-app">
-        {/* ---------- command bar ---------- */}
-        <header className="sl-command">
-          <div className="sl-command__crest">
-            {(() => {
-              const logo =
-                resolveFranchiseTeamLogo(
-                  { team_id: userTeamId(franchiseState), team_name: teamLabel(franchiseState) },
-                  teamLabel(franchiseState)
-                ) || "";
-              return logo ? <img src={logo} alt="" /> : <strong>{playerInitials(teamLabel(franchiseState))}</strong>;
-            })()}
-          </div>
-          <div className="sl-command__id">
-            <h1 className="sl-nameplate">The Bench Buzz</h1>
-            <p className="sl-command__sub">
-              <span>{prettyDate(calendarLabel(franchiseState))}</span>
-              <span>Home edition: {teamLabel(franchiseState)}</span>
-              <span>{narrativeStories.length} stories · {tradeStories.length} deals · {yourTeamCount} about you</span>
-            </p>
-          </div>
+        {/* ---------- top bar: where you are, five subjects, and what is waiting on you ---------- */}
+        <header className="bzz-top">
+          <button type="button" className="bzz-hub" onClick={() => setScreen?.(SCREENS.HUB)}>Hub</button>
+          <h1>The Bench Buzz</h1>
+          <nav aria-label="Subjects">
+            {DEPARTMENT_GROUPS.map((g) => {
+              const n = g.desks.reduce((s, id) => s + (urgentCounts[id] || 0), 0);
+              return (
+                <button key={g.id} type="button" className={activeGroup.id === g.id ? "is-on" : ""} aria-pressed={activeGroup.id === g.id} onClick={() => goToDesk(g.desks.find((id) => urgentCounts[id]) || g.desks[0])}>
+                  {g.label}
+                  {n ? <i>{n}</i> : null}
+                </button>
+              );
+            })}
+          </nav>
           {pendingDecisions.length ? (
             <button
               type="button"
-              className="sl-desk-sticker"
+              className="bzz-go"
               onClick={() => { setDepartment("front_page"); setFilter("team"); openStory(pendingDecisions[0].id); }}
             >
-              <strong>{pendingDecisions.length}</strong>
-              <span>waiting on your call</span>
+              {pendingDecisions.length} waiting on your call
             </button>
           ) : null}
-          <nav className="sl-command__nav" aria-label="Navigation">
-            <button type="button" onClick={() => setScreen?.(SCREENS.CALENDAR)}>Calendar</button>
-            <button type="button" onClick={() => setScreen?.(SCREENS.HUB)}>Hub</button>
-          </nav>
         </header>
 
-        {/* ---------- ticker ---------- */}
-        {tickerItems.length && department !== "prospect_pools" && department !== "prospect_leaderboard" ? (
-          <div className="sl-ticker" aria-label="League wire">
-            <div className="sl-ticker__flag">
-              <span className="sl-ticker__dot" aria-hidden />
-              {department === "trade_desk" ? "Trade wire" : "Story wire"}
-            </div>
-            <div className="sl-ticker__viewport">
-              <div className="sl-ticker__track">
-                {[...tickerItems, ...tickerItems].map((s, i) => (
-                  <button
-                    key={`${s.id}-${i}`}
-                    type="button"
-                    className="sl-ticker__item"
-                    onClick={() => {
-                      setDepartment(isTradeDeskStory(s) ? "trade_desk" : "front_page");
-                      setFilter("all");
-                      openStory(s.id);
-                    }}
-                  >
-                    <i style={{ color: categoryMeta(s).accent }}>{categoryMeta(s).label}</i>
-                    {s.headline}
-                    <span className="sl-ticker__sep">◆</span>
-                  </button>
-                ))}
-              </div>
-            </div>
-          </div>
-        ) : null}
-
-        {/* ---------- departments ---------- */}
-        <nav className="sl-depts" aria-label="Media departments">
-          {DEPARTMENTS.map((d) => {
-            let count = 0;
-            if (d.id === "front_page") count = narrativeStories.length;
-            if (d.id === "trade_desk") count = tradeStories.length;
-            if (d.id === "player_meetings") count = meetingAlertCount;
-            if (d.id === "consequences") {
-              const utid = String(franchiseState?.user_team_id ?? "");
-              count = asArray(narrativeUniverse?.team_sanctions).filter((s) => s && s.active !== false && (s.is_user != null ? s.is_user : String(s.team_id ?? "") === utid)).length;
-            }
-            if (d.id === "press_room") count = pressQueue.length;
-            if (d.id === "mailbag") count = asArray(benchBuzzFeatures?.mailbag?.letters).filter((l) => l && !l.answered).length;
-            if (d.id === "locker_room") {
-              const pulse = collectLockerPulse(franchiseState, { limit: 24 });
-              const roomStories = stories.filter(
-                (s) => s.categoryKey === "personal_life" || s.categoryKey === "locker_room"
-              ).length;
-              const triggers = asArray(narrativeUniverse?.recent_universe_events).length;
-              count = pulse.lifeStories.length + roomStories + Math.min(triggers, 8);
-            }
+        <nav className="bzz-desks" aria-label={activeGroup.label}>
+          {activeGroup.desks.map((id) => {
+            const n = urgentCounts[id] || plainCounts[id] || 0;
             return (
-              <button
-                key={d.id}
-                type="button"
-                className={department === d.id ? "is-active" : ""}
-                onClick={() => {
-                  setDepartment(d.id);
-                  setFilter("all");
-                  setOpenCaseId(null);
-                }}
-              >
-                {d.label}
-                {count > 0 ? <sup className="sl-dept-count">{count}</sup> : null}
+              <button key={id} type="button" className={department === id ? "is-on" : ""} aria-pressed={department === id} onClick={() => goToDesk(id)}>
+                {DEPARTMENTS.find((d) => d.id === id)?.label}
+                {n ? <small>{n}</small> : null}
               </button>
             );
           })}
@@ -5101,8 +4594,8 @@ export default function StorylinesScreen() {
         {!hasBackend ? (
           <EmptyPanel
             kicker="League wire · idle"
-            title="No coverage yet"
-            body="Advance the calendar and the newsroom will start filing from backend storylines."
+            title="No news yet"
+            body="Play a few days and the first stories show up here."
           />
         ) : department === "rankings" ? (
           <PlayerRankings
@@ -5132,243 +4625,111 @@ export default function StorylinesScreen() {
             emptyState={
               <EmptyPanel
                 kicker="Locker room"
-                title="No culture data yet"
-                body="Advance the calendar to sync locker-room metrics. If you just finished a meeting, sim a day to reload the room."
+                title="Nothing from the room yet"
+                body="Play a day and you will see how the players are getting along."
               />
             }
           />
         ) : department === "consequences" ? (
           <FalloutBoard narrativeUniverse={narrativeUniverse} stories={stories} onOpenStory={openStory} franchiseState={franchiseState} />
         ) : department === "social" ? (
-          <>
-          <SocialPulse posts={socialPosts} userTid={userTeamId(franchiseState)} teamLabel={str(franchiseState?.user_team_name || "").split(/\s+/).pop()} sub={socialSubTab} />
-          <div className="sl-two sx-layout">
-            <div>
-              <div className="sl-subtabs">
-                {[
-                  { id: "puckr", label: "Puckr" },
-                  { id: "icehole", label: "IceHole" },
-                  { id: "burner", label: "Burner" },
-                ].map((tab) => (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    className={socialSubTab === tab.id ? "is-active" : ""}
-                    onClick={() => setSocialSubTab(tab.id)}
-                  >
-                    {tab.label}
-                  </button>
-                ))}
+          <section className="sn dk">
+            <header className="sn-mast">
+              <div>
+                <h2>{socialSubTab === "icehole" ? "Fan forums" : socialSubTab === "watch" || socialSubTab === "burner" ? "The secret side" : "Today in hockey"}</h2>
+                <Tabs label="Social pages" value={socialSubTab} onChange={setSocialSubTab} items={SOCIAL_TABS} />
               </div>
+              <dl>
+                <div><dt>{socialClub ? `${socialClub} fans` : "Fan mood"}</dt><dd>{moodLabel(social.mood)}</dd></div>
+              </dl>
+            </header>
 
-              {socialSubTab !== "burner" ? (
-                <div className="sl-pills">
-                  {[
-                    ["all", "All"],
-                    ["mine", "My team"],
-                    ["players", "Players"],
-                    ["games", "Games"],
-                    ["trades", "Trades"],
-                    ["rumors", "Rumors"],
-                    ["draft", "Draft"],
-                    ["fa", "Free agency"],
-                    ["deadline", "Deadline"],
-                    ["wjc", "World Juniors"],
-                  ].map(([id, label]) => (
-                    <button key={id} type="button" className={feedTab === id ? "is-active" : ""} onClick={() => { setAuthorFilter(""); setFeedTab(id); }}>
-                      {label}
-                    </button>
-                  ))}
-                </div>
-              ) : null}
+            {socialSubTab === "puckr" || socialSubTab === "icehole" ? (
+              <div className="sn-filter">
+                <Tabs label="Topic" value={feedTab} onChange={(id) => { setAuthorFilter(""); setFeedTab(id); }} items={FEED_TABS} />
+                {socialSubTab === "icehole" && redditSubPills.length > 1 ? (
+                  <label>Forum
+                    <select value={redditSubFilter} onChange={(e) => setRedditSubFilter(e.target.value)}>
+                      {redditSubPills.map((pill) => <option key={pill} value={pill}>{pill === "all" ? "All forums" : pill}</option>)}
+                    </select>
+                  </label>
+                ) : null}
+              </div>
+            ) : null}
 
-              {socialSubTab === "puckr" ? (
-                <div className="sl-feed">
-                  {feedError ? <p className="burner-error">{feedError}</p> : null}
-                  {authorFilter ? (
-                    <div className="psx-author-bar">
-                      <span>Showing posts by one player</span>
-                      <button type="button" className="psx-linkbtn" onClick={() => setAuthorFilter("")}>Show everyone</button>
-                    </div>
-                  ) : null}
-                  {socialPosts.length ? (
-                    socialPosts.map((post, i) => (
-                      <SocialPostCard
-                        key={post.id}
-                        post={post}
-                        index={i}
-                        onAuthor={(pid) => setAuthorFilter(pid)}
-                        onOpen={(p) => {
-                          const match = stories.find((st) => st.id === p.storyId || st.storylineId === p.storyId);
-                          if (match) {
-                            setDepartment(isTradeDeskStory(match) ? "trade_desk" : "front_page");
-                            setFilter("all");
-                          } else {
-                            setDepartment("front_page");
-                          }
-                          openStory(p.storyId);
-                        }}
-                      />
-                    ))
+            {socialSubTab === "burner" ? (
+              <BurnerPanel
+                sessionId={sessionId}
+                marketProfiles={narrativeUniverse?.market_profiles}
+                defaultMarketKey={userMarket?.market_key}
+                onPosted={() => refreshFranchise?.()}
+              />
+            ) : socialSubTab === "watch" ? (
+              <BurnerWatch
+                summary={liveSocialFeed?.player_social}
+                onMeet={(pid) => {
+                  setPendingMeetingPlayerId?.(pid);
+                  setDepartment("player_meetings");
+                }}
+              />
+            ) : (
+              <div className="sn-body">
+                <div className="sn-main">
+                  {feedError ? <p className="sn-alert">{feedError}</p> : null}
+                  {socialSubTab === "puckr" ? (
+                    <>
+                      {authorFilter ? <p className="sn-only">Only one player's posts. <button type="button" className="dk-btn" onClick={() => setAuthorFilter("")}>Show everyone</button></p> : null}
+                      {socialPosts.length ? (
+                        <FrontPage
+                          posts={socialPosts}
+                          onAuthor={(pid) => setAuthorFilter(pid)}
+                          onOpen={(p) => {
+                            const match = stories.find((st) => st.id === p.storyId || st.storylineId === p.storyId);
+                            setDepartment(match && isTradeDeskStory(match) ? "trade_desk" : "front_page");
+                            if (match) setFilter("all");
+                            openStory(p.storyId);
+                          }}
+                        />
+                      ) : <p className="dk-none">Nothing here yet. Games, trades, injuries and signings fill this page as you play days.</p>}
+                      {liveSocialFeed?.has_more_posts ? <button type="button" className="dk-btn" onClick={() => setFeedPage((pg) => pg + 1)}>Older stories</button> : null}
+                    </>
                   ) : (
-                    <EmptyPanel
-                      kicker="Puckr · quiet"
-                      title="No posts yet"
-                      body="The timeline fills as days are simulated: games, trades, injuries, signings, rumors, and whatever the players decide to post at 2 AM."
-                    />
+                    <>
+                      {redditThreads.length
+                        ? <ForumThreads threads={redditThreads} openId={expandedThreadId} onToggle={(id) => setExpandedThreadId((prev) => (prev === id ? null : id))} />
+                        : <p className="dk-none">No threads yet. Fans start them after games, trades and big stories.</p>}
+                      {liveThreads?.has_more_threads ? <button type="button" className="dk-btn" onClick={() => setThreadPage((pg) => pg + 1)}>Older threads</button> : null}
+                    </>
                   )}
-                  {liveSocialFeed?.has_more_posts ? (
-                    <button type="button" className="nhlcal-advance-button-secondary" onClick={() => setFeedPage((pg) => pg + 1)}>
-                      Load more
-                    </button>
-                  ) : null}
                 </div>
-              ) : null}
-
-              {socialSubTab === "icehole" ? (
-                <>
-                  <div className="sl-pills">
-                    {redditSubPills.map((pill) => (
-                      <button
-                        key={pill}
-                        type="button"
-                        className={redditSubFilter === pill ? "is-active" : ""}
-                        onClick={() => setRedditSubFilter(pill)}
-                      >
-                        {pill}
-                      </button>
-                    ))}
-                  </div>
-                  <div className="sl-feed">
-                    {redditThreads.length ? (
-                      redditThreads.map((thread) => (
-                        <div key={thread.id}>
-                          <button
-                            type="button"
-                            className={`sl-thread${thread.controversial ? " is-controversial" : ""}`}
-                            onClick={() => setExpandedThreadId((prev) => (prev === thread.id ? null : thread.id))}
-                          >
-                            <div className="sl-thread__meta">
-                              <span>{thread.subreddit}</span>
-                              <span className="sl-thread__flair">{thread.flair}</span>
-                              <span>{thread.upvotes.toLocaleString()} ↑</span>
-                              <span>{Math.round(thread.upvoteRatio * 100)}% upvoted</span>
-                              <span>{thread.commentCount} comments</span>
-                            </div>
-                            <h4>{thread.title}</h4>
-                            <p>{thread.body}</p>
-                            <div className="sl-thread__meta" style={{ marginTop: 8, marginBottom: 0 }}>
-                              <span>{thread.author}</span>
-                              <span>{thread.createdAt}</span>
-                            </div>
-                          </button>
-                          {expandedThreadId === thread.id && thread.comments.length ? (
-                            <div className="sl-comments">
-                              {thread.comments.map((c) => (
-                                <div key={c.id} className={`sl-comment${c.isRival ? " is-rival" : ""}`}>
-                                  <em>
-                                    {c.author}
-                                    {c.isRival ? " · rival fan" : ""} · {c.upvotes}↑
-                                  </em>
-                                  {c.text}
-                                  {asArray(c.replies).map((r) => (
-                                    <div key={r.id} className="sl-comment sl-comment--reply">
-                                      <em>{r.author} · {r.upvotes}↑</em>
-                                      {r.text}
-                                    </div>
-                                  ))}
-                                </div>
-                              ))}
-                            </div>
-                          ) : null}
-                        </div>
-                      ))
-                    ) : (
-                      <EmptyPanel
-                        kicker="IceHole · quiet"
-                        title="No threads yet"
-                        body="Heated storylines spawn fan threads once league heat builds."
-                      />
-                    )}
-                    {liveThreads?.has_more_threads ? (
-                      <button type="button" className="nhlcal-advance-button-secondary" onClick={() => setThreadPage((pg) => pg + 1)}>
-                        Load more threads
-                      </button>
-                    ) : null}
-                  </div>
-                </>
-              ) : null}
-
-              {socialSubTab === "burner" ? (
-                <BurnerPanel
-                  sessionId={sessionId}
-                  marketProfiles={narrativeUniverse?.market_profiles}
-                  defaultMarketKey={userMarket?.market_key}
-                  onPosted={() => refreshFranchise?.()}
-                />
-              ) : null}
-            </div>
-
-            <aside className="sl-rail">
-              {socialSubTab === "icehole" ? (
-                <div className="sl-panel">
-                  <div className="sl-pulse">
-                    <span>Fan pulse · IceHole</span>
-                    <strong>{redditPulse.label}</strong>
-                    <p>Net sentiment delta {redditPulse.net.toFixed(2)}</p>
-                  </div>
-                  <h3>Hot threads</h3>
-                  <div className="sl-effects">
-                    {[...redditThreads].sort((a, b) => b.upvotes - a.upvotes).slice(0, 6).map((t, i) => (
-                      <div key={t.id} className="sl-trend">
-                        <b>{i + 1}</b>
-                        <span>{t.title}</span>
-                        <em>{t.upvotes.toLocaleString()}↑</em>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              ) : socialSubTab === "puckr" && liveSocialFeed?.player_social ? (
-                <>
-                  <PlayerSocialRail
-                    summary={liveSocialFeed.player_social}
-                    activeAuthor={authorFilter}
-                    onAuthor={(pid) => setAuthorFilter((cur) => (cur === pid ? "" : pid))}
-                    onMeet={(pid) => {
-                      setPendingMeetingPlayerId?.(pid);
-                      setDepartment("player_meetings");
-                    }}
-                  />
-                  <SocialTrends posts={socialPosts} userTid={userTeamId(franchiseState)} onAuthor={(pid) => setAuthorFilter(pid)} />
-                </>
-              ) : socialSubTab === "puckr" ? (
-                <SocialTrends posts={socialPosts} userTid={userTeamId(franchiseState)} onAuthor={(pid) => setAuthorFilter(pid)} />
-              ) : (
-                <div className="sl-panel">
-                  <h3>Trending now</h3>
-                  <div className="sl-effects">
-                    {stories
-                      .filter((s) => Number(s.heat) > 0 && !isRoutineLeagueTrade(s.raw || s, userTeamId(franchiseState)))
-                      .sort((a, b) => {
-                        const lb = str(b.breakingLevel) ? 1 : 0;
-                        const la = str(a.breakingLevel) ? 1 : 0;
-                        if (lb !== la) return lb - la;
-                        return Number(b.heat) - Number(a.heat);
-                      })
-                      .slice(0, 8)
-                      .map((s, i) => (
-                        <div key={s.id} className="sl-trend">
-                          <b>{i + 1}</b>
-                          <span>{s.playerName || s.teamName || s.headline}</span>
-                          <em>{heatLabel(s.heat)}</em>
-                        </div>
-                      ))}
-                  </div>
-                </div>
-              )}
-            </aside>
-          </div>
-          </>
+                <aside className="sn-side">
+                  {socialSubTab === "puckr" ? (
+                    <PlayerSocialRail
+                      summary={liveSocialFeed?.player_social}
+                      activeAuthor={authorFilter}
+                      onAuthor={(pid) => setAuthorFilter((cur) => (cur === pid ? "" : pid))}
+                      onMeet={(pid) => {
+                        setPendingMeetingPlayerId?.(pid);
+                        setDepartment("player_meetings");
+                      }}
+                    />
+                  ) : (
+                    <section className="sn-box">
+                      <h3>Mood in the forums</h3>
+                      <p className="sn-mood">{redditPulse.label}</p>
+                      <h3>Most upvoted</h3>
+                      <ol className="sn-names">
+                        {[...redditThreads].sort((a, b) => b.upvotes - a.upvotes).slice(0, 6).map((t) => (
+                          <li key={t.id}><button type="button" onClick={() => setExpandedThreadId(t.id)}>{t.title}</button><span>{t.upvotes.toLocaleString()} upvotes</span></li>
+                        ))}
+                      </ol>
+                    </section>
+                  )}
+                  <NamesInTheNews names={social.trending} moodOf={(n) => moodLabel(n.posts ? n.sent / n.posts : 0).toLowerCase()} onAuthor={(pid) => { setSocialSubTab("puckr"); setAuthorFilter(pid); }} />
+                </aside>
+              </div>
+            )}
+          </section>
         ) : department === "prospect_pools" ? (
           <ProspectPoolsBoard
             rows={prospectPoolRankings}
@@ -5378,8 +4739,8 @@ export default function StorylinesScreen() {
             empty={
               <EmptyPanel
                 kicker="Prospect Pools · quiet"
-                title="No ranked pools yet"
-                body="Rights-held prospects need potential data from your roster browser. Start or advance a Real NHL franchise to populate the pipeline."
+                title="No ranking yet"
+                body="Clubs are ranked once their drafted players are loaded."
               />
             }
           />
@@ -5392,8 +4753,8 @@ export default function StorylinesScreen() {
             empty={
               <EmptyPanel
                 kicker="Top Prospects · quiet"
-                title="No ranked prospects yet"
-                body="Individual potential ranks need rights-held prospects with potential data. Start or advance a Real NHL franchise to populate the board."
+                title="No ranking yet"
+                body="Prospects are ranked once their files are loaded."
               />
             }
           />
@@ -5444,7 +4805,7 @@ export default function StorylinesScreen() {
             emptyState={
               <EmptyPanel
                 kicker="Press room · clear"
-                title="No media availability scheduled"
+                title="No reporters today"
                 body="Reporters book one when a story about your club gets hot (a skid, a streak, trade rumours, a breakout or a slump). It'll show up here with a 4-day window."
               />
             }
@@ -5453,340 +4814,48 @@ export default function StorylinesScreen() {
           <ArchiveDesk eras={narrativeEras} archive={narrativeArchive} onOpen={openFiledBeat} />
         ) : (department === "front_page" || department === "trade_desk") && deskStories.length === 0 && !openCase ? (
           <EmptyPanel
-            kicker={department === "trade_desk" ? "Trade desk" : "Story desk"}
-            title={department === "trade_desk" ? "No trades on the wire" : "No stories filed yet"}
-            body={
-              department === "trade_desk"
-                ? "Completed deals and trade rumors live here. Narrative beats sit on the Stories desk."
-                : "Locker-room, life, injury, and on-ice beats file here. Deals sit on the Trades desk. Advance a few days to fill this tray."
-            }
+            title={department === "trade_desk" ? "No trades yet" : "No stories yet"}
+            body={department === "trade_desk" ? "Every deal in the league shows up here the day it happens." : "Play a few days and stories about your club and the league show up here. Until then:"}
+            links={elsewhere}
+            onGo={goToDesk}
           />
         ) : stories.length === 0 ? (
           <EmptyPanel
             kicker="League wire · idle"
-            title="Wire standing by"
-            body="No active storylines on file. Coverage appears as the season generates league beats."
+            title="All quiet"
+            body="Nothing is going on right now. Play a few days."
           />
         ) : openCase ? (
-          /* ================= CASE FILE ================= */
-          <div className="sl-case bba-case" ref={caseRef}>
-            <div className="sl-case__main">
-              <div className="sl-case__hero">
-                <div className="bba-case__face">
-                  <BuzzFace {...storyFaceProps(openCase)} size={132} />
-                  {Number(openCase.heat) > 0 ? <HeatRing value={openCase.heat} size={62} /> : null}
-                </div>
-                <div className="sl-case__hero-main">
-                  <div className="sl-case__crumbs">
-                    <button type="button" className="sl-back" onClick={closeStory}>
-                      ← {department === "trade_desk" ? "Trades" : "Stories"}
-                    </button>
-                    <CategoryTag story={openCase} size="md" />
-                    {openCase.requiresAction ? <span className="sl-card__decision">Decision required</span> : null}
-                    <StatusPill story={openCase} />
-                    <ScoreBadge score={storyScore(openCase)} size="sm" />
-                  </div>
-                  <h2 className="sl-case__title">{openCase.headline}</h2>
-                  <div className="sl-case__byline">
-                    {openCase.reporterName || openCase.sourceLabel ? (
-                      <span>
-                        Filed by <b>{openCase.reporterName || openCase.sourceLabel}</b>
-                        {openCase.outletName ? ` · ${openCase.outletName}` : ""}
-                      </span>
-                    ) : null}
-                    <span>{prettyDate(openCase.date)} · {openCase.ageLabel}</span>
-                    {credibilityLabel(openCase.credibility) ? (
-                      <span>Sourcing: <b>{credibilityLabel(openCase.credibility)}</b></span>
-                    ) : null}
-                    {socialCountFor(openCase) ? (
-                      <span>{formatCount(socialCountFor(openCase))} social posts</span>
-                    ) : null}
-                  </div>
-                  {openCase.summary ? <p className="sl-case__lede">{openCase.summary}</p> : null}
-                  <BuzzEffects lines={openCase.effectLines?.lines || []} days={openCase.effectLines?.days || 0} />
-                  {openCase.pressConferenceId &&
-                  pressQueue.some((p) => str(p.id) === str(openCase.pressConferenceId)) ? (
-                    <button
-                      type="button"
-                      className="sl-press-link"
-                      onClick={() => {
-                        setOpenCaseId(null);
-                        setDepartment("press_room");
-                      }}
-                    >
-                      Reporters want your answer on this — go to the Press Room →
-                    </button>
-                  ) : null}
-                </div>
-              </div>
-
-              <div className="sl-case__body">
-                {openCase.triggerReasons?.length ? (
-                  <MeetingCausePanel reasons={openCase.triggerReasons} title="Why this story fired" />
-                ) : openCase.triggerReason ? (
-                  <section className="sl-case__section">
-                    <h4>Why this story fired</h4>
-                    <p className="sl-case__prose">{openCase.triggerReason}</p>
-                  </section>
-                ) : null}
-                {caseContext ? (
-                  <p className="sl-case__prose bba-case__context">
-                    {caseContext.label ? <b>{caseContext.label}</b> : null}
-                    {caseContext.text}
-                  </p>
-                ) : null}
-
-                {isRumourStory(openCase) || isTradeDeskStory(openCase) ? (
-                  <TradeSummaryPanel story={openCase} variant="case" showCategory />
-                ) : null}
-                <ConductChannels story={openCase} />
-                {selectedDossier ? <DossierCard dossier={selectedDossier} /> : null}
-
-                <ArcSpine beats={arcTimeline} fallbackStory={openCase} />
-
-                <nav className="sl-tabs">
-                  {DETAIL_TABS.map((t) => (
-                    <button
-                      key={t.id}
-                      type="button"
-                      className={activeTab === t.id ? "is-active" : ""}
-                      onClick={() => setActiveTab(t.id)}
-                    >
-                      {t.label}
-                    </button>
-                  ))}
-                </nav>
-
-                <div className="sl-tabpanel">
-                  {activeTab === "details" ? (
-                    <div className={`sl-cols bba-case__cols bba-case__cols--${1 + (infoRows.length || caseEvidence.length ? 1 : 0) + (parties.length ? 1 : 0)}`}>
-                      {infoRows.length || caseEvidence.length ? (
-                        <div>
-                          <h4>Information</h4>
-                          {infoRows.map(([label, val]) => (
-                            <div key={label} className="sl-kv">
-                              <span>{label}</span>
-                              <span>{val}</span>
-                            </div>
-                          ))}
-                          {caseEvidence.length ? (
-                            <div className="sl-nums">
-                              {caseEvidence.slice(0, 4).map(([k, v]) => (
-                                <div key={k} className="sl-num" title={`${formatEffectLabel(k)}: ${v}`}>
-                                  <strong>{String(v)}</strong>
-                                  <span>{formatEffectLabel(k)}</span>
-                                </div>
-                              ))}
-                            </div>
-                          ) : null}
-                        </div>
-                      ) : null}
-
-                      {parties.length ? (
-                        <div>
-                          <h4>Parties involved</h4>
-                          {parties.map((p) => (
-                            <div key={p.label} className="sl-kv">
-                              <span>{p.label}</span>
-                              <span>{p.name}</span>
-                            </div>
-                          ))}
-                        </div>
-                      ) : null}
-
-                      <div>
-                        <h4>Key factors</h4>
-                        <ul className="sl-factors">
-                          {keyFactors.map((f, i) => (
-                            <li key={i}>{f}</li>
-                          ))}
-                        </ul>
-                        {openCase.effectSummary ? (
-                          <p className="sl-muted" style={{ marginTop: 12 }}>{openCase.effectSummary}</p>
-                        ) : null}
-                      </div>
-                    </div>
-                  ) : null}
-
-                  {activeTab === "related" ? (
-                    <div className="sl-linklist">
-                      {relatedStories.length ? (
-                        relatedStories.slice(0, 8).map((r) => (
-                          <button key={r.id} type="button" onClick={() => openStory(r.id)}>
-                            <CategoryTag story={r} />
-                            <strong>{r.headline}</strong>
-                            <em>{r.ageLabel || "—"}{heatLabel(r.heat) ? ` · ${heatLabel(r.heat)}` : ""}</em>
-                          </button>
-                        ))
-                      ) : (
-                        <p className="sl-muted">No related coverage yet.</p>
-                      )}
-                    </div>
-                  ) : null}
-
-                  {activeTab === "rumors" ? (
-                    <div className="sl-linklist">
-                      {leagueRumours.length ? (
-                        leagueRumours.map((r) => (
-                          <button key={r.id} type="button" onClick={() => openStory(r.id)}>
-                            <em>{r.playerName || r.teamName || "League"}</em>
-                            <strong>{r.headline}</strong>
-                            <em>
-                              {heatLabel(r.heat) ? `Heat: ${heatLabel(r.heat)}` : ""}
-                              {credibilityLabel(r.credibility) ? ` · ${credibilityLabel(r.credibility)}` : ""}
-                            </em>
-                          </button>
-                        ))
-                      ) : (
-                        <p className="sl-muted">Trade wire is quiet.</p>
-                      )}
-                    </div>
-                  ) : null}
-
-                  {activeTab === "history" ? (
-                    <div>
-                      {arcTimeline.length ? (
-                        <ol className="sl-spine__list" style={{ paddingLeft: 22 }}>
-                          {arcTimeline.map((beat, i) => (
-                            <li key={beat.id || i} className={i === arcTimeline.length - 1 ? "is-latest" : ""}>
-                              <span className="sl-spine__dot" aria-hidden />
-                              <time>{prettyDate(beat.date)}</time>
-                              <strong>{beat.headline}</strong>
-                              {beat.summary ? <p>{beat.summary}</p> : null}
-                            </li>
-                          ))}
-                        </ol>
-                      ) : (
-                        <p className="sl-muted">No prior beats on file for this story.</p>
-                      )}
-                      {openCase.repeatCount > 0 ? (
-                        <p className="sl-muted" style={{ marginTop: 10 }}>
-                          Beat #{openCase.repeatCount + 1}
-                          {openCase.escalatedFrom ? ` · escalated from ${openCase.escalatedFrom}` : ""}
-                        </p>
-                      ) : null}
-                    </div>
-                  ) : null}
-                </div>
-
-                <section className="sl-case__section" style={{ marginTop: 22, paddingTop: 16, borderTop: "1px solid var(--line)" }}>
-                  <h4>What comes next</h4>
-                  <p className="sl-case__prose" style={{ margin: 0 }}>{deriveFollowUp(openCase)}</p>
-                </section>
-
-                <div className="sl-case__foot">
-                  <span>Last updated {prettyDate(openCase.date) || openCase.ageLabel || "—"}</span>
-                  <span>ID {openCase.storylineId || openCase.id}</span>
-                </div>
-              </div>
-            </div>
-
-            <aside className="sl-rail bba-case__rail">
-              {choiceOptions.length ? (
-              <div className="sl-panel sl-panel--desk">
-                <h3>Your call</h3>
-                {choiceOptions.length ? (
-                  <div className="sl-choices">
-                    {choiceOptions.map((opt) => {
-                      const busy = busyChoice === `${openCase.storylineId}:${opt.id}`;
-                      return (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          className="sl-choice sl-choice--lead"
-                          style={{ width: "100%", flex: "unset" }}
-                          disabled={Boolean(busyChoice)}
-                          onClick={() => handleResolve(selectedChoice?.storyline_id || openCase.storylineId, opt.id)}
-                        >
-                          <strong>{opt.label}</strong>
-                          {opt.effect_summary ? <span>{opt.effect_summary}</span> : null}
-                          {busy ? <em>Applying…</em> : null}
-                        </button>
-                      );
-                    })}
-                  </div>
-                ) : null}
-              </div>
-              ) : null}
-
-              <div className="sl-panel bba-glance">
-                <h3>At a glance</h3>
-                <dl className="bba-glance__list">
-                  <div><dt>Filed</dt><dd>{prettyDate(openCase.date)}{openCase.ageLabel ? ` · ${openCase.ageLabel}` : ""}</dd></div>
-                  <div><dt>Beat</dt><dd>{categoryMeta(openCase).label}</dd></div>
-                  {storyClubLabel(openCase) !== "League" ? <div><dt>Club</dt><dd>{storyClubLabel(openCase)}</dd></div> : null}
-                  {openCase.playerName ? <div><dt>Subject</dt><dd>{openCase.playerName}</dd></div> : null}
-                  {Number(openCase.heat) > 0 ? <div><dt>Heat</dt><dd><BuzzHeat value={openCase.heat} /></dd></div> : null}
-                  {credibilityLabel(openCase.credibility) ? <div><dt>Sourcing</dt><dd>{credibilityLabel(openCase.credibility)}</dd></div> : null}
-                  {openCase.reporterName ? <div><dt>Reporter</dt><dd>{openCase.reporterName}{openCase.outletName ? ` · ${openCase.outletName}` : ""}</dd></div> : null}
-                  {socialCountFor(openCase) ? <div><dt>Chatter</dt><dd>{formatCount(socialCountFor(openCase))} posts</dd></div> : null}
-                  {openCase.repeatCount > 0 ? <div><dt>Follow-up</dt><dd>Beat #{openCase.repeatCount + 1}</dd></div> : null}
-                </dl>
-              </div>
-
-              {Object.keys(openCase.effects || {}).length ? (
-                <div className="sl-panel">
-                  <h3>Potential effects</h3>
-                  <div className="sl-effects">
-                    {Object.entries(openCase.effects)
-                      .slice(0, 8)
-                      .map(([k, v]) => (
-                        <div key={k} className={`sl-effect ${effectPillClass(v)}`}>
-                          <span>{formatEffectLabel(k)}</span>
-                          <strong>
-                            {Number(v) > 0 ? "+" : ""}
-                            {String(v)}
-                          </strong>
-                        </div>
-                      ))}
-                  </div>
-                </div>
-              ) : null}
-
-              <div className="sl-panel">
-                <h3>Organizational pressure</h3>
-                {userOrg ? (
-                  <PressureBars org={userOrg} />
-                ) : (
-                  <p className="sl-choice-empty">No pressure readings on file.</p>
-                )}
-              </div>
-
-              {openCase.gmKnowsMore || knowledgeLevelLabel(openCase.publicKnowledgeLevel) ? (
-                <div className="sl-panel">
-                  <h3>Knowledge layers</h3>
-                  {openCase.gmKnowsMore ? (
-                    <p style={{ margin: "0 0 8px", fontSize: 12.5, fontWeight: 700, color: "#8ef0b8" }}>
-                      You know more than the public sees.
-                    </p>
-                  ) : null}
-                  {knowledgeLevelLabel(openCase.publicKnowledgeLevel) ? (
-                    <div className="sl-kv" style={{ borderBottom: 0 }}>
-                      <span>Public knowledge</span>
-                      <span>{knowledgeLevelLabel(openCase.publicKnowledgeLevel)}</span>
-                    </div>
-                  ) : null}
-                </div>
-              ) : null}
-
-              {relatedStories.length ? (
-                <div className="sl-panel bba-more-on">
-                  <h3>More on this</h3>
-                  <div className="bba-more-on__list">
-                    {relatedStories.slice(0, 5).map((r) => (
-                      <button key={r.id} type="button" className="bba-more-on__row" onClick={() => openStory(r.id)}>
-                        <BuzzFace {...storyFaceProps(r)} size={48} showLogo={false} />
-                        <span>
-                          <strong>{r.headline}</strong>
-                          <em>{[shortStoryDate(r), categoryMeta(r).label].filter(Boolean).join(" · ")}</em>
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              ) : null}
-            </aside>
-          </div>
+<StoryCase
+            story={openCase}
+            scrollRef={caseRef}
+            face={<BuzzFace {...storyFaceProps(openCase)} size={132} />}
+            kicker={[categoryMeta(openCase).label, storyClubLabel(openCase)].filter(Boolean).join(" · ")}
+            byline={[
+              openCase.reporterName || openCase.sourceLabel,
+              openCase.outletName,
+              prettyDate(openCase.date),
+              credibilityLabel(openCase.credibility) || "",
+              socialCountFor(openCase) ? `${formatCount(socialCountFor(openCase))} posts` : "",
+            ]}
+            reasons={openCase.triggerReasons?.length ? openCase.triggerReasons.map((r) => (typeof r === "string" ? r : r?.text || r?.label || r?.reason || "")).filter(Boolean) : [openCase.triggerReason || openCase.cause || openCase.impactReason].filter(Boolean)}
+            context={caseContext}
+            effects={Object.entries(asObject(openCase.effects)).filter(([, v]) => Number(v)).slice(0, 8).map(([k, v]) => ({ label: formatEffectLabel(k), value: Number(v), text: `${Number(v) > 0 ? "+" : ""}${v}` }))}
+            beats={arcTimeline.map((b) => ({ id: b.id, when: prettyDate(b.date), headline: b.headline, summary: b.summary }))}
+            related={relatedStories.slice(0, 5).map((r) => ({ id: r.id, headline: r.headline, when: [shortStoryDate(r), categoryMeta(r).label].filter(Boolean).join(" · ") }))}
+            choices={choiceOptions}
+            busyId={busyChoice ? busyChoice.split(":").pop() : ""}
+            onChoose={(id) => handleResolve(selectedChoice?.storyline_id || openCase.storylineId, id)}
+            onOpen={openStory}
+            onBack={closeStory}
+            backLabel={department === "trade_desk" ? "trades" : "stories"}
+            links={caseLinks}
+            next={deriveFollowUp(openCase)}
+          >
+            {isRumourStory(openCase) || isTradeDeskStory(openCase) ? <TradeSummaryPanel story={openCase} variant="case" showCategory /> : null}
+            <ConductChannels story={openCase} />
+            {selectedDossier ? <DossierCard dossier={selectedDossier} /> : null}
+          </StoryCase>
         ) : (
           /* ================= NEWSROOM ================= */
           <>
@@ -5930,27 +4999,6 @@ export default function StorylinesScreen() {
           </>
         )}
 
-        {process.env.NODE_ENV === "development" && !hasBackend ? (
-          <details className="sl-debug">
-            <summary>Storyline debug (dev)</summary>
-            <pre>
-              {JSON.stringify(
-                {
-                  has_storyline_events: Array.isArray(franchiseState?.storyline_events),
-                  state_keys: Object.keys(franchiseState || {}),
-                },
-                null,
-                2
-              )}
-            </pre>
-          </details>
-        ) : null}
-        {process.env.NODE_ENV === "development" && franchiseState?.storyline_debug ? (
-          <details className="sl-debug">
-            <summary>Storyline debug (dev)</summary>
-            <pre>{JSON.stringify(franchiseState.storyline_debug, null, 2)}</pre>
-          </details>
-        ) : null}
       </div>
       {dossierProspect ? (
         <PlayerProfileModal

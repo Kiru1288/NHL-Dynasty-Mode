@@ -39,6 +39,13 @@ _log = logging.getLogger(__name__)
 STATE_VERSION = 1
 PRO_SCOUT_SLOTS = 3
 PRO_SCOUT_DAYS = 4
+
+
+def _pro_scout_days(session: Any) -> int:
+    """A sharp pro scout (services/front_office.py) reports sooner."""
+    from services.front_office import sharp
+
+    return max(2, int(round(PRO_SCOUT_DAYS * (1.42 - 0.70 * sharp(session, "pros")))))
 AUCTION_MAX_DAYS = 3
 HOLD_MAX_DAYS = 10
 LOAN_DAYS = 45
@@ -74,6 +81,11 @@ def _season(session: Any) -> int:
 
 
 def _iso(session: Any) -> str:
+    from services.contract_economy import summer_iso
+
+    summer = summer_iso(session)
+    if summer:
+        return summer
     cal = getattr(session, "nhl_calendar", None) or []
     c = _cur(session)
     if 0 <= c < len(cal):
@@ -180,7 +192,15 @@ def _bucket(p: Any) -> str:
 
 def _contract(p: Any) -> Dict[str, Any]:
     c = getattr(p, "contract", None)
-    return c if isinstance(c, dict) else {}
+    if isinstance(c, dict):
+        return c
+    if c is None:
+        return {}
+    # Generated players carry a contract object. Reading it as "no contract" left their deals
+    # out of every club's future cap.
+    from services.contract_economy import normalize_contract_payload
+
+    return normalize_contract_payload(p) or {}
 
 
 def _cap_hit(p: Any) -> float:
@@ -299,6 +319,12 @@ def _trade_ctx(session: Any) -> Dict[str, Any]:
     from services.trade_service import _ensure_trade_infrastructure
 
     return _ensure_trade_infrastructure(session)
+
+
+def _days_left(dl: Dict[str, Any]) -> int:
+    """0 is deadline day. ``or 99`` turned it into "no deadline": the frenzy clock could never start."""
+    v = dl.get("days_to_deadline")
+    return 99 if v is None else int(v)
 
 
 def _deadline(session: Any) -> Dict[str, Any]:
@@ -614,7 +640,7 @@ def package_mults(session: Any, ctx: Dict[str, Any], assets_by_team: Dict[str, L
                 recv_adj += 0.04                                     # #48 reunion
             if _years(p) <= 1 and _direction(session, tid) == "contend":
                 dl = _deadline(session)
-                curve = rental_premium(int(dl.get("days_to_deadline") or 99))
+                curve = rental_premium(_days_left(dl))
                 if curve > 0:
                     recv_adj += curve * 0.5                          # #44 (engine already prices part of it)
         # Trade talk: players you sold (or showcased) to this club, and what they charge.
@@ -712,7 +738,8 @@ def extra_rule_check(package: Any, league: Any, team_by_id: Dict[str, Any], ctx:
                 continue
             if cur - rday < 365 and rday > -9999:
                 blocking.append(f"{_abbr(acq_team)} retained salary on {_name(p)} — it can't re-acquire him within a year.")
-        if asset.acquiring_team_id == uid:
+        # A farm player stays on the farm: his pay is not NHL payroll.
+        if asset.acquiring_team_id == uid and _on_nhl_roster(team_by_id.get(asset.source_team_id), p):
             share = 1.0 - float(asset.retained_pct or 0) / 100.0
             incoming_cap[asset.player_id] = _real_dollars(p, session) * share
         # #24 a player on a trade hold can still be moved: nothing to block.
@@ -725,12 +752,12 @@ def extra_rule_check(package: Any, league: Any, team_by_id: Dict[str, Any], ctx:
         for asset in list(getattr(package, "normalized_assets", None) or []):
             if PlayerTradeAsset is not None and isinstance(asset, PlayerTradeAsset) and asset.source_team_id == uid:
                 p, _, _ = _find(session, asset.player_id)
-                if p is not None:
+                if p is not None and _on_nhl_roster(me, p):
                     out_dollars += _real_dollars(p, session) * (1.0 - float(asset.retained_pct or 0) / 100.0)
         in_dollars = sum(incoming_cap.values())
         projected = payroll_dollars(session, me) + in_dollars - out_dollars
         approved = _owner_approved(st, cur)
-        if in_dollars - out_dollars > 0.25 and projected > budget and not approved:
+        if in_dollars - out_dollars > OWNER_SLACK_M and projected > budget and not approved:
             blocking.append(
                 f"Ownership budget: this adds ${in_dollars - out_dollars:.1f}M in real dollars and takes payroll to "
                 f"${projected:.1f}M against a ${budget:.1f}M budget. Ask ownership in the GM Office."
@@ -741,9 +768,27 @@ def extra_rule_check(package: Any, league: Any, team_by_id: Dict[str, Any], ctx:
              and _find(session, a.player_id)[0] is not None and _ovr(_find(session, a.player_id)[0]) >= 88)
             for a in list(getattr(package, "normalized_assets", None) or [])
         )
-        if meddling >= 0.4 and (big_star or in_dollars - out_dollars >= 6.0) and not approved:
+        from services.gm_career import free_hand
+
+        if meddling >= 0.4 and not free_hand(session) and (big_star or in_dollars - out_dollars >= 6.0) and not approved:
             blocking.append("Ownership wants to sign off on a deal this size. Ask for approval in the GM Office.")
     return blocking, warnings
+
+
+#: A fourth-liner's pay is not worth a call to the owner.
+OWNER_SLACK_M = 1.0
+
+
+def _on_nhl_roster(team: Any, player: Any) -> bool:
+    return any(q is player for q in list(getattr(team, "roster", None) or []) + list(getattr(team, "injured_reserve", None) or []))
+
+
+def owner_trade_room(session: Any) -> float:
+    """How much payroll ($M, real dollars) a trade may add before the owner says no."""
+    team = _teams(session).get(_uid(session))
+    if team is None or _owner_approved(state(session), _cur(session)):
+        return float("inf")
+    return max(OWNER_SLACK_M, owner_budget(session, team) - payroll_dollars(session, team))
 
 
 def owner_budget(session: Any, team: Any) -> float:
@@ -754,6 +799,21 @@ def owner_budget(session: Any, team: Any) -> float:
     base = {"large": 1.0, "medium": 0.95, "small": 0.89}.get(tier, 0.95)
     budget_full = cap * (base + (will - 0.5) * 0.16)
     # Compared against money still owed this season, so scale with what's left of it.
+    try:
+        from services.gm_career import budget_mult
+
+        budget_full *= budget_mult(session, str(getattr(team, "team_id", "") if getattr(team, "team_id", None) is not None else ""))
+    except Exception:
+        _log.debug("budget trust factor failed", exc_info=True)
+    # The owner signed off on the payroll you were handed: in your first season the budget is never below it.
+    st = state(session)
+    if str(getattr(team, "team_id", "")) == _uid(session):
+        if "opening_payroll" not in st:
+            first = str(getattr(session, "phase", "") or "") == "preseason" and _cur(session) <= 0
+            st["opening_payroll"] = {"season": _season(session), "team": _uid(session), "m": payroll_dollars(session, team) if first else 0.0}
+        op = st["opening_payroll"]
+        if op["season"] == _season(session) and op["team"] == _uid(session):
+            budget_full = max(budget_full, float(op["m"]))
     return round(budget_full * _season_left_fraction(session), 2)
 
 
@@ -1298,7 +1358,7 @@ def tick(session: Any) -> None:
         _log.debug("demand leak tick failed", exc_info=True)
     # #32 AHL playoff eligibility snapshot on deadline day
     dl = _deadline(session)
-    if int(dl.get("days_to_deadline") or 99) == 0:
+    if _days_left(dl) == 0:
         me = teams.get(uid)
         ap = st.setdefault("ahl_playoff", {"season": 0, "eligible": [], "paper": []})
         if me is not None and int(ap.get("season") or 0) != _season(session):
@@ -1332,8 +1392,8 @@ def _act_propose(session: Any, st: Dict[str, Any], body: Dict[str, Any]) -> Dict
     raw = body.get("assets_by_team") or {}
     if not isinstance(raw, dict) or len(raw) < 2:
         raise ValueError("A deal needs at least two clubs.")
-    if len(raw) > 3:
-        raise ValueError("Three clubs is the most a trade call can handle.")
+    if len(raw) > 6:
+        raise ValueError("Six clubs is the most a trade call can handle.")
     raw = {str(k): [dict(a) for a in (v or []) if isinstance(a, dict)] for k, v in raw.items()}
     reg = getattr(_league(session), "draft_pick_registry", None) or {}
     for assets in raw.values():
@@ -1882,7 +1942,7 @@ def _act_paper(session: Any, st: Dict[str, Any], body: Dict[str, Any]) -> Dict[s
     if p is None or team is None or _tid(team) != _uid(session) or loc != "NHL":
         raise ValueError("Pick an NHL player on your roster.")
     dl = _deadline(session)
-    if int(dl.get("days_to_deadline") or 99) > 3 or int(dl.get("days_to_deadline") or 99) < 0:
+    if _days_left(dl) > 3 or _days_left(dl) < 0:
         raise ValueError("Paper transactions happen in the last three days before the deadline.")
     if not _waiver_exempt(p):
         raise ValueError(f"{_name(p)} would need waivers — paper moves only work for waiver-exempt players.")
@@ -1916,8 +1976,8 @@ def _act_pro_scout(session: Any, st: Dict[str, Any], body: Dict[str, Any]) -> Di
         raise ValueError("A scout is already on him.")
     if len(ps["assignments"]) >= PRO_SCOUT_SLOTS:
         raise ValueError(f"All {PRO_SCOUT_SLOTS} pro scouts are on assignment.")
-    ps["assignments"][pid] = {"team_id": _tid(team), "day": _cur(session), "ready_day": _cur(session) + PRO_SCOUT_DAYS, "name": _name(p)}
-    return {"ok": True, "message": f"A pro scout is watching {_name(p)}. Report in {PRO_SCOUT_DAYS} days."}
+    ps["assignments"][pid] = {"team_id": _tid(team), "day": _cur(session), "ready_day": _cur(session) + _pro_scout_days(session), "name": _name(p)}
+    return {"ok": True, "message": f"A pro scout is watching {_name(p)}. Report in {_pro_scout_days(session)} days."}
 
 
 def _scout_report(session: Any, p: Any, team: Any) -> Dict[str, Any]:
@@ -2106,7 +2166,7 @@ def _act_frenzy_next(session: Any, st: Dict[str, Any], body: Dict[str, Any]) -> 
     from services.trade_finder import find_trade_offers
 
     dl = _deadline(session)
-    if int(dl.get("days_to_deadline") or 99) != 0:
+    if _days_left(dl) != 0:
         raise ValueError("The frenzy clock only runs on deadline day.")
     fr = st.setdefault("frenzy", {"day": -1, "hour": 9, "calls": []})
     if int(fr.get("day") or -1) != _cur(session):
@@ -2180,6 +2240,44 @@ def _act_broker_quote(session: Any, st: Dict[str, Any], body: Dict[str, Any]) ->
 
 
 _ACTIONS = {
+    "practice": lambda s, st, body: _act_practice(s, st, body),
+    "coaching": lambda s, st, body: _act_coaching(s, st, body),
+    "job": lambda s, st, body: _act_job(s, st, body),
+    "country": lambda s, st, body: _act_country(s, st, body),
+    "agents": lambda s, st, body: _act_agents(s, st, body),
+    "people": lambda s, st, body: _act_people(s, st, body),
+    "medical": lambda s, st, body: _act_medical(s, st, body),
+    "machine": lambda s, st, body: _act_machine(s, st, body),
+    "other_road": lambda s, st, body: _act_road(s, st, body),
+    "race": lambda s, st, body: _act_race(s, st, body),
+    "building": lambda s, st, body: _act_building(s, st, body),
+    "box": lambda s, st, body: _act_box(s, st, body),
+    "after": lambda s, st, body: _act_after(s, st, body),
+    "dream": lambda s, st, body: _act_dream(s, st, body),
+    "room": lambda s, st, body: _act_room(s, st, body),
+    "school": lambda s, st, body: _act_school(s, st, body),
+    "rival": lambda s, st, body: _act_rival(s, st, body),
+    "tapes": lambda s, st, body: _act_tapes(s, st, body),
+    "naming": lambda s, st, body: _act_naming(s, st, body),
+    "ebug": lambda s, st, body: _act_ebug(s, st, body),
+    "book": lambda s, st, body: _act_book(s, st, body),
+    "rookies": lambda s, st, body: _act_rookies(s, st, body),
+    "sale": lambda s, st, body: _act_sale(s, st, body),
+    "cards": lambda s, st, body: _act_cards(s, st, body),
+    "house": lambda s, st, body: _act_rules(s, st, body),
+    "exit": lambda s, st, body: _act_exit(s, st, body),
+    "blood": lambda s, st, body: _act_blood(s, st, body),
+    "last": lambda s, st, body: _act_last(s, st, body),
+    "poll": lambda s, st, body: _act_poll(s, st, body),
+    "shots": lambda s, st, body: _act_shots(s, st, body),
+    "long": lambda s, st, body: _act_long(s, st, body),
+    "abroad": lambda s, st, body: _act_abroad(s, st, body),
+    "allstar": lambda s, st, body: _act_allstar(s, st, body),
+    "panel": lambda s, st, body: _act_panel(s, st, body),
+    "plays": lambda s, st, body: _act_plays(s, st, body),
+    "rumour": lambda s, st, body: _act_rumour(s, st, body),
+    "tradition": lambda s, st, body: _act_tradition(s, st, body),
+    "number": lambda s, st, body: _act_number(s, st, body),
     "propose": _act_propose,
     "call_favor": _act_call_favor,
     "what_would_it_take": _act_wwit,
@@ -2238,6 +2336,12 @@ def _prow(session: Any, p: Any, team: Any, loc: str = "") -> Dict[str, Any]:
     }
 
 
+def _race_live(session: Any) -> bool:
+    from services.college_race import live
+
+    return live(session)
+
+
 def build_payload(session: Any, tab: str = "deals", *, team_id: str = "", player_id: str = "") -> Dict[str, Any]:
     st = state(session)
     tab = tab or "deals"
@@ -2252,6 +2356,7 @@ def build_payload(session: Any, tab: str = "deals", *, team_id: str = "", player
         "deadline": dl,
         "freeze": _md(session)[0] == 12 and FREEZE_START[1] <= _md(session)[1] <= FREEZE_END[1],
         "rights_window": rights_window_open(session),
+        "race_live": _race_live(session),
         "teams": [{"id": tid, "abbr": _abbr(t), "name": _tname(t), "direction": _direction(session, tid),
                    "relation": _relation(session, st, tid)["score"] if tid != uid else None}
                   for tid, t in sorted(teams.items(), key=lambda kv: _abbr(kv[1]))],
@@ -2260,7 +2365,7 @@ def build_payload(session: Any, tab: str = "deals", *, team_id: str = "", player
     }
     builder = {
         "deals": _tab_deals, "negotiation": _tab_negotiation, "contracts": _tab_contracts,
-        "intel": _tab_intel, "org": _tab_org,
+        "intel": _tab_intel, "org": _tab_org, "coaches": _tab_coaches, "job": _tab_job, "country": _tab_country, "agents": _tab_agents, "people": _tab_people, "medical": _tab_medical, "machine": _tab_machine, "box": _tab_box, "number": _tab_number, "after": _tab_after, "dream": _tab_dream, "room": _tab_room, "school": _tab_school, "rival": _tab_rival, "today": _tab_today, "ebug": _tab_ebug, "book": _tab_book, "rookies": _tab_rookies, "sale": _tab_sale, "cards": _tab_cards, "house": _tab_rules, "exit": _tab_exit, "blood": _tab_blood, "last": _tab_last, "poll": _tab_poll, "shots": _tab_shots, "long": _tab_long, "abroad": _tab_abroad, "naming": _tab_naming, "allstar": _tab_allstar, "tapes": _tab_tapes, "panel": _tab_panel, "plays": _tab_plays, "rumour": _tab_rumour, "tradition": _tab_tradition, "families": _tab_families, "race": _tab_race, "hindsight": _tab_hindsight, "building": _tab_building, "practice": _tab_practice,
     }.get(tab, _tab_deals)
     body = builder(session, st, team_id=team_id, player_id=player_id)
     head.update(body)
@@ -2288,7 +2393,7 @@ def _tab_deals(session: Any, st: Dict[str, Any], *, team_id: str = "", player_id
         picks.sort(key=lambda r: (int(r["year"] or 0), int(r["round"] or 0)))
         return {"players": players[:70], "picks": picks[:28]}
 
-    sel = [t for t in [uid] + [x for x in (team_id or "").split(",") if x] if t in teams][:3]
+    sel = [t for t in [uid] + [x for x in (team_id or "").split(",") if x] if t in teams][:6]
     assets = {tid: org_assets(tid) for tid in sel}
     terms = []
     for pid, term in (st.get("pick_terms") or {}).items():
@@ -2329,7 +2434,7 @@ def _rules_panel(session: Any) -> List[Dict[str, Any]]:
         {"rule": "Holiday freeze", "detail": "No trades Dec 19–27.", "status": "active" if (m == 12 and 19 <= d <= 27) else "ok"},
         {"rule": "Trade deadline", "detail": f"{dl.get('days_to_deadline')} day(s) to the deadline.", "status": "passed" if dl.get("freeze_active") else "ok"},
         {"rule": "Offer-sheet signings", "detail": "Can't be traded for a year after signing.", "status": "ok"},
-        {"rule": "Three-team deals", "detail": "Up to three clubs per call; every club must accept its side.", "status": "ok"},
+        {"rule": "Multi-club deals", "detail": "Up to six clubs per call, and up to ten assets from each club; every club must accept its side.", "status": "ok"},
     ]
 
 
@@ -2467,7 +2572,9 @@ def ntc_detail(session: Any, player_id: str) -> Optional[Dict[str, Any]]:
     if p is None or team is None:
         return None
     try:
-        from app.sim_engine.trades.clause_consent import clause_profile, destination_chance
+        from app.sim_engine.trades.clause_consent import (
+            _relationship_adjustment, _with_session, clause_profile, leaving_factors, waive_outlook,
+        )
 
         cl = clause_profile(p)
     except Exception:
@@ -2513,7 +2620,11 @@ def ntc_detail(session: Any, player_id: str) -> Optional[Dict[str, Any]]:
         ctx = _trade_ctx(session)
     except Exception:
         ctx = {}
-    rel_adj = ntc_leak_bonus(session, _pid(p))
+    leak = ntc_leak_bonus(session, _pid(p))
+    # Same sum the real ask uses: his mood here, reasons to leave, then each club.
+    ctx = _with_session(session, ctx)
+    rel_adj = leak + _relationship_adjustment(session, p, team)[0]
+    leaving = leaving_factors(p, source_team=team, context=ctx)
     grid = []
     for tid, t in sorted(teams.items(), key=lambda kv: _abbr(kv[1])):
         if tid == _tid(team):
@@ -2522,9 +2633,14 @@ def ntc_detail(session: Any, player_id: str) -> Optional[Dict[str, Any]]:
         blocked = ab in listed
         ok_list = ab in approved
         chance = None
+        pros: List[str] = []
+        cons: List[str] = []
         try:
-            r = destination_chance(p, source_team=team, destination_team=t, context=ctx, rel_adj=rel_adj)
-            chance = float(r.get("chance") if isinstance(r, dict) else r)
+            r = waive_outlook(p, source_team=team, destination_team=t, context=ctx, rel_adj=rel_adj, leaving=leaving)
+            chance = float(r["chance"])
+            own = [f for f in r["factors"] if f not in leaving]
+            pros = [f["text"] for f in own if f["delta"] > 0][:3]
+            cons = [f["text"] for f in own if f["delta"] < 0][:3]
         except Exception:
             chance = None
         if not cl.get("nmc") and not cl.get("ntc") and not cl.get("mntc"):
@@ -2535,15 +2651,20 @@ def ntc_detail(session: Any, player_id: str) -> Optional[Dict[str, Any]]:
             status = "blocked"
         else:
             status = "ask"
-        grid.append({"team_id": tid, "abbr": _abbr(t), "status": status, "chance": None if chance is None else round(chance, 2),
+        grid.append({"team_id": tid, "abbr": _abbr(t), "name": _name_of_team(t), "pros": pros, "cons": cons, "status": status, "chance": None if chance is None else round(chance, 2),
                      "market": _market(t), "direction": _direction(session, tid), "conference": str(getattr(t, "conference", "") or "")})
     years = list(c.get("clause_by_year") or [])
     return {
         "player": _prow(session, p, team), "clause": cl, "listed": listed, "approved": approved, "grid": grid,
         "clause_by_year": years, "kicks_in": c.get("clause_kicks_in_year"),
-        "leak_bonus": rel_adj, "list_size": len(listed) or len(approved),
+        "leak_bonus": leak, "list_size": len(listed) or len(approved),
         "summary": _clause_summary_text(cl, listed, approved),
     }
+
+
+def _name_of_team(t: Any) -> str:
+    city, name = str(getattr(t, "city", "") or "").strip(), str(getattr(t, "name", "") or "").strip()
+    return name if not city or name.startswith(city) else f"{city} {name}"
 
 
 def _clause_summary_text(cl: Dict[str, Any], listed: List[str], approved: List[str]) -> str:
@@ -2854,8 +2975,10 @@ def buyers_sellers(session: Any) -> List[Dict[str, Any]]:
         hot = sum(1 for x in l10 if x == "W") - sum(1 for x in l10 if x == "L")
         score = (pct - mean_pct) * 6 + (0.8 if d == "contend" else -0.8 if d == "rebuild" else 0) + hot * 0.08
         label = "Buyer" if score >= 0.5 else "Seller" if score <= -0.5 else "On the fence"
-        needs = getattr(t, "needs", None) or {}
-        need = max(needs.items(), key=lambda kv: kv[1])[0] if isinstance(needs, dict) and needs and max(needs.values()) > 0.2 else ""
+        # The club profile keeps words beside the numbers ("window": "rebuild"); only the numbers are needs.
+        raw_needs = getattr(t, "needs", None)
+        needs = {k: float(v) for k, v in raw_needs.items() if isinstance(v, (int, float)) and not isinstance(v, bool)} if isinstance(raw_needs, dict) else {}
+        need = max(needs.items(), key=lambda kv: kv[1])[0] if needs and max(needs.values()) > 0.2 else ""
         out.append({"team_id": tid, "abbr": _abbr(t), "label": label, "score": round(score, 2), "pct": round(pct, 3), "projected": gp < 5,
                     "points": r.get("points"), "in_playoffs": r.get("in_playoffs"), "direction": d,
                     "cap_space": round(space, 2), "need": need.replace("_", " "), "hot": hot})
@@ -2870,6 +2993,474 @@ def _fan_pct(team: Any) -> int:
         return 50
     v = float(getattr(team, "_fan_confidence", 0.5) or 0.5)
     return int(round(v if v > 1.5 else v * 100))
+
+
+def _tab_coaches(session: Any, st: Dict[str, Any], *, team_id: str = "", player_id: str = "") -> Dict[str, Any]:
+    from services.coaching_staff import payload
+
+    return payload(session)
+
+
+def _tab_building(session: Any, st: Dict[str, Any], *, team_id: str = "", player_id: str = "") -> Dict[str, Any]:
+    from services.club_building import payload
+
+    return payload(session)
+
+
+def _act_building(session: Any, st: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any]:
+    from services.club_building import act
+
+    return act(session, body)
+
+
+def _tab_agents(session: Any, st: Dict[str, Any], *, team_id: str = "", player_id: str = "") -> Dict[str, Any]:
+    from services.agent_desk import payload
+
+    return {"agents_desk": payload(session)}
+
+
+def _act_agents(session: Any, st: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any]:
+    from services.agent_desk import act
+
+    return act(session, body)
+
+
+def _act_road(session: Any, st: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any]:
+    from services.other_road import act
+
+    return act(session, body)
+
+
+def _tab_hindsight(session: Any, st: Dict[str, Any], *, team_id: str = "", player_id: str = "") -> Dict[str, Any]:
+    from services.hindsight import payload
+
+    return {"hindsight": payload(session)}
+
+
+def _tab_race(session: Any, st: Dict[str, Any], *, team_id: str = "", player_id: str = "") -> Dict[str, Any]:
+    from services.college_race import payload
+
+    return {"race": payload(session)}
+
+
+def _act_race(session: Any, st: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any]:
+    from services.college_race import act
+
+    return act(session, body)
+
+
+def _tab_medical(session: Any, st: Dict[str, Any], *, team_id: str = "", player_id: str = "") -> Dict[str, Any]:
+    from services.medical_room import payload
+
+    return {"medical": payload(session)}
+
+
+def _tab_families(session: Any, st: Dict[str, Any], *, team_id: str = "", player_id: str = "") -> Dict[str, Any]:
+    from services.families import payload
+
+    return {"families": payload(session)}
+
+
+def _tab_after(session: Any, st: Dict[str, Any], *, team_id: str = "", player_id: str = "") -> Dict[str, Any]:
+    from services.after_hockey import payload
+
+    return {"after": payload(session)}
+
+
+def _act_after(session: Any, st: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any]:
+    from services.after_hockey import act
+
+    return act(session, body)
+
+
+def _tab_room(session: Any, st: Dict[str, Any], *, team_id: str = "", player_id: str = "") -> Dict[str, Any]:
+    from services.the_room import payload
+
+    return {"room": payload(session)}
+
+
+def _act_room(session: Any, st: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any]:
+    from services.the_room import act
+
+    return act(session, body)
+
+
+def _tab_tradition(session: Any, st: Dict[str, Any], *, team_id: str = "", player_id: str = "") -> Dict[str, Any]:
+    from services.traditions import payload
+
+    return {"tradition": payload(session)}
+
+
+def _act_tradition(session: Any, st: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any]:
+    from services.traditions import act
+
+    return act(session, body)
+
+
+def _tab_rumour(session: Any, st: Dict[str, Any], *, team_id: str = "", player_id: str = "") -> Dict[str, Any]:
+    from services.draft_rumours import payload
+
+    return {"rumour": payload(session)}
+
+
+def _act_rumour(session: Any, st: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any]:
+    from services.draft_rumours import act
+
+    return act(session, body)
+
+
+def _tab_plays(session: Any, st: Dict[str, Any], *, team_id: str = "", player_id: str = "") -> Dict[str, Any]:
+    from services.own_plays import payload
+
+    return {"book": payload(session)}
+
+
+def _act_plays(session: Any, st: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any]:
+    from services.own_plays import act
+
+    return act(session, body)
+
+
+def _tab_panel(session: Any, st: Dict[str, Any], *, team_id: str = "", player_id: str = "") -> Dict[str, Any]:
+    from services.tv_panel import payload
+
+    return {"panel": payload(session)}
+
+
+def _act_panel(session: Any, st: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any]:
+    from services.tv_panel import act
+
+    return act(session, body)
+
+
+def _tab_allstar(session: Any, st: Dict[str, Any], *, team_id: str = "", player_id: str = "") -> Dict[str, Any]:
+    from services.allstar import payload
+
+    return {"allstar": payload(session)}
+
+
+def _act_allstar(session: Any, st: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any]:
+    from services.allstar import act
+
+    return act(session, body)
+
+
+def _tab_naming(session: Any, st: Dict[str, Any], *, team_id: str = "", player_id: str = "") -> Dict[str, Any]:
+    from services.naming_rights import payload
+
+    return {"naming": payload(session)}
+
+
+def _act_naming(session: Any, st: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any]:
+    from services.naming_rights import act
+
+    return act(session, body)
+
+
+def _tab_ebug(session: Any, st: Dict[str, Any], *, team_id: str = "", player_id: str = "") -> Dict[str, Any]:
+    from services.emergency_goalie import payload
+
+    return {"ebug": payload(session)}
+
+
+def _act_ebug(session: Any, st: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any]:
+    from services.emergency_goalie import act
+
+    return act(session, body)
+
+
+def _tab_book(session: Any, st: Dict[str, Any], *, team_id: str = "", player_id: str = "") -> Dict[str, Any]:
+    from services.the_book import payload
+
+    return {"book": payload(session)}
+
+
+def _act_book(session: Any, st: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any]:
+    from services.the_book import act
+
+    return act(session, body)
+
+
+def _tab_rookies(session: Any, st: Dict[str, Any], *, team_id: str = "", player_id: str = "") -> Dict[str, Any]:
+    from services.rookie_tournament import payload
+
+    return {"rookies": payload(session)}
+
+
+def _act_rookies(session: Any, st: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any]:
+    from services.rookie_tournament import act
+
+    return act(session, body)
+
+
+def _tab_sale(session: Any, st: Dict[str, Any], *, team_id: str = "", player_id: str = "") -> Dict[str, Any]:
+    from services.club_sale import payload
+
+    return {"sale": payload(session)}
+
+
+def _act_sale(session: Any, st: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any]:
+    from services.club_sale import act
+
+    return act(session, body)
+
+
+def _tab_cards(session: Any, st: Dict[str, Any], *, team_id: str = "", player_id: str = "") -> Dict[str, Any]:
+    from services.hockey_cards import payload
+
+    return {"cards": payload(session)}
+
+
+def _act_cards(session: Any, st: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any]:
+    from services.hockey_cards import act
+
+    return act(session, body)
+
+
+def _tab_rules(session: Any, st: Dict[str, Any], *, team_id: str = "", player_id: str = "") -> Dict[str, Any]:
+    from services.house_rules import payload
+
+    return {"house": payload(session)}
+
+
+def _act_rules(session: Any, st: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any]:
+    from services.house_rules import act
+
+    return act(session, body)
+
+
+def _tab_abroad(session: Any, st: Dict[str, Any], *, team_id: str = "", player_id: str = "") -> Dict[str, Any]:
+    from services.games_abroad import payload
+
+    return {"abroad": payload(session)}
+
+
+def _act_abroad(session: Any, st: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any]:
+    from services.games_abroad import act
+
+    return act(session, body)
+
+
+def _tab_long(session: Any, st: Dict[str, Any], *, team_id: str = "", player_id: str = "") -> Dict[str, Any]:
+    from services.long_view import payload
+
+    return {"long": payload(session)}
+
+
+def _act_long(session: Any, st: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any]:
+    from services.long_view import act
+
+    return act(session, body)
+
+
+def _tab_shots(session: Any, st: Dict[str, Any], *, team_id: str = "", player_id: str = "") -> Dict[str, Any]:
+    from services.shootout_list import payload
+
+    return {"shots": payload(session)}
+
+
+def _act_shots(session: Any, st: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any]:
+    from services.shootout_list import act
+
+    return act(session, body)
+
+
+def _tab_poll(session: Any, st: Dict[str, Any], *, team_id: str = "", player_id: str = "") -> Dict[str, Any]:
+    from services.player_poll import payload
+
+    return {"poll": payload(session)}
+
+
+def _act_poll(session: Any, st: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any]:
+    from services.player_poll import act
+
+    return act(session, body)
+
+
+def _tab_last(session: Any, st: Dict[str, Any], *, team_id: str = "", player_id: str = "") -> Dict[str, Any]:
+    from services.last_dance import payload
+
+    return {"last": payload(session)}
+
+
+def _act_last(session: Any, st: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any]:
+    from services.last_dance import act
+
+    return act(session, body)
+
+
+def _tab_blood(session: Any, st: Dict[str, Any], *, team_id: str = "", player_id: str = "") -> Dict[str, Any]:
+    from services.bad_blood import payload
+
+    return {"blood": payload(session)}
+
+
+def _act_blood(session: Any, st: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any]:
+    from services.bad_blood import act
+
+    return act(session, body)
+
+
+def _tab_exit(session: Any, st: Dict[str, Any], *, team_id: str = "", player_id: str = "") -> Dict[str, Any]:
+    from services.exit_meetings import payload
+
+    return {"exit": payload(session)}
+
+
+def _act_exit(session: Any, st: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any]:
+    from services.exit_meetings import act
+
+    return act(session, body)
+
+
+def _tab_today(session: Any, st: Dict[str, Any], *, team_id: str = "", player_id: str = "") -> Dict[str, Any]:
+    from services.office_today import payload
+
+    return {"today": payload(session)}
+
+
+def _tab_tapes(session: Any, st: Dict[str, Any], *, team_id: str = "", player_id: str = "") -> Dict[str, Any]:
+    from services.goal_tapes import payload
+
+    return {"tapes": payload(session)}
+
+
+def _act_tapes(session: Any, st: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any]:
+    from services.goal_tapes import act
+
+    return act(session, body)
+
+
+def _tab_rival(session: Any, st: Dict[str, Any], *, team_id: str = "", player_id: str = "") -> Dict[str, Any]:
+    from services.rival_gm import payload
+
+    return {"rival": payload(session)}
+
+
+def _act_rival(session: Any, st: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any]:
+    from services.rival_gm import act
+
+    return act(session, body)
+
+
+def _tab_school(session: Any, st: Dict[str, Any], *, team_id: str = "", player_id: str = "") -> Dict[str, Any]:
+    from services.hockey_schools import payload
+
+    return {"school": payload(session)}
+
+
+def _act_school(session: Any, st: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any]:
+    from services.hockey_schools import act
+
+    return act(session, body)
+
+
+def _tab_dream(session: Any, st: Dict[str, Any], *, team_id: str = "", player_id: str = "") -> Dict[str, Any]:
+    from services.dream_cup import payload
+
+    return {"dream": payload(session)}
+
+
+def _act_dream(session: Any, st: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any]:
+    from services.dream_cup import act
+
+    return act(session, body)
+
+
+def _tab_number(session: Any, st: Dict[str, Any], *, team_id: str = "", player_id: str = "") -> Dict[str, Any]:
+    from services.moneyball import payload
+
+    return {"number": payload(session)}
+
+
+def _act_number(session: Any, st: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any]:
+    from services.moneyball import act
+
+    return act(session, body)
+
+
+def _tab_box(session: Any, st: Dict[str, Any], *, team_id: str = "", player_id: str = "") -> Dict[str, Any]:
+    from services.box_office import payload
+
+    return {"box": payload(session)}
+
+
+def _act_box(session: Any, st: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any]:
+    from services.box_office import act
+
+    return act(session, body)
+
+
+def _tab_machine(session: Any, st: Dict[str, Any], *, team_id: str = "", player_id: str = "") -> Dict[str, Any]:
+    from services.season_machine import payload
+
+    return {"machine": payload(session, team_id)}
+
+
+def _act_machine(session: Any, st: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any]:
+    from services.season_machine import act
+
+    return act(session, body)
+
+
+def _act_medical(session: Any, st: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any]:
+    from services.medical_room import act
+
+    return act(session, body)
+
+
+def _tab_people(session: Any, st: Dict[str, Any], *, team_id: str = "", player_id: str = "") -> Dict[str, Any]:
+    from services.front_office import payload
+
+    return {"people_desk": payload(session)}
+
+
+def _act_people(session: Any, st: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any]:
+    from services.front_office import act
+
+    return act(session, body)
+
+
+def _tab_country(session: Any, st: Dict[str, Any], *, team_id: str = "", player_id: str = "") -> Dict[str, Any]:
+    from services.national_team import payload
+
+    return {"country": payload(session)}
+
+
+def _act_country(session: Any, st: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any]:
+    from services.national_team import act
+
+    return act(session, body)
+
+
+def _tab_job(session: Any, st: Dict[str, Any], *, team_id: str = "", player_id: str = "") -> Dict[str, Any]:
+    from services.gm_career import payload
+
+    return payload(session)
+
+
+def _act_job(session: Any, st: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any]:
+    from services.gm_career import act
+
+    return act(session, body)
+
+
+def _tab_practice(session: Any, st: Dict[str, Any], *, team_id: str = "", player_id: str = "") -> Dict[str, Any]:
+    from services.practice_plan import payload
+
+    return payload(session)
+
+
+def _act_practice(session: Any, st: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any]:
+    from services.practice_plan import act
+
+    return act(session, body)
+
+
+def _act_coaching(session: Any, st: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any]:
+    from services.coaching_staff import act
+
+    return act(session, body)
 
 
 def _tab_org(session: Any, st: Dict[str, Any], *, team_id: str = "", player_id: str = "") -> Dict[str, Any]:
@@ -2906,10 +3497,10 @@ def _tab_org(session: Any, st: Dict[str, Any], *, team_id: str = "", player_id: 
             "name": str(getattr(coach, "name", "") or ""), "gm_trust": round(float(getattr(coach, "gm_trust", 0.5) or 0.5) * 100),
             "requests": coach_requests(session), "history": list(reversed((st.get("coach") or {}).get("history") or []))[:6],
         },
-        "frenzy": {"active": int(dl.get("days_to_deadline") or 99) == 0, "hour": fr.get("hour", 9) if int(fr.get("day") or -1) == _cur(session) else 9,
+        "frenzy": {"active": _days_left(dl) == 0, "hour": fr.get("hour", 9) if int(fr.get("day") or -1) == _cur(session) else 9,
                    "calls": list(reversed(fr.get("calls") or []))[:10] if int(fr.get("day") or -1) == _cur(session) else []},
         "rental_curve": [{"days": d, "premium": rental_premium(d)} for d in range(60, -1, -5)],
-        "rental_now": rental_premium(int(dl.get("days_to_deadline") or 99)),
+        "rental_now": rental_premium(_days_left(dl)),
         "fan_confidence": _fan_pct(me),
         "expansion": {"protected": ex.get("protected") or [], "side_deals": ex.get("side_deals") or [], "roster": roster, "exempt": exempt},
         "revenge": revenge[:10],

@@ -1295,7 +1295,7 @@ Parker Von Richter (D): 66 ovr, 77 cha, 64 off, 74 def, 70 tra, 74 men, 78 phy, 
 === WASHINGTON CAPITALS ===
 
 -- NHL FORWARDS --
-Alexander Ovechkin: 81 ovr, 82 cha, 85 off, 66 def, 58 tra, 84 men, 82 phy, 75 pot
+Alexander Ovechkin: 80 ovr, 82 cha, 85 off, 66 def, 58 tra, 84 men, 82 phy, 75 pot
 Alex Tuch: 87 ovr, 82 cha, 89 off, 79 def, 84 tra, 80 men, 84 phy, 87 pot
 Jordan Kyrou: 85 ovr, 76 cha, 87 off, 70 def, 90 tra, 74 men, 68 phy, 87 pot
 Dylan Strome: 86 ovr, 80 cha, 87 off, 74 def, 80 tra, 78 men, 74 phy, 88 pot

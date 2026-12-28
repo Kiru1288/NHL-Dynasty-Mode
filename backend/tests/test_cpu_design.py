@@ -88,7 +88,11 @@ def test_a_relocation_rebrands_and_does_not_repeat():
     assert ident["name"].startswith("Houston")
     assert ident["abbreviation"] == "HOU"
     assert ident.get("use_custom_crest") is True
-    assert sea.name.startswith("Houston")
+    # team.name is the nickname next to team.city (the full name was written into
+    # team.name before, so labels read "Houston Houston ...").
+    assert sea.city == "Houston"
+    assert str(sea.full_name).startswith("Houston")
+    assert not str(sea.name).startswith("Houston")
     assert _version(session, "BOS") == 1
     assert _version(session, "DAL") == 1
     again = apply_cpu_relocation_rebrand(session, sea)

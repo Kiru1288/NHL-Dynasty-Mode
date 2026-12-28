@@ -176,12 +176,12 @@ function ReportTab({ model, profile, filePct, pubPct }) {
               <div key={t.label} className="kdd-tool" style={{ "--tool": tierColor(t.tier) }}>
                 <span className="kdd-tool-name">{t.label}</span>
                 <span className="kdd-tool-tier">{t.tier || "—"}</span>
-                <span className="kdd-tool-num">{exactOk && n(t.grade) != null ? Math.round(t.grade) : "?"}</span>
+                <span className="kdd-tool-num">{t.band ? t.text : exactOk && n(t.grade) != null ? Math.round(t.grade) : "?"}</span>
               </div>
             ))}
           </div>
         ) : (
-          <p className="kdd-empty">Send a scout. The public book on him is too thin to grade his tools.</p>
+          <p className="kdd-empty">{publicOk ? "No skill grades on him yet." : "Send a scout. The public book on him is too thin to grade his tools."}</p>
         )}
       </SectionCard>
 
@@ -195,17 +195,17 @@ function ReportTab({ model, profile, filePct, pubPct }) {
                 <div key={z} className={`kdd-zone${hero ? " is-hero" : ""}`} style={{ "--zone": tierColor(row.tier) }}>
                   <em>{z}</em>
                   <b>{row.tier || "—"}</b>
-                  {exactOk && n(row.value) != null ? <small>{Math.round(row.value)}</small> : null}
+                  {exactOk && !tools.some((t) => t.band) && n(row.value) != null ? <small>{Math.round(row.value)}</small> : null}
                 </div>
               );
             })}
           </div>
         ) : (
-          <p className="kdd-empty">Zone read unlocks once the public file reaches 30%.</p>
+          <p className="kdd-empty">{publicOk ? "No zone read on him yet." : "Send a scout. Zones show once the file reaches 30%."}</p>
         )}
       </SectionCard>
 
-      <SectionCard title="Chapter grades" aside={exactOk ? "Exact" : "Ranges narrow as your file grows"} tone="purple">
+      <SectionCard title="Chapter grades" aside={skills.length && skills.every((s) => s.exact) ? "Exact" : "Ranges narrow as your file grows"} tone="purple">
         <div className="kdd-skills">
           {skills.map((s) => {
             const tone = tierColor(s.tier?.label);
@@ -226,7 +226,7 @@ function ReportTab({ model, profile, filePct, pubPct }) {
           <div className="kdd-pctiles">
             {Object.entries(pctiles).map(([k, v]) => (
               <div key={k} className="kdd-pctile">
-                <span>{k.replace(/_/g, " ")}</span>
+                <span>{/^nhle$/i.test(k) ? "NHL pace" : k.replace(/_/g, " ")}</span>
                 <i><s style={{ width: `${Math.max(3, Math.min(100, Number(v) || 0))}%` }} /></i>
                 <b>{Math.round(Number(v) || 0)}</b>
               </div>
@@ -313,6 +313,8 @@ function ProductionTab({ model, profile, war }) {
             ["Production", ctx.production_context],
             ["Translation risk", ctx.translation_risk],
             ["Hometown", ctx.hometown],
+            ["Brother", ctx.family],
+            ["Hockey school", ctx.school],
           ].filter(([, v]) => v).map(([k, v]) => (
             <div key={k}><em>{k}</em><b>{String(v)}</b></div>
           ))}
@@ -577,6 +579,8 @@ function localWarRoom(player, allProspects, filePct, pubPct, staff, budgetFallba
       scoring_environment: p.scoringEnvironment,
       translation_risk: p.translationRisk,
       hometown: p.hometown || p.birthCity,
+      family: p.family,
+      school: p.school,
     },
   };
 }
@@ -668,8 +672,8 @@ export default function KartDossier({
             sub={delta ? `${delta > 0 ? "▲" : "▼"} ${Math.abs(delta)} this week` : `Public #${profile?.publicRank || profile?.consensusRank || "—"}`}
             tone="yellow"
           />
-          <BigTile kicker="Now" value={model?.display?.ovr || "?"} sub={filePct >= 72 ? "Exact" : "Range"} tone="blue" />
-          <BigTile kicker="Ceiling" value={model?.peak?.hidden ? "?" : model?.display?.peak || "?"} sub={model?.peak?.hidden ? "Unreported" : filePct >= 92 ? "Exact" : "Range"} tone={peakTier} />
+          <BigTile kicker="Now" value={model?.display?.ovr || "?"} sub={/\d$/.test(String(model?.display?.ovr || "")) && !/[–-]/.test(String(model?.display?.ovr)) ? "Exact" : "Range"} tone="blue" />
+          <BigTile kicker="Ceiling" value={model?.peak?.hidden ? "?" : model?.display?.peak || "?"} sub={model?.peak?.hidden ? "Unreported" : /[–-]/.test(String(model?.display?.peak || "–")) ? "Range" : "Exact"} tone={peakTier} />
           <BigTile kicker="NHL odds" value={model?.display?.nhlOdds || "—"} sub={`Risk ${model?.risk || "—"}`} tone={model?.risk === "High" ? "red" : model?.risk === "Low" ? "green" : "purple"} />
         </div>
         <button type="button" className="kdd-close" onClick={onClose} aria-label="Close dossier">×</button>

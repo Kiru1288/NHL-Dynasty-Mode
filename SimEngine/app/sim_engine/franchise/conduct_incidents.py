@@ -120,6 +120,11 @@ SUSPENSION_GAMES_BY_SEVERITY = {
 }
 
 
+def _legal_line(legal: Any) -> str:
+    word = str(legal or "").strip().replace("_", " ").lower()
+    return "" if word in ("", "none", "no charges") else f" Legal case: {word}."
+
+
 def _safe_str(x: Any, default: str = "") -> str:
     return str(x) if x is not None else default
 
@@ -434,7 +439,7 @@ def create_conduct_incident(
         why = _safe_str(reason) or str(family or "a league incident").replace("_", " ")
         _append_history(
             incident,
-            f"{pname} suspended {int(games)} games for {why}.",
+            f"{pname} suspended {int(games)} game{"" if int(games) == 1 else "s"} for {why}.",
         )
 
     reg = _get_registry(host)
@@ -766,12 +771,12 @@ def resolve_incident_availability(
 
     if league == "disciplined":
         incident["status"] = "disciplined"
-        incident["resolution"] = f"League discipline applied; legal status={legal}."
+        incident["resolution"] = "The league has ruled." + _legal_line(legal)
         incident["ongoing_backlash"] = True
         incident["dress_backlash_risk"] = max(0.15, float(incident.get("dress_backlash_risk") or 0.3) * 0.55)
     else:
         incident["status"] = "cleared"
-        incident["resolution"] = f"Cleared to return; legal status={legal}."
+        incident["resolution"] = "Cleared to return." + _legal_line(legal)
         incident["ongoing_backlash"] = bool(float(incident.get("dress_backlash_risk") or 0) > 0.35)
         incident["dress_backlash_risk"] = max(0.0, float(incident.get("dress_backlash_risk") or 0) * 0.35)
 
@@ -897,6 +902,56 @@ def _incident_list_status(incident: Dict[str, Any]) -> str:
     return status.replace("_", " ").title() or "Active"
 
 
+# What he did. {v} is the man he hit, {o} the club they were playing.
+ON_ICE_DETAIL = {
+    "illegal_check_to_head": "Caught {v} with a high hit to the head{o}.",
+    "boarding": "Drove {v} into the boards from behind{o}.",
+    "cross_checking": "Cross-checked {v} up high after the whistle{o}.",
+    "slew_footing": "Kicked {v}'s skates out from under them{o}.",
+    "leaving_bench": "Jumped off the bench to join a fight{o}.",
+    "abuse_of_official": "Made contact with a linesman while arguing a call{o}.",
+}
+
+
+def _opponent_from_game(host: Any, team_id: str, game_id: str) -> Any:
+    """The other club in game "home_away_day"."""
+    by_id = getattr(host, "team_by_id", None) or {}
+    for tid in _safe_str(game_id).split("_")[:2]:
+        if tid and tid != _safe_str(team_id) and tid in by_id:
+            return by_id[tid]
+    return None
+
+
+def _on_ice_detail(host: Any, team_id: str, game_id: str, reason_id: str, rng: random.Random) -> Dict[str, str]:
+    opp = _opponent_from_game(host, team_id, game_id)
+    victims = [
+        p for p in list(getattr(opp, "roster", None) or [])
+        if not getattr(p, "retired", False) and not _player_is_goalie(p)
+        and not getattr(p, "_recently_scratched", False)
+        and int(getattr(p, "_world_injury_games_remaining", 0) or 0) <= 0
+    ]
+    v = rng.choice(victims) if victims else None
+    name = _safe_str(getattr(getattr(v, "identity", None), "name", None) or getattr(v, "name", None)) or "an opponent"
+    club = _safe_str(getattr(opp, "name", None) or getattr(opp, "abbreviation", None))
+    text = ON_ICE_DETAIL.get(reason_id, "").format(v=name, o=f" against the {club}" if club else "")
+    return {"detail": text, "victim": name if v is not None and "{v}" in ON_ICE_DETAIL.get(reason_id, "") else "", "opponent": club}
+
+
+def incident_for_player(host: Any, player: Any) -> Dict[str, Any]:
+    """The open incident behind a player's suspension or leave ({} when there is none)."""
+    iid = _safe_str(getattr(player, PLAYER_INCIDENT_KEY, None))
+    row = _get_registry(host).get(iid) if iid else None
+    return row if isinstance(row, dict) else {}
+
+
+def suspension_story(host: Any, player: Any) -> Dict[str, str]:
+    """Why he is out, in words: the offence and what he did."""
+    inc = incident_for_player(host, player)
+    if not inc:
+        return {"reason": "", "detail": ""}
+    return {"reason": _incident_public_reason(inc), "detail": _safe_str(inc.get("detail"))}
+
+
 def create_on_ice_discipline_incident(
     host: Any,
     *,
@@ -947,6 +1002,7 @@ def create_on_ice_discipline_incident(
         "created_at": "",
         "updated_at": "",
     }
+    incident.update(_on_ice_detail(host, _safe_str(team_id), _safe_str(game_id), _safe_str(reason_id), r))
     recompute_eligibility(incident)
     _append_history(incident, f"Department of Player Safety: {reason_label} — {games_i}-game suspension.")
     reg = _get_registry(host)
@@ -1141,6 +1197,7 @@ def list_league_suspensions(host: Any, *, team_by_id: Optional[Dict[str, Any]] =
                 "team_abbr": team_abbr,
                 "category": _incident_category_label(inc),
                 "reason": _incident_public_reason(inc),
+                "detail": _safe_str(inc.get("detail")),
                 "games_initial": int(inc.get("games_initial") or gr or 0),
                 "games_remaining": gr,
                 "status": _incident_list_status(inc),

@@ -18,9 +18,9 @@ _log = logging.getLogger(__name__)
 
 # A missing body in the lineup model. Same stand-in lineup_impact uses.
 _EMPTY_SLOT_OVR = 60.0
-# 82 games across ~26 weeks. Injury length is stored as games remaining, not weeks.
-_GAMES_PER_WEEK = 82.0 / 26.0
-_THREE_WEEKS_GAMES = 10  # 3 * 82/26, rounded up
+# 84 games across ~26 weeks. Injury length is stored as games remaining, not weeks.
+_GAMES_PER_WEEK = 84.0 / 26.0
+_THREE_WEEKS_GAMES = 10  # 3 * 84/26, rounded up
 # The hole and the player who fills it both have to clear this OVR gap.
 LINEUP_GAIN_MIN = 4.0
 # Playoff-median gap that counts as "clearly below".

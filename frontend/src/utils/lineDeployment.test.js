@@ -30,3 +30,13 @@ test("adds shared game-state workloads and gives unused PK3 time to PK2", () => 
     b: { EV: 22.5, PP: 0, PK: 2 },
   });
 });
+
+test("forward lines and pairs stay inside real bench limits", () => {
+  const f = editShares([33, 28, 22, 17], 0, 60, "forwards");
+  expect(f[0]).toBe(40);
+  expect(validShares(f, "forwards")).toBe(true);
+  expect(validShares([50, 30, 12, 8], "forwards")).toBe(false);
+  const d = editShares([45, 33, 22], 0, 70, "defense");
+  expect(d[0]).toBe(48);
+  expect(validShares(d, "defense")).toBe(true);
+});

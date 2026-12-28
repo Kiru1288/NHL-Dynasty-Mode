@@ -11,9 +11,21 @@ from typing import Any, Dict, List, Optional, Set
 _HIDDEN_KEY_PARTS = ("_dev_real_ceiling", "_dev_ceiling", "_dev_realization", "_card_bonus", "_dev_signal", "_growth_ceiling", "_hidden_edge", "_analytics_gap", "_analytics_prev_gap")
 
 
+_HIDDEN_KEY_MEMO: Dict[str, bool] = {}
+
+
 def _is_hidden_key(key: object) -> bool:
     k = str(key)
-    return any(part in k for part in _HIDDEN_KEY_PARTS)
+    # Payloads repeat the same few thousand field names millions of times.
+    hidden = _HIDDEN_KEY_MEMO.get(k)
+    if hidden is None:
+        if len(_HIDDEN_KEY_MEMO) >= 20000:
+            _HIDDEN_KEY_MEMO.clear()
+        hidden = _HIDDEN_KEY_MEMO[k] = any(part in k for part in _HIDDEN_KEY_PARTS)
+    return hidden
+
+
+_SCALAR_TYPES = frozenset((str, int, float, bool, type(None)))
 
 def json_safe(value: Any, *, depth: int = 0, _stack: Optional[Set[int]] = None) -> Any:
     """Strip callables / unknown objects so FastAPI can serialize responses.
@@ -45,6 +57,12 @@ def json_safe(value: Any, *, depth: int = 0, _stack: Optional[Set[int]] = None) 
             out: Dict[str, Any] = {}
             for k, v in value.items():
                 if _is_hidden_key(k):
+                    continue
+                if type(v) in _SCALAR_TYPES:
+                    if depth < 16 or v is None:
+                        out[str(k)] = v
+                    elif v is False:
+                        out[str(k)] = None
                     continue
                 if callable(v):
                     continue

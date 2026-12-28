@@ -133,6 +133,9 @@ def test_evaluator_seller_accepts_discount_for_demanding_player():
 
     star = _player("star", ovr=0.76)
     depth = _player("depth", ovr=0.72)
+    # Trade value v24 prices an overpaid depth deal as a liability, so the incoming
+    # 72 is on a fair ~$1M deal: the seller's loss stays "modest", as this test intends.
+    depth.contract.cap_hit_m = depth.contract.aav_m = depth.cap_hit_m = 1.0
     t1 = _team("AAA", [star], window="contender")
     t2 = _team("BBB", [depth], window="contender")
     league = _league([t1, t2])

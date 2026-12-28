@@ -116,8 +116,12 @@ function AssetRow({ asset, sideTotal, maxValue, solo, compact }) {
         )}
       </span>
       <span className="bbb-asset__body">
-        <b className="bbb-asset__name" title={name}>{name}</b>
+        <b className="bbb-asset__name" title={name}>
+          {name}
+          {asset?.trade_demand ? <em className="bbb-asset__demand" title="He asked to be traded">Requested trade</em> : null}
+        </b>
         {meta.length ? <span className="bbb-asset__meta">{meta.join(" · ")}</span> : null}
+        {asset?.why && !compact ? <span className={`bbb-asset__why is-${s(asset?.why_tag, "fit")}`}>{asset.why}</span> : null}
         {stat ? <span className="bbb-asset__stats">{stat}</span> : null}
         {tier || tv != null ? (
           <span className="bbb-asset__value" title={VALUE_HELP}>
@@ -193,9 +197,15 @@ export default function TradeBoard({ board, variant = "sheet", showCategory = fa
   const verdict = hasValue ? tradeVerdict(lv, rv, leftAbbr, rightAbbr) : null;
   const total = Math.max(lv + rv, 1);
   const leftPct = Math.round((lv / total) * 100);
+  const demanders = [...la, ...ra].filter((a) => a?.trade_demand).map((a) => s(a?.display_name || a?.player_name, "A player"));
   return (
     <section className={`bbb-tb is-${variant}`} aria-label="Trade summary">
       {showCategory && board.category ? <span className="bbb-tb__cat">{board.category}</span> : null}
+      {demanders.length && !compact ? (
+        <p className="bbb-tb__demand">
+          <b>Trade request</b> {demanders.join(" and ")} had asked out before this deal.
+        </p>
+      ) : null}
       <div className="bbb-tb__grid">
         <Side team={board.left} abbr={leftAbbr} value={lv} otherCount={ra.length} maxValue={maxValue} compact={compact} align="left" />
         <div className="bbb-tb__mid">

@@ -855,7 +855,7 @@ def trade_logic(view: LiveView, slots: Dict[str, Any], ctx: Dict[str, Any]) -> A
         n = int(re.search(r"top (\d+)", raw).group(1))
         target = st[n - 1] if len(st) >= n else None
         gap = int(target.get("pts") or 0) - int(me.get("pts") or 0) if target else 0
-        return _answer(f"You're {me.get('league_rank') or me.get('rank')}th; the #{n} team has {gap} more points.",
+        return _answer(f"You're number {me.get('league_rank') or me.get('rank')}; the #{n} team has {gap} more points.",
                        analysis=["Trades lift you roughly one or two points per overall point added to a top-six forward or top-four D over a season.",
                                  "Ask “best trade targets” for who to go after."])
     if "trading down" in raw or "trade down" in raw:

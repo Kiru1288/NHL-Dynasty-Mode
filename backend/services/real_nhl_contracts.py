@@ -156,7 +156,9 @@ def normalize_player_name(name: str) -> str:
 
 @functools.lru_cache(maxsize=65536)
 def _normalize_player_name_cached(name: str) -> str:
-    text = name.lower().strip()
+    import unicodedata
+
+    text = unicodedata.normalize("NFC", name).lower().strip()  # "e" + a separate accent is one letter, not a gap
     text = (
         text.replace("á", "a")
         .replace("à", "a")

@@ -116,8 +116,10 @@ def prefs(session: Any) -> Dict[str, Any]:
     return p
 
 
-def set_prefs(session: Any, mode: Any = None, cats: Any = None) -> Dict[str, Any]:
+def set_prefs(session: Any, mode: Any = None, cats: Any = None, call_ups: Any = None) -> Dict[str, Any]:
     p = prefs(session)
+    if call_ups in ("ask", "auto"):
+        session.call_up_policy = call_ups
     if mode in LEVELS:
         p["mode"] = mode
     if isinstance(cats, dict):
@@ -214,6 +216,10 @@ def level_for(session: Any, cat: str, pop: Optional[Dict[str, Any]] = None) -> s
     p = prefs(session)
     if cat == "inbound_trade_calls" or is_trade_call(pop):
         return "popup"
+    if isinstance(pop, dict) and pop.get("user_action_result"):
+        # The result of a move the GM just made himself (his own player on waivers,
+        # cleared or claimed) is never muted.
+        return "popup"
     if cat in ("critical",):
         # Alerts OFF means off: same-day items go to the ticker and wait on their own desk
         # (trade offers in Trade Hub, meetings and decisions in Storylines).
@@ -261,5 +267,5 @@ def apply(session: Any) -> None:
 
 def payload(session: Any) -> Dict[str, Any]:
     p = prefs(session)
-    return {"ok": True, "mode": p["mode"], "cats": dict(p["cats"]), "categories": CATEGORIES, "levels": list(LEVELS),
+    return {"ok": True, "call_ups": str(getattr(session, "call_up_policy", "") or "ask"), "mode": p["mode"], "cats": dict(p["cats"]), "categories": CATEGORIES, "levels": list(LEVELS),
             "ticker": list(getattr(session, "notification_ticker", None) or [])[-TICKER_MAX:]}

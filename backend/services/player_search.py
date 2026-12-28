@@ -91,6 +91,17 @@ def iter_all_players(session: Any) -> Iterator[_Entry]:
             e = _emit(p, level, None, "Free agent", level)
             if e:
                 yield e
+    # Unsigned RFAs live only in their club's rights list during the summer. The FA
+    # board's "My RFAs" and offer-sheet rows opened "Player not found in this save."
+    for t in list(getattr(league, "teams", None) or []):
+        abbr = _team_label(t)
+        for entry in list(getattr(t, "rfa_rights", None) or []):
+            p = entry.get("player_ref") if isinstance(entry, dict) else None
+            if p is None:
+                continue
+            e = _emit(p, "RFA", t, abbr, "RFA")
+            if e:
+                yield e
 
 
 def _ovr(p: Any) -> float:

@@ -172,6 +172,7 @@ def _sync_assignment_flags(player: Any, dest_attr: str) -> None:
     if dest_attr == "roster":
         player.in_minors = False
         player.is_buried = False
+        player.buried = False
         player.roster_location = "nhl"
     elif dest_attr == "ahl_roster":
         player.in_minors = True
@@ -313,6 +314,7 @@ def _apply_player_move(
                 "retained_pct": 0.0,
                 "location": "rfa_rights",
                 "is_rfa_rights": True,
+                **_rating_stamp(player),
             }
         )
         return
@@ -432,6 +434,16 @@ def _apply_player_move(
             row["team_id"] = str(asset.acquiring_team_id)
 
     pname = player_display_name(player)
+    try:
+        # The career log on his file. Every trade in the league goes through here; computer
+        # trades made off the daily wire used to leave no trace on the players in them.
+        from services.contract_economy import append_player_transaction
+
+        clubs = [str(getattr(t, "abbreviation", "") or getattr(t, "abbr", "") or getattr(t, "name", "") or i) for t, i in (
+            (team_by_id.get(str(asset.source_team_id)), asset.source_team_id), (team_by_id.get(str(asset.acquiring_team_id)), asset.acquiring_team_id))]
+        append_player_transaction(player, kind="trade", summary=f"Traded from {clubs[0]} to {clubs[1]}", team_id=asset.acquiring_team_id)
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
     moved_players.append(
         {
             "asset_type": "player",
@@ -443,6 +455,7 @@ def _apply_player_move(
             "retained_pct": asset.retained_pct,
             "from_level": loc,
             "to_level": {"roster": "nhl", "ahl_roster": "ahl", "prospect_pool": "prospect"}.get(dest_attr, "nhl"),
+            **_rating_stamp(player),
         }
     )
 
@@ -499,6 +512,24 @@ def _apply_player_move(
                 "retained_cap_hit_m": rec.retained_cap_hit_m,
             }
         )
+
+
+def _rating_stamp(player: Any) -> Dict[str, Any]:
+    """Overall, potential, position and age on the day of the trade. History cards show these."""
+    try:
+        from app.sim_engine.economy.player_value import player_ovr_display, player_potential_display
+
+        ovr = player_ovr_display(player)
+        ident = getattr(player, "identity", None)
+        pos = getattr(ident, "position", None)
+        return {
+            "ovr": int(round(ovr)),
+            "pot": int(round(max(ovr, player_potential_display(player, ovr_display=ovr)))),
+            "position": str(getattr(pos, "value", pos) or "").split(".")[-1],
+            "age": int(getattr(ident, "age", 0) or getattr(player, "age", 0) or 0) or None,
+        }
+    except Exception:
+        return {}
 
 
 def _apply_pick_move(
@@ -701,7 +732,7 @@ def execute_validated_trade(
         {
             "trade_id": trade_id,
             "calendar_day": ctx.get("calendar_cursor"),
-            "calendar_iso": ctx.get("calendar_iso"),
+            "calendar_iso": ctx.get("calendar_iso") or getattr(league, "_today_iso", None),
             "season_year": ctx.get("season_year"),
             "participating_teams": package.participating_team_ids,
             "assets_by_team": package.assets_by_team,

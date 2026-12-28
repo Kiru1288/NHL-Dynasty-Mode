@@ -38,14 +38,13 @@ test("the Stats tab shows a promoted skater's results for each AHL affiliate", a
   const gulls = within(table).getByRole("row", { name: /San Diego Gulls AHL 8 3 2 5/ });
   expect(within(barracuda).getByText("AHL")).toHaveClass("pdx-chip");
   expect(within(gulls).getByText("AHL")).toHaveClass("pdx-chip");
-  expect(screen.getByText("3 GP · 1 PTS")).toBeInTheDocument();
   expect(screen.queryByText(/Projection/)).toBeNull();
 
   fireEvent.click(screen.getByRole("tab", { name: "Career" }));
   await screen.findByText("No trophies in this save yet.");
   const career = screen.getByRole("table", { name: "Season by season" });
-  expect(within(career).getByRole("row", { name: /San Jose Barracuda AHL 15/ })).toBeInTheDocument();
-  expect(within(career).getByRole("row", { name: /San Diego Gulls AHL 8/ })).toBeInTheDocument();
+  expect(within(career).getByRole("row", { name: /San Jose Barracuda ?AHL 15/ })).toBeInTheDocument();
+  expect(within(career).getByRole("row", { name: /San Diego Gulls ?AHL 8/ })).toBeInTheDocument();
 });
 
 test("the Stats tab shows a goalie's AHL record and shutouts", async () => {

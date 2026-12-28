@@ -38,6 +38,8 @@ _swallowed_log = _logging_swallow.getLogger(__name__)
 
 _log = logging.getLogger(__name__)
 
+from services import social_headlines as _HL
+
 FEED_VERSION = 2
 ARCHIVE_DAYS = 60
 MAX_POSTS = 2000
@@ -1260,11 +1262,21 @@ def _gen_games(F: _Pass, games: List[Dict[str, Any]], lines: Dict[str, Dict[str,
             tmpl = (["{abbr} beat the {opp} {score}. {top}: {line}. Record now {rec}.",
                      "{abbr} improve to {rec} with a {score} win over the {opp}. {top} ({line}) drove it.",
                      "{abbr} {shot_note} and take it {score}. {top}: {line}.",
-                     "{abbr} take it {score} over the {opp}. {coach} on {top}: \"He was the difference tonight.\""]
+                     "{abbr} take it {score} over the {opp}. {coach} on {top}: \"He was the difference tonight.\"",
+                     "The {opp} hung around. {top} didn't let them hang around long enough. {score}, {abbr} now {rec}.",
+                     "Not pretty for 60 minutes, but {abbr} have two points and the {opp} don't. {top}: {line}.",
+                     "{coach} said he wanted a simple game. He got one. {abbr} {score} over the {opp}.",
+                     "{top} was on the ice for everything that mattered. {line} in a {score} win over the {opp}.",
+                     "Quiet room after a win, which usually means they know they can be better. {abbr} {score} over the {opp}, {rec}."]
                     if won else
                     ["{abbr} drop a {score} decision to the {opp}. {rec} on the year.",
                      "Tough night: {abbr} fall {score} to the {opp} despite {shots} shots. {top} had {line}.",
-                     "{coach} after the {score} loss to the {opp}: \"Not good enough. We know it.\" {abbr} now {rec}."])
+                     "{coach} after the {score} loss to the {opp}: \"Not good enough. We know it.\" {abbr} now {rec}.",
+                     "Doors stayed closed for 20 minutes after this one. {abbr} lose {score} to the {opp}.",
+                     "{shots} shots and very little to show for them. The {opp} win it {score}.",
+                     "{coach} went through three sets of lines looking for something. The {opp} win {score}.",
+                     "The only good news for {abbr} is that there's another game soon. {score} to the {opp}, {rec}.",
+                     "{top} was the best player in the losing room: {line}. {abbr} are {rec}."])
             if tm.get("is_user") or rng.random() < 0.55:
                 _add_post(F, _beat_writer(F, tid), _compose_fresh(F.st, rng, tmpl, ctx), kind="recap", cat="game",
                           when=F.stamp(F.iso, 22 * 60 + 20, 23 * 60 + 55, rng), team_ids=[tid], player_id=top["id"] if top else "",
@@ -1283,7 +1295,17 @@ def _gen_games(F: _Pass, games: List[Dict[str, Any]], lines: Dict[str, Dict[str,
                          "{top} said 'not tonight' to the entire {opp} roster",
                          "if you didn't watch {fan} hockey tonight that's on you. {score}",
                          "{rec}. a team of destiny? no. a team of {top}? maybe",
-                         "the {opp} came into our building and left with nothing. {score} 🚨"]
+                         "the {opp} came into our building and left with nothing. {score} 🚨",
+                         "called in sick for tomorrow already. worth it. {score}",
+                         "my cat has watched every win from the same chair. nobody move the cat. {rec}",
+                         "{top} could ask to borrow my car and I'd say which one",
+                         "told my boss I was at the dentist. {score}. I'd go to the dentist again",
+                         "do we retire {top}'s number now or wait until he's done",
+                         "I said we'd lose. I was wrong. I will be saying we'll lose again on principle",
+                         "that {opp} bench looked like a school bus after a cancelled field trip",
+                         "{score} and I only yelled at the TV twice. growth",
+                         "grandma stayed up for the whole thing. {score}. she wants to know who {top} is and if he's married",
+                         "remember when we were worried about the {opp}? me neither"]
                         if happy else
                         ["{rec}. I've seen enough. something has to change",
                          "lost {score} to the {opp}. at least the beer was cold",
@@ -1292,7 +1314,17 @@ def _gen_games(F: _Pass, games: List[Dict[str, Any]], lines: Dict[str, Dict[str,
                          "{score}. I'm going to bed. don't @ me until there's a trade",
                          "{rec} and the GM is still 'evaluating'. evaluate THIS",
                          "every loss to the {opp} takes a year off my life. {score}",
-                         "started the game with hope, ended it with a {score} L and a headache"])
+                         "started the game with hope, ended it with a {score} L and a headache",
+                         "I cleaned the whole kitchen during the third period and I regret nothing. {score}",
+                         "my son asked if we could cheer for the {opp} instead. he's grounded",
+                         "{score}. the zamboni had the best shift of the night",
+                         "I've seen better passing in a school cafeteria",
+                         "the power play looked like five strangers sharing a lift",
+                         "paid for parking to watch that. {score}. PARKING",
+                         "turned it off, turned it back on, still {score}",
+                         "at least {top} showed up. somebody get him some friends",
+                         "{rec}. I'm not mad. I'm just going to stare at the wall for a bit",
+                         "lost to the {opp} and my dinner was cold. tough scene all around"])
                 # Context angles from the box score; the generic lines are the fallback.
                 my_gk = next((gk for gk in goalies if gk["team_id"] == tid), None)
                 margin = ws - ls
@@ -1343,7 +1375,7 @@ def _gen_games(F: _Pass, games: List[Dict[str, Any]], lines: Dict[str, Dict[str,
                 ht_author = _beat_writer(F, p["team_id"]) if hrng.random() < 0.6 else _insider(_pick(hrng, ["knox", "lee", "ellison"]))
                 ht_text = _pick_fresh(F.st, hrng, [
                     f"HAT TRICK: {p['name']} ({abbr_p}) with three tonight. That's {info['g']} goals in {info['gp']} games this season.",
-                    f"Three for {p['name']}. {_ordinal(max(1, info['g']))}-goal season pace aside, that's his {'first' if info['g'] <= 4 else 'latest'} hat trick of the year. {info['g']} G in {info['gp']} GP.",
+                    f"Three for {p['name']}. All in one night. That makes {info['g']} goals in {_plural(info['gp'], 'game')} this season.",
                     f"{p['name']} completes the hat trick for {abbr_p}. Hats are raining down. {info['g']} goals on the season.",
                     f"{_last(p['name'])} with a natural feel for the net tonight: three goals, {p['sog']} shots. {abbr_p} fans are out of hats.",
                 ])
@@ -1498,6 +1530,10 @@ def _gen_roster_moves(F: _Pass) -> None:
             text = f"{abbr} assign G {up.get('name')} to the AHL. Back to a two-goalie rotation."
         elif method == "goalie_waived":
             text = f"{abbr} have placed G {up.get('name')} on waivers."
+        elif method == "emergency_recall":
+            text = f"{abbr} recall {up.get('name')} from the AHL on an emergency basis. Too many bodies out."
+        elif method == "emergency_returned":
+            text = f"{abbr} return {up.get('name')} to the AHL as the injured list clears."
         elif method == "recalled" or not down:
             text = f"{abbr} recall {up.get('name')} from the AHL."
         elif method == "waived":
@@ -1644,6 +1680,36 @@ def _gen_fa_signings(F: _Pass) -> None:
                       team_ids=[tid], player_id=pid, player_name=name, mag=0.7 + 0.3 * user, star=star, sentiment=0.8)
 
 
+def _trade_comments(F: _Pass, rng: random.Random, teams: List[str], sides: List[Dict[str, Any]], best: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """What the forum says, by who actually got the best player and what it cost."""
+    name = str(best["last"]) if best else ""
+    big = bool(best and best["ovr"] >= 84)
+    teams = [s_["tid"] for s_ in sides]
+    won = next((i for i, s_ in enumerate(sides) if best and best["name"] in s_["got"]), 0)
+    lost = next((i for i in range(len(teams)) if i != won), 0)
+    A, B = F.team(teams[won]), F.team(teams[lost])
+    haul, cap = sides[lost]["picks"], best.get("cap") if best else 0
+    a_side = [f"{name} for that? I'd do it again tomorrow." if name else "Quietly tidy business.", f"I already texted my brother in {B.get('city') or 'the other city'}. He hasn't answered.",
+              f"{name} on our power play. That's it, that's the comment." if name else "More picks. My favourite player is a pick.", "Our GM read the room for once."]
+    b_side = [f"We just gave them {name}. I need to lie down." if name else "Picks for picks. Riveting.", f"Name one time this worked for the {B.get('nick')}. I'll wait.",
+              f"{haul} picks doesn't score goals this season." if haul >= 2 else "Fine. We weren't winning with him anyway.", "I liked him. My kid has the poster."]
+    if not big:  # nobody loses sleep over a depth move
+        a_side = [f"Useful. {name} won't change our season but he won't hurt it." if name else "Tidy.", "Depth wins in April. That's what I tell myself.", f"Had to look {name} up. I like what I found." if name else "Fine by me.", "Every team needs a guy like this."]
+        b_side = ["Fine with it. We needed the room.", f"Good luck to {name}. He deserved more ice time." if name else "Fine with it.", "Not exactly a parade day, but OK.", "I forgot he was on our team, honestly."]
+    others = ["Every year I say I won't get attached to a player.", "Both teams think they won, which means it's a good trade.", "Somebody grade it so I can argue with the grade.",
+              "Neutral fan here. I have made popcorn.", "The group chat has been unusable since this dropped.", "I refreshed so hard my phone got warm.", "Wait a year and one of these fan bases will be insufferable."]
+    if cap and cap >= 6:
+        others += [f"{_money(cap)} a year is somebody else's problem now.", f"Who is paying {_money(cap)} and what did they have to move to do it?"]
+    if len(teams) > 2:
+        others += ["Three teams! I need a diagram.", "Third team really showed up to collect picks and leave."]
+    ra, rb = _pick(rng, b_side), _pick(rng, a_side)
+    rows = [_comment(_reddit_user(rng, A), _pick(rng, a_side), rng.randint(40, 400), flair=str(A.get("nick") or ""), sent=0.5),
+            _comment(_reddit_user(rng, B), ra, rng.randint(40, 380), flair=str(B.get("nick") or ""), sent=-0.4, rival=True)]
+    if rb != rows[0].get("text"):
+        rows.append(_comment(_reddit_user(rng, A), rb, rng.randint(10, 160), flair=str(A.get("nick") or ""), sent=0.3))
+    return rows + [_comment(_reddit_user(rng), t, rng.randint(5, 220)) for t in rng.sample(others, 3)]
+
+
 def _gen_trades(F: _Pass) -> None:
     league = getattr(getattr(F.session, "sim", None), "league", None)
     rows, seen = _seen(F.st, "trade")
@@ -1661,12 +1727,14 @@ def _gen_trades(F: _Pass) -> None:
             continue
         rng = F.rand("trade", key)
         parts = []
+        sides: List[Dict[str, Any]] = []
         for tid in teams:
             got = [m.get("player_name") for m in moved if str(m.get("acquiring_team_id")) == tid and m.get("player_name")]
             gp = [m for m in picks if str(m.get("acquiring_team_id") or m.get("to_team_id")) == tid]
             bits = list(got)
             if gp:
                 bits.append(_plural(len(gp), "pick"))
+            sides.append({"tid": tid, "club": F.team(tid).get("nick") or F.team(tid).get("abbr"), "got": got, "picks": len(gp)})
             if bits:
                 parts.append(f"{F.team(tid).get('abbr')} get: {', '.join(bits)}")
         if not parts:
@@ -1674,13 +1742,15 @@ def _gen_trades(F: _Pass) -> None:
         user_inv = F.utid in teams
         star_names = [m for m in moved if m.get("asset_id")]
         best = max((F.pinfo(str(m.get("asset_id")), str(m.get("player_name") or "")) for m in star_names), key=lambda i: i["ovr"], default=None)
+        if best:
+            sides.sort(key=lambda s_: best["name"] not in s_["got"])
         star = F.star(best) if best else 1.0
         mag = 1.4 + 0.8 * user_inv + 0.6 * (str(tr.get("importance") or "") in ("major", "blockbuster"))
         when = F.stamp(F.iso, 11 * 60, 20 * 60, rng)
         reason = str(tr.get("reason_text") or "").strip()
         if reason and not reason.endswith((".", "!", "?")):
             reason = reason.rsplit(";", 1)[0].rsplit(",", 1)[0].strip() + "."
-        _add_post(F, _insider(_pick(rng, ["ellison", "vargas"])), "TRADE: " + " | ".join(parts) + (f". {reason[:150]}" if reason else ""),
+        _add_post(F, _insider(_pick(rng, ["ellison", "vargas"])), _HL.trade_line(sides) + (f" {reason[:150]}" if reason else ""),
                   kind="trade", cat="trade", when=when, team_ids=teams, player_id=best["id"] if best else "", player_name=best["name"] if best else "",
                   mag=mag, star=star, knowledge="confirmed", source_trade_id=key)
         if best and best["cap"]:
@@ -1778,23 +1848,22 @@ def _gen_trades(F: _Pass) -> None:
             new_guy = best["last"] if best else "the new guy"
             if angry:
                 pool = [f"what did we just do. {tm.get('fan')} front office fleeced again", "I need someone to explain this trade to me slowly",
-                        f"we gave up THAT for THIS? {tm.get('fan')} twitter is in shambles", "this trade will age like milk. screenshot it"]
+                        f"we gave up THAT for THIS? {tm.get('fan')} twitter is in shambles", "this trade will age like milk. screenshot it", "did we get the rest of the package in the mail or was that it", "I read it four times hoping it would change",
+                        "someone take the GM's phone away after 10 PM", "the other team hung up first so we couldn't change our mind, didn't they"]
             elif rel:
                 pool = ["good riddance honestly. the room needed this", "addition by subtraction. moving on", "wish him well but this had to happen",
                         f"the drama is someone else's problem now. welcome {new_guy}"]
             else:
                 pool = [f"LOVE this move. {tm.get('fan')} got better today", f"ok I'm in on this. {new_guy} is going to fit perfectly",
                         "fine trade. not a home run, not a disaster", f"{new_guy} jersey already in the cart", "need to see him play before I judge but I like the vibes",
-                        f"didn't see that coming. {new_guy}? sure, why not"]
+                        f"didn't see that coming. {new_guy}? sure, why not", f"learning everything there is to know about {new_guy} at 1 AM", f"{new_guy} looks right in our colours already. I made the picture myself",
+                        f"my dad has already decided {new_guy} is the problem. he hasn't played yet", "I don't get it but I also didn't get the last one and that worked"]
             txt = _pick_fresh(F.st, rng, pool)
             _add_post(F, fan, txt, kind="trade_react", cat="trade", when=F.stamp(F.iso, 12 * 60, 23 * 60, rng), team_ids=[tid], mag=0.7 + 0.6 * tm.get("is_user", False),
                       sentiment=-0.7 if angry else 0.5, controversy=0.5 if angry else 0.1, source_trade_id=key)
-        _add_thread(F, sub="r/hockey", title=f"[{_insider('ellison')['name']}] " + "; ".join(parts), body=str(tr.get("reason_text") or tr.get("headline") or ""),
+        _add_thread(F, sub="r/hockey", title=_HL.trade_title(sides, best["name"] if best else ""), body=_HL.trade_line(sides) + (f" {reason}" if reason else ""),
                     kind="trade", cat="trade", flair="Trade", when=F.stamp(F.iso, 12 * 60, 21 * 60, rng), team_ids=teams, player_id=best["id"] if best else "",
-                    comments=[_comment(_reddit_user(rng, F.team(teams[0])), f"{F.team(teams[0]).get('abbr')} win this trade easily", rng.randint(40, 400), sent=0.4),
-                              _comment(_reddit_user(rng, F.team(teams[1])), f"Disagree. {F.team(teams[1]).get('nick')} got the best player in the deal", rng.randint(30, 300), sent=0.2, rival=True),
-                              _comment(_reddit_user(rng), "Need to see the retained salary before I judge", rng.randint(10, 150)),
-                              _comment(_reddit_user(rng), "This league is so back. Trades every week", rng.randint(5, 80), sent=0.3)],
+                    comments=_trade_comments(F, rng, teams, sides, best),
                     mag=mag, sentiment=0.0, knowledge="confirmed", source_trade_id=key)
 
 
@@ -2222,13 +2291,20 @@ def build_social_feed_response(session: Any, *, tab: str = "all", sub: str = "al
     subs = sorted({str(t.get("subreddit") or "") for t in all_threads if t.get("subreddit")})
     pub = lambda rows: [{k: v for k, v in r.items() if not str(k).startswith("_")} for r in rows]  # noqa: E731
 
+    clubs = _team_info(session)
+    nicks = {str(t.get("abbr")): str(t.get("nick")) for t in clubs.values() if t.get("abbr") and t.get("nick")}
+
     def pub_posts(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         out = pub(rows)
         for r in out:
+            try:
+                _HL.add_headline(r, clubs, nicks)
+            except Exception:
+                _log.debug("headline skipped", exc_info=True)
             if not r.get("reactions"):
                 r["reactions"] = seed_reactions(r)
         return out
-    user_sub = (_team_info(session).get(utid) or {}).get("sub") or ""
+    user_sub = (clubs.get(utid) or {}).get("sub") or ""
     return {
         "puckr": pub_posts(posts[lo:hi]),
         "icehole": pub(threads[tlo:thi]),

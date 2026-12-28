@@ -213,6 +213,9 @@ def label_for(key: str) -> str:
 # ---------------------------------------------------------------------------
 
 Row = Tuple[str, float]
+
+#: Listed under Defence, but a trade of its own: it counts in no headline number and not in the overall.
+FACEOFF_KEY = "def_faceoffs"
 Section = Tuple[str, Tuple[Row, ...]]
 
 SKATER_CHAPTERS: Dict[str, Tuple[Section, ...]] = {
@@ -248,7 +251,7 @@ SKATER_CHAPTERS: Dict[str, Tuple[Section, ...]] = {
             ("def_board_battles", 0.9), ("def_pressure_defense", 0.8), ("def_backchecking_effort", 0.9),
         )),
         ("Special Teams & Draws", (
-            ("def_pk_awareness", 0.7), ("def_faceoffs", 0.4),
+            ("def_pk_awareness", 0.7), ("def_faceoffs", 0.0),
         )),
     ),
     "transition": (
@@ -388,6 +391,37 @@ def compute_chapter_breakdown(
     return {**hit, "chapters": chapters}
 
 
+_CHAPTER_PLANS: Dict[bool, Any] = {}
+
+
+def _chapter_plan(goalie: bool) -> Any:
+    """Chapter rows with labels resolved once: (chapter, all rows, [(title, rows, labelled rows)])."""
+    plan = _CHAPTER_PLANS.get(goalie)
+    if plan is None:
+        plan = []
+        for chap_id, sections in (GOALIE_CHAPTERS if goalie else SKATER_CHAPTERS).items():
+            secs = [(title, rows, [(k, label_for(k), w) for k, w in rows]) for title, rows in sections]
+            plan.append((chap_id, [r for _, rows in sections for r in rows], secs))
+        panels = [("Athleticism", GOALIE_ATHLETIC_ROWS)] if goalie else []
+        panels += [("Intangibles", INTANGIBLE_ROWS), ("Health", HEALTH_ROWS), ("Growth", GROWTH_ROWS)]
+        plan = (plan, [(title, [(k, label_for(k)) for k in keys]) for title, keys in panels])
+        _CHAPTER_PLANS[goalie] = plan
+    return plan
+
+
+def _weighted_nums(nums: Mapping[str, float], rows: Iterable[Row]) -> Optional[float]:
+    """``_weighted`` over ratings already passed through ``_num``."""
+    tw = 0.0
+    tv = 0.0
+    for key, w in rows:
+        v = nums.get(key)
+        if v is None:
+            continue
+        tw += w
+        tv += v * w
+    return (tv / tw) if tw > 0 else None
+
+
 def _compute_chapter_breakdown(
     ratings: Mapping[str, Any],
     position: Any,
@@ -397,25 +431,31 @@ def _compute_chapter_breakdown(
 ) -> Dict[str, Any]:
     pos = _pos_str(position)
     goalie = is_goalie_pos(pos)
-    spec = GOALIE_CHAPTERS if goalie else SKATER_CHAPTERS
+    plan, panels = _chapter_plan(goalie)
+    # Each sub-rating feeds several rows and averages: convert it once.
+    nums: Dict[str, float] = {}
+    for k, raw in ratings.items():
+        v = _num(raw)
+        if v is not None:
+            nums[k] = v
     chapters: Dict[str, int] = {}
     sections_out: List[Dict[str, Any]] = []
-    for chap_id, sections in spec.items():
-        all_rows: List[Row] = []
+    for chap_id, all_rows, sections in plan:
         sec_payload: List[Dict[str, Any]] = []
-        for title, rows in sections:
-            all_rows.extend(rows)
-            sv = _weighted(ratings, rows)
+        if pos == "D":  # defencemen do not take draws
+            sections = [(t, r, [x for x in lab if x[0] != FACEOFF_KEY]) for t, r, lab in sections]
+        for title, rows, labelled in sections:
+            sv = _weighted_nums(nums, rows)
             sec_payload.append({
                 "title": title,
                 "value": int(round(sv)) if sv is not None else None,
                 "rows": [
-                    {"id": k, "label": label_for(k), "v": int(round(_num(ratings.get(k)) or 0)), "weight": w}
-                    for k, w in rows
-                    if _num(ratings.get(k)) is not None
+                    {"id": k, "label": label, "v": int(round(nums[k])), "weight": w, **({} if w else {"apart": True})}
+                    for k, label, w in labelled
+                    if k in nums
                 ],
             })
-        cv = _weighted(ratings, all_rows)
+        cv = _weighted_nums(nums, all_rows)
         if cv is None:
             continue
         chapters[chap_id] = int(max(RATING_MIN, min(RATING_MAX, round(cv))))
@@ -425,20 +465,10 @@ def _compute_chapter_breakdown(
     if potential is not None and potential > 0:
         chapters["potential"] = int(round(potential))
 
-    def _panel(title: str, keys: Sequence[str]) -> Dict[str, Any]:
-        rows = [
-            {"id": k, "label": label_for(k), "v": int(round(_num(ratings.get(k)) or 0))}
-            for k in keys
-            if _num(ratings.get(k)) is not None
-        ]
-        return {"title": title, "rows": rows}
-
-    extras = []
-    if goalie:
-        extras.append(_panel("Athleticism", GOALIE_ATHLETIC_ROWS))
-    extras.append(_panel("Intangibles", INTANGIBLE_ROWS))
-    extras.append(_panel("Health", HEALTH_ROWS))
-    extras.append(_panel("Growth", GROWTH_ROWS))
+    extras = [
+        {"title": title, "rows": [{"id": k, "label": label, "v": int(round(nums[k]))} for k, label in keys if k in nums]}
+        for title, keys in panels
+    ]
     return {
         "player_type": "goalie" if goalie else "skater",
         "chapters": chapters,
@@ -478,7 +508,17 @@ def compute_player_chapters(player: Any) -> Dict[str, Any]:
 # Skill-key helpers
 # ---------------------------------------------------------------------------
 
+_CATEGORY_MEMO: Dict[str, str] = {}
+
+
 def _category(key: str) -> str:
+    cat = _CATEGORY_MEMO.get(key)
+    if cat is None:
+        cat = _CATEGORY_MEMO[key] = _category_uncached(key)
+    return cat
+
+
+def _category_uncached(key: str) -> str:
     if key.startswith("off_"):
         return "off"
     if key.startswith("pm_"):
@@ -498,12 +538,20 @@ def _category(key: str) -> str:
     return "other"
 
 
+_SKILL_KEYS_MEMO: Dict[Any, Tuple[str, ...]] = {}
+
+
 def skill_keys(ratings: Mapping[str, Any], position: Any) -> List[str]:
     """Keys that are talent for this position (growth, decline and OVR solving move only these)."""
     goalie = is_goalie_pos(_pos_str(position))
+    # Players share a handful of rating key sets: work each one out once.
+    memo_key = (tuple(ratings), goalie)
+    held = _SKILL_KEYS_MEMO.get(memo_key)
+    if held is not None:
+        return list(held)
     out: List[str] = []
     for k in ratings.keys():
-        if k in TRAIT_KEYS or k in CEILING_KEYS or k in META_KEYS:
+        if k in TRAIT_KEYS or k in CEILING_KEYS or k in META_KEYS or k == FACEOFF_KEY:
             continue
         cat = _category(k)
         if cat == "other":
@@ -513,6 +561,9 @@ def skill_keys(ratings: Mapping[str, Any], position: Any) -> List[str]:
         if not goalie and cat == "g":
             continue
         out.append(k)
+    if len(_SKILL_KEYS_MEMO) >= 512:
+        _SKILL_KEYS_MEMO.clear()
+    _SKILL_KEYS_MEMO[memo_key] = tuple(out)
     return out
 
 
@@ -576,7 +627,7 @@ def _all_attribute_keys() -> List[str]:
 def _ovr99(ratings: Mapping[str, Any], position: Any, archetype: Optional[str]) -> float:
     from app.sim_engine.entities.player import compute_ovr, normalize_rating
 
-    return float(normalize_rating(compute_ovr(dict(ratings), position, archetype))) * 99.0
+    return float(normalize_rating(compute_ovr(ratings, position, archetype))) * 99.0
 
 
 def solve_to_ovr(
@@ -709,8 +760,6 @@ def generate_shaped_ratings(
                 ratings[k] = _clamp(talent - 25.0 + rng.gauss(0.0, 5.0), 25.0, 70.0)
                 continue
             base = talent + tilt.get(cat, 0.0) + factor_of.get(k, 0.0) + rng.gauss(0.0, 3.6)
-            if k == "def_faceoffs":
-                base += rng.gauss(0.0, 6.0)  # draws are a specialist skill
             ratings[k] = base
         # Signature tools in his two best categories, a weakness in his worst.
         ranked = sorted(cats, key=lambda c: -tilt[c])
@@ -726,9 +775,13 @@ def generate_shaped_ratings(
     for k in ratings:
         ratings[k] = _clamp(float(ratings[k]))
 
+    ratings[FACEOFF_KEY] = faceoff_rating(pos_s, talent, rng)
     archetype = archetype_from_generation_profile(str(profile), position) if profile else None
     move = skill_keys(ratings, position)
     solve_to_ovr(ratings, position, archetype, talent, keys=move)
+    if not goalie:
+        soften_ceiling(ratings, pos_s)
+        solve_to_ovr(ratings, position, archetype, talent, keys=move, rounds=4)
 
     pot = _clamp(talent + rng.randint(0, 6))
     ratings["dev_potential"] = pot
@@ -816,6 +869,11 @@ def apply_ovr_delta(player: Any, delta_ovr: float, *, seed: Any = None) -> None:
         if rng.random() < frac:
             whole += 1
         ratings[k] = int(_clamp(round(v) + whole))
+    if pos not in ("D", "G"):  # draws improve with the player, slower than the rest, and hardly fade
+        v = _num(ratings.get(FACEOFF_KEY))
+        if v is not None:
+            step = delta_ovr * (0.5 if delta_ovr > 0 else 0.25)
+            ratings[FACEOFF_KEY] = int(_clamp(round(v) + math.floor(step) + (rng.random() < step - math.floor(step))))
     inval = getattr(player, "_invalidate_ovr_memo", None)
     if callable(inval):
         inval()
@@ -845,9 +903,9 @@ def align_ratings_to_chapters(player: Any, targets: Mapping[str, Any], *, rounds
             d = want - cur
             if abs(d) < 0.5:
                 continue
-            for k, _w in rows:
+            for k, w in rows:
                 v = _num(ratings.get(k))
-                if v is not None:
+                if v is not None and w > 0:
                     ratings[k] = int(_clamp(round(v + d)))
             moved = True
         if not moved:
@@ -855,6 +913,164 @@ def align_ratings_to_chapters(player: Any, targets: Mapping[str, Any], *, rounds
     inval = getattr(player, "_invalidate_ovr_memo", None)
     if callable(inval):
         inval()
+
+
+# ---------------------------------------------------------------------------
+# What the numbers under a headline rating say about this player
+# ---------------------------------------------------------------------------
+
+def faceoff_rating(pos: str, talent: float, rng: random.Random, pct: Optional[float] = None) -> float:
+    """Draws are a trade of their own: centres take them, wingers fill in, defencemen never do.
+
+    ``pct`` is the player's real win rate (0..1), when it is known.
+    """
+    pos = _pos_str(pos)
+    if pos == "G":
+        return round(_clamp(rng.gauss(26.0, 3.0), 20.0, 35.0))
+    if pos == "D":
+        return round(_clamp(rng.gauss(32.0, 4.0), 22.0, 44.0))
+    if pos == "C":
+        if pct:
+            return round(_clamp(73.0 + (float(pct) - 0.49) * 215.0 + rng.gauss(0.0, 1.5), 48.0, 96.0))
+        return round(_clamp(68.0 + 0.30 * (talent - 72.0) + rng.gauss(0.0, 7.5), 45.0, 94.0))
+    if pct:
+        return round(_clamp(50.0 + (float(pct) - 0.42) * 45.0 + rng.gauss(0.0, 3.0), 36.0, 68.0))
+    return round(_clamp(49.0 + rng.gauss(0.0, 6.0), 34.0, 66.0))
+
+
+#: Average and spread of real per-game numbers (NHL 2025-26, 30+ games): forwards, defencemen.
+_REAL_NORMS: Dict[str, Tuple[Tuple[float, float], Tuple[float, float]]] = {
+    "shots": ((1.74, 0.72), (1.29, 0.56)), "finish": ((0.118, 0.027), (0.077, 0.017)),
+    "assists": ((0.31, 0.19), (0.27, 0.17)), "goal_share": ((0.41, 0.08), (0.27, 0.073)),
+    "pp": ((0.125, 0.13), (0.062, 0.10)), "sh": ((0.010, 0.017), (0.007, 0.011)),
+    "pim": ((0.46, 0.30), (0.546, 0.33)), "toi": ((15.5, 3.1), (19.5, 3.3)),
+}
+
+#: What each real number moves, in rating points per standard deviation. "size" is weight for the position.
+_REAL_TILT: Dict[str, Dict[str, float]] = {
+    "finish": {"off_finishing": 4.5, "off_wrist_shot_accuracy": 4.0, "off_puck_placement": 3.5, "off_shot_iq": 2.0,
+               "off_deception": 2.0, "off_slap_shot_accuracy": 2.0},
+    "shots": {"off_wrist_shot_power": 3.0, "off_slap_shot_power": 3.0, "off_shooting_under_pressure": 2.0, "off_shot_iq": 1.5},
+    "goal_share": {"off_finishing": 2.0, "off_one_timer": 2.0, "off_puck_placement": 1.0, "pm_passing_vision": -3.0,
+                   "pm_passing_accuracy": -2.5, "pm_assist_instinct": -3.0, "pm_playmaking_creativity": -2.5,
+                   "pm_puck_distribution": -2.0, "pm_give_and_go": -1.5},
+    "assists": {"pm_passing_vision": 2.0, "pm_passing_accuracy": 2.0, "pm_assist_instinct": 2.0, "pm_offensive_read": 1.5},
+    "pp": {"off_one_timer": 3.0, "pm_puck_distribution": 1.5, "pc_control_under_pressure": 1.5, "pc_stickhandling": 1.0},
+    "sh": {"def_pk_awareness": 4.0, "def_interception_skill": 2.0, "def_backchecking_effort": 1.5},
+    "toi": {"phy_stamina": 3.5, "phy_endurance": 3.5, "phy_recovery_rate": 1.5},
+    "pim": {"phy_physicality": 2.0, "phy_checking": 2.0, "def_pressure_defense": 1.0, "def_defensive_consistency": -1.0},
+    "size": {"phy_strength": 5.0, "phy_checking": 3.0, "phy_physicality": 3.0, "phy_balance": 2.0, "def_board_battles": 3.0,
+             "def_shot_blocking": 1.5, "off_net_front_presence": 4.0, "off_tip_deflection": 1.5, "pc_puck_protection": 3.0,
+             "off_slap_shot_power": 1.5, "skg_agility": -2.5, "skg_acceleration": -2.0, "skg_edge_work": -1.5,
+             "skg_pivot_speed": -1.5, "skg_balance_skating": 2.0, "phy_stamina": -1.0},
+}
+
+
+def soften_ceiling(ratings: Dict[str, Any], pos: str, *, tilt: Optional[Mapping[str, float]] = None, keep: float = 1.0) -> None:
+    """Re-lay the sub-ratings of every chapter around the chapter's own number, which does not change.
+
+    A great player's strengths used to pile up on 99. The room above the chapter now shrinks towards 99,
+    so only the very best at one thing get there. ``tilt`` adds real strengths, ``keep`` holds the old shape.
+    """
+    if is_goalie_pos(pos):
+        return
+    # A chapter mixes trades (shooting, passing, hands): each section moves around the chapter as one shape.
+    for chap_id, sections in SKATER_CHAPTERS.items():
+        rows = [(k, w) for _t, sec in sections for k, w in sec if w > 0 and k not in TRAIT_KEYS and _num(ratings.get(k)) is not None]
+        mean = _weighted(ratings, rows)
+        if mean is None or not rows:
+            continue
+        up = max(1.5, 0.74 * (99.5 - mean))
+        dev = {k: (float(_num(ratings[k])) - mean) * keep + float((tilt or {}).get(k, 0.0)) for k, _w in rows}
+        tw = sum(w for _k, w in rows)
+        shift = -sum(dev[k] * w for k, w in rows) / tw
+        for _ in range(12):
+            out = {k: (up * math.tanh((d + shift) / up) if d + shift > 0 else 16.0 * math.tanh((d + shift) / 16.0)) for k, d in dev.items()}
+            off = sum(out[k] * w for k, w in rows) / tw
+            if abs(off) < 0.05:
+                break
+            shift -= off
+        for k, _w in rows:
+            ratings[k] = int(round(_clamp(mean + out[k])))
+
+
+def real_tilt(pos: str, stats: Optional[Mapping[str, Any]], size: float = 0.0) -> Dict[str, float]:
+    """Rating points per key from real per-game numbers (keys of ``_REAL_NORMS``) and size (standard deviations)."""
+    d = 1 if pos == "D" else 0
+    z = {"size": max(-2.2, min(2.2, size))}
+    for name, norms in _REAL_NORMS.items():
+        v = (stats or {}).get(name)
+        if v is not None:
+            m, sd = norms[d]
+            z[name] = max(-2.2, min(2.5, (float(v) - m) / sd))
+    out: Dict[str, float] = {}
+    for name, val in z.items():
+        for k, pts in _REAL_TILT[name].items():
+            out[k] = out.get(k, 0.0) + pts * val
+    return out
+
+
+def playing_type(pos: str, stats: Optional[Mapping[str, Any]], chapters: Mapping[str, Any], size: float) -> str:
+    """The kind of player his headline numbers and real scoring say he is (an ``ARCHETYPE_CATEGORY_MULT`` key)."""
+    off, dfn, phy = (float(_num(chapters.get(k)) or 70.0) for k in ("offence", "defence", "physical"))
+    if pos == "D":
+        return "OFFENSIVE_D" if off >= dfn + 2 else "DEFENSIVE_D" if dfn >= off + 11 else "TWO_WAY"
+    if off <= dfn - 5:
+        return "GRINDER" if phy >= dfn - 2 or size > 0.9 else "TWO_WAY_F"
+    share = float((stats or {}).get("goal_share") or 0.41)
+    if phy >= off - 1 and size > 0.3:
+        return "POWER_FORWARD"
+    if off >= dfn + 4:
+        return "SNIPER" if share >= 0.45 else "PLAYMAKER" if share <= 0.375 else "SNIPER" if off >= dfn + 12 and share > 0.41 else (
+            "PLAYMAKER" if off >= dfn + 12 else "TWO_WAY_F")
+    return "TWO_WAY_F"
+
+
+def shape_subratings(player: Any, stats: Optional[Mapping[str, Any]] = None, designed: Optional[Mapping[str, Any]] = None) -> bool:
+    """Make a player's sub-ratings describe him: same overall, same headline chapters, sensible parts.
+
+    ``stats`` holds real per-game numbers (see ``_REAL_NORMS``) plus ``fo`` (faceoff win rate). Without them
+    only his size, his draws and the pile-up at 99 are put right. ``designed`` holds the headline chapters the
+    ratings file gives him: they are the starting point while he is still the player the file describes.
+    """
+    ratings = getattr(player, "ratings", None)
+    if not isinstance(ratings, dict) or not ratings:
+        return False
+    pos = player_position(player)
+    rng = random.Random(f"shape3|{getattr(player, 'id', '') or getattr(player, 'player_id', '')}")
+    before = player_overall_display(player) or 60.0
+    ratings[FACEOFF_KEY] = int(faceoff_rating(pos, before, rng, (stats or {}).get("fo")))
+    if not is_goalie_pos(pos):
+        ident = getattr(player, "identity", None)
+        kg = _num(getattr(ident, "weight_kg", None)) or 0.0
+        size = (kg - (93.4 if pos == "D" else 90.3)) / 7.0 if 60.0 < kg < 140.0 else 0.0
+        if designed:
+            align_ratings_to_chapters(player, {k: v for k, v in designed.items() if k in SKATER_CHAPTERS and k != "character"})
+            player.archetype = playing_type(pos, stats, designed, size)
+        soften_ceiling(ratings, pos, tilt=real_tilt(pos, stats, size), keep=0.55 if stats else 0.9)
+        if stats and stats.get("pim") is not None:
+            # Real penalty minutes say who plays on the edge.
+            m, sd = _REAL_NORMS["pim"][1 if pos == "D" else 0]
+            z = max(-1.6, min(3.0, (float(stats["pim"]) - m) / sd))
+            ratings["phy_aggression"] = int(_clamp(58 + 9.5 * z + 3.0 * size + rng.gauss(0, 4), 25, 97))
+            ratings["iqm_discipline"] = int(_clamp(70 - 9.0 * z + rng.gauss(0, 4), 28, 95))
+            ratings["st_suspension_risk"] = int(_clamp(
+                32 + 0.55 * (ratings["phy_aggression"] - 58) - 0.45 * (ratings["iqm_discipline"] - 62), 10, 95))
+        target = _num(getattr(player, "overall", None))
+        target = target if target and abs(target - before) <= 2.5 else before
+        work = {k: float(v) for k, v in ratings.items() if isinstance(v, (int, float))}
+        where = (getattr(ident, "position", None) or pos, getattr(player, "archetype", None), target)
+        for _ in range(2):  # the shift to his overall may push strengths into the ceiling again
+            solve_to_ovr(work, *where, rounds=8)
+            soften_ceiling(work, pos)
+        solve_to_ovr(work, *where, rounds=4)
+        for k, v in work.items():
+            ratings[k] = int(round(_clamp(v)))
+    player._shape_v3 = "real" if stats else "own"
+    inval = getattr(player, "_invalidate_ovr_memo", None)
+    if callable(inval):
+        inval()
+    return True
 
 
 # ---------------------------------------------------------------------------

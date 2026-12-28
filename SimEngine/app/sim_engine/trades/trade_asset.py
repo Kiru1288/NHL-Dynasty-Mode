@@ -8,6 +8,9 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple, Union
 
+MAX_TRADE_TEAMS = 6
+MAX_ASSETS_PER_CLUB = 10
+
 
 def _safe_str(x: Any, default: str = "") -> str:
     return str(x) if x is not None else default
@@ -164,16 +167,20 @@ def normalize_trade_package(
     if len(participating) < 2:
         raise ValueError("Trade package requires at least two teams.")
 
+    def _admit(tid: str) -> None:
+        if not tid or tid in participating:
+            return
+        participating.append(tid)
+        incoming_by_team.setdefault(tid, [])
+        outgoing_by_team.setdefault(tid, [])
+
     normalized: List[Union[PlayerTradeAsset, DraftPickTradeAsset]] = []
     incoming_by_team: Dict[str, List[Any]] = {tid: [] for tid in participating}
     outgoing_by_team: Dict[str, List[Any]] = {tid: [] for tid in participating}
 
     for acq_tid, assets in assets_by_team.items():
         acquiring_id = _safe_str(acq_tid)
-        if acquiring_id not in participating:
-            participating.append(acquiring_id)
-            incoming_by_team.setdefault(acquiring_id, [])
-            outgoing_by_team.setdefault(acquiring_id, [])
+        _admit(acquiring_id)
         for raw in assets or []:
             if not isinstance(raw, dict):
                 continue
@@ -185,6 +192,7 @@ def normalize_trade_package(
                 raise ValueError(f"Unknown source team in trade package: {source_tid}")
             if team_by_id is not None and acquiring_id not in team_by_id:
                 raise ValueError(f"Unknown acquiring team in trade package: {acquiring_id}")
+            _admit(source_tid)
 
             if asset_type == "pick":
                 _prot = raw.get("protection")
@@ -237,6 +245,13 @@ def normalize_trade_package(
 
     if not normalized:
         raise ValueError("Trade package contains no movable assets.")
+    club_ids = sorted(set(participating))
+    if len(club_ids) > MAX_TRADE_TEAMS:
+        raise ValueError(f"A trade can include at most {MAX_TRADE_TEAMS} clubs.")
+    for tid in club_ids:
+        sent = len(outgoing_by_team.get(tid) or [])
+        if sent > MAX_ASSETS_PER_CLUB:
+            raise ValueError(f"Each club can send at most {MAX_ASSETS_PER_CLUB} assets in one trade.")
     _validate_pick_conditions(normalized)
 
     return TradePackage(

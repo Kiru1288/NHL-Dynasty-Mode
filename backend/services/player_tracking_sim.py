@@ -6,8 +6,10 @@ the order gated to unplayed attempts and splice the new future onto what was alr
 """
 from __future__ import annotations
 
+import copy
 import hashlib
 import logging
+import collections
 import math
 import os
 import random
@@ -20,7 +22,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
 try:
-    from fastapi import APIRouter, Header, HTTPException
+    from fastapi import APIRouter, Header, HTTPException, Request
 except ImportError:  # pragma: no cover
     APIRouter = None  # type: ignore
 
@@ -34,9 +36,9 @@ LIVE_SIM_ENABLED = os.environ.get("LIVE_SIM_ENABLED", "1") != "0"
 LIVE_TRACKING_ENABLED = True
 LIVE_COMMENTARY_ENABLED = True
 LIVE_TTS_ENABLED = os.environ.get("LIVE_TTS_ENABLED", "0") == "1"
-LIVE_TTS_WORKER_URL = os.environ.get("LIVE_TTS_WORKER_URL", "http://127.0.0.1:8765")
+LIVE_TTS_WORKER_URL = os.environ.get("LIVE_TTS_WORKER_URL", "http://127.0.0.1:8766")
 LIVE_MAX_GAMES = int(os.environ.get("LIVE_MAX_GAMES", "8"))
-LIVE_EVENT_BUFFER = 600
+LIVE_EVENT_BUFFER = 760
 LIVE_IDLE_EXPIRE_SEC = 3 * 3600
 CROWD_HOME_LIFT_ENABLED = False
 
@@ -48,6 +50,10 @@ TTS_QA_CORPUS: List[Dict[str, str]] = [
 # Kiru product decisions (§18) as wired defaults for later stages:
 COMMENTATOR_PERSONA = os.environ.get("LIVE_COMMENTATOR_PERSONA", "The Booth")  # config label only; original lines, no impersonation
 TTS_VOICE_MODE = "stock"  # stock voices only (browser speechSynthesis, or local kokoro/pyttsx3); no voice cloning
+ODD_CHANCE = {"kick": 0.0, "kickin": 0.0, "bench": 0.0005, "gfight": 0.0004, "brawl": 0.0, "glass": 0.01, "fan": 0.00001, "ref": 0.01}    # per game: a pane of glass, a fan on the ice (1 in 100,000), the referee in the way
+KICK_SHARE, KICKED_IN_SHARE = 0.06, 0.003   # goals from in tight the league checks for a kick; saved ones that were kicked in and waved off
+PENALTY_SHOT_SHARE = 0.012            # breakaways that become a penalty shot (one every dozen or so games)
+REVIEW_SHARE = 0.14                    # even-strength goals somebody could have a problem with
 SHOOTOUT_MODEL = "breakaway"  # D4: round-by-round breakaway simulator (Stage 9)
 PENALTY_LABEL_MODE = "duration_only"  # engine has duration, not infraction type
 PRONUNCIATION_STORE = "dict"  # D6: in-module dict until data file is approved
@@ -133,6 +139,35 @@ def has_open_live_game(session_id: str) -> Optional[str]:
             return None
         _touch(lg)
         return lg.live_id
+
+
+def finish_open_live_game(session: Any, session_id: str) -> Optional[Dict[str, Any]]:
+    """Play an abandoned live game out and commit it. A game that never got going, or that cannot be committed, is
+    dropped instead, so the normal sim plays that day. The caller holds the session's sim slot."""
+    with _registry_lock:
+        lg = _LIVE.get(str(session_id))
+    if lg is None or lg.status in ("committed", "aborted"):
+        return None
+    out = None
+    if lg.loop is not None and (lg.seq > 0 or lg.game_sec_elapsed > 0) and lg.lock.acquire(timeout=30.0):
+        try:
+            if lg.loop.coach.pending:
+                lg.loop.coach.process_pending()
+            if not lg.loop.finished:
+                lg.paused = False
+                lg.loop.run_to_final()
+            out = commit_live_game(session, lg)
+        except Exception:
+            logger.exception("could not finish the open live game; dropping it")
+        finally:
+            lg.lock.release()
+    if out is None:
+        with _registry_lock:
+            if _LIVE.get(str(session_id)) is lg:
+                _LIVE.pop(str(session_id), None)
+        lg.status = "aborted"
+        session._live_score_override = None
+    return out
 
 
 def _touch(lg: LiveGame) -> None:
@@ -319,6 +354,8 @@ _DESC: Dict[str, Dict[str, str]] = {
         "saved": "{shooter}, {chance} — saved by {goalie}", "missed": "{shooter}, {chance} — wide of the net",
         "blocked": "{shooter}, {chance} — blocked by {blocker}", "en_kept_out": "{shooter}, {chance} at the empty net — kept out",
         "goal": "GOAL {team} — {shooter} ({assists}), {chance}{sfx}. {score_line}", "assists": "assists: {names}", "unassisted": "unassisted",
+        "hit": "{hitter} hits {victim}", "line_change": "{player}'s line comes on",
+        "fight": "Fight: {player} ({team}) and {rival}, 5 minutes each",
         "penalty": "Penalty {team} — {player}, {label}", "penalty_end": "{team} back to full strength",
         "penalty_end_goal": "{team} back to full strength after the power-play goal",
         "period_start": "Start of {period}", "period_end": "End of {period}",
@@ -331,6 +368,8 @@ _DESC: Dict[str, Dict[str, str]] = {
         "saved": "{shooter}, {chance} — arrêt de {goalie}", "missed": "{shooter}, {chance} — à côté du filet",
         "blocked": "{shooter}, {chance} — bloqué par {blocker}", "en_kept_out": "{shooter}, {chance} vers le filet désert — repoussé",
         "goal": "BUT {team} — {shooter} ({assists}), {chance}{sfx}. {score_line}", "assists": "aides : {names}", "unassisted": "sans aide",
+        "hit": "{hitter} frappe {victim}", "line_change": "Le trio de {player} embarque",
+        "fight": "Bataille : {player} ({team}) et {rival}, 5 minutes chacun",
         "penalty": "Pénalité {team} — {player}, {label}", "penalty_end": "{team} de retour à forces égales",
         "penalty_end_goal": "{team} de retour à forces égales après le but en avantage numérique",
         "period_start": "Début de {period}", "period_end": "Fin de {period}",
@@ -343,6 +382,8 @@ _DESC: Dict[str, Dict[str, str]] = {
         "saved": "{shooter}, {chance} — atajada de {goalie}", "missed": "{shooter}, {chance} — desviado",
         "blocked": "{shooter}, {chance} — bloqueado por {blocker}", "en_kept_out": "{shooter}, {chance} a portería vacía — no entra",
         "goal": "GOL {team} — {shooter} ({assists}), {chance}{sfx}. {score_line}", "assists": "asistencias: {names}", "unassisted": "sin asistencia",
+        "hit": "{hitter} carga contra {victim}", "line_change": "Entra la línea de {player}",
+        "fight": "Pelea: {player} ({team}) y {rival}, 5 minutos cada uno",
         "penalty": "Penalización {team} — {player}, {label}", "penalty_end": "{team} vuelve a estar completo",
         "penalty_end_goal": "{team} vuelve a estar completo tras el gol en power play",
         "period_start": "Comienza {period}", "period_end": "Termina {period}",
@@ -355,6 +396,8 @@ _DESC: Dict[str, Dict[str, str]] = {
         "saved": "{shooter}, {chance} — Parade von {goalie}", "missed": "{shooter}, {chance} — am Tor vorbei",
         "blocked": "{shooter}, {chance} — geblockt von {blocker}", "en_kept_out": "{shooter}, {chance} aufs leere Tor — nicht drin",
         "goal": "TOR {team} — {shooter} ({assists}), {chance}{sfx}. {score_line}", "assists": "Vorlagen: {names}", "unassisted": "ohne Vorlage",
+        "hit": "{hitter} checkt {victim}", "line_change": "Die Reihe von {player} kommt aufs Eis",
+        "fight": "Faustkampf: {player} ({team}) und {rival}, je 5 Minuten",
         "penalty": "Strafe {team} — {player}, {label}", "penalty_end": "{team} wieder vollzählig",
         "penalty_end_goal": "{team} nach dem Überzahltor wieder vollzählig",
         "period_start": "{Period} beginnt", "period_end": "{Period} ist beendet",
@@ -367,6 +410,8 @@ _DESC: Dict[str, Dict[str, str]] = {
         "saved": "{shooter}, {chance} — räddning av {goalie}", "missed": "{shooter}, {chance} — utanför mål",
         "blocked": "{shooter}, {chance} — blockerat av {blocker}", "en_kept_out": "{shooter}, {chance} mot tom kasse — går inte in",
         "goal": "MÅL {team} — {shooter} ({assists}), {chance}{sfx}. {score_line}", "assists": "assist: {names}", "unassisted": "utan assist",
+        "hit": "{hitter} tacklar {victim}", "line_change": "{player}s kedja byter in",
+        "fight": "Slagsmål: {player} ({team}) och {rival}, 5 minuter var",
         "penalty": "Utvisning {team} — {player}, {label}", "penalty_end": "{team} fulltaliga igen",
         "penalty_end_goal": "{team} fulltaliga igen efter powerplaymålet",
         "period_start": "{Period} börjar", "period_end": "{Period} är slut",
@@ -399,6 +444,7 @@ COMMENTARY_I18N: Dict[str, Dict[str, List[str]]] = {
         "score_within": ["{team} pulls within one, {score}"],
         "score_cut": ["{team} cuts the lead to {score}"],
         "score_tie": ["we're tied at {tie}"],
+        "fight": ["Five minutes each for {player} and {rival}, so nobody is short.", "{player} and {rival} both sit for five. The sides stay even."],
         "penalty": ["{player} goes to the box, {label}.", "Penalty to {player}, {label}."],
         "pp_start": ["{team} will go to the power play.", "{team} on the power play."],
         "pk_kill": ["{team} kills off the penalty.", "Back to even strength."],
@@ -447,6 +493,7 @@ COMMENTARY_I18N: Dict[str, Dict[str, List[str]]] = {
         "score_within": ["{team} revient à un but, {score}"],
         "score_cut": ["{team} réduit l'écart, {score}"],
         "score_tie": ["c'est égal {score}"],
+        "fight": ["{player} et {rival} jettent les gants ! Cinq minutes chacun."],
         "penalty": ["{player} écope d'une {label}.", "Pénalité à {player}, {label}."],
         "pp_start": ["{team} profitera d'un avantage numérique.", "{team} en avantage numérique."],
         "pk_kill": ["{team} écoule la pénalité.", "Retour à forces égales."],
@@ -495,6 +542,7 @@ COMMENTARY_I18N: Dict[str, Dict[str, List[str]]] = {
         "score_within": ["{team} se acerca a un gol, {score}"],
         "score_cut": ["{team} recorta distancias, {score}"],
         "score_tie": ["empate a {tie}"],
+        "fight": ["¡{player} y {rival} tiran los guantes! Cinco minutos para cada uno."],
         "penalty": ["{player} va al banquillo de castigo, {label}.", "Penalización a {player}, {label}."],
         "pp_start": ["{team} tendrá superioridad numérica.", "{team} en power play."],
         "pk_kill": ["{team} supera la inferioridad numérica.", "De vuelta a cinco contra cinco."],
@@ -543,6 +591,7 @@ COMMENTARY_I18N: Dict[str, Dict[str, List[str]]] = {
         "score_within": ["{team} verkürzt auf ein Tor, {score}"],
         "score_cut": ["{team} verkürzt auf {score}"],
         "score_tie": ["es steht {score}"],
+        "fight": ["{player} und {rival} lassen die Handschuhe fallen! Je fünf Minuten."],
         "penalty": ["{player} muss auf die Strafbank, {label}.", "Strafe gegen {player}, {label}."],
         "pp_start": ["{team} bekommt ein Überzahlspiel.", "{team} in Überzahl."],
         "pk_kill": ["{team} übersteht die Unterzahl.", "Wieder fünf gegen fünf."],
@@ -591,6 +640,7 @@ COMMENTARY_I18N: Dict[str, Dict[str, List[str]]] = {
         "score_within": ["{team} reducerar till ett måls underläge, {score}"],
         "score_cut": ["{team} reducerar till {score}"],
         "score_tie": ["det står {score}"],
+        "fight": ["{player} och {rival} kastar handskarna! Fem minuter var."],
         "penalty": ["{player} åker ut, {label}.", "Utvisning på {player}, {label}."],
         "pp_start": ["{team} får spela powerplay.", "{team} i powerplay."],
         "pk_kill": ["{team} klarar boxplayet.", "Fulltaligt igen."],
@@ -763,7 +813,25 @@ try:
     from services import live_calls as _LC
 except Exception:  # pragma: no cover - optional module
     _LC = None
+try:
+    from services import booth_voice as _BV
+except Exception:  # pragma: no cover - optional module
+    _BV = None
+try:
+    from services import live_review as _RV
+except Exception:  # pragma: no cover - optional module
+    _RV = None
+try:
+    from services import live_moves as _MV
+except Exception:  # pragma: no cover - optional module
+    _MV = None
+try:
+    from services import live_details as _DT
+except Exception:  # pragma: no cover - optional module
+    _DT = None
 if _LC is not None:
+    if _BV is not None:
+        _BV.extend(_LC.CALLS)
     for _lang, _rows in _LC.CALLS.items():
         _dst = COMMENTARY_I18N.setdefault(_lang, {})
         for _k, _v in _rows.items():
@@ -895,17 +963,23 @@ _CHANCE_MAP = {
     "PP_SLOT": "slot", "PP_ONE_TIMER": "slot", "SH_RUSH": "slot",
 }
 
-_TACTIC_KEYS = ("forecheck", "defense", "shot_selection", "pp_style", "pk_style")
+_TACTIC_KEYS = ("forecheck", "defense", "shot_selection", "breakout", "pp_style", "pk_style")
 _TACTIC_VALUES = ("passive", "balanced", "aggressive")
-# Multipliers on engine inputs (all bounded again by the engine's own clamps).
-_TACTIC_OFF = {"forecheck": {"aggressive": 1.06, "passive": 0.95}, "shot_selection": {"aggressive": 0.98, "passive": 1.03}}
-_TACTIC_SUP = {"forecheck": {"aggressive": 0.94, "passive": 1.05}, "defense": {"aggressive": 0.95, "passive": 1.08}}
-_TACTIC_CTX_ATK = {"forecheck": {"aggressive": 1.05, "passive": 0.96}, "shot_selection": {"aggressive": 0.96, "passive": 1.05}}
-_TACTIC_CTX_DEF = {"defense": {"aggressive": 1.05, "passive": 0.94}, "forecheck": {"aggressive": 1.03, "passive": 0.98}}
-_PP_ATK = {"aggressive": 1.07, "passive": 0.95}   # own PP chances
-_PP_RISK = {"aggressive": 1.10, "passive": 0.92}  # opponent shorthanded chances against our PP
-_PK_DEF = {"aggressive": 1.04, "passive": 0.95}   # opponent PP chances against our PK
-_PK_ATK = {"aggressive": 1.12, "passive": 0.85}   # our shorthanded chances
+# Every setting gives something and costs something (roughly 5-8 % of expected goals either way).
+# *_ATK: quality of our own chances; *_DEF: quality of the chances we allow; _VOL: how many attempts we get
+# (log-odds on the next attempt); _PACE: time between attempts for both sides.
+_TACTIC_CTX_ATK = {"forecheck": {"aggressive": 1.05, "passive": 0.97}, "shot_selection": {"aggressive": 0.91, "passive": 1.10},
+                   "defense": {"aggressive": 1.05, "passive": 0.95}, "breakout": {"aggressive": 1.04, "passive": 0.96}}
+_TACTIC_CTX_DEF = {"forecheck": {"aggressive": 1.07, "passive": 0.95}, "defense": {"aggressive": 1.08, "passive": 0.90},
+                   "breakout": {"aggressive": 1.04, "passive": 0.96}}
+_TACTIC_VOL = {"forecheck": {"aggressive": 0.05, "passive": -0.06}, "shot_selection": {"aggressive": 0.16, "passive": -0.14},
+               "defense": {"aggressive": 0.05, "passive": -0.10}}
+_TACTIC_PACE = {"forecheck": {"aggressive": 0.97, "passive": 1.06}}
+_PP_ATK = {"aggressive": 1.07, "passive": 0.96}   # own PP chances
+_PP_RISK = {"aggressive": 1.35, "passive": 0.75}  # opponent shorthanded chances against our PP
+_PK_DEF = {"aggressive": 1.06, "passive": 0.95}   # opponent PP chances against our PK
+_PK_ATK = {"aggressive": 1.45, "passive": 0.65}   # our shorthanded chances
+_ORDER_SHIFT_SEC = 48.0   # a "next line" order lasts one shift
 
 
 def _default_tactics() -> Dict[str, Any]:
@@ -968,8 +1042,11 @@ def _short_name(name: str) -> str:
 
 
 def _pnum(p: Any) -> Any:
+    from services.sweater_numbers import shown_number
+
     ident = getattr(p, "identity", None)
     for v in (
+        shown_number(p),
         getattr(p, "jersey_number", None),
         getattr(p, "number", None),
         getattr(ident, "jersey_number", None) if ident is not None else None,
@@ -1027,10 +1104,26 @@ def _headshot_fields(p: Any, pid: str, name: str, pos: str) -> Dict[str, Any]:
     return out
 
 
+_TRICK_NAME: Dict[str, Dict[str, str]] = {
+    "en": {"lacrosse": "the lacrosse move", "between_legs": "between the legs", "spin": "the spin-o-rama", "toe_drag": "the toe drag", "no_look": "a no-look pass", "behind_back": "a pass behind the back", "drop": "the drop pass", "give_go": "the give-and-go",
+           "bank": "a chip off the boards to himself", "slip": "a pass through the skates", "fake_one_timer": "the fake one-timer"},
+    "fr": {"lacrosse": "la crosse", "between_legs": "entre les jambes", "spin": "la vrille", "toe_drag": "le toe drag", "no_look": "la passe sans regarder", "drop": "la passe laissée",
+           "behind_back": "la passe derrière le dos", "give_go": "le une-deux", "bank": "la mise en échappée par la bande", "slip": "la passe entre les patins", "fake_one_timer": "la feinte de tir sur réception"},
+    "es": {"between_legs": "entre las piernas", "spin": "el giro", "toe_drag": "el toe drag", "no_look": "el pase sin mirar", "drop": "la dejada",
+           "lacrosse": "la jugada de lacrosse", "behind_back": "el pase por la espalda", "give_go": "la pared", "bank": "el autopase con la banda", "slip": "el pase entre los patines", "fake_one_timer": "el amago de tiro directo"},
+    "de": {"between_legs": "durch die Beine", "spin": "die Drehung", "toe_drag": "der Toe Drag", "no_look": "der No-Look-Pass", "drop": "der Drop-Pass",
+           "lacrosse": "der Lacrosse-Move", "behind_back": "der Pass hinter dem Rücken", "give_go": "der Doppelpass", "bank": "der Pass zu sich selbst über die Bande", "slip": "der Pass durch die Schlittschuhe", "fake_one_timer": "der angetäuschte Direktschuss"},
+    "sv": {"between_legs": "mellan benen", "spin": "snurren", "toe_drag": "toe dragen", "no_look": "no look-passningen", "drop": "drop-passen",
+           "lacrosse": "lacrossevarianten", "behind_back": "passen bakom ryggen", "give_go": "väggspelet", "bank": "studsen via sargen till sig själv", "slip": "passen mellan skridskorna", "fake_one_timer": "det fintade direktskottet"},
+}
+
+
 class _PlayerBook:
     """pid -> PlayerChip (+ side) for every player the engine put on the ice."""
 
     def __init__(self) -> None:
+        self.letter: Dict[str, Optional[str]] = {}
+        self.skin: Dict[str, Optional[str]] = {}
         self.chips: Dict[str, Dict[str, Any]] = {}
         self.side: Dict[str, str] = {}
         self.traits: Dict[str, Dict[str, float]] = {}
@@ -1089,6 +1182,11 @@ class _PlayerBook:
                 "hnd": T(p, "pc_puck_control", "puck_control", "pc_deking", "deking"),
                 "def": T(p, "def_defensive_awareness", "defensive_awareness", "def_stick_checking", "stick_checking"),
             }
+        if pid not in self.letter:
+            mark = str(getattr(p, "captaincy", "") or "").upper()
+            self.letter[pid] = "C" if getattr(p, "is_captain", False) or mark in ("C", "CAPTAIN") else (
+                "A" if getattr(p, "is_alternate", False) or mark in ("A", "ALTERNATE") else None)
+            self.skin[pid] = getattr(p, "skin_tone", None) or None
         if side:
             self.side.setdefault(pid, side)
         return pid
@@ -1114,11 +1212,62 @@ class _PlayerBook:
         return c["pos"] if c else "?"
 
 
+_INFRACTIONS: Dict[str, Dict[str, str]] = {
+    "en": {"tripping": "tripping", "hooking": "hooking", "holding": "holding", "slashing": "slashing", "interference": "interference",
+           "high_sticking": "high-sticking", "cross_checking": "cross-checking", "roughing": "roughing", "delay": "delay of game", "too_many_men": "too many men on the ice",
+           "boarding": "boarding", "fighting": "fighting", "abuse_official": "abuse of officials", "unsportsmanlike": "unsportsmanlike conduct", "embellishment": "embellishment",
+           "elbowing": "elbowing", "charging": "charging", "kneeing": "kneeing", "holding_stick": "holding the stick", "puck_over_glass": "shooting the puck over the glass"},
+    "fr": {"tripping": "faire trébucher", "hooking": "accrochage", "holding": "retenue", "slashing": "cinglage", "interference": "obstruction",
+           "high_sticking": "bâton élevé", "cross_checking": "double échec", "roughing": "rudesse", "delay": "retard de jeu", "too_many_men": "trop de joueurs sur la glace",
+           "boarding": "mise en échec par derrière", "fighting": "bataille"},
+    "es": {"tripping": "zancadilla", "hooking": "enganche", "holding": "agarrón", "slashing": "golpe con el stick", "interference": "interferencia",
+           "high_sticking": "stick alto", "cross_checking": "carga con el stick", "roughing": "rudeza", "delay": "retraso del juego", "too_many_men": "demasiados jugadores en el hielo",
+           "boarding": "carga contra la valla", "fighting": "pelea"},
+    "de": {"tripping": "Beinstellen", "hooking": "Haken", "holding": "Halten", "slashing": "Stockschlag", "interference": "Behinderung",
+           "high_sticking": "hoher Stock", "cross_checking": "Crosscheck", "roughing": "übertriebene Härte", "delay": "Spielverzögerung", "too_many_men": "zu viele Spieler auf dem Eis",
+           "boarding": "Check gegen die Bande", "fighting": "Faustkampf"},
+    "sv": {"tripping": "tripping", "hooking": "hooking", "holding": "fasthållning", "slashing": "slashing", "interference": "interference",
+           "high_sticking": "hög klubba", "cross_checking": "cross-checking", "roughing": "ruffing", "delay": "fördröjande av spelet", "too_many_men": "för många spelare på isen",
+           "boarding": "boarding", "fighting": "slagsmål"},
+}
+
+
+def _infraction(key: str, mins: int, p: Any) -> str:
+    """What the call was for. The engine rolls only the length; the offence is picked once per penalty from the
+    player's own habits, so it never changes on a replay."""
+    rng = random.Random(zlib.crc32(("inf|" + key).encode()))
+    if mins >= 5:
+        return rng.choice(("boarding", "cross_checking", "slashing", "high_sticking"))   # a one-sided major is never just a fight
+    if mins >= 4:
+        return "high_sticking"
+    T = _PlayerBook._trait
+    rough = T(p, "phy_aggression") if p is not None else 0.4
+    slow = 1.0 - (T(p, "skg_speed") if p is not None else 0.5)
+    w = {"tripping": 2.4, "hooking": 1.6 + slow, "holding": 1.5 + slow, "slashing": 1.1 + rough, "interference": 1.4,
+         "high_sticking": 0.5, "cross_checking": 0.7 + 1.2 * rough, "roughing": 0.7 + 1.8 * rough,
+         "holding_stick": 0.35, "elbowing": 0.15 + 0.4 * rough, "charging": 0.1 + 0.3 * rough, "kneeing": 0.12, "unsportsmanlike": 0.1 + 0.3 * rough, "embellishment": 0.15}
+    return rng.choices(list(w), weights=list(w.values()), k=1)[0]
+
+
 def _attempt_sig(a: Dict[str, Any]) -> Tuple[Any, ...]:
     return (
         a.get("seg"), round(float(a.get("local_t") or 0.0), 3), a.get("team_id"), a.get("shooter_id"),
         a.get("outcome"), round(float(a.get("xg") or 0.0), 4),
     )
+
+
+def _cpu_plan(base: Dict[str, str], t: float, diff: int) -> Dict[str, str]:
+    """The other bench: its coach's own style, and a late-game plan that follows the score."""
+    plan = {k: v for k, v in base.items() if k in _TACTIC_KEYS}
+    if t >= 2400.0 and diff < 0:
+        plan["forecheck"] = "aggressive"
+        if t >= 3000.0 or diff <= -2:
+            plan.update(defense="aggressive", shot_selection="aggressive")
+    elif t >= 3000.0 and diff == 1:
+        plan.update(forecheck="passive", defense="passive")
+    elif t >= 2400.0 and diff >= 2:
+        plan["forecheck"] = "passive"
+    return plan
 
 
 class _EnginePass:
@@ -1139,15 +1288,17 @@ class _EnginePass:
         self.home_id = str(loop.lg.home_id)
         self.away_id = str(loop.lg.away_id)
         self.effects = [dict(e) for e in (effects or [])]
-        # CPU coach may only change play once the user already did, and never before the
-        # first user order (keeps every replay's shown prefix identical to the original pass).
-        self.cpu_enabled = bool(self.effects)
-        self.cpu_from = min((int(e.get("from_idx", 0)) for e in self.effects), default=0)
+        # The CPU bench always coaches. Its decisions depend only on the game state the pass has produced so
+        # far (no RNG), so a replay still reproduces everything already shown.
+        self.cpu_goals_against: List[float] = []
+        self.cpu_rest_from: Optional[Tuple[str, float]] = None   # (segment, local_t) of the CPU timeout
+        self._shift_pick: Dict[Tuple[Any, ...], Tuple[int, int]] = {}
         self.user_side = loop.lg.user_side
         self.thread = threading.get_ident()
         self.attempts: List[Dict[str, Any]] = []
         self.coach_raw: List[Dict[str, Any]] = []
         self.penalties: List[Dict[str, Any]] = []
+        self.fights: List[Dict[str, Any]] = []      # matching majors: both men sit, nobody is short-handed
         self.ctx: Dict[str, Any] = {}
         self.cur: Optional[Dict[str, Any]] = None
         self._seg_k = 0
@@ -1158,10 +1309,13 @@ class _EnginePass:
         self.goals = {"home": 0, "away": 0}
         self.line_at: Dict[int, Dict[str, Tuple[Any, Any, str]]] = {}
         self._used: Dict[str, int] = {}
-        self._draws = {"home": 0, "away": 0}
+        self._late: Dict[str, float] = {}      # called line held back by a power play: how long it then stays
+        self._draws: Dict[Any, int] = {}
         self._done_pull: set = set()
         self.origs: Dict[str, Any] = {}
         self.orig_credit: Any = None
+        self._wiped: Any = None                     # (team, its own goalie factor) while a disallowed goal is replayed
+        self.minors: Dict[str, Dict[int, str]] = {"home": {}, "away": {}}     # penalties the bench took: which one, what for
 
     # ── context
     def _mine(self, fl: Any) -> bool:
@@ -1183,6 +1337,7 @@ class _EnginePass:
                 self.ctx[key] = fl.get(key)
             except Exception:
                 self.ctx[key] = None
+        self.ctx["fights"] = fl.get("fights") or []
         for side in _SIDES:
             for p in list(self.ctx.get(f"{side}_dressed") or []) + list(self.ctx.get(f"{side}_gl") or []):
                 self.book.add(p, side)
@@ -1199,6 +1354,8 @@ class _EnginePass:
     def _begin(self, fl: Any) -> Dict[str, Any]:
         i = len(self.attempts)
         if self.cur is not None and self.cur["idx"] == i:
+            if self.cur["seg"] == "reg" and fl.get("chronological"):    # power-play cycling ran the clock since: the shot is now
+                self.cur["local_t"] = self._last_local = max(self.cur["local_t"], float(fl.get("game_sec_elapsed") or 0.0))
             return self.cur
         chrono = bool(fl.get("chronological"))
         local_t = float(fl.get("game_sec_elapsed") or 0.0)
@@ -1218,8 +1375,7 @@ class _EnginePass:
         self._last_local = local_t
         self.cur = {"idx": i, "seg": seg, "local_t": local_t, "total": int(fl.get("total") or 0)}
         self._apply_pull_effects(i, seg, local_t)
-        if self.cpu_enabled and i >= self.cpu_from:
-            self._cpu_coach(i, seg, local_t)
+        self._cpu_coach(i, seg, local_t)
         return self.cur
 
     def skaters_at(self, seg: str, local_t: float, strength: Optional[str] = None, side: Optional[str] = None) -> Tuple[int, int]:
@@ -1246,9 +1402,16 @@ class _EnginePass:
 
     def _tac(self, side: str, i: int) -> Dict[str, Any]:
         t = _default_tactics()
+        if side != self.user_side:
+            t.update(self._cpu_plan(side))
         for e in self._active("tactics", side, i):
             t.update(e.get("tactics") or {})
         return t
+
+    def _cpu_plan(self, side: str) -> Dict[str, str]:
+        cur = self.cur or {}
+        t = float(cur.get("local_t") or 0.0) if cur.get("seg") == "reg" else _REGULATION_GAME_SEC
+        return _cpu_plan(self.loop.coach_style(side), t, self.goals[side] - self.goals[_opp(side)])
 
     @staticmethod
     def _mult(table: Dict[str, Dict[str, float]], tac: Dict[str, Any]) -> float:
@@ -1284,14 +1447,22 @@ class _EnginePass:
             elif self.pulled[s]:
                 self._goalie_return(s, i, seg, local_t, total, "order")
 
+    #: Seconds left when a bench goes to six skaters, by how many goals it is down (about what NHL clubs do now).
+    PULL_AT = {-1: 150.0, -2: 235.0, -3: 200.0}
+
     def _cpu_coach(self, i: int, seg: str, local_t: float) -> None:
-        cpu = _opp(self.user_side)
+        """The goalie comes out late when trailing. The user's own staff does it too, until the user says something about
+        the goalie himself: from then on it is his call."""
+        for side in _SIDES:
+            if side == self.user_side and any(e.get("kind") == "pull" for e in self.effects):
+                continue
+            self._auto_pull(side, i, seg, local_t)
+
+    def _auto_pull(self, cpu: str, i: int, seg: str, local_t: float) -> None:
         if seg != "reg" or self.pulled[cpu] or i - self.last_return_idx[cpu] < 2:
             return
-        diff = self.goals[cpu] - self.goals[self.user_side]
-        if diff not in (-1, -2):
-            return
-        if local_t < _REGULATION_GAME_SEC - (95.0 if diff == -1 else 160.0):
+        diff = self.goals[cpu] - self.goals[_opp(cpu)]
+        if diff not in self.PULL_AT or local_t < _REGULATION_GAME_SEC - self.PULL_AT[diff]:
             return
         h, a = self.skaters_at("reg", local_t)
         mine, theirs = (h, a) if cpu == "home" else (a, h)
@@ -1303,22 +1474,60 @@ class _EnginePass:
             "total": int((self.cur or {}).get("total") or 0), "phase": 1.5, "silent": False,
         })
 
+    def _order_live(self, e: Dict[str, Any], i: int) -> bool:
+        """A one-shift order: in force for the shift that starts when it is given (counted on the game clock)."""
+        if int(e.get("from_idx", 0)) > i:
+            return False
+        cur = self.cur or {}
+        if cur.get("seg") == "reg" and float(e.get("t0", 0.0)) < _REGULATION_GAME_SEC:
+            lt, t1 = float(cur.get("local_t") or 0.0), float(e.get("t1", 0.0))
+            if lt < t1:
+                self._used.setdefault(e["id"], int(lt))
+                return True
+            # special teams took over before the line got out: the call waits for the next even-strength shift
+            if e["id"] not in self._used and lt < t1 + 300.0:
+                self._used[e["id"]] = int(lt)
+                self._late[e["id"]] = lt + 30.0
+            return lt < self._late.get(e["id"], 0.0)
+        first = self._used.setdefault(e["id"], i)      # overtime has its own clock: two attempts
+        return i - first < 2
+
     def _deploy(self, side: str, units: Dict[str, Any], unit: List[Any], i: int) -> List[Any]:
+        """Which line and pair are out. The engine rolls its bench on the clock and keeps the current line in
+        ``units["_rot"]`` (overtime: ``_shift``); orders replace only the group they name."""
         lines = list(units.get("lines") or [])
         pairs = list(units.get("pairs") or [])
-        sh = units.get("_shift") if isinstance(units.get("_shift"), dict) else {}
-        li = int(sh.get("li", 0) or 0)
-        pi = int(sh.get("pi", 0) or 0)
+        reg = (self.cur or {}).get("seg") == "reg"
+        rot = units.get("_rot") if reg else units.get("_shift")
+        rot = rot if isinstance(rot, dict) else {}
+        li = max(0, int(rot.get("li", 0) or 0))
+        pi = max(0, int(rot.get("pi", 0) or 0))
         nli, npi = li, pi
-        self._draws[side] += 1
-        forced = False
+        modes = self._active("deploy", side, i)
+        mode = modes[-1].get("mode") if modes else "normal"
+        if mode in ("short", "roll"):
+            # one choice per engine shift, so a line stays out for its whole shift
+            nl, np_ = (3, 2) if mode == "short" else (4, 3)
+            kl = ("L", side, mode, round(float(rot.get("l_until", i) or 0.0), 2))
+            kp = ("P", side, mode, round(float(rot.get("p_until", i) or 0.0), 2))
+            for key, n, cur in ((kl, min(nl, len(lines)), li), (kp, min(np_, len(pairs)), pi)):
+                if key not in self._shift_pick and n > 0:
+                    seen = self._draws.setdefault((key[0], side, mode), 0)
+                    self._draws[(key[0], side, mode)] = seen + 1
+                    if mode == "roll":
+                        pick = seen % n
+                    else:
+                        pick = cur if cur < n else seen % n
+                    self._shift_pick[key] = (pick, 0)
+            nli = self._shift_pick.get(kl, (li, 0))[0]
+            npi = self._shift_pick.get(kp, (pi, 0))[0]
+        if self.cpu_rest_from is not None and side != self.user_side:
+            sg, t0 = self.cpu_rest_from
+            if sg == (self.cur or {}).get("seg") and 0.0 <= float((self.cur or {}).get("local_t") or 0.0) - t0 < _ORDER_SHIFT_SEC:
+                nli, npi = 0, 0
         for e in self.effects:
-            if e.get("side") != side or e.get("kind") not in ("next_line", "rest") or int(e.get("from_idx", 0)) > i:
+            if e.get("side") != side or e.get("kind") not in ("next_line", "rest") or not self._order_live(e, i):
                 continue
-            used = self._used.get(e["id"], 0)
-            if used >= int(e.get("count", 2)):
-                continue
-            self._used[e["id"]] = used + 1
             if e["kind"] == "rest":
                 nli, npi = 0, 0
             else:
@@ -1326,22 +1535,8 @@ class _EnginePass:
                     nli = int(e["F"])
                 if e.get("D") is not None:
                     npi = int(e["D"])
-            forced = True
-            break
-        if not forced:
-            modes = self._active("deploy", side, i)
-            mode = modes[-1].get("mode") if modes else "normal"
-            n = self._draws[side]
-            if mode == "short":
-                if nli >= 3:
-                    nli = n % 3
-                if npi >= 2:
-                    npi = n % 2
-            elif mode == "roll":
-                nli = (n // 2) % 4
-                npi = (n // 2) % 3
         if (nli, npi) == (li, pi):
-            return self._double(side, units, unit, i, nli, npi)
+            return self._double(side, units, unit, i, li, pi)
         line = list(lines[nli]) if 0 <= nli < len(lines) and lines[nli] else (list(lines[li]) if 0 <= li < len(lines) else [])
         pair = list(pairs[npi]) if 0 <= npi < len(pairs) and pairs[npi] else (list(pairs[pi]) if 0 <= pi < len(pairs) else [])
         if not line or not pair:
@@ -1402,6 +1597,43 @@ class _EnginePass:
             out.append(rep)
         return out
 
+    def _unit_of(self, side: str, units: Dict[str, Any], unit: List[Any], i: int, st: str) -> List[Any]:
+        """The bench's own power-play and penalty-kill units take the ice in place of the engine's."""
+        mine: Dict[str, List[str]] = {}
+        for e in self._active("units", side, i):
+            mine.update(e.get("units") or {})
+        if not mine:
+            return unit
+        ids = {_pid(p) for p in unit}
+        for key in (("pp1", "pp2") if st == "PP" else ("pk1", "pk2")):
+            base = [_pid(p) for p in (units.get(key) or [])]
+            if key in mine and base and len(ids & set(base)) >= len(ids) - 1:
+                objs = {_pid(q): q for ln in list(units.get("lines") or []) + list(units.get("pairs") or []) for q in ln}
+                new = [objs[q] for q in mine[key] if q in objs]
+                return new[:len(unit)] if len(new) >= len(unit) else unit
+        return unit
+
+    def _relief(self, side: str) -> Any:
+        """The goalie the bench has put in for the starter, or None."""
+        es = self._active("goalie", side, len(self.attempts))
+        if not es:
+            return None
+        want = str(es[-1].get("player_id"))
+        return next((g for g in (self.ctx.get(f"{side}_gl") or []) if _pid(g) == want), None)
+
+    def w_gm_goalie_save_adjustment(self, goalie: Any, *a: Any, **kw: Any) -> Any:
+        fr = _segment_frame()
+        if goalie is not None and fr is not None and any(e.get("kind") == "goalie" for e in self.effects) and self._mine(fr.f_locals):
+            side = str(fr.f_locals.get("side") or "")
+            if side in _SIDES:
+                goalie = self._relief(_opp(side)) or goalie
+        if fr is not None and self._mine(fr.f_locals) and any(e.get("kind") == "no_goal" and e.get("aidx") == len(self.attempts) for e in self.effects):
+            team = fr.f_locals.get("def_team")          # this one was taken off the board by a review: it cannot count again
+            if team is not None and self._wiped is None:
+                self._wiped = (team, team.__dict__.get("_staff_goalie_form_mult", _MISSING))
+                team._staff_goalie_form_mult = 1e-9
+        return self.origs["_gm_goalie_save_adjustment"](goalie, *a, **kw)
+
     def _note_line(self, side: str, units: Dict[str, Any], unit: List[Any], i: int, st: str) -> None:
         rec = self.line_at.setdefault(i, {})
         if st != "EV":
@@ -1429,6 +1661,7 @@ class _EnginePass:
         iv = list(self.ctx.get(f"{side}_pen") or [])
         recs = list(self.ctx.get(f"{side}_pen_recs") or [])
         boxed = {_pid(recs[j][0]) for j, (st_, du_) in enumerate(iv) if j < len(recs) and float(st_) <= t < float(st_) + float(du_)}
+        boxed |= {f[f"{side}_player_id"] for f in self.ctx.get("fights") or [] if f["t"] <= t < f["t"] + 300.0}
         boxed.discard(None)
         if not boxed or not any(_pid(q) in boxed for q in unit):
             return unit
@@ -1470,13 +1703,15 @@ class _EnginePass:
             new = list(unit)
             if st == "EV":
                 new = self._deploy(side, units, new, i)
+            else:
+                new = self._unit_of(side, units, new, i, st)
             new = self._bench(side, units, new, i)
             new = self._no_boxed(side, units, new, cur)
             self._note_line(side, units, new, i, st)
             if st == "EV":
                 for e in self._active("shuffle", side, i)[-1:]:
                     swap = e.get("map") or {}
-                    objs = {_pid(q): q for ln in (units.get("lines") or []) for q in ln}
+                    objs = {_pid(q): q for ln in list(units.get("lines") or []) + list(units.get("pairs") or []) for q in ln}
                     on = {_pid(q) for q in new}
                     out_: List[Any] = []
                     for q in new:
@@ -1492,37 +1727,42 @@ class _EnginePass:
             logger.warning("live on-ice hook failed", exc_info=True)
             return res
 
-    def w_team_offense_skill(self, team: Any, *a: Any, **kw: Any) -> Any:
-        v = self.origs["_team_offense_skill"](team, *a, **kw)
-        if a or kw:
-            return v
+    def w_gm_attempt_share(self, home_share: float, diff: int, t: float) -> float:
+        """Who gets the next attempt: score effects (engine) plus both benches' tactics and an extra attacker."""
+        p = self.origs["_gm_attempt_share"](home_share, diff, t)
         fr = _segment_frame()
         if fr is None or not self._mine(fr.f_locals):
-            return v
+            return p
         try:
-            side = self._team_side(team)
-            if side is None:
-                return v
-            m = self._mult(_TACTIC_OFF, self._tac(side, len(self.attempts)))
-            if self.pulled.get(side):
-                m *= 1.12  # extra attacker
-            return v * m if m != 1.0 else v
+            i = len(self.attempts)
+            push = 0.0
+            for side, sg in (("home", 1.0), ("away", -1.0)):
+                tac = self._tac(side, i)
+                push += sg * sum(opts.get(str(tac.get(k)), 0.0) for k, opts in _TACTIC_VOL.items())
+                if self.pulled.get(side):
+                    push += sg * 0.35
+            p = max(0.02, min(0.98, float(p)))
+            return 1.0 / (1.0 + math.exp(-(math.log(p / (1.0 - p)) + push)))
         except Exception:
-            return v
+            logger.debug("attempt share hook failed", exc_info=True)
+            return p
 
-    def w_team_defense_suppression(self, team: Any, *a: Any, **kw: Any) -> Any:
-        v = self.origs["_team_defense_suppression"](team, *a, **kw)
+    def w_gm_attempt_spacing(self, diff: int, t: float) -> float:
+        v = self.origs["_gm_attempt_spacing"](diff, t)
         fr = _segment_frame()
         if fr is None or not self._mine(fr.f_locals):
             return v
-        try:
-            side = self._team_side(team)
-            if side is None:
-                return v
-            m = self._mult(_TACTIC_SUP, self._tac(side, len(self.attempts)))
-            return v * m if m != 1.0 else v
-        except Exception:
-            return v
+        for side in _SIDES:
+            v *= self._mult(_TACTIC_PACE, self._tac(side, len(self.attempts)))
+            if self.pulled.get(side):
+                v *= 0.8
+        return v
+
+    def w_gm_net_empty(self, side: str) -> bool:
+        fr = _segment_frame()
+        if fr is None or not self._mine(fr.f_locals):
+            return False
+        return bool(self.pulled.get(side))
 
     def w_gm_chance_context(self, *a: Any, **kw: Any) -> Any:
         out = self.origs["_gm_chance_context"](*a, **kw)
@@ -1544,8 +1784,8 @@ class _EnginePass:
                 adj *= _PP_ATK.get(str(ta.get("pp_style")), 1.0) * _PK_DEF.get(str(td.get("pk_style")), 1.0)
             elif st == "SH":
                 adj *= _PK_ATK.get(str(ta.get("pk_style")), 1.0) * _PP_RISK.get(str(td.get("pp_style")), 1.0)
-            if self.pulled.get(_opp(side)):
-                adj *= 2.0  # shooting at an empty net
+            if self.pulled.get(side):
+                adj *= 1.10  # six attackers
             if adj == 1.0:
                 return out
             out = dict(out)
@@ -1553,16 +1793,6 @@ class _EnginePass:
             return out
         except Exception:
             return out
-
-    def w_gm_goalie_save_adjustment(self, g: Any, *a: Any, **kw: Any) -> Any:
-        v = self.origs["_gm_goalie_save_adjustment"](g, *a, **kw)
-        fr = _segment_frame()
-        if fr is None or not self._mine(fr.f_locals):
-            return v
-        for s in _SIDES:
-            if self.pulled[s] and g is not None and g is self.ctx.get(f"{s}_starter"):
-                return 0.0  # nobody in net
-        return v
 
     def w_gm_generate_penalties(self, rng: Any, dressed_sk: Any, team_id: Any, ledger: Any, *a: Any, **kw: Any) -> Any:
         recs: List[Tuple[Any, str, int]] = []
@@ -1587,6 +1817,19 @@ class _EnginePass:
             side = "home" if str(team_id) == self.home_id else "away"
             self.ctx[f"{side}_pen"] = out[3]  # live list: the engine truncates it on PP goals
             self.ctx[f"{side}_pen_recs"] = recs
+            tmm = self.sim.__dict__.get("_gm_bench_minor")
+            if tmm is not None and tmm == len(recs):  # too many men: the lightest forward sits it out for the club
+                fwd_ = [p for p in dressed_sk if self.sim._gm_pos_str(p) != "D"]
+                self.minors[side][tmm] = ("too_many_men", 0.0)
+                recs.append((min(fwd_ or list(dressed_sk), key=lambda p: float(self.sim._gm_ovr_bonus(p))), str(team_id), 2))
+            for e in self.effects:                    # a bench minor (a failed challenge): a forward serves it
+                if e.get("kind") != "bench_minor" or e.get("side") != side:
+                    continue
+                mins, fwd = int(e.get("mins") or 2), [p for p in dressed_sk if self.sim._gm_pos_str(p) != "D"]
+                self.minors[side][len(out[3])] = (str(e.get("why") or "delay"), float(e["t0"]) - float(e.get("show", e["t0"])))
+                out[3].append((float(e["t0"]), 60.0 * mins))
+                recs.append((min(fwd or list(dressed_sk), key=lambda p: float(self.sim._gm_ovr_bonus(p))), str(team_id), mins))
+                out = (int(out[0]) + mins, int(out[1]) + 1, float(out[2]) + 60.0 * mins, out[3])
             for p, _tid, _m in recs:
                 self.book.add(p, side)
         except Exception:
@@ -1598,6 +1841,13 @@ class _EnginePass:
         fl = fr.f_locals if fr is not None else None
         if fl is None or not self._mine(fl):
             return self.orig_credit(*args, **kwargs)
+        if self._wiped is not None:
+            team, was = self._wiped
+            self._wiped = None
+            if was is _MISSING:
+                team.__dict__.pop("_staff_goalie_form_mult", None)
+            else:
+                team._staff_goalie_form_mult = was
         try:
             cur = self._begin(fl)
         except Exception:
@@ -1612,6 +1862,19 @@ class _EnginePass:
         if en and kwargs.get("defending_goalie") is not None:
             call_kw = dict(kwargs)
             call_kw["defending_goalie"] = None  # empty net: no goalie shot/GA credit
+        relief = self._relief(_opp(side))
+        if relief is not None:                   # the man in net gets the shot, and each goalie his own minutes
+            kwargs = {**kwargs, "_relief": relief}
+            if call_kw.get("defending_goalie") is not None:
+                call_kw = {**call_kw, "defending_goalie": relief}
+            led = args[0] if args else None
+            st0 = self.ctx.get(f"{_opp(side)}_starter")
+            e0 = self._active("goalie", _opp(side), cur["idx"])[-1]
+            if isinstance(led, dict) and st0 is not None:
+                in_t = max(1, int(e0.get("t0") or 0))
+                led.setdefault(_pid(st0), {}).setdefault("goalie_toi_sec", in_t) if _pid(st0) in led else None
+                if _pid(relief) in led:
+                    led[_pid(relief)]["goalie_toi_sec"] = max(1, 3600 - in_t)
         res = self.orig_credit(*args, **call_kw)
         try:
             self._record(fl, cur, kwargs, side, en)
@@ -1625,6 +1888,7 @@ class _EnginePass:
         try:
             if str(kwargs.get("outcome") or "") == "GOAL" and bool(fl.get("track_goals", True)):
                 self.goals[side] += 1
+                self._cpu_after_goal(side, cur)
                 for s in _SIDES:
                     if self.pulled[s]:
                         self._goalie_return(s, cur["idx"], cur["seg"], cur["local_t"], cur["total"], "goal")
@@ -1632,11 +1896,22 @@ class _EnginePass:
             logger.warning("live goal bookkeeping failed", exc_info=True)
         return res
 
+    def _cpu_after_goal(self, side: str, cur: Dict[str, Any]) -> None:
+        """The CPU bench burns its timeout after two quick goals against: its top unit rests and comes back out."""
+        if side != self.user_side or self.cpu_rest_from is not None or cur["seg"] != "reg":
+            return
+        t = float(cur["local_t"])
+        self.cpu_goals_against = [x for x in self.cpu_goals_against if t - x <= 150.0] + [t]
+        if len(self.cpu_goals_against) >= 2:
+            self.cpu_rest_from = (cur["seg"], t)
+            self.coach_raw.append({"action": "timeout", "side": _opp(self.user_side), "by": "cpu", "aidx": cur["idx"], "seg": cur["seg"],
+                                   "local_t": t, "total": cur["total"], "phase": 5.0, "silent": False})
+
     def _record(self, fl: Any, cur: Dict[str, Any], kw: Dict[str, Any], side: str, en: bool) -> None:
         dside = _opp(side)
         shooter = kw.get("shooter")
         blocker = kw.get("blocker")
-        dg = fl.get("def_goalie")
+        dg = kw.get("_relief") or fl.get("def_goalie")
         ctxd = fl.get("ctx")
         ctxd = ctxd if isinstance(ctxd, dict) else {}
         tags = [str(x) for x in (ctxd.get("tags") or [])]
@@ -1689,11 +1964,26 @@ class _EnginePass:
                     p, mins = None, max(2, int(round(float(dur) / 60.0)))
                 pid = self.book.add(p, side) if p is not None else None
                 full = float(mins) * 60.0
+                bench = self.minors[side].get(j)
+                if bench:                                 # shown from the ruling on
+                    start, dur = float(start) - bench[1], float(dur) + bench[1]
                 self.penalties.append({
                     "key": f"pen{side}{j}", "side": side, "team_id": tid, "player_id": pid or None,
                     "start": float(start), "full": full, "dur": float(dur), "mins": mins,
-                    "ended_by_goal": float(dur) < full - 0.5,
+                    "ended_by_goal": float(dur) < full - 0.5, "infraction": bench[0] if bench else _infraction(f"{self.loop.lg.seed}|{side}|{j}", mins, p), "bench": bool(bench),
                 })
+
+        self.fights = []
+        for j, f in enumerate(result.get("fights") or []):
+            self.fights.append({
+                "key": f"fight{j}", "side": "home", "team_id": self.home_id, "player_id": str(f.get("home_player_id") or "") or None,
+                "rival_id": str(f.get("away_player_id") or "") or None, "winner": f.get("winner"),
+                "start": float(f.get("t") or 0.0), "full": 300.0, "dur": 300.0, "mins": 5, "ended_by_goal": False, "infraction": "fighting",
+            })
+
+    def in_box(self) -> List[Dict[str, Any]]:
+        """Everybody serving time, one row per man. ``penalties`` alone decides who is short-handed."""
+        return self.penalties + self.fights + [{**f, "side": "away", "player_id": f["rival_id"]} for f in self.fights]
 
     def pen_sig(self, upto_t: float) -> List[Tuple[Any, ...]]:
         return sorted(
@@ -1794,7 +2084,10 @@ class _GameState:
         elif typ == "penalty":
             pen = raw.get("pen") or {}
             side = pen.get("side")
-            if side in _SIDES:
+            if pen.get("rival_id"):
+                for s in _SIDES:
+                    self.stats[s]["pim"] += int(pen.get("mins") or 0)
+            elif side in _SIDES:
                 self.stats[side]["pim"] += int(pen.get("mins") or 0)
                 self.stats[_opp(side)]["pp_opps"] += 1
 
@@ -1835,13 +2128,33 @@ class MomentumModel:
                 w += 0.4
             if typ == "goal":
                 w += 1.6
+        elif typ == "penalty" and (ev.get("meta") or {}).get("fight"):      # the bench of the man who won it gets going
+            if (ev["meta"].get("winner")) not in _SIDES:
+                return
+            side, w = ev["meta"]["winner"], 0.8
         elif typ == "penalty" and ev.get("side") in _SIDES:
             side, w = _opp(ev["side"]), 0.7
+        elif typ == "hit" and ev.get("side") in _SIDES:
+            side, w = ev["side"], 0.22 if (ev.get("meta") or {}).get("big") else 0.08
+        elif typ == "trick" and ev.get("side") in _SIDES:
+            side, w = ev["side"], 0.12
         elif typ == "period_start":
             self.pts = [(pt, s, ww * 0.5) for pt, s, ww in self.pts]
         if side:
             self.pts.append((t, side, max(0.05, w)))
         self.recompute(t)
+
+    def timeout(self, side: str) -> None:
+        """A timeout settles the bench that calls it: the push against it fades, its own does not."""
+        self.pts = [(pt, s, ww * (1.0 if s == side else 0.45)) for pt, s, ww in self.pts]
+
+    def zone_time(self, side: str, t: float, dt: float) -> None:
+        """Holding the puck in the other end builds pressure even without a shot."""
+        self._zt = getattr(self, "_zt", {"home": 0.0, "away": 0.0})
+        self._zt[side] += dt
+        if self._zt[side] >= 5.0:
+            self._zt[side] = 0.0
+            self.pts.append((t, side, 0.16))
 
     def calm(self, factor: float = 0.5) -> None:
         self.pts = [(pt, s, ww * factor) for pt, s, ww in self.pts]
@@ -1872,6 +2185,28 @@ class MomentumModel:
         return lab[1]
 
 
+# What each building really sings, and whose fans get on the bus.
+CLUB_CHANT = {"CAR": "Go Canes go!", "OTT": "Go Sens go!", "TOR": "Go Leafs go!", "BUF": "Let's go Buffalo!", "MTL": "Go Habs go!", "EDM": "Let's go Oilers!", "VAN": "Go Canucks go!",
+              "WPG": "Go Jets go!", "CGY": "Go Flames go!", "NYR": "Let's go Rangers!", "NYI": "Let's go Islanders!", "NJD": "Let's go Devils!", "PHI": "Let's go Flyers!", "PIT": "Let's go Pens!",
+              "BOS": "Let's go Bruins!", "DET": "Let's go Red Wings!", "CHI": "Let's go Hawks!", "STL": "Let's go Blues!", "NSH": "Let's go Predators!", "DAL": "Let's go Stars!", "COL": "Let's go Avalanche!",
+              "MIN": "Let's go Wild!", "VGK": "Go Knights go!", "SEA": "Let's go Kraken!", "LAK": "Go Kings go!", "ANA": "Let's go Ducks!", "SJS": "Let's go San Jose!", "UTA": "Let's go Utah!",
+              "WSH": "Let's go Caps!", "CBJ": "C B J! C B J!", "FLA": "Let's go Panthers!", "TBL": "Let's go Lightning!"}
+TRAVELS = {"TOR": 0.34, "MTL": 0.30, "BOS": 0.20, "NYR": 0.20, "CHI": 0.20, "DET": 0.20, "EDM": 0.18, "PHI": 0.17, "PIT": 0.17, "VAN": 0.16, "CGY": 0.14, "BUF": 0.12, "WPG": 0.10, "MIN": 0.10, "COL": 0.09, "VGK": 0.09}
+NEARBY = {"TOR": ("BUF", "OTT", "DET", "MTL"), "MTL": ("OTT", "BUF", "BOS", "TOR"), "BOS": ("BUF", "NYI", "NJD"), "NYR": ("NJD", "NYI", "PHI"), "PHI": ("NJD", "WSH", "PIT"), "PIT": ("CBJ", "WSH", "PHI"),
+          "CHI": ("STL", "NSH", "CBJ", "MIN", "DET"), "DET": ("CBJ", "TOR", "CHI", "BUF"), "EDM": ("CGY", "VAN"), "CGY": ("EDM", "VAN"), "BUF": ("TOR",), "VAN": ("SEA", "CGY"), "WPG": ("MIN",), "MIN": ("WPG", "CHI")}
+SUNNY = ("FLA", "TBL", "ANA", "SJS", "LAK", "UTA", "CAR", "NSH", "VGK", "DAL", "SEA", "CBJ")
+
+
+def away_share(home: str, away: str) -> float:
+    """How much of the building is wearing the other sweater."""
+    n = TRAVELS.get(away, 0.04)
+    if home in NEARBY.get(away, ()):
+        n += 0.14
+    elif home in SUNNY:
+        n += 0.35 * n
+    return round(min(0.48, n), 3)
+
+
 class CrowdModel:
     """Home crowd. Level = f(fan meter, rivalry tier, score state, momentum, recent events).
     Presentation only — CROWD_HOME_LIFT_ENABLED stays False (never feeds the engine)."""
@@ -1885,6 +2220,109 @@ class CrowdModel:
         self._chant_until = -1.0
         self._spike = (0.0, 0.0)
         self._mood_force: Optional[Tuple[str, float]] = None
+        self.chant_side = "home"
+        self.chant_n = 0                                     # goes up every time they start again, even with the same words
+        self.chant_key: Optional[str] = None                 # the recording of it, when the voices are on
+        self.away = None                                     # share of visiting fans, worked out once the clubs are known
+        self.cue: Optional[Dict[str, Any]] = None            # what the seats do now: {"n", "act", "name"} (services/traditions.py)
+        self._own: Optional[List[Dict[str, Any]]] = None
+        self._third = False
+        self._sang = {"home": -99.0, "away": -99.0}
+        self._other = -99.0                                  # the last time they shouted something else
+
+    def away_part(self) -> float:
+        if self.away is None:
+            h, a = str(self.loop.abbr("home") or "").upper(), str(self.loop.abbr("away") or "").upper()
+            if not h or not a:
+                return 0.04
+            self.away = away_share(h, a)
+        return self.away
+
+    def traditions(self) -> List[Dict[str, Any]]:
+        if self._own is None:
+            try:
+                from services.traditions import for_live
+
+                self._own = for_live(self.loop.session, self.loop.lg.home_id)
+            except Exception:
+                logger.warning("traditions failed", exc_info=True)
+                self._own = []
+        return self._own
+
+    def _do(self, *kinds: str, ev: Optional[Dict[str, Any]] = None) -> None:
+        """The building does its own thing: something on the ice, phones, towels. For a goal it travels with the goal."""
+        got = [x for x in self.traditions() if x["cue"].split(":")[0] in kinds]
+        if got:
+            x = self.rng.choice(got)
+            if ev is not None:
+                ev.setdefault("meta", {})["cue"] = x["cue"]
+                return
+            self.cue = {"n": (self.cue or {}).get("n", 0) + 1, "act": x["cue"], "name": x["name"]}
+
+    def _club(self, side: str, t: float, ttl: float = 14.0) -> None:
+        """Their own song: "Go Leafs go", from whichever half of the building is on top."""
+        ab = str(self.loop.abbr(side) or "").upper()
+        self.chant = CLUB_CHANT.get(ab) or f"Let's go {self.loop.team_nick(side)}!"
+        own = [x for x in self.traditions() if x["chant"]] if side == "home" else []
+        if own:
+            x = self.rng.choice(own)
+            if self.rng.random() < 0.15 + x["grip"] / 250.0:
+                self.chant = x["chant"]
+        self.chant_side, self._chant_until, self._sang[side] = side, t + ttl, t
+        self._start()
+
+    def _start(self) -> None:
+        self.chant_n += 1
+        self.chant_key = self.voice(self.chant)
+
+    def voice(self, text: Optional[str]) -> Optional[str]:
+        """Ask for the building to shout this. Made once, kept for every game after."""
+        try:
+            if text and not getattr(self.loop, "silent", False) and _live_tts_up():
+                return _LIVE_TTS["mod"].request_clip(text, self.loop.lg.lang, "crowd", "hype", None)
+        except Exception:
+            logger.warning("crowd voice failed", exc_info=True)
+        return None
+
+    def warm(self) -> None:
+        """Before the puck drops: the songs that are sure to come."""
+        for side in ("home", "away") if self.away_part() >= 0.10 else ("home",):
+            ab = str(self.loop.abbr(side) or "").upper()
+            self.voice(CLUB_CHANT.get(ab) or f"Let's go {self.loop.team_nick(side)}!")
+        g = self.loop.book.short(self.loop.current_goalie("home"))
+        for x in ("Defense! Defense!", "Shoot! Shoot!") + ((f"{g}! {g}!",) if g else ()):
+            self.voice(x)
+
+    def surge(self, t: float) -> None:
+        """The building rides the momentum: it starts up when its own team is on top, and the visitors answer when theirs is."""
+        if t >= 2410.0 and not self._third:                    # the last period: phones, towels, whatever they do here
+            self._third = True
+            self._do("crowd")
+        if self.loop.lg.lang != "en" or self.chant and t < self._chant_until:
+            return
+        m, away = float(self.loop.momentum.value), self.away_part()
+        up, down = (self.loop.manpower(t) or {}), 0
+        try:
+            down = int(up.get("home_skaters") or 5) - int(up.get("away_skaters") or 5)
+        except (TypeError, ValueError, AttributeError):
+            down = 0
+        since = t - max(self._sang["home"], self._other)
+        if down and since > 22.0 and self.rng.random() < 0.45:
+            self._set_chant("power" if down > 0 else "kill", t, 14.0)
+        elif m > 0.10 and since > 34.0 and self.rng.random() < 0.26 + 0.35 * m + 0.2 * max(0.0, self.level - 0.4):
+            if self.rng.random() < 0.7:
+                self._club("home", t)
+            else:
+                self._set_chant(self._context_chant(t, int(self.loop.rivalry.get("tier") or 0)), t, 14.0)
+        elif since > 58.0 and self.rng.random() < 0.22 + 0.2 * self.level:
+            if m < -0.25 and self.rng.random() < 0.5:
+                self._set_chant("loud", t, 14.0)               # the building tries to wake them up
+            else:
+                self._club("home", t)                              # nobody has to ask them: it starts up in the cheap seats
+        elif away >= 0.16 and m < 0.05 and t - self._sang["away"] > 90.0 and self.rng.random() < 0.35 * away - 0.15 * m:
+            self._club("away", t)
+        elif away >= 0.30 and t - self._sang["home"] < 25.0 and self._sang["away"] < self._sang["home"] and self.rng.random() < 0.6:
+            self._club("away", t)                              # "Go Leafs go" straight back over the top of it
 
     def _set_chant(self, key: str, t: float, ttl: float = 30.0, **params: Any) -> None:
         lang = self.loop.lg.lang
@@ -1894,8 +2332,14 @@ class CrowdModel:
         base = {"team": self.loop.team_nick("home"), "goalie": self.loop.book.short(self.loop.current_goalie("home")),
                 "rival": self.loop.team_nick("away")}
         base.update(params)
+        if key == "team" and lang == "en":
+            self._club("home", t, ttl)
+            return
+        self.chant_side = "home"
         self.chant = _fmt(self.rng.choice(opts), base)
         self._chant_until = t + ttl
+        self._other = t
+        self._start()
 
     def on_event(self, ev: Dict[str, Any]) -> None:
         loop = self.loop
@@ -1907,6 +2351,7 @@ class CrowdModel:
             if side == "home":
                 self._spike = (0.45, t)
                 self._mood_force = ("roar", t + 25.0)
+                self._do(*(("prop",) if int(ev["score_after"]["home"]) == 1 else ("crowd",)), ev=ev)
                 diff = int(ev["score_after"]["home"]) - int(ev["score_after"]["away"])
                 if diff == 0:
                     key = "equal"
@@ -1921,16 +2366,23 @@ class CrowdModel:
                 self._spike = (-0.25, t)
                 self._mood_force = ("boo" if tier >= 2 else "quiet", t + 25.0)
                 self.chant = None
+                if self.away_part() >= 0.16 and loop.lg.lang == "en":
+                    self._club("away", t, 20.0)                # their corner of the building is on its feet
         elif typ == "attempt" and side == "away" and ev.get("outcome") == "SAVED" and int(ev.get("importance") or 1) >= 3:
             self._spike = (0.2, t)
             if ev.get("goalie_id"):
                 self._set_chant("goalie", t, 20.0, goalie=loop.book.short(ev.get("goalie_id")))
+        elif typ == "hit" and side == "home" and self.rng.random() < 0.16 and t - max(self._sang["home"], self._other) > 25.0:
+            self._set_chant("hit", t, 12.0)
+        elif typ == "penalty" and (ev.get("meta") or {}).get("fight"):
+            self._spike = (0.25, t)
         elif typ == "penalty":
             if side == "home":
                 self._mood_force = ("boo", t + 12.0)
+                self._set_chant("ref", t, 12.0)
             else:
                 self._spike = (0.12, t)
-                self._set_chant("shoot", t, 40.0)
+                self._set_chant("power", t, 15.0)
         elif typ == "coach" and (ev.get("meta") or {}).get("action") == "pull" and side == "home":
             self._set_chant("team", t, 40.0)
         elif typ == "final":
@@ -1972,7 +2424,7 @@ class CrowdModel:
         level += 0.06 if diff > 0 else (-0.04 if diff < 0 else 0.0)
         if late and abs(diff) <= 1:
             level += 0.10
-        level += 0.12 * float(loop.momentum.value)
+        level += 0.24 * float(loop.momentum.value)
         sv, st = self._spike
         level += sv * math.exp(-max(0.0, t - st) / 45.0)
         self.level = max(0.03, min(1.0, level))
@@ -1992,6 +2444,9 @@ class CrowdModel:
                 self.mood = "roar"
         if self.chant and t > self._chant_until:
             self.chant = None
+        if t - getattr(self, "_beat", -99.0) >= 8.0 and not loop.finished and not loop.intermission and loop.phase != "pregame":
+            self._beat = t
+            self.surge(t)
 
 
 class AlertEngine:
@@ -2063,7 +2518,7 @@ class AlertEngine:
                     ca = sum(1 for x in mine if x[1] != user)
                     cf = len(mine) - ca
                     if ca >= 6 and cf <= 1:
-                        nxt = f"F{((int(uf) + 1) % 4) + 1}"
+                        nxt = f"F{((int(uf) + 1) % loop.rolling_lines()) + 1}"
                         self.add("caved", "med", {"line": int(uf) + 1, "ca": ca, "cf": cf}, t, seq,
                                  action={"kind": "next_line", "payload": {"line": nxt}}, ttl=20.0, cooldown=480.0, key=str(uf))
         if typ in ("attempt", "goal"):
@@ -2085,7 +2540,7 @@ class AlertEngine:
             label = meta.get("label") or ""
             self.add("penalty", "med", {"player": meta.get("player_short") or meta.get("player_name") or "", "label": label},
                      t, seq, player_id=meta.get("player_id"), cooldown=0.0, key=str(seq))
-            pp_side = _opp(side) if side in _SIDES else None
+            pp_side = _opp(side) if side in _SIDES and not meta.get("fight") else None
             if pp_side == user:
                 self.add("pp", "med", {"team": loop.team_say(user, lang), "label": label}, t, seq, ttl=20.0, cooldown=0.0, key=str(seq))
             elif pp_side:
@@ -2125,7 +2580,7 @@ class AlertEngine:
             if f >= 0.8:
                 cur = loop.state.on_line.get(user) or {}
                 F = cur.get("F")
-                nxt = f"F{((int(F) + 1) % 4) + 1}" if F is not None else "F2"
+                nxt = f"F{((int(F) + 1) % loop.rolling_lines()) + 1}" if F is not None else "F2"
                 self.add("fatigue", "med" if f >= 0.9 else "low", {"player": self._pname(pid)}, t, seq, player_id=pid,
                          action={"kind": "next_line", "payload": {"line": nxt}}, ttl=15.0, cooldown=120.0)
         period, left = loop.clock_at(t)
@@ -2149,6 +2604,22 @@ def _fr_elide(s: str) -> str:
     import re
 
     return re.sub(r"\b([dD])e ([AEIOUYHÉÈÊÂÎaeiouyhéèêâî])", r"\1'\2", re.sub(r"\b([lL])e ([AEIOUYÉÈaeiouyéè])", r"\1'\2", s))
+
+
+# a line that says something about the place or the pressure is only used when that is so
+_CALL_NEEDS = (
+    (("behind his own net", "below the goal line"), lambda u, v, room: abs(u) > 84.0),
+    (("corner",), lambda u, v, room: abs(u) > 66.0 and v > 18.0),
+    (("half wall",), lambda u, v, room: 42.0 < abs(u) < 78.0 and v > 20.0),
+    (("along the wall", "boards"), lambda u, v, room: v > 24.0),
+    (("down low", "deep in"), lambda u, v, room: abs(u) > 62.0),
+    (("with time", "calms", "has a look", "waits for", "takes a peek", "picking his way", "nice and easy", "looks it over", "Patience", "looks up ice"), lambda u, v, room: room > 14.0),
+    (("trouble", "shakes", "off the check", "leans on", "protects", "spins", "hangs on", "digging"), lambda u, v, room: room < 11.0),
+)
+
+
+def _call_fits(text: str, u: float, v: float, room: float) -> bool:
+    return all(ok(u, v, room) for words, ok in _CALL_NEEDS if any(w in text for w in words))
 
 
 class CommentaryWriter:
@@ -2203,6 +2674,39 @@ class CommentaryWriter:
         self._last_rule_pt = -999.0
         self._last_lc_pt: Dict[str, float] = {"home": -999.0, "away": -999.0}
         self._bu_done: set = set()
+        self._end_pt = -999.0          # when the booth stops talking
+        self._recent_wide: List[str] = []
+        self._chats: Optional[List[Dict[str, Any]]] = None
+        self._chat_kinds: Dict[str, int] = {}
+        self._last_col: Dict[str, float] = {}
+        self._cr_rng = random.Random(int(loop.lg.seed) ^ 0xB007)
+
+    @staticmethod
+    def _dur(text: str, profile: str = "calm", kind: str = "") -> float:
+        """How long a line takes to say, in seconds."""
+        n = len(str(text or ""))
+        if kind == "pa":
+            return 0.6 + n / 11.5
+        return 0.18 + n / (18.6 if profile == "hype" else 17.6 if profile == "build" or kind in ("buildup", "payoff", "story") else 16.4)
+
+    def _overlaps(self, pt: float, dur: float) -> bool:
+        for c in self.lines[-60:]:
+            cp = float(c.get("pt", c["t"]))
+            if cp < pt + dur + 0.15 and pt < cp + float(c.get("dur") or 2.0) + 0.1:
+                return True
+        return False
+
+    # ── the analyst: one breath on what just happened
+    def _react(self, key: str, chance: float, t: float, seq: int, pt: Optional[float], after: float = 0.2, every: float = 24.0, **params: Any) -> bool:
+        if self.loop.lg.lang != "en" or _BV is None or key not in _LC.CALLS["en"] or self.story_q:
+            return False
+        now = self._pt(t) if pt is None else float(pt)
+        if now - self._last_col.get(key, -999.0) < every or self._cr_rng.random() > chance:
+            return False
+        if self.say(t, seq, [(key, params, {})], 1, "calm", speaker="color", kind="color", pt=max(now, self._end_pt) + after, force_color=True):
+            self._last_col[key] = now
+            return True
+        return False
 
     # ── template choice: never reuse one of the last 8 templates
     def _pick(self, lang: str, key: str) -> Tuple[str, str]:
@@ -2211,15 +2715,19 @@ class CommentaryWriter:
             return "", ""
         order = list(range(len(opts)))
         self.rng.shuffle(order)
+        place = getattr(self, "_place", None)
+        if place is not None and lang == "en" and key in ("nar_dz", "nar_oz", "nar_nz", "nar_pp"):      # only what is true of where he is and who is on him
+            order = [i for i in order if _call_fits(opts[i], *place)] or order
         ban = getattr(self, "_ban_tids", None) or set()
         if key.startswith("fill_"):
             order = [i for i in order if f"{key}#{i}" not in ban]
             if not order:
                 return "", ""
-        for idx in order:
-            tid = f"{key}#{idx}"
-            if tid not in self._recent:
-                return opts[idx], tid
+        for pool in (self._recent_wide, self._recent):       # nothing from the last few minutes if there is anything else
+            for idx in order:
+                tid = f"{key}#{idx}"
+                if tid not in pool:
+                    return opts[idx], tid
         oldest = min(order, key=lambda i: self._recent.index(f"{key}#{i}") if f"{key}#{i}" in self._recent else -1)
         return opts[oldest], f"{key}#{oldest}!"
 
@@ -2233,6 +2741,11 @@ class CommentaryWriter:
     def _render(self, lang: str, parts: List[Tuple[str, Dict[str, Any], Dict[str, Any]]]) -> Tuple[str, str, List[str]]:
         texts, speaks, tids = [], [], []
         for key, params, tts_params in parts:
+            if key == "record_call":
+                texts.append(params["text"])
+                speaks.append(params["text"])
+                tids.append("record_call")
+                continue
             tpl, tid = self._pick(lang, key)
             if not tpl:
                 continue
@@ -2268,6 +2781,32 @@ class CommentaryWriter:
                 return False
         return True
 
+    #: What the voice does with a call, whatever the line itself says. Anything not named here goes by its profile.
+    TONE = {"goal_score": "scream", "record_call": "excited", "fight": "excited", "brawl": "scream", "brawl_on": "excited", "goalie_fight": "scream", "gloves": "excited", "staged": "urgent", "so_goal": "excited", "pay_save_big": "excited",
+            "pay_typed_save_big": "excited", "save_big": "excited", "miss_hd": "excited", "miss_post": "excited", "miss_glove": "excited", "pay_miss": "excited", "pay_typed_miss": "excited", "bu_break": "excited",
+            "bu_rush": "urgent", "hit": "urgent", "late_tied": "urgent", "late_close": "urgent", "nar_look_wide": "urgent", "nar_look_stop": "urgent", "nar_look_block": "urgent", "nar_entry": "bright",
+            "nar_oz": "bright", "nar_gset": "bright", "nar_point": "bright", "nar_dz": "talk", "nar_nz": "talk", "rule_offside": "talk", "rule_icing": "talk", "rule_freeze": "warm",
+            "fo_win": "talk", "line_change": "warm", "penalty": "bright", "cr_goal": "excited", "cr_save_big": "excited", "cr_miss": "urgent",
+            "fb_dirty": "scream", "fb_brawl": "scream", "fb_brawl_on": "excited", "fb_goalie_fight": "scream", "fb_down": "excited", "fb_tie": "bright", "fb_landed": "scream", "cr_fight": "urgent", "cr_brawl": "excited"}
+
+    def _delivery(self, key: str, hint: Dict[str, Any], profile: str, kind: str, speaker: str) -> Dict[str, Any]:
+        """How it is said: by what it is about, and by what the game is like right now."""
+        tone = self.TONE.get(key) or ("warm" if kind in ("story", "filler") else "bright" if kind == "replay" else None)
+        lg = self.loop.lg
+        diff = abs(int(lg.score_home) - int(lg.score_away))
+        period, left = self.loop.clock_at(float(self.loop.game_sec_elapsed))
+        e = float(hint.get("energy") or 0.45)
+        if period >= 4 or (period == 3 and left <= 360.0 and diff <= 1):
+            e += 0.22                                     # everything matters now
+            tone = {"warm": "talk", "talk": "bright", "bright": "urgent"}.get(tone or "", tone)
+        elif period == 3 and diff >= 4 and profile != "hype":
+            e -= 0.18                                     # it is over and he knows it
+            tone = {"urgent": "bright", "bright": "talk", "talk": "warm", None: "warm" if profile == "calm" else None}.get(tone, tone)
+        out = {**hint, "energy": round(max(0.1, min(1.0, e)), 2)}
+        if tone:
+            out["tone"] = tone
+        return out
+
     @staticmethod
     def _hint(profile: str, priority: int, speaker: str, kind: str) -> Dict[str, Any]:
         energy = {"hype": 0.95, "build": 0.72, "calm": 0.42, "somber": 0.3}.get(profile, 0.45)
@@ -2282,12 +2821,12 @@ class CommentaryWriter:
         pace = "fast" if (profile == "hype" or kind == "buildup") else ("slow" if kind in ("story", "replay") or profile == "somber" else "normal")
         if priority >= 3 and profile == "hype":
             pause = 0
-        elif kind in ("buildup", "payoff"):
-            pause = 120
+        elif kind in ("buildup", "payoff", "narration"):
+            pause = 0
         elif kind in ("story", "replay", "color"):
-            pause = 600
+            pause = 60
         else:
-            pause = 300
+            pause = 0
         return {"energy": round(energy, 2), "pace": pace, "pause_before_ms": pause}
 
     def caption_tail(self) -> List[Dict[str, Any]]:
@@ -2304,20 +2843,23 @@ class CommentaryWriter:
         lpt = base_pt
         if self.story_q and kind != "story" and (priority < 2 or (speaker == "color" and priority < 3)):
             return False  # let a running story breathe; routine plays and stat asides are skipped
-        mg = self.MIN_GAP if gap is None else float(gap)
+        # The booth talks as long as a line takes to say, then it is free. Something bigger can cut in half-way.
+        est = {"narration": 2.0, "rule": 2.6, "buildup": 1.6, "color": 3.2}.get(kind, 2.6)
         if priority >= 3:
             pass
         elif lpt < self._last_pt - 0.01:  # placed behind the newest line (derived events / narration): needs a free slot
-            if not self._pt_free(lpt, mg, min(mg, 4.0)):
+            if self._overlaps(lpt, est):
                 return False
-        elif lpt - self._last_pt < mg:
+        elif lpt < self._end_pt + 0.12:
             if priority < 2:
                 return False
-            lpt = self._last_pt + mg
-            if lpt - base_pt > 10.0:
+            last = self.lines[-1] if self.lines else {}
+            cut = 0.5 if kind in ("payoff", "buildup", "event") and last.get("kind") in ("narration", "story", "color", "filler", "rule", "buildup") and int(last.get("priority") or 1) < 3 else 1.0
+            lpt = max(lpt, self._last_pt + max(0.9, (self._end_pt - self._last_pt) * cut) + 0.12)
+            if lpt - base_pt > (3.0 if kind in ("payoff", "event") else 6.0):
                 return False
             lt = self._gc(lpt, lt)
-        if speaker == "color" and self._pbp_since_color < 2 and not force_color:
+        if speaker == "color" and self._pbp_since_color < 1 and not force_color:
             return False
         lang = loop.lg.lang
         if (priority <= 1 or speaker == "color") and not self._fresh(lang, parts):
@@ -2333,11 +2875,15 @@ class CommentaryWriter:
             text, speak = _fr_elide(text), _fr_elide(speak)
         self._recent_lines = (self._recent_lines + [[x.rstrip("!") for x in tids]])[-8:]
         self._recent = [x for ln in self._recent_lines for x in ln]  # template ids used in the last 8 lines
+        self._recent_wide = (self._recent_wide + [x.rstrip("!") for x in tids])[-70:]
         if speaker == "color":
             self._pbp_since_color = 0
         else:
             self._pbp_since_color += 1
+        dur = self._dur(speak, profile, kind)
         self._last_t = max(self._last_t, lt)
+        if lpt >= self._last_pt or priority >= 3:
+            self._end_pt = lpt + dur
         self._last_pt = max(self._last_pt, lpt)
         self._n += 1
         tts = _speakable(speak, lang)
@@ -2347,10 +2893,10 @@ class CommentaryWriter:
         line = {
             "id": f"c{seq}-{self._n}", "seq": seq, "t": round(lt, 2), "pt": round(lpt, 2), "priority": pr,
             "profile": profile, "speaker": speaker, "kind": kind, "lang": lang, "text": text, "tts_text": tts,
-            "tts_hint": dict(hint or self._hint(profile, pr, speaker, kind)), "audio_key": None, "audio_url": None,
+            "dur": round(dur, 2), "tts_hint": self._delivery(str(parts[0][0]), dict(hint or self._hint(profile, pr, speaker, kind)), profile, kind, speaker), "audio_key": None, "audio_url": None,
             "real_ts": int(time.time() * 1000), "expires_at_t": round(lt + 20.0, 2), "expires_at_pt": round(lpt + 20.0, 2),
         }
-        _tts_attach(line)
+        _tts_attach(line, self.loop)
         self.lines.append(line)
         self.lines = self.lines[-400:]
         return True
@@ -2499,7 +3045,7 @@ class CommentaryWriter:
             bu = self._buildup_call(ev, ept)
             if typ == "attempt" and ept is not None:
                 ept += 0.45   # the result is called when the puck gets there, not as it leaves the stick
-        if typ in ("faceoff", "stoppage", "rule", "line_change", "delayed_penalty", "hit"):
+        if typ in ("faceoff", "stoppage", "rule", "line_change", "delayed_penalty", "hit", "trick", "ref_error", "ref_way", "fight_beat"):
             if typ == "faceoff" and meta.get("reason") == "period_start" and int(ev["period"]) == 1:
                 self.say(t, seq, [("faceoff_open", {}, {})], 2, "calm", pt=ept)
             elif ev.get("authority") == "derived":
@@ -2515,12 +3061,16 @@ class CommentaryWriter:
         elif typ == "period_end":
             nm = _loc(_PERIOD_NAME, lang, int(ev["period"]))
             said = self.say(t, seq, [("period_end", {"period": nm, "Period": _cap(nm)}, {})], 2, "calm")
+        elif typ == "attempt" and meta.get("kicked"):
+            said = self.say(t, seq, [("record_call", {"text": f"It's in the net! No, wait. The referee is waving it off. He says it was kicked in!"}, {})], 3, "hype", pt=ept)
         elif typ == "attempt":
             oc = ev.get("outcome")
             imp = int(ev.get("importance") or 1)
             blk = book.short(ev.get("blocker_id"))
             if ev.get("empty_net") and oc == "SAVED":
                 said = self.say(t, seq, [("en_miss", {"shooter": sh}, {})], 2, "build", pt=ept)
+            elif oc == "MISSED" and (ev.get("meta") or {}).get("how") in ("glove", "post") and lang == "en":
+                said = self.say(t, seq, [("miss_" + ev["meta"]["how"], {"goalie": gl, "shooter": sh}, {})], 2, "build", pt=ept, gap=1.6)
             elif bu and oc in ("SAVED", "MISSED", "BLOCKED"):  # payoff of the build-up call
                 key = {"SAVED": "pay_save_big" if imp >= 3 else "pay_save", "MISSED": "pay_miss", "BLOCKED": "pay_block"}[oc]
                 shot_p = self._shot_phrase(ev)
@@ -2530,7 +3080,7 @@ class CommentaryWriter:
                                 "build" if imp >= 3 else "calm", kind="payoff", pt=ept, gap=1.6)
             elif oc == "SAVED":
                 said = self.say(t, seq, [("save_big" if imp >= 3 else "save", {"goalie": gl, "shooter": sh, "chance": chance}, {})],
-                                imp, "build" if imp >= 3 else "calm", pt=ept)
+                                max(2, imp), "build" if imp >= 3 else "calm", pt=ept, gap=2.2)          # every shot on goal is called
             elif oc == "MISSED":
                 hd = ev.get("chance") in _HD_CHANCES
                 said = self.say(t, seq, [("miss_hd" if hd else "miss", {"shooter": sh}, {})], 2 if hd else 1, "calm", pt=ept)
@@ -2538,6 +3088,9 @@ class CommentaryWriter:
                 said = self.say(t, seq, [("block", {"blocker": blk, "shooter": sh}, {})], 1, "calm", pt=ept)
             if oc == "SAVED" and imp >= 3 and said and ept is not None:
                 self._save_replay(ev, ept)
+            if said and not ev.get("empty_net"):
+                self._react(("cr_save_big" if imp >= 3 else "cr_save") if oc == "SAVED" else ("cr_save" if (ev.get("meta") or {}).get("how") == "glove" else "cr_miss") if oc == "MISSED" else "cr_block",
+                            0.9 if imp >= 3 else 0.55, t, seq, ept)
         elif typ == "goal":
             h, a = int(ev["score_after"]["home"]), int(ev["score_after"]["away"])
             sp, sq = self._score_phrase(h, a, side)
@@ -2545,12 +3098,18 @@ class CommentaryWriter:
             said = self.say(t, seq, self._goal_parts(ev, sp, sq), 3, "hype", pt=ept, gap=1.6)
             if said and ept is not None:
                 self._goal_replay(ev, ept)
+                self._react("cr_goal", 0.95, t, seq, None, after=0.5)
+        elif typ == "penalty" and meta.get("fight"):
+            said = self.say(t, seq, [("fight", {"player": meta.get("player_short") or "", "rival": meta.get("rival_short") or ""}, {})], 3, "hype")
         elif typ == "penalty":
             pp_side = _opp(side) if side in _SIDES else None
             parts = [("penalty", {"player": meta.get("player_short") or "", "label": meta.get("label") or ""}, {})]
+            if meta.get("infraction") == "too_many_men" and side in _SIDES and lang == "en":
+                parts = [("pen_tmm", {"team": self._team(side), "player": meta.get("player_short") or ""}, {})]
             if pp_side:
                 parts.append(("pp_start", {"team": self._team(pp_side)}, {}))
-            said = self.say(t, seq, parts, 2, "calm")
+            # a penalty is always announced, a beat after the whistle
+            said = self.say(t, seq, parts, 3, "calm", pt=ept + 0.6 if ept is not None else None)
         elif typ == "penalty_end":
             if meta.get("reason") == "expired" and meta.get("manpower_restored"):
                 said = self.say(t, seq, [("pk_kill", {"team": team}, {})], 1, "calm")
@@ -2582,7 +3141,7 @@ class CommentaryWriter:
         mt = self.loop.motion
         d = mt.dir(side, gc) if hasattr(mt, "dir") and side in _SIDES else 1.0
         row = _LC.LANE.get(lang, _LC.LANE["en"]) if _LC is not None else {"l": "left", "r": "right"}
-        return row["l"] if y * d > 0 else row["r"]
+        return row["l"] if y * d < 0 else row["r"]   # y grows toward the bottom of the screen
 
     def _buildup_call(self, ev: Dict[str, Any], ept: Optional[float]) -> bool:
         """PBP talks through the play 2-4 s BEFORE a dangerous shot, from the motion track's plan."""
@@ -2614,7 +3173,7 @@ class CommentaryWriter:
         elif ps and ps != sh and ptype in ("bank", "saucer", "stretch", "drop"):
             k = "bu_" + ptype
         elif info.get("rush") or ev.get("chance") == "breakaway":
-            k = "bu_rush"
+            k = "bu_break" if ev.get("chance") == "breakaway" else "bu_rush"
         elif ps and ps != sh and ev.get("strength") == "PP":
             k = "bu_pp"
         elif ps and ps != sh:
@@ -2689,7 +3248,7 @@ class CommentaryWriter:
         if ev.get("chance") == "rebound":
             k = "rp_reb"
         elif info.get("rush") or ev.get("chance") == "breakaway":
-            k = "rp_rush"
+            k = "rp_break" if ev.get("chance") == "breakaway" else "rp_rush"
         elif ps and ps != sh and ev.get("strength") == "PP":
             k = "rp_pp"
         elif ps and ps != sh:
@@ -2725,15 +3284,19 @@ class CommentaryWriter:
         pt = ept if ept is not None else self._pt(t)
         if typ == "stoppage":
             r = m.get("reason")
+            if r in ("glass_broken", "fan_on_ice"):
+                return                          # the booth has its own piece for that, shown with the pictures
             if r == "freeze":
-                if self.rng.random() < 0.55:
+                if self.rng.random() < 0.8:
                     self.say(t, seq, [("rule_freeze", {"goalie": book.short(m.get("player_id"))}, {})], 1, "calm", kind="rule", pt=pt + 0.4, gap=3.5)
                 return
             key = {"offside": "rule_offside", "icing": "rule_icing", "glass": "rule_glass", "out": "rule_out"}.get(str(r))
-            if key and (r != "out" or self.rng.random() < 0.5):
+            if key:
                 if self.say(t, seq, [(key, {"team": team}, {})], 2 if r in ("offside", "icing", "glass") else 1, "calm", kind="rule",
                             pt=pt + 0.4, gap=3.0):
                     self._last_rule_pt = pt
+                    if r in ("icing", "offside"):
+                        self._react("cr_" + r, 0.55, t, seq, pt, every=40.0)
             return
         if typ == "rule":
             r = m.get("rule")
@@ -2743,8 +3306,9 @@ class CommentaryWriter:
             return
         if typ == "faceoff":
             r = m.get("reason")
+            self._fill_stop(pt, t, seq, str(r))
             p_say = {"after_goal": 0.75, "period_start": 0.8, "icing": 0.55, "offside": 0.45, "penalty": 0.6}.get(str(r), 0.3)
-            if pt - self._last_fo_pt < 25.0 or self.rng.random() > p_say:
+            if pt - self._last_fo_pt < 8.0 or self.rng.random() > p_say + 0.35:
                 return
             loc = str(m.get("location") or "")
             row = _LC.FO_WHERE.get(lang, _LC.FO_WHERE["en"]) if _LC is not None else {"center": "", "neutral": "", "end": ""}
@@ -2759,7 +3323,7 @@ class CommentaryWriter:
                 self._last_fo_pt = pt
             return
         if typ == "line_change":
-            if not side or pt - self._last_lc_pt.get(side, -999.0) < 90.0 or not m.get("center_id") or self.rng.random() > 0.45:
+            if not side or pt - self._last_lc_pt.get(side, -999.0) < 60.0 or not m.get("center_id") or self.rng.random() > 0.45:
                 return
             key = "line_change" if m.get("on_the_fly") else "line_change_stop"
             if self.say(t, seq, [(key, {"team": team, "center": book.short(m.get("center_id"))}, {})], 1, "calm", kind="rule", pt=pt, gap=4.0):
@@ -2770,10 +3334,79 @@ class CommentaryWriter:
             self.say(t, seq, [("delayed_pen", {"team": self._team(pen_side), "ben": self._team(m.get("beneficiary"))}, {})], 2, "build",
                      kind="rule", pt=pt, gap=3.0)
             return
+        if typ == "ref_error":
+            self.say(t, seq, [("ref_" + str(m.get("kind")), {"team": self._team(side) if side else "", "player": book.short(m.get("player_id")) or "", "victim": book.short(m.get("victim_id")) or ""}, {})],
+                     2, "build", kind="rule", pt=pt + 0.4, gap=2.5)
+            return
+        if typ == "fight_beat":
+            self._fight_at = t
+            self.say(t, seq, [("fb_" + str(m.get("kind")), {"player": book.short(m.get("player_id")) or "", "rival": book.short(m.get("victim_id")) or "", "team": self._team(side) if side else ""}, {})],
+                     3, "hype", kind="rule", pt=pt + 0.1, gap=0.6)
+            if m.get("kind") in ("down", "tie", "brawl"):
+                self._react("cr_brawl" if m.get("kind") == "brawl" else "cr_fight", 1.0, t, seq, pt, after=0.4)
+            return
+        if typ == "ref_way":
+            self.say(t, seq, [("ref_way", {"player": book.short(m.get("player_id"))}, {})], 2, "build", kind="rule", pt=pt + 0.2, gap=1.0)
+            return
+        if typ == "trick":
+            self.say(t, seq, [("trick", {"player": book.short(m.get("player_id")), "move": _loc(_TRICK_NAME, lang, m.get("move"), str(m.get("move") or "").replace("_", " "))}, {})],
+                     2, "build", kind="rule", pt=pt + 0.3, gap=2.5)
+            return
         if typ == "hit":
-            if self.rng.random() < 0.6:
-                self.say(t, seq, [("hit", {"hitter": book.short(m.get("hitter_id")), "victim": book.short(m.get("victim_id"))}, {})], 1, "build",
-                         kind="rule", pt=pt + 0.3, gap=4.0)
+            if self.rng.random() < 0.8:
+                if self.say(t, seq, [("hit", {"hitter": book.short(m.get("hitter_id")), "victim": book.short(m.get("victim_id"))}, {})], 1, "build",
+                         kind="rule", pt=pt + 0.3, gap=4.0):
+                    self._react("cr_hit", 0.3, t, seq, pt, every=60.0)
+
+    def _fill_stop(self, face: float, t: float, seq: int, why: str) -> None:
+        """Between the whistle and the draw the booth keeps talking: the state of the game, the analyst's eye, or a short chat."""
+        loop = self.loop
+        if loop.lg.lang != "en" or _BV is None or self.story_q or face < self._last_pt or loop.phase == "shootout":
+            return
+        for _ in range(4):
+            at = max(self._end_pt + 0.35, face - 26.0)
+            room = face - at
+            if room < 3.2:
+                return
+            if self._reset_line(t, seq, at, 100.0):
+                continue
+            if room > 9.0 and self._cr_rng.random() < 0.65:
+                told, game_no = self._told()
+                on = set(loop.state.on_ice.get("home") or []) | set(loop.state.on_ice.get("away") or [])
+                st = self._pick_chat(on, told, game_no, room - 0.3)
+                if st is not None:
+                    for i, (spk, line) in enumerate(st["lines"]):
+                        self._emit_story_line({"text": line, "speaker": spk, "cat": st["cat"], "family": st["family"]}, t, seq, pt=at)
+                        at = self._end_pt + 0.25
+                    self.next_story_t = max(self.next_story_t, t + 30.0)
+                    continue
+            period, left = loop.clock_at(t)
+            diff = abs(int(loop.lg.score_home) - int(loop.lg.score_away))
+            key = "cr_stop_pp" if why == "penalty" else "cr_stop_late" if period >= 3 and left < 420.0 and diff <= 1 else "cr_stop"
+            p = {"home": self._team("home"), "away": self._team("away")}
+            if not self.say(t, seq, [(key, p, {})], 1, "calm", speaker="color", kind="color", pt=at, force_color=True):
+                return
+
+    def _reset_line(self, t: float, seq: int, pt: Optional[float], every: float) -> bool:
+        """"Twelve minutes to go in the first, and we're even": said often, the way a broadcast does."""
+        loop = self.loop
+        if loop.lg.lang != "en" or _BV is None or t - getattr(self, "_last_reset_t", -40.0) < every:
+            return False
+        period, left = loop.clock_at(t)
+        if period > 3 or left < 45.0 or left > 1130.0:
+            return False
+        h, a = int(loop.lg.score_home), int(loop.lg.score_away)
+        mins = int(left // 60)
+        time_ = f"{_num_word(mins, 'en') if mins <= 12 else mins} minutes" if left % 60 < 20 and mins >= 2 else (f"just over {_num_word(mins, 'en') if mins <= 12 else mins} minutes" if left % 60 < 40 and mins >= 2 else (
+            f"just under {_num_word(mins + 1, 'en') if mins < 12 else mins + 1} minutes" if mins >= 1 else "under a minute"))
+        key = "reset_0" if h == a == 0 else "reset_tied" if h == a else "reset_lead"
+        p = {"time": time_, "per": {1: "first", 2: "second", 3: "third"}[period], "team": self._team("home" if h > a else "away"), "score": f"{max(h, a)}–{min(h, a)}"}
+        parts = [(key, p, {"score": _score_tts(max(h, a), min(h, a), "en")})]
+        if self.say(t, seq, parts, 1, "calm", kind="reset", pt=pt):
+            self.lines[-1]["text"] = _cap(self.lines[-1]["text"])
+            self._last_reset_t = t
+            return True
+        return False
 
     def on_hints(self, hints: List[Dict[str, Any]]) -> None:
         """Light play narration from the motion track (who has it, where) so the booth is never silent
@@ -2786,10 +3419,14 @@ class CommentaryWriter:
         mt = loop.motion
         for h in hints:
             pt = float(h["pt"])
-            # narration is seasoning, not wallpaper: >= 22 s apart and only into a real silence (3-8 s gaps stay)
-            if self.story_q or pt - self._last_nar_pt < 22.0:
+            if h["kind"] in ("alone", "look") and h.get("side") in _SIDES and h.get("pid") and self._chance_call(h, pt):
                 continue
-            if not self._pt_free(pt, 9.0, 5.0):
+            if h["kind"] == "alone" or pt < getattr(self, "_quiet_pt", -99.0):
+                continue
+            # the play is called as it moves: >= 8 s apart and only into a real silence
+            if self.story_q or pt < self._end_pt + 0.25 and pt >= self._last_pt or self._overlaps(pt, 1.8):
+                continue
+            if h["kind"] == "gset" and self._cr_rng.random() < 0.8 or h["kind"] == "pass" and self._cr_rng.random() < 0.12:
                 continue
             if h["kind"] == "pass" and (not h.get("rcv") or h.get("rcv") == h.get("pid")):
                 continue
@@ -2802,7 +3439,9 @@ class CommentaryWriter:
             u = fx * (mt.dir(side, gc) if hasattr(mt, "dir") else 1.0)
             player = book.short(h.get("pid")) if h.get("pid") else ""
             if h["kind"] == "look" and player:
-                k, p = ("nar_look_block" if h.get("blocked") else "nar_look_wide"), {"player": player}
+                k, p = ("nar_look_post" if h.get("post") else "nar_look_block" if h.get("blocked") else "nar_look_stop" if h.get("stop") and lang == "en" else "nar_look_wide"), {"player": player, "goalie": book.short(h.get("stop")) or ""}
+            elif h["kind"] == "gset":
+                k, p = "nar_gset", {"player": player}
             elif h["kind"] == "dump":
                 k, p = ("nar_rim" if h.get("ptype") == "rim" else "nar_dump"), {"team": self._team(side)}
             elif h["kind"] == "pass" and h.get("rcv") and player:
@@ -2826,21 +3465,50 @@ class CommentaryWriter:
                 pp_side = None
             if pp_side == side and u > 25.0 and r_ < 0.4:
                 k, p = "nar_pp", {"team": self._team(side), "player": player or self._team(side)}
-            elif r_ < 0.2 and k != "nar_dump" and pt - getattr(self, "_last_team_nar_pt", -999.0) >= 60.0:
+            elif r_ < 0.1 and k != "nar_dump" and pt - getattr(self, "_last_team_nar_pt", -999.0) >= 60.0:
                 # a team-level line at most once a minute, never the same template twice in a period
-                k = {"nar_dz": "fill_dz", "nar_nz": "fill_nz", "nar_entry": "fill_oz"}.get(k, "fill_oz")
+                at = tx * (mt.dir(side, gc) if hasattr(mt, "dir") else 1.0) if h["kind"] == "pass" else u      # said about where the puck is, whoever has it
+                if k in ("nar_gset", "nar_rim") or h["kind"] == "look":
+                    continue
+                k = "fill_oz" if at > 34.0 else "fill_dz" if at < -25.0 else "fill_nz"
                 p = {"team": self._team(side), "opp": self._team(_opp(side))}
             per = loop.clock_at(gc)[0]
             if getattr(self, "_ban_period", None) != per:
                 self._ban_period, self._ban_tids = per, set()
-            if h.get("pid") and h.get("pid") == getattr(self, "_last_nar_pid", None) and pt - self._last_nar_pt < 25.0:
+            if h.get("pid") and h.get("pid") == getattr(self, "_last_nar_pid", None) and pt - self._last_nar_pt < 6.0:
                 continue  # don't follow one player around the rink
-            if self.say(gc, int(loop.lg.seq), [(k, p, {})], 1, "calm", kind="narration", pt=pt, gap=5.0):
+            self._place = (u, abs(float(fy)), float(h.get("room") if h.get("room") is not None else 12.0)) if h["kind"] == "carry" else None
+            said_ = self.say(gc, int(loop.lg.seq), [(k, p, {})], 1, "calm", kind="narration", pt=pt, gap=3.4)
+            self._place = None
+            if said_:
                 self._last_nar_pt = pt
-                self._last_nar_pid = h.get("pid")
+                self._last_nar_pid = h.get("rcv") if h["kind"] == "pass" else h.get("pid")
+                if h["kind"] in ("dump", "carry") and (h["kind"] == "dump" or h.get("entry")):
+                    self._react("cr_dump" if h["kind"] == "dump" else "cr_entry", 0.14, gc, int(loop.lg.seq), None, every=150.0)
+                elif k == "nar_pp":
+                    self._react("cr_pp", 0.3, gc, int(loop.lg.seq), None, every=35.0)
                 if k.startswith("fill_"):
                     self._last_team_nar_pt = pt
                     self._ban_tids.update(x.rstrip("!") for x in (self._recent_lines[-1] if self._recent_lines else []))
+
+    def _chance_call(self, h: Dict[str, Any], pt: float) -> bool:
+        """A man in alone, or a look at the net, while the booth is telling a tale: the tale stops and the chance is called."""
+        ln = next((c for c in reversed(self.lines[-6:]) if float(c.get("pt", c["t"])) <= pt), None)
+        busy = ln is not None and float(ln.get("pt", ln["t"])) + float(ln.get("dur") or 2.0) > pt
+        idle = ln is None or ln.get("kind") in ("story", "color", "filler", "reset", "narration", "rule")
+        if busy and not idle or pt < self._last_pt - 0.01:
+            return False
+        alone = h["kind"] == "alone"
+        if not alone and not (busy and ln.get("kind") != "narration" or self.story_q) or pt - getattr(self, "_chance_pt", -99.0) < (4.0 if alone else 9.0):
+            return False
+        g = self.loop.book.short(h.get("stop")) or ""
+        k = "bu_break" if alone else "nar_look_post" if h.get("post") else "nar_look_block" if h.get("blocked") else "nar_look_stop" if g and self.loop.lg.lang == "en" else "nar_look_wide"
+        ok = self.say(float(h.get("t", 0.0)), int(self.loop.lg.seq), [(k, {"player": self.loop.book.short(h["pid"]), "goalie": g}, {})], 2, "build", kind="event", pt=pt)
+        if ok and alone:
+            self._quiet_pt = pt + 5.5                 # nobody tells a story while a man is in alone
+        elif ok:
+            self._chance_pt = pt
+        return bool(ok)
 
     # ── booth stories
     def _story_facts(self, t: float) -> List[Dict[str, Any]]:
@@ -2870,7 +3538,8 @@ class CommentaryWriter:
                 logger.warning("booth extra facts failed", exc_info=True)
                 self._xfacts = []
         live += bs.live_colour_facts(self._team("home"), self._team("away"), int(loop.lg.score_home), int(loop.lg.score_away), t)
-        return list(self._facts) + list(self._xfacts) + live
+        # the booth talks hockey, never the game's own ratings
+        return [f for f in list(self._facts) + list(self._xfacts) + live if f.get("cat") not in ("growth", "decline", "outperform")]
 
     def _told(self) -> Tuple[Dict[str, int], int]:
         sess = self.loop.session
@@ -2884,12 +3553,19 @@ class CommentaryWriter:
         return told, len(getattr(sess, "game_results", None) or [])
 
     def _pick_story(self, t: float) -> Optional[Dict[str, Any]]:
+        mp = self.loop.manpower(t)
+        if t > _REGULATION_GAME_SEC - 240.0 and not self.loop.intermission or (mp["home_skaters"] != mp["away_skaters"] and not self.loop.intermission):
+            return None                                  # late, in overtime or on a power play the booth calls the game
         lang = self.loop.lg.lang
         told, game_no = self._told()
         for k in self._said:
             if k.startswith("story:"):
                 told.setdefault(k[6:], game_no)
         on = set(self.loop.state.on_ice.get("home") or []) | set(self.loop.state.on_ice.get("away") or [])
+        if lang == "en" and _BV is not None and self._cr_rng.random() < 0.72:
+            ch = self._pick_chat(on, told, game_no)
+            if ch is not None:
+                return ch
         bs = _booth()
         st = bs.select2(lang, self._story_facts(t), told, game_no, self.rng, on_ice=on, used_lines=self._used_lines,
                         cat_counts=self._cat_counts, fam_counts=self._fam_counts, last_family=self._last_family, last_cat=self._last_story_cat,
@@ -2909,10 +3585,55 @@ class CommentaryWriter:
         st["lines"] = self._shape(st, lang)
         return st
 
+    def _pick_chat(self, on: set, told: Dict[str, int], game_no: int, room: Optional[float] = None) -> Optional[Dict[str, Any]]:
+        """A side conversation, a story about somebody on the ice, or news from around the league. Nothing twice for weeks."""
+        if self._chats is None:
+            lg = self.loop.lg
+            try:
+                self._chats = _BV.chats(self.loop.session, lg.home, lg.away, str(lg.home_id), str(lg.away_id), self._cr_rng)
+            except Exception:
+                logger.warning("booth chats failed", exc_info=True)
+                self._chats = []
+        best: List[Tuple[float, Dict[str, Any]]] = []
+        for c in self._chats:
+            k = "chat:" + c["key"]
+            if c["key"] in self._told_game or (k in told and game_no - int(told[k]) < 25):
+                continue
+            kind = ":".join(c["key"].split(":")[:2]) if c["cat"] == "around" else c["key"].split(":")[0]
+            seen = self._chat_kinds.get(kind, 0)
+            if c["cat"] == "around" and seen >= 1:
+                continue
+            if room is not None and sum(self._dur(x, "calm", "story") + 0.25 for _s, x in c["lines"]) > room:
+                continue
+            w = {"side_talk": 1.0, "player_story": 1.0, "around": 1.3, "gossip": 1.2}.get(c["cat"], 1.0) - 0.35 * self._chat_kinds.get("cat:" + c["cat"], 0) - 0.3 * (seen if c["cat"] == "player_story" else 0)
+            if c["cat"] == "player_story":
+                w += 0.8 if set(c["players"]) & on else -0.9
+            if any(("cl", x) in self._used_lines for _s, x in c["lines"][1:]):
+                continue                                     # the same punch line does not land twice
+            if any(("pl", p) in self._used_lines for p in c["players"]):
+                w -= 1.5
+            best.append((w + self._cr_rng.random() * 0.9, c))
+        if not best:
+            return None
+        c = max(best, key=lambda x: x[0])[1]
+        kind = ":".join(c["key"].split(":")[:2]) if c["cat"] == "around" else c["key"].split(":")[0]
+        for q in (kind, "cat:" + c["cat"]):
+            self._chat_kinds[q] = self._chat_kinds.get(q, 0) + 1
+        self._used_lines.update(("pl", p) for p in c["players"])
+        self._used_lines.update(("cl", x) for _s, x in c["lines"][1:])
+        self._told_game.add(c["key"])
+        told["chat:" + c["key"]] = game_no
+        self.stories_told += 1
+        self._last_story_cat = c["cat"]
+        return {"key": c["key"], "cat": c["cat"], "family": "colour", "topic": c.get("topic") or "",
+                "lines": [("pbp" if s == "P" else "color", x) for s, x in c["lines"]]}
+
     def _shape(self, st: Dict[str, Any], lang: str) -> List[Tuple[str, str]]:
         """Bridge in, payoff, a reply from the other seat, sometimes a hand-back to play. 2-5 lines."""
         bs = _booth()
         setup = st["setup"]
+        if setup.rstrip().endswith("?"):                 # nobody answers a question on the air: go straight to the fact
+            return [("color", st["payoff"])] + ([("pbp", st["react"])] if st.get("react") and self.rng.random() < 0.4 else [])
         if self.rng.random() < 0.6 and setup.rstrip().endswith("?"):  # bridge into questions only (no stacked intros)
             pool = bs.BRIDGES.get(lang, bs.BRIDGES["en"])
             opts = (pool.get("crowd") or []) if st["cat"] in ("crowd_arena", "crowd_live") else []
@@ -2954,7 +3675,7 @@ class CommentaryWriter:
                     "cat": st["cat"], "family": st.get("family"), "idx": i}
             self.story_q.append(item)
             self._story_meta_lines.append(item)
-            t += self.rng.uniform(*gap)
+            t += self._dur(line, "calm", "story") + 0.2
         return t
 
     def _emit_story_line(self, item: Dict[str, Any], t: float, seq: int, pt: Optional[float] = None) -> None:
@@ -2966,18 +3687,20 @@ class CommentaryWriter:
             text = _en_article(text)
         self._n += 1
         tts = _speakable(text, lang)
-        lpt = float(pt) if pt is not None else max(self._pt(t), self._last_pt + 5.0)
+        lpt = float(pt) if pt is not None else max(self._pt(t), self._end_pt + 0.25)
+        dur = self._dur(tts, "calm", "story")
         line = {
             "id": f"s{seq}-{self._n}", "seq": seq, "t": round(t, 2), "pt": round(lpt, 2), "priority": 1, "profile": "calm",
             "speaker": item["speaker"], "kind": "story", "story": item["cat"], "family": item.get("family"), "lang": lang, "text": text, "tts_text": tts,
-            "tts_hint": self._hint("calm", 1, item["speaker"], "story"), "audio_key": None, "audio_url": None,
+            "dur": round(dur, 2), "tts_hint": self._delivery("story", self._hint("calm", 1, item["speaker"], "story"), "calm", "story", item["speaker"]), "audio_key": None, "audio_url": None,
             "real_ts": int(time.time() * 1000), "expires_at_t": round(t + 20.0, 2), "expires_at_pt": round(lpt + 20.0, 2),
         }
-        _tts_attach(line)
+        _tts_attach(line, self.loop)
         self.lines.append(line)
         self.lines = self.lines[-400:]
         self._last_t = max(self._last_t, t)
         self._last_pt = max(self._last_pt, lpt)
+        self._end_pt = lpt + dur
 
     def _interrupt(self, t: float) -> None:
         started = any(x.get("emitted") for x in self._story_meta_lines) if getattr(self, "_story_meta_lines", None) else False
@@ -2992,21 +3715,28 @@ class CommentaryWriter:
         """Longer booth segment during the intermission (2 stories, 4-6 lines)."""
         self.story_q = []
         self._interrupted = None
-        tt = max(t, self._last_t) + 0.5
-        ppt = max(self._pt(t) + 3.0, self._last_pt + 4.0)
-        for _ in range(2):
+        loop, lang = self.loop, self.loop.lg.lang
+        period = max(1, int(round(t / _REGULATION_PERIOD_SEC)))
+        rows: List[Tuple[str, str]] = []
+        if lang == "en" and _BV is not None:
+            try:
+                rows += _BV.break_open(loop.lg.home, loop.lg.away, period, int(loop.lg.score_home), int(loop.lg.score_away),
+                                       int(loop.state.stats["home"]["sog"]),
+                                       int(loop.state.stats["away"]["sog"]), self._cr_rng)
+            except Exception:
+                logger.warning("intermission recap failed", exc_info=True)
+        for _ in range(9 if lang == "en" else 3):
             st = self._pick_story(t)
             if st is None:
                 break
-            for spk, line in st["lines"]:
-                self._emit_story_line({"text": line, "speaker": spk, "cat": st["cat"], "family": st.get("family")}, t, seq, pt=ppt)
-                tt += 0.5
-                ppt += 6.0
-        self.next_story_t = t + 60.0
+            rows += [("C" if spk == "color" else "P", _en_article(x) if lang == "en" else _fr_elide(x) if lang == "fr" else x) for spk, x in st["lines"]]
+        # Their own segment: it plays while the game waits, so it never eats into the next period.
+        loop.lg.scratch["break_booth"] = {"period": period, "lines": _booth_lines(loop, f"break{period}", rows, lang)}
+        self.next_story_t = t + 40.0
 
     def _lull(self, t: float) -> bool:
         loop = self.loop
-        if t - self._last_imp2_t < 25.0:
+        if t - self._last_imp2_t < 7.0:
             return False
         try:
             if loop.manpower(t)["state"] not in ("EV", "4v4", "3v3"):
@@ -3023,7 +3753,7 @@ class CommentaryWriter:
         loop = self.loop
         period, left = loop.clock_at(t)
         diff = abs(int(loop.lg.score_home) - int(loop.lg.score_away))
-        g = self.rng.uniform(110.0, 200.0)
+        g = self.rng.uniform(10.0, 27.0)
         if diff >= 3:
             g *= 0.65
         if period == 1:
@@ -3031,6 +3761,19 @@ class CommentaryWriter:
         if period >= 3 and diff <= 1:
             g *= 1.6
         return g
+
+    def _tell(self, t: float, seq: int) -> None:
+        """The next lines of the running story, each one starting where the last one ended. The game is worked out a few seconds
+        at a time, so a line may belong to a moment just gone by: the viewer has not seen it yet."""
+        now = self._pt(t)
+        for _ in range(3):
+            if not self.story_q or now + 1.2 < max(self._end_pt, getattr(self, "_quiet_pt", -99.0)):
+                return
+            item = self.story_q.pop(0)
+            item["emitted"] = True
+            self._emit_story_line(item, t, seq, pt=max(self._end_pt + 0.3, now - 3.4, getattr(self, "_quiet_pt", -99.0)))
+            if not self.story_q:
+                self.next_story_t = t + self._story_gap(t)
 
     def tick(self, t: float) -> None:
         loop = self.loop
@@ -3047,32 +3790,41 @@ class CommentaryWriter:
         # running story: emit due lines, spaced so speech fits
         if self.story_q:
             item = self.story_q[0]
-            if item["due"] <= t and t - self._last_t >= 5.0:
-                self.story_q.pop(0)
-                item["emitted"] = True
-                self._emit_story_line(item, max(item["due"], self._last_t + 5.0), seq)
-                if not self.story_q:
-                    self.next_story_t = t + self._story_gap(t)
+            if item.get("idx", 0) >= 1 and self.lines and self.lines[-1]["kind"] != "story":
+                self._interrupt(t)                             # somebody spoke in between: the second half makes no sense alone
+                self._cutin = False
+                return
+            self._tell(t, seq)
             return
         if self._lull(t):
-            if self._interrupted and t - float(self._interrupted["t"]) >= 25.0:
+            if self._interrupted and t - float(self._interrupted["t"]) >= 15.0:
                 intr, self._interrupted = self._interrupted, None
-                if intr.get("lines") and intr.get("topic") and self.rng.random() < 0.5:
+                if intr.get("lines") and intr.get("topic"):          # a story that was cut off is always finished
                     lang = loop.lg.lang
                     res = self.rng.choice(_booth().RESUME.get(lang) or _booth().RESUME["en"]).format(topic=intr["topic"])
                     tt = t
                     for i, x in enumerate([{"text": res, "speaker": "pbp", "cat": intr["lines"][0]["cat"], "family": intr["lines"][0].get("family"), "idx": 0, "resume": True}] + intr["lines"]):
                         self.story_q.append({**x, "due": tt, "resumed": True})
-                        tt += self.rng.uniform(5.5, 7.5)
+                        tt += self._dur(x["text"], "calm", "story") + 0.2
                     return
-            if t >= self.next_story_t and t - self._last_t >= 6.0:
+            if t >= self.next_story_t and self._pt(t) >= self._end_pt - 0.6:
                 st = self._pick_story(t)
                 if st is not None:
                     self._queue_story(st, t)
+                    self._tell(t, seq)
                     return
                 self.next_story_t = t + 60.0
+        m = float(loop.momentum.value)
+        if abs(m) > 0.34:
+            s_ = "home" if m > 0 else "away"
+            if t - getattr(self, "_fight_at", -99.0) > 6.0 and self._react("cr_push_" + s_, 0.5, t, seq, None, every=100.0, team=self._team(s_), opp=self._team(_opp(s_))):
+                return
+        if not self.story_q and self._pt(t) >= self._end_pt and self._reset_line(t, seq, None, 130.0):
+            return
+        if period == 3 and diff <= 1 and self._react("cr_tight", 0.3, t, seq, None, every=200.0):
+            return
         # analyst stat in a quiet spell (families on cooldown) or, rarely, a filler call
-        if t - self._last_t < 25.0:
+        if self._pt(t) < self._end_pt + 0.5 or t - getattr(self, "_last_stat_t", -99.0) < 22.0:
             return
         lang = loop.lg.lang
         user = loop.lg.user_side
@@ -3099,8 +3851,9 @@ class CommentaryWriter:
                 key, p, q, val, _m = self.rng.choice(cands)
                 if self.say(t, seq, [(key, p, q)], 1, "calm", speaker="color", kind="color"):
                     self._fam[key] = (period, val, self.loop.game_sec_elapsed)
+                    self._last_stat_t = t
                     return
-        if t - self._last_fill_t < 160.0:
+        if t - self._last_fill_t < 60.0:
             return
         sit = loop.motion.situation_key() if getattr(loop, "motion", None) is not None else None
         if not sit or sit[0] == "stop" or sit[1] not in _SIDES:
@@ -3168,7 +3921,7 @@ class TrackingModel:
         book = self.loop.book
         roles = mt.roles
         toks = [{"id": pid, "side": book.side.get(pid), "x": x, "y": y, "role": roles.get(pid, "G" if book.pos(pid) == "G" else "F")}
-                for pid, x, y in f["p"]]
+                for pid, x, y, *_r in f["p"]]
         pk = f.get("pk")
         return [{"t": f["t"], "tokens": toks, "puck": {"x": pk[0], "y": pk[1]} if pk else None}]
 
@@ -3374,8 +4127,7 @@ class MotionTrack:
             for pen in cap.penalties:
                 if pen["start"] <= t < pen["start"] + pen["dur"]:
                     need[pen["side"]] = max(3, need[pen["side"]] - 1)
-                    if pen.get("player_id"):
-                        boxed.add(pen["player_id"])
+            boxed.update(pen["player_id"] for pen in cap.in_box() if pen.get("player_id") and pen["start"] <= t < pen["start"] + pen["dur"])
         book = self.loop.book
         for side in _SIDES:
             ids = [p for p in out[side] if p not in boxed]
@@ -4322,7 +5074,7 @@ class MotionTrack:
         return "home_d" if hx < -25.0 else ("away_d" if hx > 25.0 else "neutral")
 
 
-_CLOCK_NOTE = ("frames: t == pt (presentation time, contiguous 0.5 s, keeps running through stoppages); "
+_CLOCK_NOTE = ("frames: t == pt (presentation time, contiguous, keeps running through stoppages); "
                "gc = game clock (engine seconds, frozen during stoppages/celebrations/faceoff set-ups). "
                "Play frames by pt, display gc. Events: t = gc, pt = when to show it.")
 
@@ -4330,9 +5082,9 @@ _CLOCK_NOTE = ("frames: t == pt (presentation time, contiguous 0.5 s, keeps runn
 def _make_motion(loop: "LiveEventLoop") -> Any:
     """Motion v2 (services/live_motion.py: rules staging + pt/gc clocks); falls back to MotionTrack."""
     try:
-        from services import live_motion as _lm
+        from services import live_hockey as _lh
 
-        mt = _lm.MotionV2(loop)
+        mt = _lh.MotionV3(loop)
         loop._motion_v2 = True
         return mt
     except Exception:
@@ -4383,8 +5135,19 @@ class ShiftModel:
         for side in _SIDES:
             for pid in list(self.cur[side]):
                 self.on_since[pid] = t
+            self._fresh(side, t)
+
+    def _fresh(self, side: str, t: float) -> None:
+        """The breather reaches the shift clocks of the skaters on screen too."""
+        P = (getattr(getattr(self.loop, "motion", None), "pres", None) or {}).get("p") or {}
+        for rec in P.values():
+            if rec.get("side") == side:
+                rec["since"] = max(float(rec.get("since", t)), t)
+                if rec.get("last_off") is not None:
+                    rec["last_off"] = t - 600.0
 
     def rest(self, side: str, t: float) -> None:
+        self._fresh(side, t)
         for pid in list(self.cur.get(side) or []):
             self.on_since[pid] = t
         for pid in list(self.last_off):
@@ -4399,6 +5162,12 @@ class ShiftModel:
         return raw * scale
 
     def fatigue(self, pid: str, t: float) -> float:
+        rec = ((getattr(getattr(self.loop, "motion", None), "pres", None) or {}).get("p") or {}).get(pid)
+        if rec and not self.loop.finished:                # the shift clock of the skater you are watching
+            base = 0.25 * min(1.0, float(rec.get("toi", 0.0)) / 1500.0)
+            if rec.get("on"):
+                return round(min(1.0, base + 0.75 * min(1.0, max(0.0, t - float(rec.get("since", t))) / 75.0)), 3)
+            return round(min(1.0, base + 0.35 * math.exp(-max(0.0, t - float(rec["last_off"] if rec.get("last_off") is not None else t - 90.0)) / 45.0)), 3)
         side = self.loop.book.side.get(pid, "home")
         base = 0.25 * min(1.0, self.toi_est(pid, side) / 1500.0)
         if pid in self.on_since:
@@ -4444,13 +5213,59 @@ class CoachController:
     """User orders: validated, applied immediately by re-simulating the rest of the game
     from the next unplayed attempt (same seed => identical past), or rejected with a reason."""
 
-    ALLOWED = ("roll_lines", "shorten_bench", "next_line", "bench_player", "pull_goalie", "timeout", "tactics", "blender")
+    def _special_left(self, now: float) -> float:
+        """Seconds of power play still to go: a line called for in the middle of one goes out when it is over."""
+        cap = self.loop._cap
+        ends = [float(p["start"]) + float(p["dur"]) for p in (cap.penalties if cap is not None else []) if float(p["start"]) <= now < float(p["start"]) + float(p["dur"])]
+        return max(0.0, max(ends) - now) if ends and self.loop.manpower(now)["state"] != "EV" else 0.0
+
+    ALLOWED = ("roll_lines", "shorten_bench", "next_line", "bench_player", "pull_goalie", "timeout", "tactics", "blender",
+               "swap_players", "special_units", "change_goalie", "argue", "kick_ruling")
 
     def __init__(self, loop: "LiveEventLoop") -> None:
         self.loop = loop
         self.orders: List[Dict[str, Any]] = []
         self.pending: List[Tuple[str, Dict[str, Any], Dict[str, Any]]] = []
         self.last_result: Optional[Dict[str, Any]] = None
+
+    def active(self) -> List[Dict[str, Any]]:
+        """What is in force right now: waiting, active (one shift, with seconds left) or lasting (with its off order)."""
+        lp = self.loop
+        u, now = lp.lg.user_side, float(lp.game_sec_elapsed)
+        out: List[Dict[str, Any]] = [{"id": o["id"], "kind": k, "state": "waiting", "label": k.replace("_", " "), "sec_left": None, "off": None}
+                                     for k, _p, o in self.pending]
+        on = set(lp.state.on_ice.get(u) or [])
+        for e in lp._effects:
+            held = lp.manpower(now)["state"] in ("PP", "SH") and float(e.get("t0", 0.0)) > now - 300.0
+            if e.get("kind") == "next_line" and e.get("side") == u and (float(e.get("t1", 0.0)) > now or (held and float(e["t1"]) > float(e["t0"]))):
+                ids: List[str] = []
+                for grp in ("F", "D"):
+                    n, L = e.get(grp), lp.lines[u].get(grp) or []
+                    if n is not None and n < len(L):
+                        ids += L[n]
+                name = " / ".join(x for x in (f"Line {e['F'] + 1}" if e.get("F") is not None else "", f"Pair {e['D'] + 1}" if e.get("D") is not None else "") if x)
+                out.append({"id": e["id"], "kind": "next_line", "state": "active" if ids and set(ids) <= on else "waiting", "label": name,
+                            "sec_left": None if held else round(float(e["t1"]) - now, 1), "off": None})
+        if lp.deploy_mode != "normal":
+            k = "shorten_bench" if lp.deploy_mode == "short" else "roll_lines"
+            out.append({"id": k, "kind": k, "state": "active", "label": "Short bench" if lp.deploy_mode == "short" else "Rolling four lines", "sec_left": None,
+                        "off": {"kind": k, "payload": {"on": False}}})
+        if getattr(lp, "blended", False):
+            out.append({"id": "blender", "kind": "blender", "state": "active", "label": "Lines shuffled", "sec_left": None, "off": {"kind": "blender", "payload": {"on": False}}})
+        for pid in sorted(lp.benched):
+            out.append({"id": "b" + pid, "kind": "bench_player", "state": "active", "label": f"{lp.book.short(pid)} benched", "sec_left": None,
+                        "off": {"kind": "bench_player", "payload": {"player_id": pid, "bench": False}}})
+        for pid in sorted(lp.double_shift):
+            out.append({"id": "d" + pid, "kind": "bench_player", "state": "active", "label": f"{lp.book.short(pid)} double shift", "sec_left": None,
+                        "off": {"kind": "bench_player", "payload": {"player_id": pid, "double_shift": False}}})
+        base = _default_tactics()
+        for key, v in lp.tactics.items():
+            if v != base.get(key):
+                out.append({"id": key, "kind": "tactics", "state": "active", "label": f"{key.replace('_', ' ')}: {v}", "sec_left": None,
+                            "off": {"kind": "tactics", "payload": {key: base.get(key)}}})
+        if lp.goalie_pulled.get(u):
+            out.append({"id": "pull", "kind": "pull_goalie", "state": "active", "label": "Goalie pulled", "sec_left": None, "off": {"kind": "pull_goalie", "payload": {"pull": False}}})
+        return out
 
     def applied(self) -> List[Dict[str, Any]]:
         return [dict(o) for o in self.orders if o.get("status") == "applied"]
@@ -4470,10 +5285,19 @@ class CoachController:
         user = loop.lg.user_side
         if loop.finished or loop.lg.status in ("final", "committed", "aborted"):
             return False, "The game is over."
-        if loop.phase == "shootout":
+        if kind == "challenge":
+            return (True, "") if (loop.hold or {}).get("kind") == "challenge" else (False, "There is no goal to challenge.")
+        if loop.phase == "shootout" and not (kind == "shootout_order" and (loop.hold or {}).get("kind") == "shootout"):
             return False, "No coaching changes during the shootout."
-        if kind not in self.ALLOWED:
+        if (loop.hold or {}).get("kind") == "challenge":
+            return False, "Decide on the challenge first."
+        if kind not in self.ALLOWED and kind != "shootout_order":
             return False, f"Unknown order kind: {kind}"
+        if kind == "shootout_order":
+            ids = [str(x) for x in payload.get("shooters") or []]
+            if len(ids) != len(set(ids)) or any(loop.book.side.get(x) != user or loop.book.pos(x) == "G" for x in ids):
+                return False, "Pick different skaters who are dressed tonight."
+            return True, ""
         if kind == "pull_goalie":
             if _truthy(payload.get("pull"), True):
                 if loop.goalie_pulled.get(user):
@@ -4485,6 +5309,12 @@ class CoachController:
                     return False, "Can't pull the goalie while shorthanded."
             elif not loop.goalie_pulled.get(user):
                 return False, "The goalie is not pulled."
+        elif kind == "argue":
+            if not loop.can_argue():
+                return False, "The referee has moved on. Nothing to argue about."
+        elif kind == "kick_ruling":
+            if (loop.hold or {}).get("kind") != "kick":
+                return False, "There is nothing under review."
         elif kind == "timeout":
             if loop.timeout_used:
                 return False, "Timeout already used."
@@ -4520,10 +5350,37 @@ class CoachController:
                     return False, "You can bench at most three skaters."
                 if not bench and pid not in loop.benched:
                     return False, "That player isn't benched."
+        elif kind in ("shorten_bench", "roll_lines"):
+            want = ("short" if kind == "shorten_bench" else "roll") if _truthy(payload.get("on"), True) else "normal"
+            if loop.deploy_mode == want:
+                return False, {"short": "The bench is already short.", "roll": "Already rolling four lines.",
+                               "normal": "Already on the normal rotation."}[want]
+        elif kind == "swap_players":
+            a, b = str(payload.get("a") or ""), str(payload.get("b") or "")
+            F = [q for ln in loop.lines[user].get("F") or [] for q in ln]
+            D = [q for pr in loop.lines[user].get("D") or [] for q in pr]
+            if a == b or not ((a in F and b in F) or (a in D and b in D)):
+                return False, "Swap two forwards, or two defencemen."
+        elif kind == "special_units":
+            cur = loop.special_units(user)
+            pool = {q for ln in (loop.lines[user].get("F") or []) + (loop.lines[user].get("D") or []) for q in ln}
+            got = {k: [str(x) for x in payload.get(k) or []] for k in ("pp1", "pp2", "pk1", "pk2") if k in payload}
+            if not got:
+                return False, "Pick a unit to change."
+            for k, ids in got.items():
+                if len(ids) != len(set(ids)) or not set(ids) <= pool:
+                    return False, "Pick different skaters who are dressed tonight."
+                if cur.get(k) and len(ids) != len(cur[k]):
+                    return False, f"That unit needs {len(cur[k])} skaters."
+        elif kind == "change_goalie":
+            if loop.backup_goalie(user) is None:
+                return False, "There is no other goalie dressed."
+            if loop.goalie_pulled.get(user):
+                return False, "Put the goalie back in first."
         elif kind == "tactics":
             tac = {k: str(payload.get(k)).lower() for k in _TACTIC_KEYS if k in payload}
             if not tac:
-                return False, "No tactic given (forecheck, defense, shot_selection, pp_style, pk_style)."
+                return False, "No tactic given (forecheck, defense, shot_selection, breakout, pp_style, pk_style)."
             bad = [k for k, v in tac.items() if v not in _TACTIC_VALUES]
             if bad:
                 return False, f"Tactic values are passive, balanced or aggressive ({', '.join(bad)})."
@@ -4548,13 +5405,24 @@ class CoachController:
         ok, why = self._validate(kind, payload)
         if not ok:
             return self._finish(order, "rejected", why, "")
+        if kind == "shootout_order":                    # nothing to re-simulate
+            loop.set_shootout_order([str(x) for x in payload.get("shooters") or []])
+            if (loop.hold or {}).get("kind") == "shootout" and payload.get("go"):
+                loop.release_hold()
+            return self._finish(order, "applied", "", "Shooters set." if loop.so_order else "The coach picks the shooters.")
+        if kind == "argue":
+            return self._finish(order, "applied", "", loop.argue_call())
+        if kind == "kick_ruling":
+            return self._finish(order, "applied", "", loop.answer_kick())
+        if kind == "challenge":
+            return self._finish(order, "applied", "", loop.answer_challenge(_truthy(payload.get("go"), False)))
         if kind == "timeout" and any(k == "timeout" for k, _p, _o in self.pending):
             return self._finish(order, "rejected", "Timeout already requested.", "")
         if not loop._engine_captured:
             status, reason, effect = self._apply_batch([(kind, payload, order)])[0]
             return self._finish(order, status, reason, effect)
         order["status"] = "applying"
-        order["effect"] = "Re-simulating the rest of the game with this order; applied on the next advance."
+        order["effect"] = "Sent to the bench."
         self.pending.append((kind, payload, order))
         self.last_result = {"status": "applying", "reason": ""}
         return dict(order)
@@ -4597,7 +5465,7 @@ class CoachController:
                 where = "from the opening faceoff"
             else:
                 p, left = loop.clock_at(loop.game_sec_elapsed)
-                where = f"from {_clock_display(left)} of the {_period_label(p)} on (the next unplayed shot attempt)"
+                where = f"from {_clock_display(left)} of the {_period_label(p)}"
         out: List[Tuple[str, str, str]] = []
         for (kind, payload, order), prep, res in zip(batch, prepared, results):
             if res is not None:
@@ -4605,12 +5473,12 @@ class CoachController:
                 continue
             pres, human = prep  # type: ignore[misc]
             if ok:
-                effect = f"{human}. The rest of the game was re-simulated {where} with this order; the score can change."
+                effect = f"{human}. In force {where}."
                 order["effect"] = effect
                 loop.apply_order_presentation(pres, order)
                 out.append(("applied", "", effect))
             elif kind == "timeout":
-                effect = f"Timeout taken (bench rested in the fatigue model). Play was NOT re-simulated ({why}); the result is unchanged."
+                effect = "Timeout taken. The bench gets its breath back."
                 order["effect"] = effect
                 loop.apply_order_presentation(pres, order)
                 out.append(("applied", why, effect))
@@ -4623,6 +5491,7 @@ class CoachController:
         loop = self.loop
         user = loop.lg.user_side
         k = loop._emitted_attempts
+        now = float(loop.game_sec_elapsed)
         base = {"id": order["id"], "order_id": order["id"], "side": user, "from_idx": k, "by": "user"}
         pres: Dict[str, Any] = {"kind": kind}
         lang = loop.lg.lang
@@ -4633,8 +5502,8 @@ class CoachController:
             human = "Goalie pulled for an extra attacker until the next goal" if pull else "Goalie back in net"
             pres.update(action="pull" if pull else "return", what=W("pull" if pull else "return"), pull=pull)
         elif kind == "timeout":
-            effects.append({**base, "kind": "rest", "count": 2})
-            human = "Timeout: top line and top pair rested and sent out for the next shifts"
+            effects.append({**base, "kind": "rest", "t0": now, "t1": now + _ORDER_SHIFT_SEC})
+            human = "Timeout: top line and top pair rested and sent out for the next shift"
             pres.update(action="timeout", what=W("timeout"))
         elif kind in ("shorten_bench", "roll_lines"):
             on = _truthy(payload.get("on"), True)
@@ -4646,10 +5515,15 @@ class CoachController:
             pres.update(action=kind if on else "normal_rotation", what=W(kind if on else "normal_rotation"), mode=mode)
         elif kind == "next_line":
             F, D = _parse_line_ref(payload)
-            effects.append({**base, "kind": "next_line", "F": F, "D": D, "count": 2})
+            # a newer line order replaces the old one
+            for e in effects:
+                if e.get("kind") == "next_line" and e.get("side") == user and float(e.get("t1", 0.0)) > now and (
+                        (F is not None and e.get("F") is not None) or (D is not None and e.get("D") is not None)):
+                    e["t1"], e["replaced"] = now, True
+            effects.append({**base, "kind": "next_line", "F": F, "D": D, "t0": now, "t1": now + _ORDER_SHIFT_SEC + self._special_left(now), "sp": self._special_left(now)})
             unit = " / ".join(x for x in (
                 W("line", n=F + 1) if F is not None else "", W("pair", n=D + 1) if D is not None else "") if x)
-            human = "Next shifts: " + " ".join(x for x in (f"F{F + 1}" if F is not None else "", f"D{D + 1}" if D is not None else "") if x)
+            human = "Next shift: " + " ".join(x for x in (f"F{F + 1}" if F is not None else "", f"D{D + 1}" if D is not None else "") if x)
             pres.update(action="next_line", what=W("next_line", unit=unit))
         elif kind == "bench_player":
             pid = str(payload.get("player_id"))
@@ -4676,6 +5550,34 @@ class CoachController:
                 human = f"{pname} benched" if bench else f"{pname} back in the rotation"
                 pres.update(action="bench_player" if bench else "unbench",
                             what=W("bench_player" if bench else "unbench", player=pname), player_id=pid, bench=bench)
+        elif kind == "change_goalie":
+            gid = loop.backup_goalie(user)
+            effects.append({**base, "kind": "goalie", "player_id": gid, "t0": now})
+            human = f"{loop.book.short(gid)} takes over in net"
+            pres.update(action="goalie_change", what=human, player_id=gid)
+        elif kind == "special_units":
+            got = {q: [str(x) for x in payload.get(q) or []] for q in ("pp1", "pp2", "pk1", "pk2") if q in payload}
+            effects.append({**base, "kind": "units", "units": got})
+            names = {"pp1": "First power play", "pp2": "Second power play", "pk1": "First penalty kill", "pk2": "Second penalty kill"}
+            human = "; ".join(f"{names[q]}: " + ", ".join(loop.book.short(x) for x in ids) for q, ids in got.items())
+            pres.update(action="special_units", what=human, units=got)
+        elif kind == "swap_players":
+            a, b = str(payload.get("a")), str(payload.get("b"))
+            if getattr(loop, "_blender_base", None) is None:
+                loop._blender_base = [list(ln) for ln in (loop.lines[user].get("F") or [])]
+            if getattr(loop, "_pair_base", None) is None:
+                loop._pair_base = [list(ln) for ln in (loop.lines[user].get("D") or [])]
+            flip = {a: b, b: a}
+            new_f = [[flip.get(q, q) for q in ln] for ln in loop.lines[user].get("F") or []]
+            new_d = [[flip.get(q, q) for q in ln] for ln in loop.lines[user].get("D") or []]
+            for e in effects:
+                if e.get("kind") == "shuffle" and e.get("side") == user and e.get("until_idx") is None:
+                    e["until_idx"] = k
+            swap = {x: y for l0, l1 in zip(loop._blender_base + loop._pair_base, new_f + new_d) for x, y in zip(l0, l1) if x != y}
+            if swap:
+                effects.append({**base, "kind": "shuffle", "map": swap, "until_idx": None})
+            human = f"{loop.book.short(a)} and {loop.book.short(b)} trade places"
+            pres.update(action="lines", what=human, lines=new_f, pairs=new_d)
         elif kind == "blender":
             # Shuffle the wingers across the top three lines (centres stay). The engine keeps picking a line
             # slot; the shuffle decides which three forwards that slot now means, from the next shift on.
@@ -4709,6 +5611,7 @@ class CoachController:
                 for (j, i), q in zip(slots, best):
                     new_f[j][i] = q
                 swap = {a: b for ln0, ln1 in zip(base_f, new_f) for a, b in zip(ln0, ln1) if a != b}
+                swap.update({a: b for p0, p1 in zip(getattr(loop, "_pair_base", None) or [], loop.lines[user].get("D") or []) for a, b in zip(p0, p1) if a != b})
                 if swap:
                     effects.append({**base, "kind": "shuffle", "map": swap, "until_idx": None})
                 names = " / ".join("-".join(loop.book.short(q) or loop.book.name(q) for q in ln) for ln in new_f[:3])
@@ -4758,6 +5661,7 @@ class LiveEventLoop:
         self.cpu_timeout_used = False
         self.goalie_pulled = {"home": False, "away": False}
         self.tactics = _default_tactics()
+        self._retimed: Dict[Any, float] = {}
         self.deploy_mode = "normal"
         self.benched: set = set()
         self.double_shift: set = set()
@@ -4767,10 +5671,16 @@ class LiveEventLoop:
         self._cap: Optional[_EnginePass] = None
         self._timeline: List[Dict[str, Any]] = []
         self._timeline_idx = 0
-        self._emitted_attempts = 0
+        self._emitted_attempts = 0                    # one past the last engine attempt shown: new orders start after it
+        self._shown: set = set()                      # the attempts shown so far; an open man may take a later one of his early
         self._effects: List[Dict[str, Any]] = []
         self._so_rounds: List[Dict[str, Any]] = []
         self._so_tally = {"home": 0, "away": 0}
+        self.so_order: List[str] = []                 # the user's shootout order (player ids), empty = coach picks
+        self.hold: Optional[Dict[str, Any]] = None    # the game waits for the user: shooters to pick, or a goal to challenge
+        self._held: set = set()                       # what has been asked already
+        self._off: set = set()                        # goals a review took off the board (attempt numbers)
+        self._skip_from: Optional[Dict[str, Any]] = None
         self._goals_for_t: Dict[str, List[float]] = {"home": [], "away": []}
         self.home_goalie = (lg.scratch or {}).get("home_goalie")
         self.away_goalie = (lg.scratch or {}).get("away_goalie")
@@ -4807,6 +5717,9 @@ class LiveEventLoop:
         self.last_pass_ms = 0.0
         self._motion_on = True
         self._motion_buf: List[Dict[str, Any]] = []
+        self._tape: Any = collections.deque(maxlen=900)      # the last minute and a half of the picture, for the replay room
+        self.details = _DT.Details(int(lg.seed)) if _DT is not None else None      # the small things around the play
+        self.argue: Optional[Dict[str, Any]] = None           # a call the user's bench did not like, and how loudly it has said so
         self._motion_v2 = bool(getattr(self, "_motion_v2", False))
         self._snap_cache: Tuple[Any, Optional[Dict[str, Any]]] = (None, None)
         self._roster_cache: Tuple[Any, Dict[str, Any]] = (None, {})
@@ -4819,14 +5732,21 @@ class LiveEventLoop:
 
     # ── setup
     def bootstrap_pregame(self) -> None:
-        self._strength_map = dict(getattr(self.session, "strength_map", None) or {})
+        self._strength_map = dict(self.lg.strength.get("map") or getattr(self.session, "strength_map", None) or {})
         try:
-            h_m, a_m, _ = self.sim._tactic_game_goal_mults(self.lg.home, self.lg.away, home_b2b=False, away_b2b=False, event_path=True)
-            self.home_scale *= float(h_m)
-            self.away_scale *= float(a_m)
+            tac = self.sim._tactic_game_goal_mults(self.lg.home, self.lg.away, home_b2b=False, away_b2b=False, event_path=True, is_playoff=bool(self.lg.is_playoff))
+            if tac is not None:                                # the same sum the sim does for a game nobody watches
+                self.home_scale *= 1.0 + (float(tac[0]) - float(tac[1])) * 0.5
+                self.away_scale *= 1.0 + (float(tac[1]) - float(tac[0])) * 0.5
         except Exception:
-            logger.debug("live: tactic goal mults unavailable", exc_info=True)  # returns None on the event path
+            logger.warning("live: tactics could not be applied", exc_info=True)
         for side, team in (("home", self.lg.home), ("away", self.lg.away)):
+            try:
+                from services.sweater_numbers import ensure_team_numbers
+
+                ensure_team_numbers(self.session, team)
+            except Exception:
+                logger.warning("live: sweater numbers unavailable", exc_info=True)
             dep = getattr(team, "_franchise_deployed_lineup", None)
             if isinstance(dep, dict) and dep.get("ok"):
                 F = [[self.book.add(p, side) for p in (ln or [])] for ln in (dep.get("forward_lines") or [])][:4]
@@ -4866,6 +5786,42 @@ class LiveEventLoop:
             pass
         return {"tier": tier, "name_key": key}
 
+    def coach_style(self, side: str) -> Dict[str, str]:
+        """Default tactics of a bench, read from its actual coach (used by the CPU bench and by the picture)."""
+        cache = self.__dict__.setdefault("_coach_style", {})
+        if side in cache:
+            return cache[side]
+        team = self.lg.home if side == "home" else self.lg.away
+        c = getattr(team, "coach", None)
+        tac = getattr(c, "tactics", None)
+        use = getattr(c, "usage", None)
+
+        def lvl(v: Any, lo: float = 0.34, hi: float = 0.66) -> str:
+            try:
+                x = float(v)
+            except (TypeError, ValueError):
+                return "balanced"
+            return "aggressive" if x >= hi else ("passive" if x <= lo else "balanced")
+
+        struct = str(getattr(getattr(tac, "defensive_structure", None), "value", "") or "").lower()
+        pace = str(getattr(getattr(tac, "pace_preference", None), "value", "") or "").lower()
+        out = {"forecheck": lvl(getattr(tac, "forecheck_style", None)),
+               "defense": "passive" if "collapse" in struct else lvl(getattr(tac, "offensive_activation", None), 0.25, 0.7),
+               "shot_selection": "aggressive" if pace == "high_tempo" else lvl(getattr(tac, "risk_tolerance", None), 0.25, 0.75),
+               "breakout": {"high_tempo": "aggressive", "slow_controlled": "balanced"}.get(pace) or ("passive" if lvl(getattr(tac, "risk_tolerance", None), 0.4, 0.75) == "passive" else "balanced"),
+               "pp_style": lvl(getattr(use, "powerplay_creativity", None), 0.3, 0.7),
+               "pk_style": lvl(1.0 - float(getattr(use, "penalty_kill_conservatism", 0.5) or 0.5), 0.3, 0.7)}
+        strat = str(getattr(team, "_user_pp_strategy", "") or "").lower()
+        if side == self.lg.user_side:
+            out = _default_tactics()
+        # his system, for the picture: how they stand up in the middle of the ice and how they cover their own end
+        out["nz_scheme"] = str(getattr(getattr(tac, "neutral_zone_scheme", None), "value", "") or "hybrid").lower()
+        out["dz_struct"] = "collapse" if "collapse" in struct else ("man" if "man" in struct else "box+1")
+        out["pp_shape"] = "umbrella" if "umbrella" in strat else ("overload" if "overload" in strat else (
+            "umbrella" if "shoot" in strat or (not strat and out["pp_style"] == "aggressive") else "131"))
+        cache[side] = out
+        return out
+
     # ── names / helpers
     def abbr(self, side: Optional[str]) -> Optional[str]:
         if side not in _SIDES:
@@ -4877,7 +5833,7 @@ class LiveEventLoop:
         if self._team_cards is None:
             lg = self.lg
             self._team_cards = {
-                "home": _team_card(self.session, lg.home, lg.home_id, is_user=(lg.user_side == "home")),
+                "home": _outdoors(self.session, lg, _team_card(self.session, lg.home, lg.home_id, is_user=(lg.user_side == "home"))),
                 "away": _team_card(self.session, lg.away, lg.away_id, is_user=(lg.user_side == "away")),
             }
         return self._team_cards
@@ -4902,6 +5858,23 @@ class LiveEventLoop:
             return None
         g = self.lines[side].get("G") or []
         return g[0] if g else None
+
+    def backup_goalie(self, side: str) -> Optional[str]:
+        """The goalie on the bench, if one is dressed."""
+        g = self.lines[side].get("G") or []
+        return g[1] if len(g) > 1 else None
+
+    def special_units(self, side: str) -> Dict[str, List[str]]:
+        """Who is on each power-play and penalty-kill unit right now."""
+        units = (self._cap.ctx.get(f"{side}_units") or {}) if self._cap is not None else {}
+        out = {k: [self.book.add(p, side) for p in (units.get(k) or [])] for k in ("pp1", "pp2", "pk1", "pk2")}
+        for e in self._effects:
+            if e.get("kind") == "units" and e.get("side") == side:
+                out.update({k: list(v) for k, v in (e.get("units") or {}).items()})
+        return out
+
+    def rolling_lines(self) -> int:
+        return max(1, min(3 if self.deploy_mode == "short" else 4, len(self.lines[self.lg.user_side].get("F") or []) or 4))
 
     def line_index_of(self, pid: str) -> Optional[str]:
         side = self.book.side.get(pid)
@@ -4957,11 +5930,13 @@ class LiveEventLoop:
         h = a = 5
         pp_side: Optional[str] = None
         pp_left: Optional[float] = None
+        ends: List[Dict[str, Any]] = []
         cap = self._cap
         if t >= _REGULATION_GAME_SEC and (self._result or {}).get("overtime"):
             h = a = 5 if self.lg.is_playoff else 3
         elif cap is not None:
             act = [p for p in cap.penalties if p["start"] <= t < p["start"] + p["dur"]]
+            ends = [{"side": p["side"], "end": round(p["start"] + p["full"], 1), "gone": round(p["start"] + p["dur"], 1), "len": round(p["full"], 1), "id": p.get("player_id")} for p in act]
             hb = sum(1 for p in act if p["side"] == "home")
             ab = sum(1 for p in act if p["side"] == "away")
             h, a = max(3, 5 - hb), max(3, 5 - ab)
@@ -4984,7 +5959,7 @@ class LiveEventLoop:
             "state": state, "perspective": user,
             "home_skaters": h + (1 if self.goalie_pulled["home"] else 0),
             "away_skaters": a + (1 if self.goalie_pulled["away"] else 0),
-            "pp_side": pp_side, "pp_sec_left": pp_left,
+            "pens": ends, "pp_side": pp_side, "pp_sec_left": pp_left, "pp_end_t": None if pp_left is None else round(float(t) + float(pp_left), 1),
             "empty_net": {"home": bool(self.goalie_pulled["home"]), "away": bool(self.goalie_pulled["away"])},
         }
 
@@ -5010,8 +5985,8 @@ class LiveEventLoop:
         cap = _EnginePass(self, effects)
         ledger: Dict[str, Dict[str, Any]] = {}
         rng = random.Random(int(lg.seed))  # same seed every pass => identical prefix
-        names = ("_gm_on_ice_unit", "_team_offense_skill", "_team_defense_suppression", "_gm_chance_context",
-                 "_gm_goalie_save_adjustment", "_gm_generate_penalties")
+        names = ("_gm_on_ice_unit", "_gm_attempt_share", "_gm_attempt_spacing", "_gm_net_empty", "_gm_chance_context",
+                 "_gm_generate_penalties", "_gm_goalie_save_adjustment")
         self._restore_team_state()  # every pass starts from the same pre-game caches => identical replays
         with _ENGINE_PATCH_LOCK:
             orig_credit = gal.credit_shot_attempt_event
@@ -5105,6 +6080,7 @@ class LiveEventLoop:
         logger.info("live engine pass %.0f ms (%d attempts)", self.last_pass_ms, len(cap.attempts))
         if go_live and self.phase == "pregame":
             self.phase = "live"
+        self.crowd.warm()
         self._refresh_status()
 
     def prepare(self) -> None:
@@ -5125,9 +6101,11 @@ class LiveEventLoop:
         except Exception as e:
             logger.exception("live re-sim failed")
             return False, f"engine re-simulation failed ({type(e).__name__})"
-        old = [_attempt_sig(a) for a in self._cap.attempts[:k]]
-        new = [_attempt_sig(a) for a in cap.attempts[:k]]
+        off = {e.get("aidx") for e in effects if e.get("kind") == "no_goal"}
+        old = [_attempt_sig(a) for a in self._cap.attempts[:k] if a["idx"] not in off]
+        new = [_attempt_sig(a) for a in cap.attempts[:k] if a["idx"] not in off]
         if old != new:
+            logger.warning("first difference: %s", next(((i, x, y) for i, (x, y) in enumerate(zip(old, new)) if x != y), (len(old), len(new))))
             logger.warning("live re-sim diverged before t=%.1f (%d shown attempts); keeping original timeline", self.game_sec_elapsed, k)
             return False, "the replay did not reproduce the play already shown"
         if self._cap.pen_sig(self.game_sec_elapsed) != cap.pen_sig(self.game_sec_elapsed):
@@ -5166,6 +6144,11 @@ class LiveEventLoop:
         if swap:
             u = self.lg.user_side
             self.lines[u]["F"] = [[swap.get(q, q) for q in ln] for ln in self.lines[u]["F"]]
+            self.lines[u]["D"] = [[swap.get(q, q) for q in ln] for ln in self.lines[u]["D"]]
+        relief = next((str(e.get("player_id")) for e in reversed(self._effects) if e.get("kind") == "goalie" and e.get("side") == self.lg.user_side), None)
+        if relief:
+            u = self.lg.user_side
+            self.lines[u]["G"] = [relief] + [q for q in self.lines[u]["G"] if q != relief]
         tl = self._build_timeline(result, cap)
         if not splice:
             self._timeline = tl
@@ -5180,7 +6163,7 @@ class LiveEventLoop:
             if r["key"] in keys:
                 continue
             if r.get("aidx") is not None:
-                if int(r["aidx"]) < k:
+                if int(r["aidx"]) in self._shown:
                     continue
             elif float(r["t"]) < now:
                 continue
@@ -5191,23 +6174,47 @@ class LiveEventLoop:
         self._timeline = emitted + rest
 
     def _shootout_rounds(self, result: Dict[str, Any], cap: _EnginePass) -> List[Dict[str, Any]]:
-        """Round-by-round presentation of the ENGINE's shootout decision (winner never changes)."""
+        """The shootout itself: shooter against goalie, round by round. Whoever wins it wins the game."""
         if not result.get("shootout"):
             return []
-        home_win = bool(result.get("shootout_home_win"))
         rng = random.Random(int(self.lg.seed) ^ 0x5070)
         sim = self.sim
+        from services.shootout_list import KEYS as SO_KEYS, live_order, nerve
+        listed = self.so_order or live_order(self.session)      # the card you filled in at the office, until you change it here
+
+        first = "home" if rng.random() < 0.5 else "away"
+        self._so_first = first
+        skill: Dict[str, Dict[int, float]] = {}
 
         def pool(side: str) -> List[Any]:
-            team = self.lg.home if side == "home" else self.lg.away
-            try:
-                sk = list(sim._gm_skaters(team))
-                return sorted(sk, key=lambda p: sim._gm_offensive_skill_composite(p), reverse=True)[:9]
-            except Exception:
-                return [p for p in (cap.ctx.get(f"{side}_dressed") or [])][:9]
+            """The dressed skaters, best shootout man first (hands and finish); a coach's own order goes on top."""
+            sk = [p for p in (cap.ctx.get(f"{side}_dressed") or []) if p is not None and self.book.pos(self.book.add(p, side)) != "G"]
 
-        pools = {"home": pool("home"), "away": pool("away")}
+            def value(p: Any) -> float:
+                rt = getattr(p, "ratings", None) or {}
+                v = [float(rt[k]) for k in SO_KEYS if k in rt]
+                try:
+                    comp = float(sim._gm_offensive_skill_composite(p))
+                except Exception:
+                    comp = 0.0
+                return (sum(v) / len(v) if v else 50.0) + 0.5 * (comp if comp > 1.0 else 100.0 * comp)
+
+            skill[side] = {id(p): value(p) for p in sk}
+            sk.sort(key=value, reverse=True)
+            if side == self.lg.user_side:
+                self._so_pool = [self.book.add(p, side) for p in sk]
+                g_ = cap.ctx.get(f"{_opp(side)}_starter")
+                self._so_odds = {self.book.add(p, side): round(100.0 * prob(p, g_)) for p in sk}
+            if side == self.lg.user_side and listed:
+                want = {q: i for i, q in enumerate(listed)}
+                sk.sort(key=lambda p: want.get(self.book.add(p, side), 99))
+            return sk
+
         goalies = {"home": cap.ctx.get("home_starter"), "away": cap.ctx.get("away_starter")}
+        last_g = {}
+        for a in cap.attempts:                          # whoever finished the game in net
+            if a.get("goalie_id") and a.get("side") in _SIDES:
+                last_g[_opp(a["side"])] = a["goalie_id"]
 
         def prob(shooter: Any, goalie: Any) -> float:
             try:
@@ -5215,46 +6222,76 @@ class LiveEventLoop:
 
                 fin = float(sim._gm_finishing_adjustment(shooter))
                 g_adj = float(sim._gm_goalie_save_adjustment(goalie, "SLOT")) if goalie is not None else 1.0
-                return min(0.62, max(0.08, float(resolve_goal_probability(0.28, fin, 2.0 - g_adj)) * 0.95))
+                p = float(resolve_goal_probability(0.28, fin, 2.0 - g_adj)) * 1.5
+                # alone against the goalie, hands decide: a star scores close to twice as often as a fourth-liner
+                own = "home" if self.book.side.get(self.book.add(shooter, None)) == "home" else "away"
+                vals = skill.get(own) or {}
+                if vals:
+                    mid = sorted(vals.values())[len(vals) * 2 // 3]
+                    p *= max(0.62, min(1.4, 1.0 + 0.022 * (vals.get(id(shooter), mid) - mid)))
+                p *= nerve(shooter)
+                return min(0.62, max(0.08, p))
             except Exception:
                 return 0.32
+
+        pools = {"home": pool("home"), "away": pool("away")}
 
         def mk(side: str, rnd: int, goal: bool) -> Dict[str, Any]:
             pl = pools[side]
             shooter = pl[(rnd - 1) % len(pl)] if pl else None
             g = goalies[_opp(side)]
             return {"round": rnd, "side": side, "team_id": self.lg.home_id if side == "home" else self.lg.away_id,
-                    "shooter_id": self.book.add(shooter, side) or None, "goalie_id": self.book.add(g, _opp(side)) or None,
+                    "shooter_id": self.book.add(shooter, side) or None, "goalie_id": last_g.get(_opp(side)) or self.book.add(g, _opp(side)) or None,
                     "goal": bool(goal)}
 
         def simulate() -> Tuple[List[Dict[str, Any]], Optional[bool]]:
             rounds: List[Dict[str, Any]] = []
             score = {"home": 0, "away": 0}
             for rnd in range(1, 16):
-                for idx, side in enumerate(("home", "away")):
+                for idx, side in enumerate((first, _opp(first))):
                     pl = pools[side]
                     shooter = pl[(rnd - 1) % len(pl)] if pl else None
                     goal = rng.random() < prob(shooter, goalies[_opp(side)])
                     rounds.append(mk(side, rnd, goal))
                     score[side] += int(goal)
                     if rnd <= 3:
-                        left_h = 3 - rnd
-                        left_a = 3 - rnd + (1 if idx == 0 else 0)
+                        left_h = 3 - rnd + int(idx == 0 and first == "away")
+                        left_a = 3 - rnd + int(idx == 0 and first == "home")
                         if score["home"] > score["away"] + left_a or score["away"] > score["home"] + left_h:
                             return rounds, score["home"] > score["away"]
                 if rnd >= 3 and score["home"] != score["away"]:
                     return rounds, score["home"] > score["away"]
             return rounds, None
 
-        for _ in range(40):
-            rounds, winner = simulate()
-            if winner is not None and winner == home_win:
-                return rounds
-        forced: List[Dict[str, Any]] = []
-        for rnd in range(1, 4):
-            forced += [mk("home", rnd, False), mk("away", rnd, False)]
-        forced += [mk("home", 4, home_win), mk("away", 4, not home_win)]
-        return forced
+        rounds, winner = simulate()
+        if winner is None:                               # fifteen rounds and still level: the next one settles it
+            home_goal = rng.random() < 0.5
+            rounds += [mk(q, 16, (q == "home") == home_goal) for q in (first, _opp(first))]
+            winner = home_goal
+        self._settle_shootout(result, bool(winner))
+        return rounds
+
+    def _settle_shootout(self, result: Dict[str, Any], home_win: bool) -> None:
+        """Write the winner of the rounds into the result: score, and the goalies' win and overtime loss."""
+        if bool(result.get("shootout_home_win")) == home_win:
+            return
+        result["shootout_home_win"] = home_win
+        h, a = int(result.get("player_home_goals") or 0), int(result.get("player_away_goals") or 0)
+        for pre in ("", "display_"):
+            result[f"{pre}home_goals"], result[f"{pre}away_goals"] = h + int(home_win), a + int(not home_win)
+        for side, won in (("home", home_win), ("away", not home_win)):
+            row = self._scratch.get(str((result.get(f"{side}_goalie") or {}).get("player_id") or ""))
+            if isinstance(row, dict):
+                ga = a if side == "home" else h
+                row["w"], row["otl"], row["l"] = int(won), int(not won), 0
+                row["so"] = int(won and ga == 0)
+
+    def set_shootout_order(self, ids: List[str]) -> None:
+        """Your shooters, in your order. They take the shots, so they decide it."""
+        self.so_order = [str(x) for x in ids]
+        if self._cap is not None and self._result is not None and self._so_rounds and not any(self._so_tally.values()) and not any(
+                r["type"] == "shootout_attempt" for r in self._timeline[:self._timeline_idx]):
+            self._adopt(self._result, self._scratch, self._cap, splice=True)
 
     @staticmethod
     def _reg_t(local_t: float) -> float:
@@ -5266,9 +6303,13 @@ class LiveEventLoop:
         return ps + 6.0 + 0.5 * x if x < 12.0 else t
 
     def _attempt_t(self, a: Dict[str, Any]) -> float:
+        if a.get("idx") in self._retimed and int(a["idx"]) in self._shown:
+            return self._retimed[a["idx"]]
         if a.get("seg") == "reg":
             return self._reg_t(float(a.get("local_t") or 0.0))
-        return self._ot_time(str(a.get("seg") or "ot1"), float(a.get("local_t") or 0.0), int(a.get("total") or 0))
+        lt = float(a.get("local_t") or 0.0)
+        wob = (zlib.crc32(f"{self.lg.seed}|ot|{a.get('idx')}".encode()) % 1000) / 1000.0      # keeps the engine's order
+        return self._ot_time(str(a.get("seg") or "ot1"), lt + 0.8 * _OT_TICK_SEC * wob, int(a.get("total") or 0))
 
     def _ot_time(self, seg: str, local_t: float, total: int) -> float:
         try:
@@ -5301,7 +6342,16 @@ class LiveEventLoop:
             if a.get("side") in _SIDES:
                 sl = self.tracking.shot_loc_for(f"a{a['idx']}|{a.get('shooter_id')}|{round(float(a.get('local_t') or 0.0), 2)}",
                                                 a.get("chance"), self.tracking.attack_dir(a["side"], self.clock_at(t)[0]))
-            add(f"a{a['idx']}", t, 2, "goal" if goal else "attempt", aidx=a["idx"], att=a, score_after=dict(score), shot_loc=sl)
+            ps = self._is_penalty_shot(a)
+            a["kicked"] = not ps and self._kicked_in(a, cap.attempts)
+            if a["kicked"] and sl:                             # nobody kicks one in from the hash marks
+                sl = {**sl, "x": round(math.copysign(82.0 + 4.0 * self._chance("kx", a), float(sl["x"])), 1), "y": round(10.0 * self._chance("ky", a) - 5.0, 1)}
+            if ps:
+                add(f"psc{a['idx']}", t, 1.5, "penalty_shot", aidx=a["idx"], ps={
+                    "side": a["side"], "shooter_id": a.get("shooter_id"), "goalie_id": a.get("goalie_id"),
+                    "player_id": next((q for q in a.get("def_ids") or [] if self.book.pos(q) == "D"), None)})
+            add(f"a{a['idx']}", t, 2, "goal" if goal else "attempt", aidx=a["idx"], att=a, score_after=dict(score), shot_loc=sl, **({"ps": {
+                "side": a["side"], "shooter_id": a.get("shooter_id"), "goal": goal, "outcome": a.get("outcome")}} if ps else {}))
             if goal and a.get("seg") == "reg":
                 add(f"fg{a['idx']}", t, 6, "faceoff", aidx=a["idx"], meta={"reason": "after_goal", "winner": None, "location": "center"})
         t_end = _REGULATION_GAME_SEC
@@ -5314,6 +6364,8 @@ class LiveEventLoop:
             else:
                 t_end = _REGULATION_GAME_SEC + self._ot_seg_len() * max(1, cap._seg_k)
             add("pe4", t_end, 7, "period_end", period=4, intermission_after=False)
+        for pen in cap.fights:
+            add(pen["key"], pen["start"], 4, "penalty", pen=pen)
         for pen in cap.penalties:
             add(pen["key"], pen["start"], 4, "penalty", pen=pen)
             end = pen["start"] + pen["dur"]
@@ -5338,6 +6390,293 @@ class LiveEventLoop:
             "home": int(result.get("display_home_goals") or 0), "away": int(result.get("display_away_goals") or 0)})
         tl.sort(key=lambda r: (float(r["t"]), float(r["phase"])))
         return tl
+
+    # ── penalty shots, and the moments the game waits for the bench
+    def _chance(self, what: str, a: Dict[str, Any]) -> float:
+        """A fixed number between 0 and 1 for this shot: the same one every time the game is replayed."""
+        return (zlib.crc32(f"{self.lg.seed}|{what}|{a.get('idx')}|{a.get('shooter_id')}".encode()) % 100000) / 100000.0
+
+    def _is_penalty_shot(self, a: Dict[str, Any]) -> bool:
+        """Now and then a breakaway is hauled down and taken again as a penalty shot. The engine's shot, shooter,
+        goalie and result stay exactly as they are; only the way it is taken changes."""
+        return (a.get("seg") == "reg" and a.get("chance") == "breakaway" and a.get("strength_engine") == "EV" and not a.get("empty_net")
+                and a.get("outcome") in ("GOAL", "SAVED", "MISSED") and 40.0 < float(a.get("local_t") or 0.0) < 3540.0
+                and not (a.get("outcome") == "GOAL" and a.get("assist_ids"))          # nobody assists on a penalty shot
+                and a.get("side") in _SIDES and bool(a.get("shooter_id")) and self._chance("pshot", a) < PENALTY_SHOT_SHARE)
+
+    def _review(self, a: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """Was there something wrong with this goal? None for nearly all of them. ``bad`` is the truth, ``look`` is
+        what the video room can tell the bench in time."""
+        if a.get("outcome") != "GOAL" or a.get("seg") != "reg" or a.get("strength_engine") != "EV" or a.get("empty_net") or a.get("side") not in _SIDES:
+            return None
+        if self._chance("review", a) >= REVIEW_SHARE or self._is_penalty_shot(a) or not self._challenge_minutes():
+            return None
+        bad = self._chance("bad", a) < 0.4                # the officials missed something: it should not count
+        x = self._chance("look", a)
+        look = ("clear" if x < 0.6 else "close") if bad else ("close" if x < 0.5 else "fine")
+        ch, reb, scr = a.get("booked_as") or (a.get("chance"), a.get("rebound"), a.get("screened"))
+        why = "interference" if (reb or scr or ch == "high_danger") and self._chance("why", a) < 0.6 else "offside"
+        return {"bad": bad, "look": look, "why": why}
+
+    _TIGHT = ("high_danger", "rebound", "slot", "tip", "deflection", "wraparound")
+
+    def _kicked_in(self, a: Dict[str, Any], every: List[Dict[str, Any]]) -> bool:
+        """The engine says this shot did not go in. Now and then it did, off a skate that was swung at it: waved off, looked at in
+        the league's video room, no goal. The score is what the engine says either way."""
+        if (a.get("outcome") != "SAVED" or a.get("seg") != "reg" or a.get("empty_net") or a.get("side") not in _SIDES or a.get("chance") not in self._TIGHT
+                or not a.get("shooter_id") or not 30.0 < float(a.get("local_t") or 0.0) < 3560.0 or self._chance("kickin", a) >= (1.0 if self.odd("kickin") else KICKED_IN_SHARE)):
+            return False
+        nxt = next((x for x in every if x.get("idx") == a["idx"] + 1), None)
+        return nxt is None or nxt.get("seg") != "reg" or float(nxt.get("local_t") or 0.0) - float(a["local_t"]) >= 12.0
+
+    @staticmethod
+    def _near_net(raw: Dict[str, Any]) -> bool:
+        s = raw.get("shot_loc") or {}
+        return math.hypot(89.0 - abs(float(s.get("x") or 0.0)), float(s.get("y") or 0.0)) < 15.0
+
+    def _kick_look(self, raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """The league looks at every goal a skate may have put in. A real goal was a stick or a turned skate, and stands."""
+        a = raw.get("att") or {}
+        if raw.get("type") == "attempt" and a.get("kicked"):
+            return {"kind": "kick", "why": "kick", "bad": True, "look": "clear", "aidx": a["idx"]}
+        if (raw.get("type") == "goal" and a.get("seg") == "reg" and not a.get("empty_net") and a.get("side") in _SIDES and a.get("shooter_id")
+                and a.get("chance") in self._TIGHT and not raw.get("ps") and self._review(a) is None and self._near_net(raw) and self._chance("kick", a) < (1.0 if self.odd("kick") else KICK_SHARE)):
+            return {"kind": "kick", "why": "kick", "bad": False, "look": "close", "aidx": a["idx"]}
+        return None
+
+    def _roll_tape(self, h: Dict[str, Any]) -> None:
+        """Cut the seconds the bench (or the league) wants to see."""
+        try:
+            d = self.motion.dir(h["att"]["side"], max(0.0, float(h["t"]) - 0.01))
+            h["clip"] = _RV.clip(list(self._tape), h, d, self.book.side.get, self.book.pos) if _RV is not None else None
+        except Exception:
+            h["clip"] = None
+            logger.warning("replay clip failed", exc_info=True)
+
+    def answer_kick(self) -> str:
+        """The league's ruling. It never costs anybody anything."""
+        h, self.hold = self.hold or {}, None
+        if h.get("kind") == "kick":
+            a, now = h["att"], max(float(self.game_sec_elapsed), float(getattr(self.motion, "gc_last", 0.0) or 0.0))
+            ev = self._to_live_event({"key": f"kr{a['idx']}", "t": now, "phase": 3.0, "type": "review", "review": {
+                "why": "kick", "look": h.get("look"), "seq": h.get("seq"), "by": a["side"], "won": bool(h["bad"]), "side": a["side"],
+                "scorer": self.book.short(a.get("kicker") or a.get("shooter_id")), "minutes": 0}})
+            self._push_event(ev)
+            self.commentary.say(now, ev["seq"], [("record_call", {"text": ev["description"]}, {})], 3, "build", pt=ev["pt"] + 0.4)
+        self._refresh_status()
+        return "No goal. It was kicked in." if h.get("bad") else "Good goal."
+
+    # ── the bench and the referee
+    def _wronged(self, ev: Dict[str, Any]) -> None:
+        """A call (or no call) against the user's club. For the next half minute the coach can say what he thinks of it."""
+        m = ev.get("meta") or {}
+        if m.get("side") == self.lg.user_side and m.get("kind") in ("no_call", "soft_penalty", "wrong_offside", "missed_offside", "missed_trip") and self._can_hold():
+            self.argue = {"kind": m["kind"], "text": ev.get("description") or "", "pt": float(ev["pt"]), "n": 0, "seq": ev["seq"]}
+
+    def can_argue(self) -> bool:
+        # play is worked out up to a minute ahead of the picture; the page itself takes the button away after 30 seconds
+        a = self.argue
+        return bool(a) and a["n"] < 3 and self.hold is None and not self.finished and not self.intermission and self.pt_now() - a["pt"] < 110.0 and self.game_sec_elapsed < 3560.0
+
+    def argue_card(self) -> Optional[Dict[str, Any]]:
+        if not self.can_argue():
+            return None
+        a = self.argue
+        return {"text": a["text"], "n": a["n"], "pt": a["pt"], "until": a["pt"] + 30.0, "seq": a["seq"], "risk": (0, 35, 75)[a["n"]]}
+
+    def argue_call(self) -> str:
+        """Say it once and the bench gets going. Keep at it and the referee has heard enough: two minutes."""
+        a, side = self.argue or {}, self.lg.user_side
+        n, a["n"] = int(a.get("n") or 0), int(a.get("n") or 0) + 1
+        t = float(self.game_sec_elapsed)
+        self.momentum.pts.append((t, side, (0.5, 0.35, 0.2)[min(n, 2)]))
+        self.momentum.recompute(t)
+        self.motion.hk.crew.calls.append(side)                 # he will think twice before the next one goes against them
+        x = (zlib.crc32(f"{self.lg.seed}|argue|{a.get('seq')}|{n}".encode()) % 100) + 1
+        gone = x <= (0, 35, 75)[min(n, 2)]
+        self._bench_words(side, n, gone)
+        if not gone:
+            return "Your bench is fired up. Say any more and it could cost you two minutes." if n == 0 else "He skates over: one more word and it is two minutes." if n == 1 else "He turns his back on you. You got away with it."
+        self.argue = None
+        now = max(t, float(getattr(self.motion, "gc_last", 0.0) or 0.0))
+        seen = max([now] + [float(q["local_t"]) for q in self._cap.attempts[:self._emitted_attempts] if q.get("seg") == "reg"])
+        eff = [dict(e) for e in self._effects] + [{"id": f"abuse{a.get('seq')}", "kind": "bench_minor", "side": side, "show": round(now + 4.0, 2), "t0": round(seen + 4.0, 2), "mins": 2,
+                                                   "why": "abuse_official", "from_idx": self._emitted_attempts}]
+        ok, why = self._resim(eff)
+        if not ok:
+            logger.warning("abuse of officials could not be applied: %s", why)
+            return "He has heard enough, and waves you away."
+        return "Too far. Two minutes for abuse of officials."
+
+    def _bench_words(self, side: str, n: int, gone: bool) -> None:
+        self.lg.seq += 1
+        t = float(self.game_sec_elapsed)
+        period, left = self.clock_at(t)
+        who = self.abbr(side) or ""
+        text = f"{who} bench gets two minutes for abuse of officials" if gone else (f"The {who} bench lets the referee hear it", f"The {who} coach is still going", f"The {who} coach will not let it go")[min(n, 2)]
+        self._push_event({"seq": self.lg.seq, "t": round(t, 2), "pt": round(self.pt_now(), 2), "period": period, "clock": _clock_display(left), "type": "bench_talk",
+                          "team_id": None, "team_abbr": who, "side": side, "strength": self._strength_for(None, t), "outcome": None, "xg": 0.0, "assist_ids": [], "assist_names": [],
+                          "shooter_id": None, "goalie_id": None, "blocker_id": None, "chance": None, "rebound": False, "empty_net": False, "shot_loc": None,
+                          "on_ice": {"home": [], "away": []}, "score_after": {"home": self.lg.score_home, "away": self.lg.score_away}, "importance": 2, "description": text,
+                          "meta": {"n": n, "gone": gone}, "authority": "derived"})
+
+    def _challenge_minutes(self) -> int:
+        """What a failed challenge costs, in minutes. 0: the league has done away with challenges."""
+        try:
+            from services.league_governance import ensure_governance
+
+            passed = ensure_governance(self.session).get("rulebook") or {}
+        except Exception:
+            passed = {}
+        if "REF022" in passed:
+            return 0
+        return 4 if "REF021" in passed else 2
+
+    def _can_hold(self) -> bool:
+        return self._motion_on and not self._skip_intermission and not getattr(self, "silent", False) and self.lg.user_side in _SIDES
+
+    def _hold_for(self, raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """What the bench has to decide at this event, if anything."""
+        if not self._can_hold() or raw.get("key") in self._held:
+            return None
+        if raw.get("type") == "period_start" and int(raw.get("period") or 0) == 5:
+            return {"kind": "shootout"}
+        kick = self._kick_look(raw)
+        if kick is not None:
+            return kick
+        if raw.get("type") == "goal":
+            a = raw.get("att") or {}
+            rv = self._review(a)
+            if rv and a.get("side") == _opp(self.lg.user_side) and rv["look"] != "fine":
+                return {"kind": "challenge", "aidx": a["idx"], **rv}
+        return None
+
+    def _rival_review(self, raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """The other bench wants this goal of the user's looked at. It is settled before the picture goes past the celebration."""
+        a = raw.get("att") or {}
+        if raw.get("type") != "goal" or a.get("side") != self.lg.user_side or raw.get("key") in self._held:
+            return None
+        rv = self._review(a)
+        return rv if rv and (rv["look"] == "clear" or rv["look"] == "close" and self._chance("nerve", a) < 0.5) else None
+
+    def hold_t(self) -> Optional[float]:
+        """Game time where the picture has to wait for the user, or None."""
+        if self.hold is not None:
+            return float(self.hold["t"])
+        if not self._can_hold():
+            return None
+        for raw in self._timeline[self._timeline_idx:]:
+            if (raw.get("type") in ("goal", "period_start") or (raw.get("att") or {}).get("kicked")) and (self._hold_for(raw) or self._rival_review(raw)):
+                return float(raw["t"])
+        return None
+
+    def release_hold(self) -> None:
+        self.hold = None
+        self._refresh_status()
+
+    def hold_card(self) -> Optional[Dict[str, Any]]:
+        """What the screen needs to put the question to the user."""
+        h = self.hold
+        if h is None:
+            return None
+        if h["kind"] == "challenge":
+            a = h["att"]
+            return {"kind": "challenge", "why": h["why"], "look": h["look"], "side": a.get("side"), "scorer": self.book.short(a.get("shooter_id")),
+                    "minutes": self._challenge_minutes(), "seq": h.get("seq"), "pt": h.get("pt"), "when": self._goal_clock(a), "clip": h.get("clip")}
+        if h["kind"] == "kick":
+            a = h["att"]
+            return {"kind": "kick", "why": "kick", "side": a.get("side"), "scorer": self.book.short(a.get("kicker") or a.get("shooter_id")), "good": not h["bad"], "minutes": 0,
+                    "seq": h.get("seq"), "pt": h.get("pt"), "when": self._goal_clock(a), "clip": h.get("clip")}
+        user = self.lg.user_side
+        rows = []
+        stats = getattr(self.session, "player_season_stats", None) or {}
+        for pid in getattr(self, "_so_pool", None) or []:
+            rows.append({"player_id": pid, "name": self.book.name(pid), "short": self.book.short(pid), "number": self.book.number(pid), "pos": self.book.pos(pid),
+                         "odds": (getattr(self, "_so_odds", None) or {}).get(pid), "goals": int((stats.get(pid) or {}).get("g", 0) or 0)})
+        g = next((r.get("goalie_id") for r in self._so_rounds if r.get("side") == user), None)
+        return {"kind": "shootout", "skaters": rows, "goalie": self.book.name(g) or None, "first": getattr(self, "_so_first", None) == user,
+                "order": list(self.so_order), "pt": h.get("pt")}
+
+    @staticmethod
+    def _goal_clock(a: Dict[str, Any]) -> str:
+        """"4:12 left in the 2nd"."""
+        t = float(a.get("local_t") or 0.0)
+        p = min(2, int(t // 1200.0))
+        left = max(0, int(round((p + 1) * 1200.0 - t)))
+        return f"{left // 60}:{left % 60:02d} left in the {('1st', '2nd', '3rd')[p]}"
+
+    def answer_challenge(self, go: bool) -> str:
+        """The bench's answer. A good challenge takes the goal off the board; a bad one costs a penalty."""
+        h = self.hold or {}
+        self.hold = None
+        if not go:
+            self._refresh_status()
+            return "No challenge. The goal stands."
+        won = self._settle_review(self.lg.user_side, h)
+        self._refresh_status()
+        if won is None:
+            return "Too late to challenge. The goal stands."
+        return "Challenge won. The goal comes off the board." if won else "Challenge lost. The goal stands and you are short a man."
+
+    def _settle_review(self, by: str, h: Dict[str, Any]) -> Optional[bool]:
+        """Replay the engine from this goal with the ruling in it, and show the ruling."""
+        a, bad = h["att"], bool(h["bad"])
+        now = max(float(self.game_sec_elapsed), float(getattr(self.motion, "gc_last", 0.0) or 0.0))
+        eff = [dict(e) for e in self._effects]
+        if bad:
+            eff.append({"id": f"rv{a['idx']}", "kind": "no_goal", "side": a["side"], "aidx": a["idx"], "from_idx": a["idx"]})
+        else:
+            eff.append({"id": f"rv{a['idx']}", "kind": "bench_minor", "side": by, "show": round(now + 0.05, 2), "mins": self._challenge_minutes(),
+                        "why": "delay", "from_idx": self._emitted_attempts,
+                        # a shot can be shown a moment before the engine's own time for it: the penalty starts after both
+                        "t0": round(max([now] + [float(x["local_t"]) for x in self._cap.attempts[:self._emitted_attempts] if x.get("seg") == "reg"]) + 0.05, 2)})
+        if bad:
+            self._off.add(a["idx"])
+            self.motion_note = {"kind": "no_goal", "side": a["side"]}
+        else:
+            self.motion_note = {"kind": "lost_challenge"}
+        ok, why = self._resim(eff)
+        if not ok:
+            self._off.discard(a["idx"])
+            self.motion_note = None
+            logger.warning("review could not be applied: %s", why)
+            return None
+        if bad:
+            self._take_goal_back(h)
+        raw = {"key": f"rv{a['idx']}", "t": now, "phase": 3.0, "type": "review", "review": {**{k: h.get(k) for k in ("why", "look", "seq")}, "by": by, "won": bad,
+               "side": a["side"], "scorer": self.book.short(a.get("shooter_id")), "minutes": self._challenge_minutes()}}
+        ev = self._to_live_event(raw)
+        self._push_event(ev)
+        self.commentary.say(now, ev["seq"], [("record_call", {"text": ev["description"]}, {})], 3, "build", pt=ev["pt"] + 0.4)
+        return bad
+
+    def _take_goal_back(self, h: Dict[str, Any]) -> None:
+        a, lg = h["att"], self.lg
+        side, dside = a["side"], _opp(a["side"])
+        if side == "home":
+            lg.score_home -= 1
+        else:
+            lg.score_away -= 1
+        st = self.state.stats
+        st[side]["goals"] -= 1
+        st[dside]["saves"] += 1
+        if a.get("goalie_id"):
+            self.state.grow(a["goalie_id"])["ga"] -= 1
+            st[dside]["_ga_goalie"] -= 1
+        if a.get("shooter_id"):
+            self.state.prow(a["shooter_id"])["g"] -= 1
+        for q in a.get("assist_ids") or []:
+            self.state.prow(q)["a"] -= 1
+        for q in a.get("atk_ids") or []:
+            self.state.prow(q)["plus_minus"] -= 1
+        for q in a.get("def_ids") or []:
+            r = self.state.prow(q)
+            r["plus_minus"] += 1
+            r["ga_on"] -= 1
+        for ev in reversed(lg.event_ring):
+            if ev.get("seq") == h.get("seq"):
+                ev["meta"]["overturned"] = True
+                break
 
     # ── stepping
     def _refresh_status(self) -> None:
@@ -5365,6 +6704,7 @@ class LiveEventLoop:
     def resume_from_intermission(self) -> None:
         if self.intermission:
             self.intermission = False
+            _journal_write(self)
             self.shifts.intermission(self.game_sec_elapsed)
             self._refresh_status()
 
@@ -5374,7 +6714,14 @@ class LiveEventLoop:
     def step_until(self, until_t: float, *, cap_sec: float = 60.0) -> int:
         if not self._engine_captured:
             self._capture_engine_timeline()
-        if self.finished or self.intermission:
+        if self.hold is not None and self._skip_intermission:
+            if self.hold.get("kind") == "kick":
+                self.answer_kick()
+            h = self.hold or {}                       # simming on: the staff decides, and goes for it only when the picture is clear
+            if h.get("kind") == "challenge" and h.get("look") == "clear":
+                self.answer_challenge(True)
+            self.hold = None
+        if self.finished or self.intermission or self.hold is not None:
             self._refresh_status()
             return 0
         if self.phase == "pregame":
@@ -5395,9 +6742,12 @@ class LiveEventLoop:
         # then the events up to the clock the motion has actually played are emitted
         n = self._emit_due_events()
         guard = 0
-        while not self.finished and not self.intermission and self.game_sec_elapsed < target - 1e-6 and guard < 80:
+        while not self.finished and not self.intermission and self.hold is None and self.game_sec_elapsed < target - 1e-6 and guard < 80:
             guard += 1
             goal = min(target, self.game_sec_elapsed + 4.0)
+            wait = self.hold_t()
+            if wait is not None and wait <= goal:
+                goal = max(self.game_sec_elapsed, wait + 0.6)       # as far as the red light, and no further
             cap = self._pending_intermission_t()
             if cap is not None and cap <= goal:
                 goal = cap
@@ -5423,7 +6773,12 @@ class LiveEventLoop:
     def _motion_step(self, gc_end: Optional[float] = None) -> None:
         if self._motion_on:
             try:
-                self._motion_buf.extend(self.motion.generate_to(self.game_sec_elapsed if gc_end is None else gc_end)["frames"])
+                to = self.game_sec_elapsed if gc_end is None else gc_end
+                if self.hold is not None:
+                    to = max(to, float(self.hold["t"]) + 0.6)          # the celebration plays while the bench decides
+                fresh = self.motion.generate_to(to)["frames"]
+                self._motion_buf.extend(fresh)
+                self._tape.extend(fresh)
             except Exception:
                 logger.warning("motion generation failed", exc_info=True)
             self._drain_motion()
@@ -5443,6 +6798,36 @@ class LiveEventLoop:
         except Exception:
             logger.warning("derived motion events failed", exc_info=True)
 
+    # ── things that hardly ever happen
+    def odd(self, what: str) -> bool:
+        """Does it happen tonight? The same answer every time this game is replayed. NHL_LIVE_ODD forces it, for testing."""
+        if what in str(os.environ.get("NHL_LIVE_ODD") or "").split(","):
+            return True
+        n = zlib.crc32(f"{self.lg.seed}|odd|{what}".encode()) % 1000000
+        return n < ODD_CHANCE[what] * 1000000
+
+    def _odd_stop(self, meta: Dict[str, Any], t: float) -> None:
+        """One whistle of the night turns out to be something else: a pane of glass gives way, or somebody jumps on the ice.
+        The clock, the faceoff and the score are exactly what they were going to be."""
+        done = self.lg.scratch.setdefault("odd", {})
+        if getattr(self, "silent", False) or meta.get("reason") not in ("out", "freeze", "offside", "icing", "glass"):
+            return
+        done["n"] = int(done.get("n", 0)) + 1
+        for what, reason in (("glass", "glass_broken"), ("fan", "fan_on_ice")):
+            if done.get(what) or not self.odd(what) or (what == "glass" and meta.get("reason") != "out" and done["n"] < 14 and not os.environ.get("NHL_LIVE_ODD")):
+                continue
+            if not os.environ.get("NHL_LIVE_ODD") and done["n"] < 3 + zlib.crc32(f"{self.lg.seed}|when|{what}".encode()) % 7:
+                continue
+            done[what] = True
+            meta.update(reason=reason, was=meta.get("reason"))
+            if what == "glass":
+                self.momentum.calm(0.0)          # ten minutes of shovels: whatever anybody had going is gone
+                self.momentum.recompute(t)
+            for s in _SIDES:
+                self.shifts.rest(s, t)
+            meta["booth"] = _booth_lines(self, reason, _BV.interlude(reason, self.lg.home, self.lg.away, random.Random(int(self.lg.seed) ^ 77))) if _BV is not None and self.lg.lang == "en" else []
+            return
+
     def _derived_event(self, d: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         lg = self.lg
         typ = str(d.get("type"))
@@ -5451,6 +6836,8 @@ class LiveEventLoop:
         if typ == "rule":
             typ = "stoppage" if meta.get("rule") not in ("icing_waved", "sh_clear") else "rule"
             meta.setdefault("reason", meta.get("rule"))
+        if typ == "stoppage":
+            self._odd_stop(meta, t)
         lg.seq += 1
         period, left = self.clock_at(t)
         side = meta.get("side") if meta.get("side") in _SIDES else (meta.get("winner") if meta.get("winner") in _SIDES else None)
@@ -5474,11 +6861,36 @@ class LiveEventLoop:
             if ft:
                 meta["tally"] = {s: {"won": ft[s][0], "taken": ft[s][1]} for s in _SIDES}
         ev["description"] = self._describe_derived(ev)
+        if typ == "ref_error":
+            self._wronged(ev)
+        elif typ == "fight_beat" and meta.get("kind") == "left_bench" and meta.get("player_id"):
+            self.lg.scratch["left_bench"] = {"player_id": meta["player_id"], "side": side}
         try:
             self.commentary.on_event(ev)
         except Exception:
             logger.warning("commentary failed on derived %s", typ, exc_info=True)
         return ev
+
+    def _milestone_call(self, ev: Dict[str, Any]) -> None:
+        """A chase from the record book that this goal or assist completes."""
+        t = float(ev["t"])
+        chase = (getattr(self.session, "legacy", None) or {}).get("chase", {})
+        notes = []
+        for watch in chase.get("watch", []):
+            pid = watch["player_id"]
+            stat = watch["stat"]
+            if not ((pid == ev.get("shooter_id") and stat in ("g", "pts")) or
+                    (pid in (ev.get("assist_ids") or []) and stat in ("a", "pts"))):
+                continue
+            prior = sum(1 for play in self.lg.event_ring if play["type"] == "goal" and play["seq"] < ev["seq"]
+                        and ((pid == play.get("shooter_id") and stat != "a") or
+                             (pid in (play.get("assist_ids") or []) and stat != "g")))
+            if watch["left"] == prior + 1:
+                notes.append(f"{watch['name']} · {watch['label']} · {watch['target']} {stat.upper()}")
+        if notes:
+            ev["meta"]["legacy"] = " / ".join(notes)
+            ev["description"] += " · " + ev["meta"]["legacy"]
+            self.commentary.say(t, ev["seq"], [("record_call", {"text": ev["meta"]["legacy"]}, {})], 3, "build", pt=ev["pt"] + 4)
 
     def _describe_derived(self, ev: Dict[str, Any]) -> str:
         m = ev.get("meta") or {}
@@ -5487,18 +6899,45 @@ class LiveEventLoop:
         lang = self.lg.lang
         W = lambda key, **kw: _fmt(_loc(_WHISTLE, lang, key, key), kw)  # noqa: E731
         if typ == "faceoff":
+            if lang == "en" and m.get("winner_name"):
+                return f"{m['winner_name']} ({team}) wins the faceoff"
             return f"{_loc(_DESC, lang, 'faceoff')} {m.get('winner_name') or ''} ({team})".strip()
         if typ == "stoppage":
             r = m.get("reason")
+            if r == "penalty_shot":
+                return f"Penalty shot for {self.book.short(m.get('player_id')) or team}"
             if r == "freeze":
                 return W("freeze", goalie=self.book.short(m.get("player_id")) or "")
+            if r == "kicked":
+                return f"No goal. The referee says {self.book.short(m.get('player_id')) or team} kicked it in"
+            if r == "glass_broken":
+                return "A pane of glass shatters. Play stops while it is replaced"
+            if r == "fan_on_ice":
+                return "A fan runs onto the ice. Play stops"
             return W(r if r in ("offside", "icing", "glass", "out") else "out", team=team)
         if typ == "line_change":
-            return f"{team}: {m.get('center_name') or ''}".strip(": ")
+            who = m.get("center_name") or ""
+            return _fmt(_loc(_DESC, lang, "line_change"), {"player": who}) if who else team
         if typ == "delayed_penalty":
             return W("delayed", team=self.abbr(m.get("side")) if m.get("side") in _SIDES else team)
         if typ == "hit":
-            return f"{m.get('hitter_name') or ''} → {m.get('victim_name') or ''}"
+            return _fmt(_loc(_DESC, lang, "hit"), {"hitter": m.get("hitter_name") or "", "victim": m.get("victim_name") or ""})
+        if typ == "ref_error":
+            who, hurt = self.book.short(m.get("player_id")) or "", self.book.short(m.get("victim_id")) or ""
+            return {"missed_offside": f"Missed call: {who or team} was offside and nobody saw it", "wrong_offside": f"Wrong call: {team} was onside",
+                    "missed_icing": "Wrong call: that was icing", "wrong_icing": "Wrong call: that was not icing", "missed_trip": f"Missed call: {who} trips {hurt}, no penalty",
+                    "no_call": f"No call: {who} gets away with {str(m.get('infraction') or 'one').replace('_', '-')} on {hurt}. {m.get('why_text') or ''}.",
+                    "soft_penalty": f"Soft call on {who}"}.get(str(m.get("kind")), "Missed call")
+        if typ == "fight_beat":
+            who, hurt = self.book.short(m.get("player_id")) or "", self.book.short(m.get("victim_id")) or ""
+            return {"dirty": f"{who} runs {hurt} from behind. The gloves are coming off", "brawl": "Line brawl! Everybody on the ice has a partner", "brawl_on": "They are still going",
+                    "left_bench": f"{who} jumps off the bench to join the fight! That is an automatic 10-game suspension",
+                    "goalie_fight": f"The goalies are fighting! {who} and {hurt} at centre ice", "down": f"{who} takes {hurt} down", "tie": "The linesmen step in. Call it a draw",
+                    "landed": f"{who} lands a big one"}.get(str(m.get("kind")), "The gloves are off")
+        if typ == "ref_way":
+            return f"{self.book.short(m.get('player_id'))} runs into the referee and loses the puck"
+        if typ == "trick":
+            return f"{m.get('player_name') or ''}: {_loc(_TRICK_NAME, lang, m.get('move'), str(m.get('move') or '').replace('_', ' '))}"
         if typ == "rule":
             return W(m.get("rule") or "out", team=team)
         return ""
@@ -5514,7 +6953,7 @@ class LiveEventLoop:
         last = mt.t_last if mt.t_last is not None else 0.0
         return {"from_t": frames[0]["t"] if frames else last, "to_t": frames[-1]["t"] if frames else last,
                 "from_pt": frames[0]["t"] if frames else last, "to_pt": frames[-1]["t"] if frames else last,
-                "gc": round(float(getattr(mt, "gc_last", self.game_sec_elapsed)), 2), "step": 0.5,
+                "gc": round(float(getattr(mt, "gc_last", self.game_sec_elapsed)), 2), "step": frames[1]["t"] - frames[0]["t"] if len(frames) > 1 else 0.1,
                 "frames": frames, "authority": "model_estimated", "skipped": False, "clock": _CLOCK_NOTE}
 
     def pt_now(self) -> float:
@@ -5541,6 +6980,8 @@ class LiveEventLoop:
         """Sim to the final horn (skips client pacing and intermissions)."""
         self._skip_intermission = True
         self._motion_on = False
+        if self._skip_from is None:
+            self._skip_from = {"t": float(self.game_sec_elapsed), "toi": dict(self.shifts.toi)}
         try:
             if not self._engine_captured:
                 self._capture_engine_timeline()
@@ -5552,9 +6993,88 @@ class LiveEventLoop:
                 guard += 1
             if not self.finished:
                 logger.error("live run_to_final did not reach final (idx=%d/%d)", self._timeline_idx, len(self._timeline))
+            self._fill_unplayed()
         finally:
             self._skip_intermission = False
             self._motion_on = True
+
+    def run_to_horn(self) -> None:
+        """Play out this period (or, at an intermission, the next one) without animating it. The events and the score are
+        the same; the picture carries on from the horn."""
+        self.resume_from_intermission()
+        if self.finished:
+            return
+        self._skip_from = {"t": float(self.game_sec_elapsed), "toi": dict(self.shifts.toi)}
+        self._motion_on = False
+        try:
+            guard = 0
+            while not self.finished and not self.intermission and guard < 40:
+                self.step_until(self.game_sec_elapsed + 600.0, cap_sec=600.0)
+                guard += 1
+        finally:
+            self._motion_on = True
+        self._fill_unplayed(partial=True)
+        self._motion_buf = []
+        if not self.finished:
+            self._skip_from = None
+            try:
+                if hasattr(self.motion, "jump_to_horn"):
+                    self.motion.jump_to_horn(float(self.game_sec_elapsed))
+            except Exception:
+                logger.warning("motion could not jump to the horn", exc_info=True)
+
+    def _fill_unplayed(self, partial: bool = False) -> None:
+        """Ice time, shifts, line time and faceoffs for the part that was not animated (same estimates, no result touched)."""
+        sk = self._skip_from
+        if not sk or sk.get("done") or not (self.finished or partial) or self.analytics is None:
+            return
+        sk["done"] = True
+        try:
+            t0, t1 = float(sk["t"]), float(self.game_sec_elapsed)
+            if t1 - t0 < 1.0:
+                return
+            P = getattr(self.motion, "pres", None) or {}
+            pres = P.get("p") or {}
+            mt = self.motion
+            rng = random.Random(int(self.lg.seed) ^ 0xF0F0)
+            for side in _SIDES:
+                ids = [p for p, s_ in self.book.side.items() if s_ == side and self.book.pos(p) != "G"]
+                d = {p: max(0.0, self.shifts.toi.get(p, 0.0) - sk["toi"].get(p, 0.0)) for p in ids}
+                tot = sum(d.values())
+                short = sum(max(0.0, min(t1, q["start"] + q["dur"]) - max(t0, q["start"])) for q in self._cap.penalties if q["side"] == side) if self._cap else 0.0
+                ot = max(0.0, t1 - max(t0, _REGULATION_GAME_SEC)) * (0.0 if self.lg.is_playoff else 2.0)
+                target = 5.0 * (t1 - t0) - short - ot
+                before = sum(float(r.get("toi", 0.0)) for r in pres.values() if r.get("side") == side)
+                if tot > 0:
+                    for p, v in d.items():
+                        add = v * target / tot
+                        if add <= 0:
+                            continue
+                        r = pres.setdefault(p, {"side": side, "toi": 0.0, "shifts": 0, "on": False, "since": t1})
+                        r["toi"] = float(r.get("toi", 0.0)) + add
+                        r["shifts"] = int(r.get("shifts", 0)) + max(1, round(add / 46.0))
+                        r["on"] = False
+                if before > 0:
+                    for key, L in (P.get("line") or {}).items():
+                        if key.startswith(side + ":"):
+                            L["toi"] = float(L.get("toi", 0.0)) * (1.0 + target / before)
+                            L["shifts"] = int(round(int(L.get("shifts", 0)) * (1.0 + target / before)))
+            cen = {s_: [next((p for p in ln if self.book.pos(p) == "C"), ln[0]) for ln in self.lines[s_].get("F") or [] if ln] for s_ in _SIDES}
+            n = int((t1 - t0) / 62.0 + rng.random())
+            for _ in range(n if cen["home"] and cen["away"] else 0):
+                pick = {s_: rng.choices(cen[s_], weights=[4, 3, 2.4, 1.6][: len(cen[s_])])[0] for s_ in _SIDES}
+                rt = [mt._fo_rating(pick[s_]) if hasattr(mt, "_fo_rating") else 0.0 for s_ in _SIDES]
+                gap = rt[0] - rt[1]
+                if abs(gap) <= 1.0:
+                    gap *= 100.0
+                w = "home" if rng.random() < max(0.3, min(0.7, 0.51 + gap / 150.0)) else "away"
+                self.analytics.on_event({"type": "faceoff", "meta": {"winner_side": w, "winner_id": pick[w], "loser_id": pick[_opp(w)]}})
+                if hasattr(mt, "fo_tally"):
+                    mt.fo_tally[w][0] += 1
+                    for s_ in _SIDES:
+                        mt.fo_tally[s_][1] += 1
+        except Exception:
+            logger.warning("filling the unplayed part failed", exc_info=True)
 
     def headshot_fields(self, pid: Optional[str]) -> Dict[str, Any]:
         """Fields the frontend PlayerHeadshot / resolvePlayerHeadshot helper reads (generated portrait + NHL photo)."""
@@ -5577,6 +7097,52 @@ class LiveEventLoop:
         except Exception:
             logger.warning("live tick observers failed", exc_info=True)
 
+    def retime(self, raw: Dict[str, Any], t: float) -> None:
+        """Let a scheduled shot happen a moment earlier or later than the engine's estimate, with everything that
+        belongs to it (the goal's faceoff, a goalie change, the power play it ends, an overtime horn). Order,
+        period and strength are guarded by the caller's window."""
+        old, t = float(raw["t"]), float(t)
+        aidx = raw.get("aidx")
+        ends = raw.get("type") == "goal"
+        for r in self._timeline[max(0, self._timeline_idx - 2):]:
+            if r is raw:
+                continue
+            same = aidx is not None and r.get("aidx") == aidx
+            tied = ends and abs(float(r["t"]) - old) < 0.02 and (r["type"] == "penalty_end" or (old > _REGULATION_GAME_SEC and r["type"] in ("period_end", "final")))
+            if tied and r["type"] == "penalty_end":
+                r["pen"]["dur"] = max(0.0, t - float(r["pen"]["start"]))
+            if same or tied:
+                r["t"] = t
+        raw["t"] = t
+        self._retimed[aidx] = t
+        tail = self._timeline[self._timeline_idx:]
+        tail.sort(key=lambda r: (float(r["t"]), float(r["phase"])))
+        self._timeline[self._timeline_idx:] = tail
+        cache = getattr(self.motion, "_lineup_cache", None)
+        if cache:
+            cache.clear()
+
+    def bring_forward(self, raw: Dict[str, Any], t: float, ice: Dict[str, List[str]]) -> None:
+        """A shot the engine has booked for later is taken now: same shooter, same result, only earlier. Never past a goal,
+        a period or a change in manpower (``Hockey.banked`` sees to that)."""
+        att = dict(raw.get("att") or {})
+        s = att.get("side")
+        if s in _SIDES:
+            att["atk_ids"], att["def_ids"] = list(ice[s]), list(ice[_opp(s)])
+        aidx = raw.get("aidx")
+        for r in self._timeline[self._timeline_idx:]:
+            if r is raw or aidx is not None and r.get("aidx") == aidx:
+                r["t"] = r["t_eng"] = float(t)
+        raw["att"] = att
+        self._retimed[aidx] = float(t)
+        tail = self._timeline[self._timeline_idx:]
+        tail.sort(key=lambda r: (float(r["t"]), float(r["phase"])))
+        self._timeline[self._timeline_idx:] = tail
+
+    def cpu_plan(self, side: str, t: float, diff: int) -> Dict[str, str]:
+        """The other bench's tactics right now (same rules as the engine pass)."""
+        return _cpu_plan(self.coach_style(side), t, diff)
+
     def _emit_due_events(self) -> int:
         n = 0
         while self._timeline_idx < len(self._timeline):
@@ -5585,13 +7151,35 @@ class LiveEventLoop:
                 break
             self._timeline_idx += 1
             if raw["type"] in ("attempt", "goal") and raw.get("aidx") is not None:
-                self._emitted_attempts += 1
+                self._shown.add(int(raw["aidx"]))
+                self._emitted_attempts = max(self._emitted_attempts, int(raw["aidx"]) + 1)
             if raw["type"] == "faceoff" and getattr(self, "_motion_v2", False):
                 continue  # faceoffs come from the motion track (staged at the right dot, winner derived)
+            ask = self._hold_for(raw)
             ev = self._to_live_event(raw)
             self._push_event(ev)
             n += 1
             self._cpu_reactions(ev)
+            if ask is not None:
+                self._held.add(raw.get("key"))
+                self.hold = {**ask, "t": float(raw["t"]), "att": raw.get("att"), "seq": ev["seq"], "pt": ev.get("pt")}
+                if ask["kind"] in ("challenge", "kick"):
+                    self._motion_step(float(raw["t"]) + (1.1 if ask["kind"] == "kick" else 0.6))
+                    self._roll_tape(self.hold)
+                    if ask["kind"] == "kick" and not self.hold["bad"] and not self.hold.get("clip"):
+                        self.hold = None                   # it went in from too far out for anybody to have kicked it
+                        continue
+                break
+            if ev["type"] == "goal" and self.lg.user_side in _SIDES:
+                a_, rv, by = raw.get("att") or {}, self._rival_review(raw), _opp(self.lg.user_side)
+                if rv is None and not self._can_hold() and a_.get("side") == by and raw.get("key") not in self._held:
+                    rv, by = self._review(a_), self.lg.user_side   # nobody at the bench to ask: the staff takes the clear ones
+                    rv = rv if rv and rv["look"] == "clear" else None
+                if rv:
+                    if self._can_hold():
+                        self._motion_step(float(raw["t"]) + 0.6)   # the celebration plays first, then the ruling
+                    self._held.add(raw.get("key"))          # the other bench has seen it too
+                    self._settle_review(by, {**rv, "att": a_, "seq": ev["seq"]})
             if ev["type"] == "final":
                 self.finished = True
                 self.phase = "final"
@@ -5601,24 +7189,20 @@ class LiveEventLoop:
                 self.intermission = True
                 self._int_period = int(ev["period"])
                 self.game_sec_elapsed = float(raw["t"])
+                _journal_write(self)
                 break
         self._refresh_status()
         return n
 
     def _cpu_reactions(self, ev: Dict[str, Any]) -> None:
-        """CPU bench: a timeout after two quick goals against. Cosmetic — engine timeouts change nothing."""
-        if ev["type"] != "goal" or self.cpu_timeout_used or int(ev["period"]) > 3:
-            return
-        cpu = _opp(self.lg.user_side)
-        if ev.get("side") == cpu:
-            return
-        t = float(ev["t"])
-        lst = [x for x in self._goals_for_t[self.lg.user_side] if t - x <= 150.0] + [t]
-        self._goals_for_t[self.lg.user_side] = lst
-        if len(lst) >= 2:
+        """Bookkeeping for a CPU timeout the engine pass really took (its top unit rests and comes back out)."""
+        meta = ev.get("meta") or {}
+        if ev["type"] == "coach" and meta.get("action") == "timeout" and meta.get("by") == "cpu":
             self.cpu_timeout_used = True
-            self.push_coach_event(cpu, "timeout", "cpu", what=_loc(_COACH_WHAT, self.lg.lang, "timeout"),
-                                  effect="CPU timeout (presentation only; play unchanged)")
+            side = ev.get("side")
+            if side in _SIDES:
+                self.shifts.rest(side, float(ev["t"]))
+                self.momentum.timeout(side)
 
     def push_coach_event(self, side: str, action: str, by: str, *, what: str = "", effect: str = "",
                          order_id: Optional[str] = None, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
@@ -5636,13 +7220,18 @@ class LiveEventLoop:
         if kind == "timeout":
             self.timeout_used = True
             self.shifts.rest(user, t)
-            self.momentum.calm(0.5)
+            self.momentum.timeout(user)
         elif kind == "pull_goalie":
             self.goalie_pulled[user] = bool(pres.get("pull"))
         elif kind == "tactics":
             self.tactics = dict(pres.get("tactics") or self.tactics)
         elif kind in ("shorten_bench", "roll_lines"):
             self.deploy_mode = str(pres.get("mode") or "normal")
+        elif kind == "swap_players":
+            self.lines[user]["F"], self.lines[user]["D"] = [list(x) for x in pres["lines"]], [list(x) for x in pres["pairs"]]
+        elif kind == "change_goalie":
+            g = str(pres.get("player_id"))
+            self.lines[user]["G"] = [g] + [q for q in self.lines[user]["G"] if q != g]
         elif kind == "blender":
             if pres.get("lines"):
                 self.lines[user]["F"] = [list(ln) for ln in pres["lines"]]
@@ -5702,6 +7291,8 @@ class LiveEventLoop:
             })
             if a.get("broken"):
                 ev["meta"]["capture_incomplete"] = True
+            if a.get("kicked"):
+                ev["meta"]["kicked"] = True
             if side in _SIDES and (a.get("atk_ids") or a.get("def_ids")):
                 ev["on_ice"] = {side: list(a.get("atk_ids") or []), _opp(side): list(a.get("def_ids") or [])}
             ev["strength"] = self._attempt_strength(a)
@@ -5734,10 +7325,11 @@ class LiveEventLoop:
                     ev["meta"]["season_goals"] = None
             else:
                 hd = ev["chance"] in _HD_CHANCES
-                ev["importance"] = 3 if (ev["outcome"] == "SAVED" and hd and ev["xg"] >= 0.12) else (2 if hd else 1)
+                ev["importance"] = 3 if (ev["outcome"] == "SAVED" and hd and (ev["xg"] >= 0.12 or ev["chance"] == "breakaway")) else (2 if hd else 1)
             lines = a.get("lines") or {}
             ev["meta"].update({
-                "chance_raw": a.get("chance_raw"), "tags": list(a.get("tags") or []), "screened": bool(a.get("screened")),
+                "danger": (a.get("look") or {}).get("danger"), "look_xg": (a.get("look") or {}).get("xg"),
+                "chance_raw": a.get("chance_raw"), "tags": list(a.get("tags") or []), "screened": bool(a.get("screened")), "how": a.get("how"),
                 "strength_engine": a.get("strength_engine"), "skaters": {"home": a.get("sk_home"), "away": a.get("sk_away")},
                 "extra_attacker": bool(a.get("extra_attacker")), "engine_segment": a.get("seg"),
                 "engine_t": round(float(a.get("local_t") or 0.0), 2),
@@ -5759,8 +7351,12 @@ class LiveEventLoop:
             ev["meta"].update({
                 "player_id": pen.get("player_id"), "player_name": book.name(pen.get("player_id")) or None,
                 "player_short": book.short(pen.get("player_id")) or None, "minutes": mins,
-                "label": _loc(_PEN_LABEL, lg.lang, mins, f"{mins} min"), "duration_sec": pen.get("full"), "infraction": None,
+                "label": self._pen_label(pen, mins), "duration_sec": pen.get("full"), "infraction": pen.get("infraction"),
+                "victim_id": pen.get("victim_id"), "victim_short": book.short(pen.get("victim_id")) or None,
             })
+            if pen.get("rival_id"):
+                ev["meta"].update({"fight": True, "winner": pen.get("winner"), "rival_id": pen["rival_id"],
+                                   "rival_name": book.name(pen["rival_id"]) or None, "rival_short": book.short(pen["rival_id"]) or None})
             if typ == "penalty":
                 ev["importance"] = 2
             else:
@@ -5792,7 +7388,20 @@ class LiveEventLoop:
             ev["meta"].update({"action": act, "by": c.get("by"), "what": what, "effect": c.get("effect") or "",
                                "order_id": c.get("order_id"), "reason": c.get("reason"), "payload": c.get("payload") or {}})
             if act in ("pull", "return") and c.get("by") == "cpu":
-                ev["meta"]["effect"] = "CPU bench decision inside the engine re-simulation"
+                ev["meta"]["effect"] = "Decision by the other bench"
+        elif typ == "penalty_shot":
+            r = raw.get("ps") or {}
+            set_side(r.get("side"))
+            ev.update({"shooter_id": r.get("shooter_id"), "shooter_name": book.name(r.get("shooter_id")) or None, "shooter_number": book.number(r.get("shooter_id")),
+                       "goalie_id": r.get("goalie_id"), "goalie_name": book.name(r.get("goalie_id")) or None, "importance": 3})
+            ev["meta"].update({"player_id": r.get("player_id"), "player_short": book.short(r.get("player_id")) or None, "shooter_short": book.short(r.get("shooter_id"))})
+        elif typ == "review":
+            r = raw.get("review") or {}
+            set_side(r.get("by"))
+            ev["importance"] = 3
+            ev["score_after"] = {"home": lg.score_home, "away": lg.score_away}
+            ev["meta"].update({"review": True, "why": r.get("why"), "won": bool(r.get("won")), "goal_side": r.get("side"), "goal_seq": r.get("seq"),
+                               "scorer": r.get("scorer"), "minutes": r.get("minutes")})
         elif typ == "shootout_attempt":
             r = raw.get("so") or {}
             side = r.get("side")
@@ -5821,7 +7430,11 @@ class LiveEventLoop:
             ev["meta"].update(self.final_info() or {})
         ev["description"] = self._describe(ev, raw)
         try:
-            ev["pt"] = self.pt_of_raw(raw) if typ != "coach" else round(max(self.pt_now(), self.pt_of_raw(raw)), 2)
+            ev["pt"] = round(self.pt_now(), 2) if typ == "review" else self.pt_of_raw(raw) if typ != "coach" else round(max(self.pt_now(), self.pt_of_raw(raw)), 2)
+            if typ == "review":
+                self._ruled = (float(raw["t"]), ev["pt"])
+            elif typ == "penalty" and 0 <= float(raw["t"]) - getattr(self, "_ruled", (-99.0, 0.0))[0] < 1.0:
+                ev["pt"] = max(ev["pt"], round(self._ruled[1] + 0.2, 2))   # the price of a lost challenge comes after the ruling
         except Exception:
             logger.warning("pt for %s failed", typ, exc_info=True)
             ev["pt"] = round(t, 2)
@@ -5843,9 +7456,18 @@ class LiveEventLoop:
             self.crowd.on_event(ev)
             self.alerts.on_event(ev)
             self.commentary.on_event(ev)
+            if typ == "goal":
+                self._milestone_call(ev)
+            if typ == "penalty_shot":
+                self.commentary.say(t, ev["seq"], [("record_call", {"text": ev["description"] + ". One man against the goalie."}, {})], 3, "build", pt=ev["pt"] + 1.0)
         except Exception:
             logger.warning("live observers failed on %s", typ, exc_info=True)
         return ev
+
+    def _pen_label(self, pen: Dict[str, Any], mins: int) -> str:
+        base = _loc(_PEN_LABEL, self.lg.lang, mins, f"{mins} min")
+        why = _loc(_INFRACTIONS, self.lg.lang, str(pen.get("infraction") or ""), "")
+        return f"{base}, {why}" if why else base
 
     def _attempt_strength(self, a: Dict[str, Any]) -> str:
         if a.get("empty_net"):
@@ -5875,6 +7497,8 @@ class LiveEventLoop:
                 sfx = _loc(_STRENGTH_SFX, lang, ev.get("strength"), "")
                 return _fmt(D("goal"), {"team": team, "shooter": sh, "assists": assists, "chance": chance, "sfx": sfx, "score_line": score_line})
             oc = ev.get("outcome")
+            if (ev.get("meta") or {}).get("kicked"):
+                return "It's in the net off a skate! The referee waves it off"
             if oc == "SAVED" and ev.get("empty_net"):
                 return _fmt(D("en_kept_out"), {"shooter": sh, "chance": chance})
             if oc == "SAVED":
@@ -5883,6 +7507,8 @@ class LiveEventLoop:
                 return _fmt(D("blocked"), {"shooter": sh, "chance": chance, "blocker": book.short(ev.get("blocker_id")) or "?"})
             return _fmt(D("missed"), {"shooter": sh, "chance": chance})
         meta = ev.get("meta") or {}
+        if typ == "penalty" and meta.get("fight"):
+            return _fmt(D("fight"), {"team": team, "player": meta.get("player_short") or "?", "rival": meta.get("rival_short") or "?"})
         if typ == "penalty":
             return _fmt(D("penalty"), {"team": team, "player": meta.get("player_short") or "?", "label": meta.get("label") or ""})
         if typ == "penalty_end":
@@ -5894,6 +7520,15 @@ class LiveEventLoop:
             return D("faceoff_goal" if meta.get("reason") == "after_goal" else "faceoff")
         if typ == "coach":
             return _fmt(D("coach"), {"team": team, "what": meta.get("what") or ""})
+        if typ == "penalty_shot":
+            return f"Penalty shot, {team}: {book.short(ev.get('shooter_id')) or ''}" + (f", pulled down by {meta['player_short']}" if meta.get("player_short") else "")
+        if typ == "review" and meta.get("why") == "kick":
+            who = meta.get("scorer") or team
+            return f"The league looks at it: {who} kicked the puck in. No goal. {score_line}." if meta.get("won") else f"The league looks at it: no kick by {who}. Good goal. {score_line}."
+        if typ == "review":
+            what = "goalie interference" if meta.get("why") == "interference" else "offside"
+            return (f"{team} challenge for {what} and win. No goal. {score_line}." if meta.get("won") else
+                    f"{team} challenge for {what} and lose. The goal stands, {team} take a penalty.")
         if typ == "shootout_attempt":
             key = "so_goal" if ev.get("outcome") == "GOAL" else "so_miss"
             return _fmt(D(key), {"round": meta.get("round"), "shooter": book.short(ev.get("shooter_id")) or "?",
@@ -5903,11 +7538,39 @@ class LiveEventLoop:
             return _fmt(D("final"), {"score_line": score_line, "dec": D(f"dec_{dec}") if dec in ("OT", "SO") else ""})
         return ""
 
+    def age_of(self, pid: Any) -> Optional[int]:
+        for tm in (self.lg.home, self.lg.away):
+            for p in getattr(tm, "roster", None) or []:
+                if str(getattr(p, "id", "")) == str(pid):
+                    v = getattr(getattr(p, "identity", None), "age", None) or getattr(p, "age", None)
+                    return int(v) if v else None
+        return None
+
+    def _detail(self, ev: Dict[str, Any]) -> None:
+        """Something small from the book, to go with what just happened. The numbers never see it."""
+        if self.details is None or getattr(self, "silent", False) or not getattr(self, "_motion_v2", False) or ev.get("type") == "detail":
+            return
+        try:
+            d = self.details.on_event(ev, self)
+        except Exception:
+            logger.debug("detail skipped", exc_info=True)
+            return
+        if not d:
+            return
+        poses = [int(getattr(_MV, a)) for a in d["act"] if ":" not in a and hasattr(_MV, a)] if _MV is not None else []
+        self.lg.seq += 1
+        self.lg.event_ring.append({**{k: None for k in ("team_id", "outcome", "shooter_id", "goalie_id", "blocker_id", "chance", "shot_loc")}, "seq": self.lg.seq, "t": ev["t"], "pt": d["pt"],
+                                   "period": ev["period"], "clock": ev.get("clock"), "type": "detail", "team_abbr": self.abbr(d["side"]) or "", "side": d["side"], "strength": ev.get("strength"), "xg": 0.0,
+                                   "assist_ids": [], "assist_names": [], "rebound": False, "empty_net": False, "on_ice": {"home": [], "away": []}, "score_after": ev.get("score_after"), "importance": 0,
+                                   "description": d["line"], "authority": "derived",
+                                   "meta": {"id": d["id"], "when": d["when"], "who": d["who"], "poses": poses, "act": [a for a in d["act"] if ":" in a or a in ("snow", "spark")], "player_id": d["player_id"], "side": d["side"]}})
+
     def _push_event(self, ev: Dict[str, Any]) -> None:
         lg = self.lg
         if self.analytics is not None:
             self.analytics.on_event(ev)
         lg.event_ring.append(ev)
+        self._detail(ev)
         if len(lg.event_ring) > LIVE_EVENT_BUFFER:
             lg.event_ring = lg.event_ring[-LIVE_EVENT_BUFFER:]
         lg.captions = self.commentary.caption_tail()
@@ -5927,7 +7590,36 @@ class LiveEventLoop:
         if not self._engine_captured:
             self._capture_engine_timeline()
         assert self._result is not None
-        return dict(self._result), dict(self._scratch)
+        res = dict(self._result)
+        goals = [a for a in (self._cap.attempts if self._cap else []) if a.get("outcome") == "GOAL"]
+        evs = [dict(e) for e in res.get("scoring_events") or []]
+        if len(goals) == len(evs):                       # same goals, same order: file them under the time they were scored
+            for a, e in zip(goals, evs):
+                if str(a.get("shooter_id")) != str(e.get("scorer_id")):
+                    break
+                per, left = self.clock_at(self._attempt_t(a))
+                into = max(0.0, (_REGULATION_PERIOD_SEC if per <= 3 else self._ot_seg_len()) - left)
+                e["period"], e["clock"] = per, f"{int(into // 60)}:{int(into % 60):02d}"
+            else:
+                res["scoring_events"] = evs
+        return res, dict(self._scratch)
+
+
+def _bench_ban(session: Any, lg: LiveGame) -> None:
+    """He left the bench to fight. Rule 70: ten games, starting with the next one."""
+    row = lg.scratch.pop("left_bench", None)
+    if not row:
+        return
+    try:
+        from app.sim_engine.franchise.conduct_incidents import create_on_ice_discipline_incident
+
+        tm, tid = (lg.home, lg.home_id) if row.get("side") == "home" else (lg.away, lg.away_id)
+        who = next((p for p in getattr(tm, "roster", None) or [] if str(getattr(p, "id", "")) == str(row["player_id"])), None)
+        if who is not None:
+            create_on_ice_discipline_incident(session, player=who, team_id=str(tid), reason_id="leaving_bench", reason_label="Leaving the bench to fight", games=10,
+                                              game_id=f"{lg.home_id}_{lg.away_id}_{lg.calendar_day}")
+    except Exception:
+        logger.warning("bench-leaving suspension failed", exc_info=True)
 
 
 def commit_live_game(session: Any, lg: LiveGame) -> Dict[str, Any]:
@@ -5964,22 +7656,45 @@ def commit_live_game(session: Any, lg: LiveGame) -> Dict[str, Any]:
     setattr(sim, "_pending_event_games", pend)
 
     score_res = sim._score_result_from_event(result, lg.home, lg.away, hid, aid, is_playoff=bool(lg.is_playoff))
+    series = lg.scratch.get("series") if lg.is_playoff else None
+    if getattr(loop, "_so_rounds", None):
+        try:
+            from services.shootout_list import watched
+
+            watched(session, lg, loop._so_rounds, {str(getattr(p, "id", "")): str(getattr(getattr(p, "identity", None), "name", "") or "") for t in (lg.home, lg.away) for p in getattr(t, "roster", None) or []})
+        except Exception:
+            logger.debug("shootout record not kept", exc_info=True)
+    session._watched_game = (str(hid), str(aid))          # the after-game stories must not invent what the user did not see
     session._live_score_override = {
-        "key": (str(hid), str(aid), int(lg.calendar_day)),
+        "key": (str(hid), str(aid), "po", str(series["series_id"]), int(series["game_no"])) if series else (str(hid), str(aid), int(lg.calendar_day)),
         "score_result": score_res,
     }
 
     try:
-        step = fs.advance_franchise_day(session)
+        # A save that failed the first time is only saved again: the league day has already moved.
+        step = lg.scratch.get("day_result")
+        if not step and series:
+            from services.franchise_playoffs import handle_playoff_action
+
+            done = handle_playoff_action(session, "play_user_game", {"series_id": series["series_id"]})
+            step = {"playoff": True, "playoff_day": done.get("playoff_day"), "series": done.get("series"), "finish": bool(done.get("finish")), "events": list(done.get("events") or [])}
+        elif not step:
+            step = fs.advance_franchise_day(session)
+        lg.scratch["day_result"] = step
+        _bench_ban(session, lg)
         save_session(session)
     except Exception as e:
         session._live_score_override = None
+        session._watched_game = None
         pend.pop(key, None)
+        lg.status = "final"
         logger.exception("live commit failed")
         raise HTTPException(status_code=500, detail={"reason": "commit_failed", "message": str(e)}) from e
 
+    session._watched_game = None
     lg.scratch["committed"] = True
     lg.status = "committed"
+    _journal_clear(session)
     with _registry_lock:
         if _LIVE.get(str(lg.session_id)) is lg:
             _LIVE.pop(str(lg.session_id), None)
@@ -6067,11 +7782,17 @@ def build_live_game(session: Any, lang: str = "en") -> LiveGame:
     from app.sim_engine.league.schedule_generator import _safe_slot_team_id
     from services import franchise_sim as fs
 
-    if str(getattr(session, "phase", "") or "") not in ("regular", "preseason"):
-        raise HTTPException(status_code=409, detail={"reason": "wrong_phase", "message": "Live sim is only for the regular season."})
+    po: Optional[Dict[str, Any]] = None
+    phase = str(getattr(session, "phase", "") or "")
+    if phase == "playoffs":
+        from services.franchise_playoffs import user_playoff_game
 
-    slot = _find_user_slot(session)
-    if slot is None:
+        po = user_playoff_game(session)
+    elif phase not in ("regular", "preseason"):
+        raise HTTPException(status_code=409, detail={"reason": "wrong_phase", "message": "There is no game to play right now."})
+
+    slot = None if phase == "playoffs" else _find_user_slot(session)
+    if slot is None and po is None:
         raise HTTPException(status_code=409, detail={"reason": "no_user_game_today", "message": "No game for your club today."})
 
     lineup_block = fs.user_lineup_advance_gate(session, auto_fill=False)
@@ -6081,13 +7802,17 @@ def build_live_game(session: Any, lang: str = "en") -> LiveGame:
             detail={"reason": "lineup_blocked", "message": "Complete your lines first.", "step": lineup_block},
         )
 
-    hid = _safe_slot_team_id(slot, "home_id")
-    aid = _safe_slot_team_id(slot, "away_id")
+    hid = po["home_id"] if po else _safe_slot_team_id(slot, "home_id")
+    aid = po["away_id"] if po else _safe_slot_team_id(slot, "away_id")
     home = session.team_by_id.get(hid)
     away = session.team_by_id.get(aid)
     if home is None or away is None:
         raise HTTPException(status_code=404, detail={"reason": "teams_missing", "message": "Could not resolve clubs for this game."})
 
+    if not po:
+        from services.emergency_goalie import dress
+
+        dress(session, hid, aid, int(getattr(session, "calendar_cursor", 0) or 0), bool(getattr(slot, "is_playoff", False)))
     h_goal = fs._ensure_goalie_for_game(home)
     a_goal = fs._ensure_goalie_for_game(away)
     if int(h_goal.get("total", 0) or 0) <= 0 or int(a_goal.get("total", 0) or 0) <= 0:
@@ -6098,16 +7823,21 @@ def build_live_game(session: Any, lang: str = "en") -> LiveGame:
 
     uid = str(session.user_team_id)
     user_side = "home" if uid == hid else "away"
-    day = int(getattr(session, "calendar_cursor", 0) or 0)
-    is_playoff = bool(getattr(slot, "is_playoff", False))
+    day = int(po["day"]) if po else int(getattr(session, "calendar_cursor", 0) or 0)
+    is_playoff = bool(po) or bool(getattr(slot, "is_playoff", False))
     sim = session.sim
 
     session_id = str(getattr(session, "session_id", "") or "")
     season_y = int(getattr(session, "season_calendar_year", 0) or 0)
-    seed = zlib.crc32(f"{session_id}|{season_y}|{hid}|{aid}|{day}|live".encode()) & 0xFFFFFFFF
+    tag = f"|{po['series_id']}|{po['game_no']}" if po else ""
+    seed = zlib.crc32(f"{session_id}|{season_y}|{hid}|{aid}|{day}|live{tag}".encode()) & 0xFFFFFFFF
     rng_pre = random.Random(seed ^ 0x51A7E)
 
-    h_scale, a_scale, noise_scale = _read_strength_scales(session, home, away, hid, aid, day, is_playoff)
+    if po:
+        h_scale, a_scale, noise_scale = float(po["home_scale"]), float(po["away_scale"]), 1.0
+        sim._gm_playoff_game_active = True      # late signings can't dress in the playoffs
+    else:
+        h_scale, a_scale, noise_scale = _read_strength_scales(session, home, away, hid, aid, day, is_playoff)
 
     fs._attach_franchise_saved_lineups(session, home, away, home_id=hid, away_id=aid, user_tid=uid)
     starters: Any = None
@@ -6123,7 +7853,8 @@ def build_live_game(session: Any, lang: str = "en") -> LiveGame:
     lg = LiveGame(
         live_id=live_id,
         session_id=session_id,
-        game_key={"home_id": hid, "away_id": aid, "day": day, "is_playoff": is_playoff},
+        game_key={"home_id": hid, "away_id": aid, "day": day, "is_playoff": is_playoff,
+                  "calendar_iso": fs._scouting_calendar_iso(session)},
         seed=int(seed),
         user_side=user_side,
         home_id=hid,
@@ -6133,8 +7864,8 @@ def build_live_game(session: Any, lang: str = "en") -> LiveGame:
         home=home,
         away=away,
         sim=sim,
-        strength={"home_scale": h_scale, "away_scale": a_scale, "noise_scale": noise_scale},
-        scratch={"home_goalie": h_start, "away_goalie": a_start},
+        strength={"home_scale": h_scale, "away_scale": a_scale, "noise_scale": noise_scale, "map": po["strength_map"] if po else None},
+        scratch={"home_goalie": h_start, "away_goalie": a_start, "series": po["series"] if po else None},
         lang=_norm_lang(lang),
     )
     lg.loop = LiveEventLoop.attach(lg, session)
@@ -6176,6 +7907,73 @@ def _team_colors(tm: Any) -> List[str]:
     return [f"#{h:06x}", f"#{(h ^ 0x555555) & 0xFFFFFF:06x}"]
 
 
+_LOOK_ARENA = ("name", "seat_color", "seat_accent", "banner_color", "ice_tint", "center_line", "ice_logo", "boards_trim", "lights", "bench_color",
+               "board_ads", "goal_light_color", "glass_tint", "rail_color", "kick_color", "pad_color", "roof", "customized")
+
+
+def _team_look(session: Any, tid: str) -> Optional[Dict[str, Any]]:
+    """What Franchise Identity says the club wears and plays in: the live game draws exactly this."""
+    try:
+        from services import legacy_hall as lh
+
+        ident = lh.current_identity(session, str(tid)) or {}
+        if not ident:
+            return None
+        arena = dict(ident.get("arena") or {})
+        try:
+            from services.naming_rights import name_for
+
+            arena["name"] = name_for(session, str(tid)) or arena.get("name")
+        except Exception:
+            logger.debug("live: no sponsor name", exc_info=True)
+        custom = bool(ident.get("use_custom_crest"))
+        return {"colors": dict(ident.get("colors") or {}), "uniforms": {k: dict(v) for k, v in (ident.get("uniforms") or {}).items() if isinstance(v, dict)},
+                "crest": ident.get("crest") if custom else None, "nickname": str(ident.get("nickname") or ""),
+                "arena": {k: arena.get(k) for k in _LOOK_ARENA if arena.get(k) not in (None, "")}}
+    except Exception:
+        logger.warning("live: club identity unavailable", exc_info=True)
+        return None
+
+
+def _team_form(session: Any, tid: str, n: int = 5) -> List[str]:
+    """Last results, oldest first: W, L or O (lost past regulation)."""
+    out: List[str] = []
+    try:
+        for g in getattr(session, "game_results", None) or []:
+            h, a = str(g.get("home_id") or ""), str(g.get("away_id") or "")
+            if str(tid) not in (h, a):
+                continue
+            hg, ag = int(g.get("home_score", g.get("home_goals", 0)) or 0), int(g.get("away_score", g.get("away_goals", 0)) or 0)
+            won = (hg > ag) == (h == str(tid))
+            late = bool(g.get("ot") or g.get("overtime") or g.get("shootout") or str(g.get("decision") or "REG").upper() not in ("REG", ""))
+            out.append("W" if won else ("O" if late else "L"))
+    except Exception:
+        logger.debug("live: form unavailable", exc_info=True)
+    return out[-n:]
+
+
+def _outdoors(session: Any, lg: Any, card: Dict[str, Any]) -> Dict[str, Any]:
+    """A Winter Classic, Heritage Classic or Stadium Series game is drawn where it is played: outside."""
+    try:
+        from services import outdoor_games as og
+
+        ev = og.overlay_for_day(session, og._iso_for_day(session, int(lg.calendar_day)))
+        if ev and str((ev.get("home") or {}).get("team_id") or (ev.get("home") or {}).get("id") or "") == str(lg.home_id):
+            look = dict(card.get("look") or {})
+            look["arena"] = {**(look.get("arena") or {}), "name": ev["venue"], "outdoor": {"title": ev["title"], "venue": ev["venue"]}}
+            card["look"] = look
+        from services.games_abroad import overlay_for_day as abroad
+
+        ev = abroad(session, og._iso_for_day(session, int(lg.calendar_day)))
+        if ev and ev["home"]["id"] == str(lg.home_id):
+            look = dict(card.get("look") or {})
+            look["arena"] = {**(look.get("arena") or {}), "name": ev["venue"]}
+            card["look"] = look
+    except Exception:
+        logger.debug("live: outdoor game unavailable", exc_info=True)
+    return card
+
+
 def _team_card(session: Any, tm: Any, tid: str, *, is_user: bool) -> Dict[str, Any]:
     from services import franchise_sim as fs
 
@@ -6187,6 +7985,9 @@ def _team_card(session: Any, tm: Any, tid: str, *, is_user: bool) -> Dict[str, A
         "name": fs._display_team(tm),
         "city": str(getattr(tm, "city", "") or ""),
         "colors": _team_colors(tm),
+        "look": _team_look(session, tid),
+        "record": fs._fan_record_text(session, tid),
+        "form": _team_form(session, tid),
         "logo_token": fs._franchise_team_abbrev(tm),
         "fan_confidence": score,
         "fan_label": fs._fan_category_from_score(score),
@@ -6250,6 +8051,77 @@ def _bench_block(loop: "LiveEventLoop", now: float) -> Dict[str, Any]:
     }
 
 
+def _booth_lines(loop: "LiveEventLoop", scene: str, lines: List[Tuple[str, str]], lang: str = "en") -> List[Dict[str, Any]]:
+    """Written lines for a set piece, ready for the voices: who speaks, how long it takes, a clip if there is a voice engine."""
+    rows: List[Dict[str, Any]] = []
+    for i, (spk, text) in enumerate(lines):
+        who = {"P": "pbp", "C": "color", "PA": "pa"}[spk]
+        line = {"id": f"set-{scene}-{i}", "seq": 0, "priority": 1, "profile": "build" if spk == "P" else "calm", "speaker": who, "kind": "pa" if spk == "PA" else "story",
+                "lang": lang, "text": text, "tts_text": _speakable(text, lang), "dur": round(CommentaryWriter._dur(text, "calm", "pa" if spk == "PA" else "story"), 2),
+                "tts_hint": {"energy": 0.75 if spk == "P" else 0.45, "pace": "normal", "pause_before_ms": 40,
+                             "tone": "bright" if spk == "C" else ("excited" if "!" in text else "urgent" if scene.startswith(("ready", "gate", "arena")) else "bright")}}
+        _tts_attach(line, loop)
+        rows.append(line)
+    return rows
+
+
+def _break_block(loop: "LiveEventLoop") -> Dict[str, Any]:
+    kept = loop.lg.scratch.get("break_booth") if loop.intermission else None
+    if not kept:
+        return {}
+    _booth_refresh(loop, kept.get("lines"))
+    return {"break_booth": kept}
+
+
+def _booth_refresh(loop: "LiveEventLoop", rows: Any) -> None:
+    """The voices may come up a few seconds after the lines were written: give those lines their clips then."""
+    if not _live_tts_up():
+        return
+    for line in rows or []:
+        if isinstance(line, dict) and not line.get("audio_key"):
+            _tts_attach(line, loop)
+
+
+def _pregame_block(loop: "LiveEventLoop") -> Optional[Dict[str, Any]]:
+    """Both lineups, the top scorers and tonight's goalies with their season so far; None until the lineups are in."""
+    kept = loop.lg.scratch.get("pregame")
+    if kept:
+        for rows in (kept.get("booth") or {}).values():
+            _booth_refresh(loop, rows)
+    if kept or not all(loop.lines[s].get("F") and loop.lines[s].get("G") for s in _SIDES):
+        return kept
+    pss = getattr(loop.session, "player_season_stats", None) or {}
+    out: Dict[str, Any] = {"lines": {}, "leaders": {}, "goalies": {}}
+    for side in _SIDES:
+        L = loop.lines[side]
+        out["lines"][side] = {"F": [list(x) for x in L.get("F") or []][:4], "D": [list(x) for x in L.get("D") or []][:3]}
+        best = None
+        for pid in {q for ln in (L.get("F") or []) + (L.get("D") or []) for q in ln}:
+            row = pss.get(pid) or {}
+            g, a = int(row.get("g", 0) or 0), int(row.get("a", 0) or 0)
+            if g + a > 0 and (best is None or (g + a, g) > (best["pts"], best["g"])):
+                best = {"player_id": pid, "g": g, "a": a, "pts": g + a}
+        out["leaders"][side] = best
+        gid = (L.get("G") or [None])[0]
+        row = pss.get(gid) or {}
+        sv, ga = int(row.get("saves", 0) or 0), int(row.get("ga", 0) or 0)
+        out["goalies"][side] = {"player_id": gid, "gp": int(row.get("gp", 0) or 0), "w": int(row.get("w", 0) or 0),
+                                "sv": f"{sv / (sv + ga):.3f}".lstrip("0") if sv + ga else None}
+    out["booth"] = {}
+    if loop.lg.lang == "en" and _BV is not None and LIVE_COMMENTARY_ENABLED:
+        try:
+            cards = loop.team_cards()
+            out["arena"] = str((((cards.get("home") or {}).get("look") or {}).get("arena") or {}).get("name") or "")
+            tier = int((loop.rivalry or {}).get("tier") or 0)
+            says = _BV.pregame(loop.session, loop.lg.home, loop.lg.away, str(loop.lg.home_id), str(loop.lg.away_id), out, loop.book.name,
+                               random.Random(int(loop.lg.seed) ^ 0x9A9E), rivalry="rivals" if tier >= 1 else "")
+            out["booth"] = {scene: _booth_lines(loop, scene, lines) for scene, lines in says.items()}
+        except Exception:
+            logger.warning("pregame booth failed", exc_info=True)
+    loop.lg.scratch["pregame"] = out
+    return out
+
+
 def _final_block(loop: "LiveEventLoop") -> Optional[Dict[str, Any]]:
     if not loop.finished:
         return None
@@ -6276,8 +8148,11 @@ def _roster(loop: "LiveEventLoop") -> Dict[str, Any]:
             live = loop.state.p.get(pid) or {}
             g = int(row.get("g", 0) or 0) + int(live.get("g", 0) or 0)
             a = int(row.get("a", 0) or 0) + int(live.get("a", 0) or 0)
+            sk = loop.motion.skills.get(pid) if hasattr(loop.motion, "skills") else {}
             out[pid] = {"short": chip["short"], "name": chip["name"], "number": chip["number"], "pos": chip["pos"], "side": side,
-                        "season_goals": g, "season_points": g + a, **loop.headshot_fields(pid)}
+                        "last": str(chip["name"]).split(" ")[-1], "hand": sk.get("hand", "L"), "build": sk.get("build", "mid"), "style": sk.get("style"),
+                        "season_goals": g, "season_points": g + a, "season_assists": a, "letter": loop.book.letter.get(pid), "skin_tone": loop.book.skin.get(pid),
+                        **loop.headshot_fields(pid)}
     loop._roster_cache = (key, out)
     return out
 
@@ -6328,6 +8203,17 @@ def _situation(loop: "LiveEventLoop", now: float, lang: str) -> Dict[str, Any]:
     return {"text": text, "zone": zone, "possession": poss, "last_whistle": last_whistle}
 
 
+def _live_game_iso(session: Any, game_key: Dict[str, Any]) -> Optional[str]:
+    cal = getattr(session, "nhl_calendar", None) or []
+    if game_key.get("is_playoff"):
+        return None                 # playoff nights have their own count, not a calendar day
+    try:
+        day = int(game_key.get("day"))
+    except (TypeError, ValueError):
+        return None
+    return str((cal[day] or {}).get("iso") or "") or None if 0 <= day < len(cal) else None
+
+
 def snapshot_from_live(lg: LiveGame, session: Any, *, lite: bool = False) -> Dict[str, Any]:
     loop: Optional[LiveEventLoop] = lg.loop
     lang = _norm_lang(getattr(lg, "lang", "en"))
@@ -6357,10 +8243,18 @@ def snapshot_from_live(lg: LiveGame, session: Any, *, lite: bool = False) -> Dic
         "home_goalie": loop.book.chip(loop.current_goalie("home")),
         "away_goalie": loop.book.chip(loop.current_goalie("away")),
     }
+    pre = _pregame_block(loop) if now < 400.0 else None
     snap = {
+        **({"pregame": pre} if pre else {}),
+        **_break_block(loop),
         "live_id": lg.live_id,
         "session_id": lg.session_id,
         "game_key": dict(lg.game_key),
+        "rafters": list((getattr(session,"legacy",None) or {}).get("retired_numbers",{}).get(str(lg.home_id),{})),
+        # The game key carries the calendar day index; ceremonies are booked by date.
+        "honour_night": [c["kind"]+" · "+c["name"] for c in (getattr(session,"legacy",None) or {}).get("ceremonies",[])
+                         if c["team_id"]==str(lg.home_id) and c["iso"]==_live_game_iso(session, lg.game_key)],
+        "series": lg.scratch.get("series"),
         "status": lg.status,
         "seq": lg.seq,
         "lang": lang,
@@ -6375,9 +8269,12 @@ def snapshot_from_live(lg: LiveGame, session: Any, *, lite: bool = False) -> Dic
         "manpower": loop.manpower(now) if loop._engine_captured else _empty_manpower(),
         "on_ice": on_ice,
         "bench": _bench_block(loop, now),
+        "officials": _crew_block(loop),
         "momentum": {"value": round(float(loop.momentum.value), 3), "label": loop.momentum.label(lang), "history": list(loop.momentum.history)},
         "crowd": {
             "level": round(float(loop.crowd.level), 3), "mood": loop.crowd.mood, "chant": loop.crowd.chant,
+            "chant_n": loop.crowd.chant_n, "chant_key": loop.crowd.chant_key,
+            "cue": loop.crowd.cue, "chant_side": loop.crowd.chant_side, "away_share": loop.crowd.away_part(),
             "rivalry": {"tier": tier, "name": _loc(_RIVAL_NAME, lang, rv.get("name_key")) if rv.get("name_key") is not None else None},
             "fan_meter": loop.fan_meter,
         },
@@ -6396,10 +8293,17 @@ def snapshot_from_live(lg: LiveGame, session: Any, *, lite: bool = False) -> Dic
             "benched": sorted(loop.benched),
             "double_shift": sorted(loop.double_shift),
             "pending": loop.coach.pending_orders(),
+            "active_orders": loop.coach.active(),
+            "resumed": lg.scratch.get("resumed"),
+            "shootout_order": list(loop.so_order),
+            "units": loop.special_units(lg.user_side),
+            "backup_goalie": loop.backup_goalie(lg.user_side),
             "applied": loop.coach.applied()[-20:],
             "last_result": loop.coach.last_result,
             "cpu": {"timeout_used": bool(loop.cpu_timeout_used), "goalie_pulled": bool(loop.goalie_pulled.get(_opp(lg.user_side)))},
-            "allowed_kinds": list(CoachController.ALLOWED) + ["notification_ack"],
+            "allowed_kinds": list(CoachController.ALLOWED) + ["shootout_order", "challenge", "notification_ack"],
+            "hold": loop.hold_card(),
+            "argue": loop.argue_card(),
         },
         "speed": int(lg.speed),
         "flags": {
@@ -6430,6 +8334,46 @@ def _session(sid: Optional[str]) -> Any:
     if not getattr(s, "session_id", None):
         setattr(s, "session_id", sid)
     return s
+
+
+# ── a restart never costs you the game: the bench's choices are written down at every break, and the same seed plays the
+#    same periods again without animating them
+def _journal_write(loop: "LiveEventLoop") -> None:
+    """Kept on the franchise itself, so a save made during a game brings the game back too."""
+    lg = loop.lg
+    if not lg.scratch.get("journal"):
+        return
+    done = sum(1 for x in loop._timeline[:loop._timeline_idx] if x.get("type") == "period_end")
+    loop.session._live_journal = {
+        "v": 1, "key": dict(lg.game_key), "seed": int(lg.seed), "periods": done, "score": [int(lg.score_home), int(lg.score_away)],
+        "effects": [dict(e) for e in loop._effects], "tactics": copy.deepcopy(loop.tactics), "deploy": loop.deploy_mode, "benched": sorted(loop.benched),
+        "double": sorted(loop.double_shift), "so_order": list(loop.so_order), "timeout": bool(loop.timeout_used)}
+
+
+def _journal_clear(session: Any) -> None:
+    if getattr(session, "_live_journal", None) is not None:
+        session._live_journal = None
+
+
+def _journal_restore(lg: LiveGame) -> bool:
+    """Bring a game that was cut off back to the start of the period it was in."""
+    loop = lg.loop
+    d = getattr(loop.session, "_live_journal", None)
+    if not isinstance(d, dict) or d.get("v") != 1 or d.get("key") != lg.game_key or int(d.get("seed") or 0) != int(lg.seed):
+        return False
+    loop._effects = [dict(e) for e in d.get("effects") or []]
+    loop.so_order = [str(x) for x in d.get("so_order") or []]
+    loop._capture_engine_timeline(go_live=bool(d.get("periods")))
+    for _ in range(int(d.get("periods") or 0)):
+        loop.run_to_horn()
+    if [int(lg.score_home), int(lg.score_away)] != list(d.get("score") or []):
+        logger.error("live: resumed score %s-%s differs from the note %s", lg.score_home, lg.score_away, d.get("score"))
+        return False
+    loop.tactics = copy.deepcopy(d.get("tactics")) or loop.tactics
+    loop.deploy_mode = d.get("deploy") or "normal"
+    loop.benched, loop.double_shift, loop.timeout_used = set(d.get("benched") or []), set(d.get("double") or []), bool(d.get("timeout"))
+    lg.scratch["resumed"] = int(d.get("periods") or 0)
+    return True
 
 
 def _get_live_for_session(session_id: str) -> LiveGame:
@@ -6505,10 +8449,12 @@ def _live_tts_up() -> bool:
     return bool(_LIVE_TTS["up"])
 
 
-def _tts_attach(line: Dict[str, Any]) -> None:
+def _tts_attach(line: Dict[str, Any], loop: Any = None) -> None:
     """Queue neural audio for a commentary line (non-blocking) and set audio_key / audio_url."""
     line.setdefault("audio_key", None)
     line.setdefault("audio_url", None)
+    if getattr(loop, "silent", False):      # Quick Sim is text only: asking for a voice cost it up to a second a time
+        return
     try:
         if _live_tts_up():
             key = _LIVE_TTS["mod"].request_clip(line.get("tts_text") or line.get("text"), line.get("lang") or "en",
@@ -6645,6 +8591,12 @@ def _perf(name: str, t0: float, parts: Dict[str, float], payload: Dict[str, Any]
     return payload
 
 
+def _crew_block(loop: Any) -> Optional[Dict[str, Any]]:
+    """Who is refereeing and how they call it. What they let go is counted on the screen, as it is shown."""
+    crew = getattr(getattr(getattr(loop, "motion", None), "hk", None), "crew", None)
+    return {k: v for k, v in crew.view().items() if k != "missed"} if crew is not None else None
+
+
 def _snapshot_nowait(lg: LiveGame, session: Any, *, lite: bool = False) -> Dict[str, Any]:
     """Snapshot without waiting on a running /advance: use the cached one if the loop is busy."""
     got = _try_lock(lg, 0.05)
@@ -6658,6 +8610,18 @@ def _snapshot_nowait(lg: LiveGame, session: Any, *, lite: bool = False) -> Dict[
 
 
 if router is not None:
+
+    @router.post("/ai-booth")
+    def live_ai_booth(request: Request, body: Dict[str, Any], x_franchise_session: Optional[str] = Header(default=None)):
+        from services.live_ai_booth import answer
+        _session(x_franchise_session)
+        lg = _get_live_for_session(str(x_franchise_session))
+        with lg.lock:
+            now = time.monotonic()
+            if now - lg.scratch.get("booth_opened", -100) < 10:
+                raise HTTPException(429, "Wait a few seconds before reconnecting.")
+            lg.scratch["booth_opened"] = now
+        return answer(body.get("sdp"), request.headers.get("origin"), request.client.host if request.client else "")
 
     @router.post("/start")
     def live_start(
@@ -6679,6 +8643,9 @@ if router is not None:
         _evict_stale_unlocked()
         with _registry_lock:
             existing = _LIVE.get(session_id)
+            if existing is not None and getattr(existing.loop, "session", session) is not session:
+                _LIVE.pop(session_id, None)            # a save was loaded over this game: that one belongs to the old franchise
+                existing = None
         if existing is not None and existing.status not in ("committed", "aborted"):
             _set_lang(existing, body.get("lang"))
             return json_safe(_perf("start", t0, parts, dict(_snapshot_nowait(existing, session))))
@@ -6691,6 +8658,11 @@ if router is not None:
             parts["build"] = (time.perf_counter() - t1) * 1000.0
             t1 = time.perf_counter()
             try:
+                if not _journal_restore(lg):
+                    if lg.loop._engine_captured:        # the note did not fit this game: start it clean
+                        lg = build_live_game(session, lang=_norm_lang(body.get("lang")))
+                    _journal_clear(session)
+                lg.scratch["journal"] = True
                 lg.loop.prepare()  # engine pass now, so the first /advance is cheap
             except Exception:
                 logger.exception("live: engine pass at start failed; will retry on first advance")
@@ -6721,6 +8693,7 @@ if router is not None:
             lg = _LIVE.pop(session_id, None)
         if lg is not None:
             lg.status = "aborted"
+            _journal_clear(session)
             logger.info("live_sim abort session=%s live_id=%s", session_id, lg.live_id)
         if hasattr(session, "_live_score_override"):
             session._live_score_override = None
@@ -6728,10 +8701,11 @@ if router is not None:
 
     @router.get("/open")
     def live_open(x_franchise_session: Optional[str] = Header(default=None)) -> Dict[str, Any]:
-        """Cheap poll for calendar UI: is a live game in progress?"""
+        """Cheap poll for calendar UI: is a live game in progress (or waiting to be picked up after a restart)?"""
         sid = str(x_franchise_session or "")
         lid = has_open_live_game(sid)
-        return {"open": bool(lid), "live_id": lid}
+        note = getattr(_session(x_franchise_session), "_live_journal", None) if not lid else None
+        return {"open": bool(lid), "live_id": lid, "resume": bool(note)}
 
     @router.get("/events")
     def live_events(
@@ -6769,6 +8743,9 @@ if router is not None:
                 loop = lg.loop
                 if loop is None:
                     raise HTTPException(status_code=500, detail="Live loop not initialized")
+                loop.silent = bool(body.get("quick_sim"))
+                if loop._timeline_idx == 0:
+                    _journal_write(loop)
                 _set_lang(lg, body.get("lang"))
                 if body.get("speed") is not None:
                     try:
@@ -6788,6 +8765,9 @@ if router is not None:
                     if body.get("sim_to_end"):
                         loop.run_to_final()
                         skip = True
+                    elif body.get("sim_period"):
+                        loop.run_to_horn()
+                        skip = loop.finished
                     else:
                         if loop.intermission:
                             loop.resume_from_intermission()  # this /advance skips the intermission
@@ -6802,8 +8782,26 @@ if router is not None:
                 parts["motion"] = (time.perf_counter() - t1) * 1000.0
                 t1 = time.perf_counter()
                 payload = _events_since(lg, since)
-                payload["motion"] = motion
-                payload["snapshot_lite"] = snapshot_from_live(lg, session, lite=True)
+                if body.get("quick_sim"):
+                    # Text mode consumes the same game events without sending animation frames.
+                    payload = {key: payload[key] for key in ("events", "last_seq", "gap")}
+                    payload["snapshot_lite"] = {
+                        "clock": loop.clock_state(), "status": lg.status, "seq": lg.seq,
+                        "score": {"home": lg.score_home, "away": lg.score_away},
+                        "stats": {side: loop.state.team_stats(side) for side in _SIDES},
+                        "manpower": loop.manpower(loop.game_sec_elapsed),
+                        "final": _final_block(loop),
+                    }
+                else:
+                    payload["motion"] = motion
+                    # /start and /state send everything; a stretch of play sends only what can change
+                    lite_ = {k: v for k, v in snapshot_from_live(lg, session, lite=True).items()
+                             if k not in ("roster", "languages", "product", "rafters", "honour_night", "teams")}
+                    if motion.get("frames"):
+                        payload["frames"] = []
+                        lite_.pop("tracking", None)
+                    lite_["commentary"] = [c for c in lite_.get("commentary") or [] if int(c.get("seq", 0)) >= since - 40]
+                    payload["snapshot_lite"] = lite_
                 parts["snapshot"] = (time.perf_counter() - t1) * 1000.0
                 _touch(lg)
                 t1 = time.perf_counter()
@@ -6911,14 +8909,26 @@ if router is not None:
             "languages": list(st.get("languages") or []) if up else [x["code"] for x in LIVE_LANGUAGES],
         }
 
+    @router.post("/tts-voices")
+    def live_tts_voices(body: Dict[str, Any]) -> Dict[str, Any]:
+        mod = _live_tts_mod()
+        try:
+            if mod is not None and mod.pick_voices(body or {}):
+                return dict(mod.status() or {})
+        except Exception:
+            logger.warning("picking the voices failed", exc_info=True)
+        raise HTTPException(status_code=503, detail={"reason": "worker_unavailable"})
+
     @router.get("/tts/{audio_key}")
-    def live_tts_clip(audio_key: str) -> Any:
+    def live_tts_clip(audio_key: str, need: Optional[float] = None) -> Any:
         from fastapi import Response
 
         mod = _live_tts_mod()
         if mod is not None:
             key = "".join(ch for ch in str(audio_key) if ch.isalnum())[:64]
             try:
+                if need is not None:
+                    mod.needed_in(key, need)
                 stt = mod.clip_status(key)
             except Exception:
                 stt = "failed"

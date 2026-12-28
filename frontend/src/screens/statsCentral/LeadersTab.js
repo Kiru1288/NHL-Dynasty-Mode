@@ -7,6 +7,7 @@ import { LEAGUE_LEADER_VIEWS } from "./config";
 import { fmtMaybeNumber, fmtMaybeOne, fmtMaybeTwo, fmtPct, fmtSavePct, hasRealNumber, safe } from "./format";
 import { StatsDossierHost } from "./PlayerStatsPage";
 import { PagedDataTable } from "./table";
+import { isUserTeamRow } from "./teamModel";
 
 export function LeagueLeadersPage({ data }) {
   const [view, setView] = useState("leaders");
@@ -113,6 +114,19 @@ function LeadersTab({ data }) {
     ? rankedRows.filter((row) => row._rank === rankedRows[0]._rank).length
     : 0;
 
+  const mine = rankedRows.filter((row) => isUserTeamRow({
+    team_id: row.team_id,
+    id: row.team,
+    abbrev: row.team_abbrev || row.team_abbr,
+    name: row.team_name,
+  }, data));
+  const bestMine = mine[0] || null;
+  const leader = rankedRows[0] || null;
+  const runner = rankedRows.find((row) => row._rank !== leader?._rank) || null;
+  const leaderValue = leader ? formatLeaderCell(active.metric, leader) : "";
+  const runnerValue = runner ? formatLeaderCell(active.metric, runner) : "";
+  const mineValue = bestMine ? formatLeaderCell(active.metric, bestMine) : "";
+
   const columns = [
     {
       label: "RK",
@@ -167,6 +181,24 @@ function LeadersTab({ data }) {
         {leaderTie ? <span className="sc-state-note">{leaderTie} players tied for the lead</span> : null}
         <ScSearch value={search} onChange={setSearch} placeholder="Filter player or team…" />
       </header>
+
+      {leader && !seasonIdle ? (
+        <aside className="sc-read">
+          <strong>{active.label}</strong>
+          <p>
+            {leader.name} leads at {leaderValue}
+            {leader.team_abbrev || leader.team_abbr ? ` (${leader.team_abbrev || leader.team_abbr})` : ""}.
+            {leaderTie > 1 ? ` ${leaderTie} players are tied.` : runner ? ` Next is ${runner.name} at ${runnerValue}.` : ""}
+          </p>
+          <p>
+            {bestMine
+              ? (String(bestMine.player_id || bestMine.id) === String(leader.player_id || leader.id)
+                ? "That lead is yours."
+                : `Your best is ${bestMine.name}, ${bestMine._rankLabel}, at ${mineValue}.`)
+              : "Nobody on your club is on this list yet."}
+          </p>
+        </aside>
+      ) : null}
 
       {seasonIdle ? (
         <p className="sc-state-note sc-state-note--block">

@@ -1,14 +1,17 @@
 import React from "react";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { EvenStrengthLines, PowerPlay } from "./editLines";
+import { EvenStrengthLines, PowerPlay, setPowerPlayForwards } from "./editLines";
 import { useGameUI } from "../game/GameUIContext";
-import { getAhlLines, getFranchiseChemistry, getLinesHub, previewFranchiseChemistry, saveFranchiseLines } from "../services/franchiseService";
+import { getAhlLines, getFranchiseChemistry, getFranchiseSystems, getLinesHub, getSystemOption, previewFranchiseChemistry, saveFranchiseLines, setFranchiseSystem } from "../services/franchiseService";
 
 jest.mock("../game/GameUIContext", () => ({ useGameUI: jest.fn() }));
 jest.mock("../services/franchiseService", () => ({
   getAhlLines: jest.fn(),
   getFranchiseChemistry: jest.fn(),
   getLinesHub: jest.fn(),
+  getFranchiseSystems: jest.fn(),
+  getSystemOption: jest.fn(),
+  setFranchiseSystem: jest.fn(),
   previewFranchiseChemistry: jest.fn(),
   saveFranchiseLines: jest.fn(),
 }));
@@ -63,7 +66,8 @@ test("swaps forwards by pointer drag, balances a slider edit, and reloads the sa
   expect(slot("forwards:f2:C")).toHaveAttribute("data-pid", "f1-C");
   expect(document.querySelector(".lb-pointer-ghost")).toBeNull();
   fireEvent.change(screen.getByRole("slider", { name: "Line 1 even-strength share" }), { target: { value: "40" } });
-  expect(screen.getByRole("slider", { name: "Line 4 even-strength share" })).toHaveValue("10");
+  // The fourth line stops at its 12% floor; the rest comes off the third line.
+  expect(screen.getByRole("slider", { name: "Line 4 even-strength share" })).toHaveValue("12");
   // Ice time lives on the line's own control; player cards no longer repeat it.
   expect(screen.getByRole("slider", { name: "Line 1 even-strength share" }).closest(".kl-min")).toHaveTextContent(/20(\.0)?\s*EV MIN/);
   expect(slot("forwards:f1:C")).not.toHaveTextContent(/min/);
@@ -71,7 +75,7 @@ test("swaps forwards by pointer drag, balances a slider edit, and reloads the sa
   fireEvent.click(screen.getByRole("button", { name: "Save lines" }));
   await waitFor(() => expect(saveFranchiseLines).toHaveBeenCalledTimes(1));
   const saved = saveFranchiseLines.mock.calls[0][0].lines;
-  expect(saved.forwards.map((line) => line.toi_share)).toEqual([40, 28, 22, 10]);
+  expect(saved.forwards.map((line) => line.toi_share)).toEqual([40, 28, 20, 12]);
   await screen.findByRole("button", { name: /Saved/ });
   view.unmount();
   franchiseState.lines = { even_strength: { lines: saved } };
@@ -112,6 +116,8 @@ test("AHL shows affiliate context and fixed deployment without fetching NHL resu
   });
   useGameUI.mockReturnValue({ franchiseState: { session_id: "test-session" }, setScreen: jest.fn() });
   render(<EvenStrengthLines ahl />);
+  // The AHL screen opens on Player growth; the lines are the next tab.
+  fireEvent.click(await screen.findByRole("button", { name: "AHL lines" }));
   expect(await screen.findByText(/Toronto Marlies/)).toBeInTheDocument();
   expect(screen.getByText("18.5 min")).toBeInTheDocument();
   expect(screen.queryByRole("slider")).toBeNull();
@@ -149,15 +155,14 @@ test("player pool shows each dressed player's assignment and the full name", asy
   expect(screen.queryByText(/Energy 100%/)).toBeNull();
 });
 
-test("goalie view mounts no strategy board and shows the plan comparison", async () => {
+test("goalie view shows the plan comparison without the strategy pages", async () => {
   const { roster, lines } = fullLineup();
   useGameUI.mockReturnValue({ franchiseState: { session_id: "test-session", roster, lines: { even_strength: { lines } } }, setScreen: jest.fn(), setFranchiseState: jest.fn() });
   const view = render(<EvenStrengthLines />);
   await act(async () => {});
-  expect(view.container.querySelector(".sbd")).not.toBeNull();
   fireEvent.click(screen.getAllByRole("button", { name: "Goalies" })[0]);
   await act(async () => {});
-  expect(view.container.querySelector(".sbd")).toBeNull();
+  expect(view.container.querySelector(".stb")).toBeNull();
   expect(screen.getByText("How the coach splits the net")).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: /Tandem/ }));
   fireEvent.click(screen.getByRole("button", { name: "Save lines" }));
@@ -202,4 +207,91 @@ test("a healthy scratch cannot sit on the power play when no even-strength lines
   expect(slotText("pp1:RD")).not.toMatch(/Scratched Defence/);
   expect(slotText("pp1:C")).toMatch(/85/); // the dressed centre stays on the unit
   expect(view.container.textContent).not.toMatch(/Scratched Forward|Scratched Defence/);
+});
+
+test("strategy pages replace the lineup, use one set of job names and claim nothing before a game", async () => {
+  const option = (key, label) => ({ key, label, blurb: `${label} blurb`, learned: 0, skills_f: ["Speed"], skills_d: ["Gap Control"] });
+  const payload = (selected) => ({ ok: true, learn_max: 8, impact: {}, categories: [
+    { key: "forecheck", label: "Forecheck", strength: "EV", selected, options: [option("trap", "1-3-1 Trap"), option("aggressive", "2-1-2 Aggressive")] },
+    { key: "pp", label: "Power play", strength: "PP", selected: "spread", options: [option("spread", "1-2-2 Spread")] },
+  ] });
+  getFranchiseSystems.mockResolvedValue(payload("trap"));
+  setFranchiseSystem.mockResolvedValue(payload("aggressive"));
+  getSystemOption.mockResolvedValue({ ok: true, usage: { clubs: [] }, yours: [{ id: "x", name: "Skill Reader", pos: "C", ovr: 85, learned: 0, skills: [{ key: "spd", label: "Speed", rating: 88 }] }] });
+  const { roster, lines } = fullLineup();
+  useGameUI.mockReturnValue({ franchiseState: { session_id: "test-session", roster, lines: { even_strength: { lines } } }, setScreen: jest.fn(), setFranchiseState: jest.fn() });
+  const view = render(<EvenStrengthLines />);
+  await act(async () => {});
+  expect(screen.getAllByRole("button", { name: "Systems" })).toHaveLength(1);
+
+  fireEvent.click(screen.getByRole("button", { name: "Systems" }));
+  await screen.findByText("Skill Reader");
+  expect(view.container.querySelector(".lb-workspace")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Use this" }));
+  await waitFor(() => expect(setFranchiseSystem).toHaveBeenCalledWith("forecheck", "aggressive"));
+
+  fireEvent.click(screen.getByRole("button", { name: "Deployment" }));
+  expect(screen.getByRole("combobox", { name: "Line 4 job" })).toHaveDisplayValue("Checking");
+  fireEvent.change(screen.getByRole("combobox", { name: "Line 4 job" }), { target: { value: "energy" } });
+  expect(screen.getByRole("combobox", { name: "Line 4 job" })).toHaveDisplayValue("Energy");
+
+  fireEvent.click(screen.getByRole("button", { name: "Performance" }));
+  expect(screen.getByText("No games yet")).toBeInTheDocument();
+  expect(screen.queryByText(/staff would change/)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Even strength" }));
+  expect(view.container.querySelector(".lb-workspace")).not.toBeNull();
+});
+
+function powerPlayClub() {
+  const { roster, lines } = fullLineup();
+  const slots = (LW, C, RW, LD, RD) => ({ LW, C, RW, LD, RD });
+  const units = [
+    { id: "pp1", name: "Power Play 1", slots: slots("f1-LW", "f1-C", "f1-RW", "d1-LD", "d1-RD") },
+    { id: "pp2", name: "Power Play 2", slots: slots("f2-LW", "f2-C", "f2-RW", "f3-C", "d2-LD") },
+  ];
+  return { roster, units, state: { session_id: "test-session", roster, lines: { even_strength: { lines }, power_play: { lines: units } } } };
+}
+
+test("a power play can use four or five forwards and saves them", async () => {
+  const { state } = powerPlayClub();
+  useGameUI.mockReturnValue({ franchiseState: state, setScreen: jest.fn(), setFranchiseState: jest.fn() });
+  render(<PowerPlay />);
+  await act(async () => {});
+  const forwards = () => Object.values(saveFranchiseLines.mock.calls.at(-1)[0].lines.find((line) => line.id === "pp1").slots).filter((id) => id.startsWith("f"));
+  for (const [button, count] of [["4 forwards, 1 D", 4], ["5 forwards", 5], ["3 forwards, 2 D", 3]]) {
+    fireEvent.click(screen.getByRole("button", { name: button }));
+    expect(screen.getByRole("button", { name: button })).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(await screen.findByRole("button", { name: "Save units" }));
+    await waitFor(() => expect(forwards()).toHaveLength(count));
+    const saved = saveFranchiseLines.mock.calls.at(-1)[0].lines.flatMap((line) => Object.values(line.slots)).filter(Boolean);
+    expect(new Set(saved).size).toBe(saved.length);
+    await screen.findByRole("button", { name: /Saved/ });
+  }
+});
+
+test("a forward from PP2 can be dragged onto a PP1 point spot", async () => {
+  const { state } = powerPlayClub();
+  useGameUI.mockReturnValue({ franchiseState: state, setScreen: jest.fn(), setFranchiseState: jest.fn() });
+  const view = render(<PowerPlay />);
+  await act(async () => {});
+  const pool = [...view.container.querySelectorAll(".lb-player")].find((row) => row.textContent.includes("f2-C"));
+  const target = () => view.container.querySelector('[data-slot-key="pp1:RD"]');
+  const original = Object.getOwnPropertyDescriptor(document, "elementFromPoint");
+  Object.defineProperty(document, "elementFromPoint", { configurable: true, value: target });
+  const pointer = (type, node, clientX) => fireEvent(node, new MouseEvent(type, { bubbles: true, cancelable: true, clientX }));
+  try {
+    pointer("pointerdown", pool, 5);
+    pointer("pointermove", window, 50);
+    pointer("pointerup", window, 100);
+  } finally {
+    if (original) Object.defineProperty(document, "elementFromPoint", original);
+    else delete document.elementFromPoint;
+  }
+  expect(target()).toHaveAttribute("data-pid", "f2-C");
+});
+
+test("the forward count stays put when no spare forward is dressed", () => {
+  const { roster, units } = powerPlayClub();
+  const onUnits = units.flatMap((unit) => Object.values(unit.slots));
+  expect(setPowerPlayForwards(units, "pp1", 5, roster, new Set(onUnits))).toBeNull();
 });

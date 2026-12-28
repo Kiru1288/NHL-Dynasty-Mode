@@ -51,29 +51,33 @@ export function getUniversalOverall(player) {
   );
 }
 
-function modifierLabel(mod) {
-  const cause = String(mod?.cause_type || "").toUpperCase();
-  const source = String(mod?.source || "").toLowerCase();
-  if (cause.includes("CONDUCT") || source.includes("conduct")) return "conduct";
-  if (cause.includes("TRADE") || source.includes("rumor")) return "trade";
-  if (cause.includes("LINE") || cause.includes("SCRATCH") || source.includes("lineup")) return "lineup";
-  const reason = String(mod?.reason || "").trim();
-  return reason ? reason.split(":")[0].slice(0, 22) : "story";
-}
-
-/** Badge beside the overall, e.g. "−3 conduct". Empty when nothing is applied. */
+/**
+ * Small number beside the overall, e.g. "−3" or "+2". Empty when nothing is applied.
+ * Never carries a reason: that lives in the player dossier.
+ */
 export function getOverallModifierBadge(player) {
   if (!player || typeof player !== "object") return "";
-  const preset = String(player.ovr_badge || player.ovrBadge || "").trim();
-  if (preset) return preset;
-  const mods = Array.isArray(player.ovr_modifiers) ? player.ovr_modifiers : [];
-  const total = mods.reduce((sum, mod) => sum + (Number(mod?.amount) || 0), 0);
+  let total = 0;
+  if (Array.isArray(player.ovr_modifiers) && player.ovr_modifiers.length) {
+    total = player.ovr_modifiers.reduce((sum, mod) => sum + (Number(mod?.amount) || 0), 0);
+  } else {
+    const preset = String(player.ovr_badge || player.ovrBadge || "").trim().match(/^([+−-])\s*(\d+)/);
+    if (preset) total = Number(preset[2]) * (preset[1] === "+" ? 1 : -1);
+  }
   if (!total) return "";
-  const primary = mods.reduce((best, mod) => (
-    Math.abs(Number(mod?.amount) || 0) > Math.abs(Number(best?.amount) || 0) ? mod : best
-  ), mods[0]);
-  const mag = total < 0 ? `−${Math.abs(total)}` : `+${total}`;
-  return `${mag} ${modifierLabel(primary)}`.trim();
+  return total < 0 ? `−${Math.abs(total)}` : `+${total}`;
+}
+
+/**
+ * Whole points his overall has moved since the season started (the number shown minus where he began).
+ * Null when the season-start rating isn't known. Temporary changes are not part of it.
+ */
+export function getSeasonGrowth(player) {
+  const start = normalizeOverallScale(player?.season_start_ovr);
+  const now = getUniversalOverall(player);
+  if (start && now) return now - start;
+  const sent = toFiniteNumber(player?.ovr_change_season ?? player?.season_ovr_delta ?? player?.growth_delta);
+  return sent === null ? null : Math.round(sent);
 }
 
 /**

@@ -1,8 +1,12 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { setLegacyFocus } from "../legacy/legacyApi";
 import RetirementTalk, { isRetirementDecision } from "../../events/retirements/RetirementTalk";
 import { useGameUI } from "../../game/GameUIContext";
 import { CapPlotGameOver } from "../contracts/CapPlotRoom";
 import DisasterDraftRoom from "./DisasterDraftRoom";
+import FantasyDraftRoom from "./FantasyDraftRoom";
+import ArbitrationRoom from "./ArbitrationRoom";
+import ExpansionDraftRoom from "./ExpansionDraftRoom";
 import { SCREENS } from "../../game/constants";
 import { isFranchiseCinematicPopup } from "../../events/franchiseEventKinds";
 import { getTeamLogoSrc, resolveFranchiseTeamLogo, toLogoUrl } from "../../utils/teamLogos";
@@ -225,7 +229,7 @@ function TradePickChip({ asset }) {
     <div className="trade-wire__pick">
       <span className="trade-wire__pick-label">{asset?.display_name || "Draft Pick"}</span>
       {asset?.trade_value != null ? (
-        <span className="trade-wire__pick-val"> · Trade Value {formatStat(asset.trade_value, 1)}</span>
+        <span className="trade-wire__pick-val"> · Trade Value {formatStat(asset.trade_value)}</span>
       ) : null}
     </div>
   );
@@ -295,14 +299,14 @@ function TradeValueBar({ leftTeam, rightTeam, leftValue, rightValue }) {
       <div className="trade-wire__value-row">
         <div className="trade-wire__value-end">
           <span className="trade-wire__abbr">{teamAbbr(leftTeam)}</span>
-          <strong>{hasLeft ? formatStat(left, 1) : "—"}</strong>
+          <strong>{hasLeft ? formatStat(left) : "—"}</strong>
         </div>
         <div className="trade-wire__value-track" aria-hidden>
           <div className="trade-wire__value-fill is-left" style={{ width: `${leftPct}%` }} />
           <div className="trade-wire__value-fill is-right" style={{ width: `${100 - leftPct}%` }} />
         </div>
         <div className="trade-wire__value-end is-right">
-          <strong>{hasRight ? formatStat(right, 1) : "—"}</strong>
+          <strong>{hasRight ? formatStat(right) : "—"}</strong>
           <span className="trade-wire__abbr">{teamAbbr(rightTeam)}</span>
         </div>
       </div>
@@ -403,7 +407,7 @@ function TradeWireBody({ pop, onDismiss, onDismissAllTrades, onAction, queuedTra
           </button>
         ) : null}
         <button type="button" className="trade-wire__btn is-primary" onClick={onDismiss}>
-          Continue →
+          Continue
         </button>
       </div>
     </div>
@@ -476,7 +480,7 @@ function AlertIdentity({ pop }) {
         ) : null}
         {tv != null ? (
           <div className="pa-num is-tv" title={c.value_tier ? `Trade value tier: ${c.value_tier}` : "Trade value"}>
-            <b>{Number(tv).toFixed(1)}</b>
+            <b>{formatStat(tv)}</b>
             <small>Trade value</small>
           </div>
         ) : null}
@@ -550,7 +554,7 @@ function PlayerCardSections({ card }) {
   const money = [
     card.cap_hit_m != null ? ["Cap hit", `$${Number(card.cap_hit_m).toFixed(2)}M`] : null,
     card.years_left != null ? ["Term left", `${card.years_left} ${card.years_left === 1 ? "year" : "years"}`] : null,
-    card.trade_value != null ? ["Trade value", Number(card.trade_value).toFixed(1)] : null,
+    card.trade_value != null ? ["Trade value", formatStat(card.trade_value)] : null,
     card.value_tier ? ["Value tier", card.value_tier] : null,
   ].filter(Boolean);
   const skills = Array.isArray(card.skills) ? card.skills : [];
@@ -715,24 +719,25 @@ function PlayerCardSections({ card }) {
 function MediaAlertShell({ pop, children, onDismiss, onAction, actions = [], queueCount = 0 }) {
   const theme = resolveAlertTheme(pop);
   const source = pop.source_label || pop.title || "League Update";
-  const kindLabel = String(pop.kind || pop.type || "")
-    .replace(/_/g, " ")
-    .toUpperCase();
-  const showKind = kindLabel && kindLabel.toLowerCase() !== String(source).toLowerCase();
+  const day = /^\d{4}-\d{2}-\d{2}/.test(String(pop.calendar_iso || ""))
+    ? new Date(`${String(pop.calendar_iso).slice(0, 10)}T12:00:00`).toLocaleDateString("en-US", { month: "short", day: "numeric" })
+    : "";
+  // The news comes first. The player card stays open only when it is what the GM decides on (a claim).
+  const cardOpen = !pop.waiver_result && Boolean(pop.player_card?.waiver || pop.kind === "waiver");
+  const card = pop.player_card && (pop.player_card.age || pop.player_card.season || pop.player_card.waiver) ? <PlayerCardSections card={pop.player_card} /> : null;
 
   return (
     <div className={`media-alert media-alert--${theme} media-alert--v2 media-alert--free`}>
       <div className="media-alert__dateline">
         <span className="media-alert__source">{source}</span>
-        {showKind ? <span className="media-alert__dateline-part">{kindLabel}</span> : null}
-        {pop.calendar_iso ? <span className="media-alert__dateline-part">{pop.calendar_iso}</span> : null}
+        {day ? <span className="media-alert__dateline-part">{day}</span> : null}
         <button type="button" className="media-alert__close" onClick={onDismiss} aria-label="Dismiss alert">
           ×
         </button>
       </div>
 
       <div className="media-alert__hero-text">
-        <h3 className="media-alert__headline" id="showcase-popup-title">
+        <h3 className="media-alert__headline dd-title" id="showcase-popup-title">
           {pop.headline || pop.title || "Update"}
         </h3>
       </div>
@@ -740,7 +745,7 @@ function MediaAlertShell({ pop, children, onDismiss, onAction, actions = [], que
       {pop.trade_offer ? null : <AlertIdentity pop={pop} />}
 
       <div className="media-alert__body-scroll">
-        <PlayerCardSections card={pop.player_card} />
+        {cardOpen ? card : null}
         {false && pop.player_id && (!pop.player_card || Array.isArray(pop.player_card._errors)) ? (
           <p className="pa-diag">
             {!pop.player_card
@@ -749,6 +754,12 @@ function MediaAlertShell({ pop, children, onDismiss, onAction, actions = [], que
           </p>
         ) : null}
         {children}
+        {card && !cardOpen ? (
+          <details className="media-alert__more">
+            <summary>His season, skills and contract</summary>
+            {card}
+          </details>
+        ) : null}
       </div>
 
       {actions.length ? (
@@ -757,7 +768,7 @@ function MediaAlertShell({ pop, children, onDismiss, onAction, actions = [], que
             <button
               key={act.id}
               type="button"
-              className={`media-alert__action ${act.primary ? "is-primary" : ""}`}
+              className={`media-alert__action dd-btn ${act.primary ? "is-primary" : "dd-btn--secondary"}`}
               onClick={() => onAction(act)}
             >
               {act.label}
@@ -767,8 +778,8 @@ function MediaAlertShell({ pop, children, onDismiss, onAction, actions = [], que
       ) : null}
 
       <div className="media-alert__foot">
-        <button type="button" className="media-alert__continue is-primary" onClick={onDismiss}>
-          Continue →
+        <button type="button" className="media-alert__continue is-primary dd-btn" onClick={onDismiss}>
+          Continue
         </button>
       </div>
     </div>
@@ -933,15 +944,20 @@ function TradeCallBody({ pop, onDismiss, queueCount = 0 }) {
     if (openScreenAfterSim) openScreenAfterSim(SCREENS.TRADE, `Stopping after today's games to open the ${team.name || "trade"} call…`);
     else setScreen?.(SCREENS.TRADE);
   };
-  const decline = async () => {
+  const decline = () => {
+    // Close right away. Waiting on the server first (it saves the whole game) left the
+    // button looking dead for seconds, and a stale/expired call never closed at all if the
+    // request failed. The server drops the offer and its popup; an expired call just closes.
     if (busy) return;
     setBusy(true);
-    try {
-      if (offer.offer_id) await declineInboundTradeOffer(offer.offer_id);
-    } catch (e) {
-      // already gone — just close
+    const id = offer.offer_id;
+    if (id) {
+      Promise.resolve()
+        .then(() => declineInboundTradeOffer(id))
+        .catch(() => {
+          /* already gone: nothing to decline */
+        });
     }
-    setBusy(false);
     onDismiss();
   };
   return (
@@ -1130,11 +1146,11 @@ function StorylineBody({ pop, onDismiss, onDismissAllTrades, onAction, queuedTra
           : "Trade demand"
         : pop.kind === "waiver"
           ? pop.waiver_result?.status_label || "On waivers"
-          : hasGames
+          : hasGames && !Array.isArray(pop.facts)
           ? "Away from team"
           : pop.legal_severity === "major"
             ? "Under review"
-            : "Active",
+            : null,
     },
   ];
   if (pop.waiver_result && Array.isArray(pop.waiver_result.facts)) {
@@ -1142,6 +1158,7 @@ function StorylineBody({ pop, onDismiss, onDismissAllTrades, onAction, queuedTra
       if (f && f.label) stats.push({ label: f.label, value: f.value, sub: f.sub || "" });
     }
   }
+  if (Array.isArray(pop.facts)) stats.push(...pop.facts.filter((f) => f && f.label));
   if (demand) {
     stats.push({
       label: "Trade value",
@@ -1164,13 +1181,7 @@ function StorylineBody({ pop, onDismiss, onDismissAllTrades, onAction, queuedTra
       value: demand.destination_label || `${(demand.preferred_destinations || []).length || 0} teams`,
     });
   }
-  if (pop.cause || pop.cause_type) {
-    stats.push({
-      label: "Cause",
-      value: pop.cause ? String(pop.cause).slice(0, 72) : String(pop.cause_type || "").replace(/_/g, " "),
-    });
-  }
-  if (hasGames) {
+  if (hasGames && (!Array.isArray(pop.facts) || pop.return_date)) {
     stats.push({
       label: "Expected return",
       value: pop.return_estimate || `${pop.games_remaining} games`,
@@ -1184,7 +1195,7 @@ function StorylineBody({ pop, onDismiss, onDismissAllTrades, onAction, queuedTra
       pop.overall_delta != null ||
       pop.overall_before != null ||
       pop.base_overall != null ||
-      hasGames ||
+      (hasGames && !Array.isArray(pop.facts)) ||
       (Array.isArray(pop.impact_lines) && pop.impact_lines.length)
   );
 
@@ -1195,8 +1206,8 @@ function StorylineBody({ pop, onDismiss, onDismissAllTrades, onAction, queuedTra
     actions = [];
   } else {
     actions = [
-      { id: "storylines", label: "Open Storylines", primary: !demand },
-      { id: demand ? "tradehub" : "roster", label: demand ? "Open Trade Hub" : "View Player", primary: Boolean(demand) },
+      { id: "storylines", label: "Read the story", primary: !demand },
+      { id: demand ? "tradehub" : "roster", label: demand ? "Open the Trade Desk" : "Open roster", primary: Boolean(demand) },
     ];
   }
 
@@ -1210,14 +1221,14 @@ function StorylineBody({ pop, onDismiss, onDismissAllTrades, onAction, queuedTra
 
       {pop.cause ? (
         <section className="media-alert__section">
-          <h4 className="media-alert__section-title">Trigger / Cause</h4>
+          <h4 className="media-alert__section-title">Why</h4>
           <p className="media-alert__story">{pop.cause}</p>
         </section>
       ) : null}
 
       {Array.isArray(pop.trigger_reasons) && pop.trigger_reasons.length ? (
         <section className="media-alert__section">
-          <h4 className="media-alert__section-title">Why this story fired</h4>
+          <h4 className="media-alert__section-title">What set it off</h4>
           <ul className="media-alert__impact-list">
             {pop.trigger_reasons.map((row, idx) => (
               <li key={`${row.code || "trigger"}-${idx}`}>
@@ -1229,21 +1240,21 @@ function StorylineBody({ pop, onDismiss, onDismissAllTrades, onAction, queuedTra
         </section>
       ) : pop.trigger_reason ? (
         <section className="media-alert__section">
-          <h4 className="media-alert__section-title">Why this story fired</h4>
+          <h4 className="media-alert__section-title">What set it off</h4>
           <p className="media-alert__story">{String(pop.trigger_reason)}</p>
         </section>
       ) : null}
 
-      {pop.kind === "waiver" && pop.player_card && (pop.player_card.age || pop.player_card.waiver) ? null : (
+      {pop.kind === "waiver" && !pop.waiver_result && pop.player_card && (pop.player_card.age || pop.player_card.waiver) ? null : (
         <section className="media-alert__section">
-          <h4 className="media-alert__section-title">{demand ? "Demand" : "Story Report"}</h4>
+          <h4 className="media-alert__section-title">{demand ? "What he wants" : "What happened"}</h4>
           <p className="media-alert__story">{storyText}</p>
         </section>
       )}
 
       {demand ? (
         <section className="media-alert__section media-alert__section--impact">
-          <h4 className="media-alert__section-title">Trade Value Impact</h4>
+          <h4 className="media-alert__section-title">His trade value</h4>
           <OvrImpactBlock
             before={demand.value_before}
             after={demand.value_after}
@@ -1257,7 +1268,7 @@ function StorylineBody({ pop, onDismiss, onDismissAllTrades, onAction, queuedTra
         </section>
       ) : hasImpactContent ? (
         <section className="media-alert__section media-alert__section--impact">
-          <h4 className="media-alert__section-title">Franchise Impact</h4>
+          <h4 className="media-alert__section-title">What it means for you</h4>
           <OvrImpactBlock
             before={pop.overall_before ?? pop.base_overall}
             after={pop.overall_after ?? pop.effective_overall}
@@ -1282,7 +1293,7 @@ function StorylineBody({ pop, onDismiss, onDismissAllTrades, onAction, queuedTra
       ) : null}
 
       {pop.requires_decision ? (
-        <p className="media-alert__callout">A GM response may be required on the desk.</p>
+        <p className="media-alert__callout">He is waiting on your answer.</p>
       ) : null}
     </MediaAlertShell>
   );
@@ -1310,52 +1321,52 @@ function FaDecisionBody({ pop, onDismiss, onAction, queueCount = 0 }) {
         ]}
       />
       <section className="media-alert__section">
-        <h4 className="media-alert__section-title">Player Response</h4>
+        <h4 className="media-alert__section-title">What he said</h4>
         <p className="media-alert__story">{pop.body}</p>
       </section>
     </MediaAlertShell>
   );
 }
 
+const SEVERITY = { minor: "Minor", moderate: "Moderate", major: "Serious" };
+
+function gamesText(n) {
+  return n == null ? "Unknown" : `${n} ${Number(n) === 1 ? "game" : "games"}`;
+}
+
+/** What it is, how bad, how long, how it happened. */
+function injuryFacts({ type, tier, games, cause }) {
+  const t = String(tier || "").toLowerCase();
+  const what = String(type || "").replace(/_/g, " ");
+  const how = String(cause || "");
+  return [
+    { label: "Injury", value: what && what.toLowerCase() !== t && !/ injury$/i.test(what) ? what : null },
+    { label: "How bad", value: SEVERITY[t] || null },
+    { label: "Out", value: gamesText(games) },
+    { label: "How it happened", value: how ? how.charAt(0).toUpperCase() + how.slice(1) : null },
+  ];
+}
+
 function InjuryBody({ pop, onDismiss, onAction, queueCount = 0 }) {
-  const tier = String(pop.tier || "").toLowerCase();
-  const inj = pop.injury_type ? String(pop.injury_type) : "";
 
   return (
     <MediaAlertShell
       pop={{
         ...pop,
-        source_label: "Medical Desk Report",
+        source_label: "Injury",
+        headline: pop.games != null ? `${pop.player_name || "Player"} is out ${gamesText(pop.games)}` : pop.headline,
         theme: "warning",
       }}
       onDismiss={onDismiss}
       onAction={onAction}
       queueCount={queueCount}
       actions={[
-        { id: "roster", label: "View Player", primary: true },
-        { id: "storylines", label: "Open Storylines" },
+        { id: "lines", label: "Edit lines" },
+        { id: "roster", label: "Open roster" },
       ]}
     >
-      <FactList
-        facts={[
-          { label: "Severity", value: tier || null },
-          { label: "Timeline", value: pop.games != null ? `${pop.games} games` : null, sub: inj || "" },
-        ]}
-      />
-
-      <section className="media-alert__section">
-        <h4 className="media-alert__section-title">Medical Report</h4>
-        <p className="media-alert__story">
-          {pop.headline || `${pop.player_name || "Player"} injured`} — expected to miss{" "}
-          <strong>{pop.games != null ? pop.games : "multiple"}</strong> games.
-        </p>
-      </section>
-
-      <section className="media-alert__section media-alert__section--impact">
-        <h4 className="media-alert__section-title">Franchise Impact</h4>
-        <p className="media-alert__impact-line">Unavailable for listed games · depth chart stress</p>
-      </section>
-
+      <FactList facts={injuryFacts({ type: pop.injury_type, tier: pop.tier, games: pop.games, cause: pop.cause })} />
+      {pop.cover ? <p className="media-alert__callout">{pop.cover}</p> : null}
     </MediaAlertShell>
   );
 }
@@ -1399,10 +1410,19 @@ function LeagueNoticeBody({ pop }) {
     pop?.summary ||
     pop?.text ||
     "This league update is ready. Continue to return to the hub.";
+  const steps = Array.isArray(pop?.how_to) ? pop.how_to.filter(Boolean) : [];
   return (
     <div className="showcase-popup__notice">
       <p className="showcase-popup__notice-kicker">{kindLabel}</p>
       <p className="showcase-popup__notice-copy">{String(message)}</p>
+      {steps.length ? (
+        <div className="showcase-popup__howto">
+          <p className="showcase-popup__howto-title">How to do it</p>
+          <ol>
+            {steps.map((t, i) => <li key={i}>{String(t)}</li>)}
+          </ol>
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -1515,10 +1535,14 @@ function AllStarBody({ pop }) {
         </span>
         <span>{pop.team_b_label}</span>
       </div>
+      {pop.mvp && <p className="showcase-popup__highlight">MVP · {pop.mvp}</p>}
+      {pop.games?.length>1 && <details><summary>All-Star Challenge · Scores and skills</summary>
+        {pop.games.map((g,i)=><p key={i}>{g.a} {g.x} – {g.y} {g.b}</p>)}
+        {pop.skills.map(x=><p key={x.event}>{x.event} · {x.winner}</p>)}</details>}
       {ua.length ? (
         <p className="showcase-popup__highlight">Your players selected: {ua.join(", ")}</p>
       ) : (
-        <p className="showcase-popup__muted">No players from your NHL roster made this year&apos;s showcase.</p>
+        <p className="showcase-popup__muted">No players from your organization made this year&apos;s showcase.</p>
       )}
     </div>
   );
@@ -1558,7 +1582,29 @@ function decisionOptions(d) {
   return Array.isArray(d?.choices) ? d.choices : [];
 }
 
+/** Answers already sent, so a late server reply can't put the same question back on screen. */
+const answeredDecisions = new Set();
+
 function PermissionDecisionCard({ decision, onResolve }) {
+  const [sent, setSent] = useState("");
+  const [problem, setProblem] = useState("");
+  const lock = React.useRef(false);
+  const answer = useCallback(
+    async (choiceId) => {
+      if (lock.current) return;
+      lock.current = true;
+      setSent(choiceId);
+      setProblem("");
+      const res = await onResolve?.(decision.id, choiceId);
+      if (res && res.ok === false) {
+        setProblem(res.message || "That didn't go through. Try again.");
+        setSent("");
+        lock.current = false;
+      }
+    },
+    [decision.id, onResolve]
+  );
+  const injury = decision?.injury && decision.injury.type ? decision.injury : null;
   const options = decisionOptions(decision);
   const [area, tag] = decisionKicker(decision);
   const kind = String(decision?.kind || "").toLowerCase();
@@ -1573,12 +1619,12 @@ function PermissionDecisionCard({ decision, onResolve }) {
       const n = Number(e.key);
       if (Number.isInteger(n) && n >= 1 && n <= options.length) {
         e.preventDefault();
-        onResolve?.(decision.id, options[n - 1].id);
+        answer(options[n - 1].id);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [decision, options, onResolve]);
+  }, [options, answer]);
   return (
     <div className="showcase-popup pdc-wrap" role="dialog" aria-modal="true" aria-label={decision?.title || "Decision"}>
       <div className="showcase-popup__backdrop showcase-popup__backdrop--v2" aria-hidden="true" />
@@ -1591,25 +1637,87 @@ function PermissionDecisionCard({ decision, onResolve }) {
           <h2 className="pdc__title">{decision?.title || "Decision required"}</h2>
           {who && !String(decision?.title || "").includes(who) ? <p className="pdc__who">{who}</p> : null}
         </header>
+        {injury ? (
+          <dl className="pdc__facts">
+            {injuryFacts(injury).filter((f) => f.value).map((f) => (
+              <div key={f.label} className={f.label === "How it happened" ? "is-wide" : ""}>
+                <dt>{f.label}</dt>
+                <dd>{f.value}</dd>
+              </div>
+            ))}
+          </dl>
+        ) : null}
         <p className="pdc__body">{decision?.message || decision?.description || decision?.summary || "Choose before the day can advance."}</p>
         <div className={`pdc__options${options.length > 3 ? " is-grid" : ""}`}>
           {options.map((opt, i) => (
             <button
               key={opt.id}
               type="button"
-              className={`pdc__opt${opt.recommended ? " is-rec" : ""}`}
-              onClick={() => onResolve?.(decision.id, opt.id)}
+              className={`pdc__opt${opt.recommended ? " is-rec" : ""}${sent === opt.id ? " is-sent" : ""}`}
+              disabled={Boolean(sent)}
+              onClick={() => answer(opt.id)}
             >
               <em className="pdc__key" aria-hidden="true">{i + 1}</em>
               <span className="pdc__opt-copy">
                 <strong>{opt.label || opt.id}</strong>
                 {opt.effect_summary || opt.description ? <small>{opt.effect_summary || opt.description}</small> : null}
               </span>
-              {opt.recommended ? <span className="pdc__rec">Staff pick</span> : null}
+              {sent === opt.id ? (
+                <span className="pdc__rec">Working…</span>
+              ) : opt.recommended ? (
+                <span className="pdc__rec">Staff pick</span>
+              ) : null}
             </button>
           ))}
         </div>
+        {problem ? <p className="pdc__problem" role="alert">{problem}</p> : null}
         <footer className="pdc__foot">The sim waits until you choose.</footer>
+      </section>
+    </div>
+  );
+}
+
+/** Shown the moment a claim goes in: where you stand and what it does to your roster. */
+function ClaimReceipt({ receipt, onClose }) {
+  const close = React.useRef(null);
+  React.useEffect(() => {
+    close.current?.focus();
+    const onKey = (e) => e.key === "Escape" && onClose();
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+  return (
+    <div className="showcase-popup pdc-wrap" role="dialog" aria-modal="true" aria-label={receipt.headline}>
+      <div className="showcase-popup__backdrop showcase-popup__backdrop--v2" aria-hidden="true" onClick={onClose} />
+      <section className="pdc is-office">
+        <header className="pdc__head">
+          <div className="pdc__kicker">
+            <span className="pdc__chip">Waivers</span>
+          </div>
+          <h2 className="pdc__title">{receipt.headline}</h2>
+        </header>
+        {receipt.facts?.length ? (
+          <dl className="pdc__facts">
+            {receipt.facts.map((f) => (
+              <div key={f.label}>
+                <dt>{f.label}</dt>
+                <dd>
+                  {f.value}
+                  {f.sub ? <small>{f.sub}</small> : null}
+                </dd>
+              </div>
+            ))}
+          </dl>
+        ) : null}
+        {receipt.summary ? <p className="pdc__body">{receipt.summary}</p> : null}
+        {receipt.warning ? <p className="pdc__problem">{receipt.warning}</p> : null}
+        <div className="pdc__options">
+          <button ref={close} type="button" className="pdc__opt is-rec" onClick={onClose}>
+            <span className="pdc__opt-copy">
+              <strong>{receipt.failed ? "OK" : "Continue"}</strong>
+            </span>
+          </button>
+        </div>
       </section>
     </div>
   );
@@ -1617,7 +1725,7 @@ function PermissionDecisionCard({ decision, onResolve }) {
 
 export function ShowcasePopupLayer() {
   // Hold league pop-ups (waivers, injuries…) while a live game is on screen; they show after the game.
-  const [liveOn, setLiveOn] = React.useState(() => typeof document !== "undefined" && !!document.querySelector(".st-root"));
+  const [liveOn, setLiveOn] = React.useState(() => typeof document !== "undefined" && !!document.querySelector(".lg-root"));
   React.useEffect(() => {
     const on = (e) => setLiveOn(!!e?.detail);
     window.addEventListener("nhl-live-sim", on);
@@ -1626,9 +1734,15 @@ export function ShowcasePopupLayer() {
   const { franchiseState, onDismissShowcasePopups, setScreen, screen, resumeInterruptedSim, cancelSimResume, setStatsCentralTab, onResolveDecision, refreshFranchise, mergeFranchiseState } = useGameUI();
   const userTeamId = franchiseState?.user_team_id || franchiseState?.team?.team_id || "";
   const onTradeDesk = screen === SCREENS.TRADE;
+  // Once the season is over, alerts from it (a two-game injury in January, a waiver claim) are
+  // history: they used to stack up on top of every offseason event.
+  const seasonOver = ["offseason", "post_cup"].includes(String(franchiseState?.season_phase || franchiseState?.phase || "").toLowerCase());
+  const isLastSeasons = (p) =>
+    seasonOver && p.kind !== "player_death" && (p.kind === "injury" || p.kind === "waiver" || Boolean(p.calendar_iso));
   const rawQueue = (franchiseState?.pending_ui_popups || []).filter(
     (p) =>
       p &&
+      !isLastSeasons(p) &&
       !isFranchiseCinematicPopup(p) &&
       isImportantPopup(p, userTeamId) &&
       // Incoming trade calls don't stack on top of the Trade Desk; they come back on the next screen.
@@ -1652,6 +1766,12 @@ export function ShowcasePopupLayer() {
     : [...deathNotices, ...restQueue];
   const first = visiblePopups[0];
   const [flash, setFlash] = useState("");
+  const [receipt, setReceipt] = useState(null);
+  const closeReceipt = useCallback(() => {
+    const resume = receipt?.resume;
+    setReceipt(null);
+    if (resume) resumeInterruptedSim?.();
+  }, [receipt, resumeInterruptedSim]);
   // The alert built right after a sim can carry an incomplete player card (the waiver wire is still being
   // written while that response is built). Ask for fresh state once per alert; the next build has it all.
   const refreshedRef = React.useRef(new Set());
@@ -1679,14 +1799,37 @@ export function ShowcasePopupLayer() {
   }, [flash]);
 
   const queueLen = visiblePopups.length;
+  const dismissingRef = React.useRef(false);
   const dismiss = useCallback(() => {
-    if (!first) return;
+    if (!first || dismissingRef.current) return;
+    dismissingRef.current = true;
     const pid = String(first.id || first.popup_id || "").trim();
-    if (pid) onDismissShowcasePopups([pid]);
-    else onDismissShowcasePopups([`__drop_first__:${String(first.kind || "popup")}`]);
-    // Continue on the last alert of an interrupted multi-day sim resumes the remaining days.
-    if (queueLen <= 1) resumeInterruptedSim?.();
+    try {
+      if (pid) onDismissShowcasePopups([pid]);
+      else onDismissShowcasePopups([`__drop_first__:${String(first.kind || "popup")}`]);
+      // Continue on the last alert of an interrupted multi-day sim resumes the remaining days.
+      if (queueLen <= 1) resumeInterruptedSim?.();
+    } finally {
+      // Unlock on next tick so a resurrected identical alert can still be closed.
+      window.setTimeout(() => {
+        dismissingRef.current = false;
+      }, 320);
+    }
   }, [first, onDismissShowcasePopups, queueLen, resumeInterruptedSim]);
+
+  useEffect(() => {
+    dismissingRef.current = false;
+  }, [first?.id, first?.popup_id, first?.kind]);
+
+  const popupBlockingUi = Boolean(first) && !liveOn;
+  useEffect(() => {
+    if (!popupBlockingUi) {
+      document.body.classList.remove("showcase-popup-open");
+      return undefined;
+    }
+    document.body.classList.add("showcase-popup-open");
+    return () => document.body.classList.remove("showcase-popup-open");
+  }, [popupBlockingUi]);
 
   useEffect(() => {
     if (!first || liveOn) return undefined;
@@ -1698,11 +1841,12 @@ export function ShowcasePopupLayer() {
   }, [first, dismiss, liveOn]);
 
   const pendingDecisions = (Array.isArray(franchiseState?.pending_decisions) ? franchiseState.pending_decisions : [])
-    .filter((d) => d && decisionOptions(d).length);
+    .filter((d) => d && decisionOptions(d).length && !answeredDecisions.has(`${franchiseState?.session_id || ""}:${d.id}`));
   // A retirement talk stays on screen after he answers, until the GM closes it.
   const topDecision = pendingDecisions[0] || null;
   const topTalk = isRetirementDecision(topDecision) ? topDecision : null;
   const [heldTalk, setHeldTalk] = useState(null);
+  const [hearing, setHearing] = useState("");
   const onRetirementScreen = typeof document !== "undefined" && !!document.querySelector(".ret2-root");
   useEffect(() => {
     // The Retirements screen runs its own talk. Holding a copy here as well left a stale talk
@@ -1714,11 +1858,17 @@ export function ShowcasePopupLayer() {
     }
     if (topTalk && (!heldTalk || heldTalk.id !== topTalk.id)) setHeldTalk(topTalk);
   }, [topTalk, heldTalk, onRetirementScreen]);
+  // Every club is empty until the fantasy draft is done.
+  if (franchiseState?.fantasy_draft_pending) return <FantasyDraftRoom />;
+  if (franchiseState?.expansion_draft_pending) return <ExpansionDraftRoom />;
   // The GM was arrested: nothing else matters, the save is over.
   if (franchiseState?.cap_plot_game_over) {
     return <CapPlotGameOver info={franchiseState.cap_plot_game_over} onNewGame={() => setScreen?.(SCREENS.SETUP)} />;
   }
-  if (liveOn) return null;
+  // Naming the captain comes first at the start of a season; the news waits until that is done.
+  if (liveOn || (franchiseState?.captain_choice?.open && screen !== SCREENS.SIM_TRACKER)) return null;
+  if (hearing) return <ArbitrationRoom playerId={hearing} onClose={() => setHearing("")} onDone={() => { setHearing(""); refreshFranchise?.(); window.dispatchEvent(new Event("nhl-hearing-done")); }} />;
+  if (receipt) return <ClaimReceipt receipt={receipt} onClose={closeReceipt} />;
   // After a team disaster, your club rebuilds through the emergency draft before anything else.
   if (franchiseState?.disaster_draft_pending && !first) {
     return <DisasterDraftRoom onDone={() => refreshFranchise?.()} />;
@@ -1741,11 +1891,15 @@ export function ShowcasePopupLayer() {
     if (topTalk) return null;
     return (
       <PermissionDecisionCard
+        key={topDecision.id}
         decision={topDecision}
         onResolve={async (did, cid) => {
-          await onResolveDecision?.(did, cid);
+          const res = await onResolveDecision?.(did, cid);
+          if (res && res.ok === false) return res;
+          answeredDecisions.add(`${franchiseState?.session_id || ""}:${did}`);
           // Last thing on the desk answered (and no alerts left behind it): pick the paused sim back up.
-          if (!visiblePopups.length && pendingDecisions.length <= 1) resumeInterruptedSim?.();
+          if (!visiblePopups.length && !(res?.left > 0)) resumeInterruptedSim?.();
+          return res;
         }}
       />
     );
@@ -1776,6 +1930,7 @@ export function ShowcasePopupLayer() {
   };
 
   const handleAction = (act) => {
+    if (!act || dismissingRef.current) return;
     // Going to another screen to act on the alert ends the paused sim; a waiver claim
     // is answered in place, so the sim may still resume.
     if (act.id === "waiver_claim") {
@@ -1786,17 +1941,30 @@ export function ShowcasePopupLayer() {
       const name = first.player_name || first.name || "player";
       const popId = String(first.id || first.popup_id || "").trim();
       const wasLast = queueLen <= 1;
+      dismissingRef.current = true;
       if (popId) onDismissShowcasePopups([popId]);
       else onDismissShowcasePopups([`__drop_first__:${String(first.kind || "popup")}`]);
       claimWaiverPlayer(pid, true)
         .then((r) => {
-          if (r?.already_yours) setFlash(r.reason);
-          else if (r?.ok) setFlash(`Claim placed on ${name}. You'll get a result alert when the 24h window closes.`);
-          else setFlash(r?.reason || "Claim failed");
+          const ok = r?.ok && !r.already_yours;
+          setReceipt({
+            headline: ok ? `Claim in on ${name}` : `No claim on ${name}`,
+            summary: ok ? "You get the answer when the waiver window closes." : r?.reason || "The claim didn't go through.",
+            failed: !ok,
+            ...(ok ? r.receipt : null),
+            resume: wasLast,
+          });
         })
-        .catch((e) => setFlash(e?.message || "Claim failed"))
+        .catch((e) =>
+          setReceipt({
+            headline: `No claim on ${name}`,
+            summary: e?.response?.data?.detail || e?.message || "The claim didn't go through.",
+            failed: true,
+            resume: wasLast,
+          })
+        )
         .finally(() => {
-          if (wasLast) resumeInterruptedSim?.();
+          dismissingRef.current = false;
         });
       return;
     }
@@ -1806,10 +1974,69 @@ export function ShowcasePopupLayer() {
     else if (act.id === "storylines") setScreen?.(SCREENS.STORYLINES);
     else if (act.id === "roster") setScreen?.(SCREENS.ROSTER);
     else if (act.id === "calendar") setScreen?.(SCREENS.CALENDAR);
+    else if (act.id === "negotiations") setScreen?.(SCREENS.NEGOTIATIONS);
     else if (act.id === "season_hub") setScreen?.(SCREENS.SEASON_HUB);
     else if (act.id === "tradehub") setScreen?.(SCREENS.TRADE);
     else if (act.id === "lines") setScreen?.(SCREENS.EDIT_LINES);
     else if (act.id === "freeagency") setScreen?.(SCREENS.FREE_AGENCY);
+    else if (act.id === "open_film") {
+      setLegacyFocus({ section: "films" });
+      try {
+        sessionStorage.setItem("film-open", "latest");
+      } catch {
+        /* storage off */
+      }
+      setScreen?.(SCREENS.LEGACY_HALL);
+    }
+    else if (act.id === "open_building") {
+      try {
+        sessionStorage.setItem("gmo-tab", "building");
+      } catch {
+        /* storage off */
+      }
+      setScreen?.(SCREENS.GM_OFFICE);
+    }
+    else if (act.id === "open_hearing") setHearing(String(act.player_id || first.player_id || ""));
+    else if (act.id === "open_people" || act.id === "open_race" || act.id === "open_hindsight" || act.id === "open_medical" || act.id === "open_family" || act.id === "open_after" || act.id === "open_room" || act.id === "open_school" || act.id === "open_rival" || act.id === "open_tradition" || act.id === "open_rumour" || act.id === "open_plays" || act.id === "open_panel" || act.id === "open_tapes" || act.id === "open_allstar" || act.id === "open_naming" || act.id === "open_ebug" || act.id === "open_book" || act.id === "open_rookies" || act.id === "open_sale" || act.id === "open_rules" || act.id === "open_abroad" || act.id === "open_long" || act.id === "open_exit" || act.id === "open_blood" || act.id === "open_last" || act.id === "open_poll") {
+      try {
+        sessionStorage.setItem("gmo-tab", { open_race: "race", open_hindsight: "hindsight", open_medical: "medical", open_family: "families", open_after: "after", open_room: "room", open_school: "school", open_rival: "rival", open_tradition: "tradition", open_rumour: "rumour", open_plays: "plays", open_panel: "panel", open_tapes: "tapes", open_allstar: "allstar", open_naming: "naming", open_ebug: "ebug", open_book: "book", open_rookies: "rookies", open_sale: "sale", open_rules: "house", open_abroad: "abroad", open_long: "long", open_exit: "exit", open_blood: "blood", open_last: "last", open_poll: "poll" }[act.id] || "people");
+      } catch {
+        /* storage off */
+      }
+      setScreen?.(SCREENS.GM_OFFICE);
+    }
+    else if (act.id === "open_agents") {
+      try {
+        sessionStorage.setItem("gmo-tab", "agents");
+      } catch {
+        /* storage off */
+      }
+      setScreen?.(SCREENS.GM_OFFICE);
+    }
+    else if (act.id === "open_country") {
+      try {
+        sessionStorage.setItem("gmo-tab", "country");
+      } catch {
+        /* storage off */
+      }
+      setScreen?.(SCREENS.GM_OFFICE);
+    }
+    else if (act.id === "open_job") {
+      try {
+        sessionStorage.setItem("gmo-tab", "job");
+      } catch {
+        /* storage off */
+      }
+      setScreen?.(SCREENS.GM_OFFICE);
+    }
+    else if (act.id === "open_coaches") {
+      try {
+        sessionStorage.setItem("gmo-tab", "coaches");
+      } catch {
+        /* storage off */
+      }
+      setScreen?.(SCREENS.GM_OFFICE);
+    }
     else if (act.id === "open_europe") setScreen?.(SCREENS.EUROPE);
     else if (act.id === "open_design_studio") {
       try {
@@ -1845,35 +2072,32 @@ export function ShowcasePopupLayer() {
         className="showcase-popup__backdrop showcase-popup__backdrop--v2"
         aria-hidden
         onClick={isObituary ? undefined : dismiss}
-        onKeyDown={(event) => {
-          if (event.key === "Enter" || event.key === " ") dismiss();
-        }}
-        role="button"
-        tabIndex={-1}
       />
       <div
-        className={`showcase-popup__panel showcase-popup__panel--v2 ${isMediaAlert ? "showcase-popup__panel--media" : ""} ${isTradeAlert ? "showcase-popup__panel--trade-wire" : ""} ${isObituary ? "showcase-popup__panel--obituary" : ""} ${first?.player_card && (first.player_card.age || first.player_card.waiver || first.player_card.season) ? "showcase-popup__panel--card" : ""} showcase-popup__panel--${theme}`}
+        className={`showcase-popup__panel showcase-popup__panel--v2 ${isMediaAlert ? "showcase-popup__panel--media dd-box" : ""} ${isTradeAlert ? "showcase-popup__panel--trade-wire" : ""} ${isObituary ? "showcase-popup__panel--obituary" : ""} ${first?.player_card && (first.player_card.age || first.player_card.waiver || first.player_card.season) ? "showcase-popup__panel--card" : ""} showcase-popup__panel--${theme}`}
         role="dialog"
         aria-modal="true"
         aria-labelledby="showcase-popup-title"
         onMouseDown={(event) => event.stopPropagation()}
+        onClick={(event) => event.stopPropagation()}
+        onPointerDown={(event) => event.stopPropagation()}
       >
         {visiblePopups.length > 1 || flash ? (
           <div className="alert-queue-bar">
             {visiblePopups.length > 1 ? (
               <span className="alert-queue-bar__count">
-                Alert <strong>1</strong> of {visiblePopups.length}
+                <strong>{visiblePopups.length - 1}</strong> more after this
               </span>
             ) : null}
             {flash ? <span className="alert-queue-bar__flash">{flash}</span> : null}
             <span className="alert-queue-bar__spacer" />
             {tradeQueueIds.length > 1 ? (
-              <button type="button" className="alert-queue-bar__btn" onClick={dismissAllTrades}>
+              <button type="button" className="alert-queue-bar__btn dd-btn dd-btn--secondary" onClick={dismissAllTrades}>
                 Clear trades ({tradeQueueIds.length})
               </button>
             ) : null}
             {visiblePopups.length > 1 ? (
-              <button type="button" className="alert-queue-bar__btn" onClick={dismissAll}>
+              <button type="button" className="alert-queue-bar__btn dd-btn dd-btn--secondary" onClick={dismissAll}>
                 Dismiss all
               </button>
             ) : null}
@@ -1916,7 +2140,24 @@ export function ShowcasePopupLayer() {
         </div>
         {!isMediaAlert ? (
           <footer className="showcase-popup__foot">
-            <span />
+            {/* League notices with a job to do (outdoor-game jersey, jersey release) carry action
+                buttons; they used to render only "Continue", so the way to the Design Studio was hidden. */}
+            {Array.isArray(first.actions) && first.actions.some((a) => a && a.id) ? (
+              <div className="showcase-popup__actions">
+                {first.actions.filter((a) => a && a.id).map((act) => (
+                  <button
+                    key={act.id}
+                    type="button"
+                    className={`showcase-popup__btn showcase-popup__btn--action${act.primary ? " is-primary" : ""}`}
+                    onClick={() => handleAction(act)}
+                  >
+                    {act.label || act.id}
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <span />
+            )}
             <button type="button" className="showcase-popup__btn" onClick={dismiss}>
               Continue
             </button>

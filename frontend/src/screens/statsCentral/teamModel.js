@@ -15,6 +15,12 @@ export const TEAM_STAT_VIEWS = [
     defaultDir: "desc",
   },
   {
+    id: "roster",
+    label: "Club",
+    defaultSort: "pts",
+    defaultDir: "desc",
+  },
+  {
     id: "overall",
     label: "Overall",
     defaultSort: "points",
@@ -1173,6 +1179,7 @@ export function getTeamColumnDefinitions({
 
 export const TEAM_VIEW_GROUP = {
   standings: "table",
+  roster: "table",
   overall: "basic",
   offense: "basic",
   defense: "basic",

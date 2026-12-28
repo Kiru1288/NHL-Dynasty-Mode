@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import PlayerHeadshot from "../../PlayerHeadshot";
+import "./Social.css";
 import { getSocialFeed, reactToSocialPost } from "../../../services/franchiseService";
 
 const arr = (v) => (Array.isArray(v) ? v : []);
@@ -14,6 +15,7 @@ export function formatFollowers(n) {
 
 function initials(name) {
   return s(name)
+    .replace(/[^\p{L}\p{N}\s]/gu, " ")
     .split(/\s+/)
     .filter(Boolean)
     .slice(0, 2)
@@ -21,18 +23,6 @@ function initials(name) {
     .join("")
     .toUpperCase() || "?";
 }
-
-const PERSONA_TONE = {
-  "Loose cannon": "hot",
-  "Hype man": "hype",
-  "PR-trained": "cool",
-  "Family guy": "warm",
-  "Meme lord": "hype",
-  "Cryptic poster": "dim",
-  "Lifestyle account": "warm",
-  Lurker: "dim",
-  "All business": "cool",
-};
 
 const INCIDENT_LABEL = {
   rant: "Late-night rant",
@@ -171,8 +161,11 @@ function Attachments({ attach }) {
   return null;
 }
 
-/** One Puckr post. Clickable only when there's something to open (story or player). */
-export function SocialPostCard({ post, index = 0, onOpen, onAuthor }) {
+const ROLE = { fan: "Fan", burner: "Anonymous", meme: "Joke account", agent: "Agent", beat: "Reporter", insider: "Reporter", media: "Reporter", stats: "Stats desk", official: "League" };
+
+/** One item from the feed. Reporters, clubs and stats desks read as a news story with a headline;
+ *  fans and players read as a short quote. Clickable only when there's something to open. */
+export function SocialPostCard({ post, lead = false, onOpen, onAuthor }) {
   const [reveal, setReveal] = useState(false);
   const clickable = Boolean(post.storyId || (post.authorPlayerId && onAuthor));
   const handleClick = () => {
@@ -180,71 +173,54 @@ export function SocialPostCard({ post, index = 0, onOpen, onAuthor }) {
     else if (post.authorPlayerId) onAuthor?.(post.authorPlayerId);
   };
   const isPlayer = post.authorType === "player";
+  const voice = isPlayer || ["fan", "burner", "meme", "agent"].includes(post.authorType) || post.kind === "player_burner";
   const hidden = post.deleted && !reveal;
-  const classes = [
-    "sl-post",
-    "psx-post",
-    clickable ? "is-clickable" : "",
-    isPlayer ? "is-player" : "",
-    post.kind === "player_burner" ? "is-burner" : "",
-    post.kind === "player_rant" ? "is-rant" : "",
-    post.deleted ? "is-deleted" : "",
-  ].filter(Boolean).join(" ");
-  return (
-    <article
-      className={classes}
-      style={{ animationDelay: `${Math.min(index, 10) * 24}ms` }}
-      role={clickable ? "button" : undefined}
-      tabIndex={clickable ? 0 : undefined}
-      onClick={clickable ? handleClick : undefined}
-      onKeyDown={clickable ? (e) => { if (e.key === "Enter") handleClick(); } : undefined}
-    >
-      <div className="sl-post__head">
-        <Avatar avatar={post.authorAvatar} playerId={post.authorPlayerId} name={post.name} color={post.color} />
-        <strong>{post.name}</strong>
-        {post.verified ? <span className="sl-post__verified">✓</span> : null}
-        <span>{post.handle}</span>
-        {post.personaLabel ? (
-          <span className={`psx-chip psx-chip--${PERSONA_TONE[post.personaLabel] || "dim"}`}>{post.personaLabel}</span>
-        ) : post.badge && post.badge !== "fan" ? (
-          <span className="sl-post__badge">{post.badge}</span>
-        ) : null}
-        <em>{post.age}{post.time ? ` · ${post.time}` : ""}</em>
-      </div>
-      {isPlayer && post.followers ? <div className="psx-sub">{formatFollowers(post.followers)} followers</div> : null}
-      {post.kind === "player_burner" ? (
-        <div className="psx-sub psx-sub--burner">
-          Anonymous account{post.burnerSuspicion ? ` · sleuths ${post.burnerSuspicion}% sure who runs it` : ""}
-        </div>
-      ) : null}
-      {hidden ? (
-        <div className="psx-deleted">
-          <span>This post was deleted. {post.deletedNote ? `(${post.deletedNote.toLowerCase()})` : ""}</span>
-          <button type="button" className="psx-linkbtn" onClick={(e) => { e.stopPropagation(); setReveal(true); }}>
-            See the screenshot
-          </button>
-        </div>
-      ) : (
-        <p className={post.deleted ? "psx-ghost" : ""}>{post.text}</p>
-      )}
+  const headline = post.headline || post.related || post.text;
+  const deck = post.headline ? post.deck : post.text !== headline ? post.text : "";
+  const when = [post.age, post.time].filter(Boolean).join(", ");
+  const extras = (
+    <>
       <QuoteCard quote={post.quote} />
       <EvidenceCard card={post.evidenceCard} />
       <Attachments attach={post.attach} />
-      {post.beef ? <div className="psx-beef">🥊 Beef with {post.beef.with_name}</div> : null}
-      <div className="sl-post__meta">
-        {post.related && post.related !== post.text && !post.text.includes(post.related) ? <span className="sl-post__related">{post.related}</span> : null}
-        {post.cred && post.cred !== "social" ? <span>{post.cred}</span> : null}
-        {post.ratioed ? <span className="psx-chip psx-chip--hot">ratioed</span> : null}
-        {post.likes != null ? (
-          <>
-            <span className="is-rep">{Number(post.replies || 0).toLocaleString()} replies</span>
-            <span className="is-rt">{Number(post.reposts || 0).toLocaleString()} reposts</span>
-            <span className="is-like">{Number(post.likes || 0).toLocaleString()} likes</span>
-          </>
-        ) : null}
-      </div>
+    </>
+  );
+  const foot = (
+    <>
+      {post.beef ? <p className="sn-note">Feuding with {post.beef.with_name}</p> : null}
+      {post.ratioed ? <p className="sn-note">More people argued with this than liked it</p> : null}
       {post.reactions && post.id && !post.fallback ? <ReactionRow post={post} /> : null}
       <Replies replies={post.threadReplies} />
+    </>
+  );
+  const link = clickable ? { role: "button", tabIndex: 0, onClick: handleClick, onKeyDown: (e) => { if (e.key === "Enter" && e.target === e.currentTarget) handleClick(); } } : {};
+  if (!voice) {
+    return (
+      <article className={`dk sn-story ${lead ? "is-lead" : ""} ${clickable ? "is-link" : ""}`} {...link}>
+        <span className="sn-tag">{post.section || "News"}</span>
+        <h4>{headline}</h4>
+        {deck ? <p>{deck}</p> : null}
+        {extras}
+        <p className="sn-by">{[post.name, post.outlet && post.outlet !== post.name ? post.outlet : "", when].filter(Boolean).join(" · ")}</p>
+        {foot}
+      </article>
+    );
+  }
+  return (
+    <article className={`dk sn-voice ${isPlayer ? "is-player" : ""} ${clickable ? "is-link" : ""}`} {...link}>
+      <div className="sn-voice__who">
+        <Avatar avatar={post.authorAvatar} playerId={post.authorPlayerId} name={post.name} color={post.color} size="xs" />
+        <div>
+          <b>{post.name}</b>
+          <small>{[post.personaLabel || (isPlayer ? "Player" : ROLE[post.authorType]) || "Fan", isPlayer && post.followers ? `${formatFollowers(post.followers)} followers` : "", when].filter(Boolean).join(" · ")}</small>
+        </div>
+      </div>
+      {hidden ? (
+        <p className="sn-gone">This post was deleted. <button type="button" onClick={(e) => { e.stopPropagation(); setReveal(true); }}>See the screenshot</button></p>
+      ) : <p className={post.deleted ? "is-gone" : ""}>{post.text}</p>}
+      {post.kind === "player_burner" && post.burnerSuspicion ? <p className="sn-note">Fans are {post.burnerSuspicion}% sure who runs this account</p> : null}
+      {extras}
+      {foot}
     </article>
   );
 }
@@ -332,6 +308,10 @@ export function mapFeedPost(p) {
     verified: Boolean(p.verified),
     age: s(p.calendar_iso).slice(5),
     text: s(p.text),
+    headline: s(p.headline),
+    deck: s(p.deck),
+    section: s(p.section),
+    outlet: s(p.outlet),
     likes: p.likes,
     reposts: p.reposts,
     replies: p.replies,
@@ -400,7 +380,7 @@ export function EventMediaBar({ event = "draft", rev = 0, userTeamId = "", title
   return (
     <section className={`evmb${open ? " is-open" : ""} ${className}`}>
       <button type="button" className="evmb__head" onClick={() => setOpen((v) => !v)}>
-        <span className="evmb__live">LIVE</span>
+        {event !== "wjc" && <span className="evmb__live">LIVE</span>}
         <strong>{title || EVENT_BAR_LABEL[event] || "Media"}</strong>
         {fresh > 0 && !open ? <em>{fresh} new</em> : null}
         <i>{open ? "Hide" : "Show"}</i>
@@ -416,7 +396,7 @@ export function EventMediaBar({ event = "draft", rev = 0, userTeamId = "", title
           {error ? <p className="evmb__note">{error}</p> : null}
           {!error && !shown.length ? <p className="evmb__note">{loading ? "Loading the feed…" : "Nothing posted yet. Reactions show up here as it happens."}</p> : null}
           <div className="evmb__list">
-            {shown.map((post, i) => <SocialPostCard key={post.id} post={post} index={i} />)}
+            {shown.map((post) => <SocialPostCard key={post.id} post={post} />)}
           </div>
         </div>
       ) : null}
@@ -424,125 +404,55 @@ export function EventMediaBar({ event = "draft", rev = 0, userTeamId = "", title
   );
 }
 
-function Meter({ value, tone = "gold" }) {
-  const v = Math.max(0, Math.min(100, Number(value) || 0));
-  return (
-    <span className={`psx-meter psx-meter--${tone}`}>
-      <i style={{ width: `${v}%` }} />
-    </span>
-  );
-}
-
-/** Right rail for Puckr: your players' accounts, burner watch and the incident log. */
+/** Your players' accounts, with anything you should act on first, and the recent incidents. */
 export function PlayerSocialRail({ summary, onMeet, onAuthor, activeAuthor }) {
-  const [tab, setTab] = useState("room");
-  const [allAccounts, setAllAccounts] = useState(false);
-  const accountsAll = arr(summary?.accounts);
-  // Flagged accounts first, then the rest; the rail shows a handful so it never needs an inner scrollbar.
-  const ROOM_LIMIT = 6;
-  const accountsSorted = [...accountsAll].sort((a, b) => {
-    const fa = a.incident && !a.incident.handled && a.incident.kind !== "guarantee_win" ? 1 : 0;
-    const fb = b.incident && !b.incident.handled && b.incident.kind !== "guarantee_win" ? 1 : 0;
-    return fb - fa;
-  });
-  const accounts = allAccounts ? accountsSorted : accountsSorted.slice(0, ROOM_LIMIT);
-  const watch = arr(summary?.burner_watch);
+  const [all, setAll] = useState(false);
+  const live = (a) => (a.incident && !a.incident.handled && a.incident.kind !== "guarantee_win" ? a.incident : null);
+  const accounts = [...arr(summary?.accounts)].sort((a, b) => Number(Boolean(live(b))) - Number(Boolean(live(a))));
   const incidents = arr(summary?.incidents);
-  const flagged = accountsAll.filter((a) => a.incident && !a.incident.handled && a.incident.kind !== "guarantee_win");
+  const flagged = accounts.filter(live).length;
   return (
-    <div className="sl-panel psx-rail">
-      <div className="psx-tabs">
-        {[
-          ["room", `Your room${flagged.length ? ` · ${flagged.length}` : ""}`],
-          ["burners", `Burner watch${watch.length ? ` · ${watch.length}` : ""}`],
-          ["log", "Incidents"],
-        ].map(([id, label]) => (
-          <button key={id} type="button" className={tab === id ? "is-active" : ""} onClick={() => setTab(id)}>{label}</button>
-        ))}
-      </div>
-
-      {tab === "room" ? (
-        <div className="psx-list">
-          {accounts.length ? accounts.map((a) => {
-            const inc = a.incident && !a.incident.handled && a.incident.kind !== "guarantee_win" ? a.incident : null;
-            return (
-              <div key={a.player_id} className={`psx-acct${inc ? " has-incident" : ""}${activeAuthor === a.player_id ? " is-active" : ""}`}>
-                <button type="button" className="psx-acct__main" onClick={() => onAuthor?.(a.player_id)} title="Show his posts">
-                  <Avatar avatar={a.avatar} playerId={a.player_id} name={a.name} size="xs" />
-                  <div>
-                    <strong>{a.name}</strong>
-                    <small>{a.handle} · {formatFollowers(a.followers)}</small>
-                  </div>
-                  <span className={`psx-chip psx-chip--${PERSONA_TONE[a.persona] || "dim"}`}>{a.persona}</span>
-                </button>
-                <div className="psx-acct__bars">
-                  <label>Fans <Meter value={a.fan_sentiment} tone={a.fan_sentiment < 40 ? "red" : "green"} /></label>
-                  <label>Media heat <Meter value={a.media_stress} tone={a.media_stress > 65 ? "red" : "gold"} /></label>
+    <>
+      <section className="sn-box">
+        <h3>Your players online</h3>
+        {flagged ? <p className="sn-alert">{flagged} player{flagged === 1 ? "" : "s"} caused trouble. Talk to {flagged === 1 ? "him" : "them"}.</p> : null}
+        {(all ? accounts : accounts.slice(0, 6)).map((a) => {
+          const inc = live(a);
+          return (
+            <div key={a.player_id} className={`sn-acct ${inc ? "is-hot" : ""} ${activeAuthor === a.player_id ? "is-on" : ""}`}>
+              <button type="button" className="sn-acct__who" onClick={() => onAuthor?.(a.player_id)}>
+                <Avatar avatar={a.avatar} playerId={a.player_id} name={a.name} size="xs" />
+                <span><b>{a.name}</b><small>{a.persona} · {formatFollowers(a.followers)} followers</small></span>
+              </button>
+              <dl>
+                <div><dt>Fans like him</dt><dd className={a.fan_sentiment < 40 ? "is-bad" : ""}>{Math.round(Number(a.fan_sentiment) || 0)}</dd></div>
+                <div><dt>Media stress</dt><dd className={a.media_stress > 65 ? "is-bad" : ""}>{Math.round(Number(a.media_stress) || 0)}</dd></div>
+              </dl>
+              {a.posting_ban ? <p className="sn-note">You banned him from posting</p> : null}
+              {inc ? (
+                <div className="sn-acct__inc">
+                  <b>{INCIDENT_LABEL[inc.kind] || "Trouble online"}</b>
+                  {inc.text ? <p>{s(inc.text).slice(0, 140)}</p> : null}
+                  <button type="button" className="dk-btn is-main" onClick={() => onMeet?.(a.player_id)}>Call him in</button>
                 </div>
-                {a.posting_ban ? <div className="psx-ban">📵 Posting ban in effect</div> : null}
-                {inc ? (
-                  <div className="psx-incident">
-                    <span>⚠ {INCIDENT_LABEL[inc.kind] || "Social incident"}</span>
-                    {inc.text ? <q>{s(inc.text).slice(0, 110)}</q> : null}
-                    <button type="button" className="psx-meet" onClick={() => onMeet?.(a.player_id)}>Call him in</button>
-                  </div>
-                ) : null}
-              </div>
-            );
-          }) : <p className="sl-decision-empty">No accounts yet. Sim a day.</p>}
-          {accountsAll.length > ROOM_LIMIT ? (
-            <button type="button" className="bbd-railmore" onClick={() => setAllAccounts((v) => !v)}>
-              {allAccounts ? "Show fewer" : `Show all ${accountsAll.length} accounts`}
-            </button>
-          ) : null}
-        </div>
-      ) : null}
-
-      {tab === "burners" ? (
-        <div className="psx-list">
-          <p className="psx-note">Anonymous accounts that know too much. Fan sleuths are building cases; sometimes they have the wrong guy.</p>
-          {watch.length ? watch.map((b) => (
-            <div key={b.handle} className={`psx-burner${b.unmasked ? " is-unmasked" : ""}${b.is_user_team ? " is-mine" : ""}`}>
-              <div className="psx-burner__head">
-                <strong>{b.handle}</strong>
-                {b.is_user_team ? <span className="psx-chip psx-chip--hot">your team</span> : null}
-                <em>{b.posts} posts</em>
-              </div>
-              {b.unmasked ? (
-                <div className="psx-burner__verdict">UNMASKED: <b>{b.owner_name}</b></div>
-              ) : (
-                <>
-                  <label className="psx-burner__meter">Case strength <Meter value={b.suspicion} tone={b.suspicion >= 70 ? "red" : "gold"} /><b>{b.suspicion}%</b></label>
-                  {b.accused_name ? (
-                    <div className="psx-burner__suspect">
-                      <Avatar avatar={b.accused_avatar} playerId={b.accused_id} name={b.accused_name} size="xs" />
-                      <span>Sleuths suspect <b>{b.accused_name}</b></span>
-                    </div>
-                  ) : <small className="psx-note">No suspect yet.</small>}
-                </>
-              )}
-              {arr(b.evidence).length ? (
-                <ul>{arr(b.evidence).map((e) => <li key={e}>{e}</li>)}</ul>
               ) : null}
             </div>
-          )) : <p className="sl-decision-empty">No burner cases open. Yet.</p>}
-        </div>
-      ) : null}
-
-      {tab === "log" ? (
-        <div className="psx-list">
-          {incidents.length ? incidents.map((i, idx) => (
-            <div key={`${i.player_id}-${i.kind}-${idx}`} className={`psx-log${i.is_user_team ? " is-mine" : ""}`}>
+          );
+        })}
+        {!accounts.length ? <p className="dk-none">Play a day and their posts show up here.</p> : null}
+        {accounts.length > 6 ? <button type="button" className="dk-btn" onClick={() => setAll((v) => !v)}>{all ? "Show fewer" : `Show all ${accounts.length}`}</button> : null}
+      </section>
+      {incidents.length ? (
+        <section className="sn-box">
+          <h3>Recent trouble</h3>
+          {incidents.slice(0, 8).map((i, idx) => (
+            <div key={`${i.player_id}-${i.kind}-${idx}`} className="sn-inc">
               <Avatar avatar={i.avatar} playerId={i.player_id} name={i.player_name} size="xs" />
-              <div>
-                <strong>{i.player_name}</strong>
-                <small>{INCIDENT_LABEL[i.kind] || i.kind} · {s(i.iso).slice(5)}</small>
-                <span className="psx-sev">{"●".repeat(Math.max(1, Number(i.severity) || 1))}</span>
-              </div>
+              <span><b>{i.player_name}</b><small>{INCIDENT_LABEL[i.kind] || i.kind}{i.is_user_team ? " · Your team" : ""}</small></span>
             </div>
-          )) : <p className="sl-decision-empty">Quiet night online.</p>}
-        </div>
+          ))}
+        </section>
       ) : null}
-    </div>
+    </>
   );
 }

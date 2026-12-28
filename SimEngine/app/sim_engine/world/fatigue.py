@@ -41,11 +41,13 @@ def add_game_load(
     travel_bonus: float = 0.0,
     ice_time_proxy: float = 1.0,
     durability_fatigue_mult: float = 1.0,
+    overload_min: float = 0.0,
 ) -> None:
     from app.sim_engine.world import durability as world_durability
 
     world_durability.init_player_durability(player)
-    base = 2.4 + 1.1 * float(ice_time_proxy)
+    # Minutes past a normal heavy night (20 for a forward, 24 for a defenceman) cost extra.
+    base = 2.4 + 1.1 * float(ice_time_proxy) + 1.0 * max(0.0, float(overload_min))
     if back_to_back:
         base += 5.5
     base += float(travel_bonus) * 18.0
@@ -58,7 +60,9 @@ def rest_decay(player: Any, off_days: int, low_usage: bool = False) -> None:
     if off_days <= 0:
         return
     f = get_fatigue(player)
-    rec = 3.8 * off_days * (1.25 if low_usage else 1.0)
+    # Recovery grows with how tired he is, so a heavy workload settles at a high level
+    # (instead of climbing to 100) and a normal one stays fresh.
+    rec = (3.8 + 0.04 * f) * off_days * (1.25 if low_usage else 1.0)
     set_fatigue(player, max(0.0, f - rec))
 
 
@@ -96,10 +100,24 @@ def goalie_workload_drag(team: Any) -> float:
     return min(0.035, drag)
 
 
+def team_minutes_weighted_fatigue(team: Any) -> float:
+    """Fatigue weighted by who plays the minutes: worn-out top liners count for more than
+    a rested fourth-liner. Falls back to the plain roster average before any game."""
+    roster = [p for p in (getattr(team, "roster", None) or []) if not getattr(p, "retired", False) and not _is_sidelined(p)]
+    num = den = 0.0
+    for p in roster:
+        w = float(getattr(p, "_gm_load_w", 0.0) or 0.0)
+        if w <= 0:
+            continue
+        num += w * get_fatigue(p)
+        den += w
+    return num / den if den > 0 else team_avg_fatigue(team)
+
+
 def team_fatigue_strength_factor(team: Any) -> float:
     """Aggregate team drag from fatigue and goalie workload (~0.92–1.0)."""
-    avg = team_avg_fatigue(team)
-    skaters = max(0.95, 1.0 - 0.00035 * avg - 0.0004 * max(0.0, avg - 45.0))
+    avg = team_minutes_weighted_fatigue(team)
+    skaters = max(0.94, 1.0 - 0.00035 * avg - 0.0006 * max(0.0, avg - 40.0))
     return skaters * (1.0 - goalie_workload_drag(team))
 
 
@@ -134,12 +152,35 @@ def tick_roster_fatigue_for_game(
     travel = world_calendar.travel_fatigue_bonus(team_id, day, schedule) if schedule else 0.0
     k = max(6, min(len(roster), 12))
     picked = rng.sample(roster, k=min(k, len(roster)))
+    # Once the engine stamps real minutes, players without any (scratches) just practise.
+    has_toi = any(getattr(p, "_gm_last_toi_sec", None) for p in roster)
     for p in roster:
         if _is_sidelined(p):
             continue
         if getattr(p, "_rest_day", None) == day:
             continue  # coach rest day: no load
-        if p not in picked:
+        last = getattr(p, "_gm_last_toi_sec", None)
+        if last:
+            # Real minutes from his last game (stamped by the engine), used once.
+            setattr(p, "_gm_last_toi_sec", None)
+            mins = float(last) / 60.0
+            _pos = getattr(p, "position", None) or getattr(p, "pos", None) or ""
+            # Position is a str Enum: str() gives "Position.D", so read its value.
+            pos = str(getattr(_pos, "value", _pos) or "").upper().split(".")[-1]
+            is_d = pos.startswith("D") or pos in ("LD", "RD")
+            norm, heavy = (21.0, 24.0) if is_d else (16.5, 20.0)
+            setattr(p, "_gm_load_w", max(0.1, mins / norm))
+            add_game_load(
+                p,
+                rng,
+                back_to_back=b2b_team,
+                travel_bonus=travel,
+                ice_time_proxy=mins / norm,
+                durability_fatigue_mult=world_durability.fatigue_buildup_multiplier(p) * float(load_mult),
+                overload_min=mins - heavy,
+            )
+            continue
+        if has_toi or p not in picked:
             add_game_load(
                 p,
                 rng,

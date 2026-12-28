@@ -293,10 +293,10 @@ LEAGUE_REGISTRY: Dict[str, Dict[str, Any]] = {
     "NCAA": {"display": "NCAA", "parent": "NCAA", "teams": NCAA_TEAMS},
     "EU_J_SHL": {"display": "J20 Nationell", "parent": "Sweden", "teams": SHL_TEAMS},
     "EU_J_LIIGA": {"display": "U20 SM-sarja", "parent": "Finland", "teams": LIIGA_TEAMS},
-    "EU_J_DEL": {"display": "DEL", "parent": "Germany", "teams": DEL_TEAMS},
-    "EU_J_SWISS": {"display": "NL", "parent": "Switzerland", "teams": SWISS_TEAMS},
-    "EU_J_CZ": {"display": "Czech Extraliga", "parent": "Czechia", "teams": CZECH_TEAMS},
-    "EU_J_SK": {"display": "Slovak Extraliga", "parent": "Slovakia", "teams": SLOVAK_TEAMS},
+    "EU_J_DEL": {"display": "DNL U20", "parent": "Germany", "teams": DEL_TEAMS},
+    "EU_J_SWISS": {"display": "U20 Elit", "parent": "Switzerland", "teams": SWISS_TEAMS},
+    "EU_J_CZ": {"display": "Czech U20", "parent": "Czechia", "teams": CZECH_TEAMS},
+    "EU_J_SK": {"display": "Slovak U20", "parent": "Slovakia", "teams": SLOVAK_TEAMS},
     "EU_J_KHL_JR": {"display": "MHL", "parent": "Russia", "teams": KHL_TEAMS},
     "EU_J_NOR": {"display": "Norway", "parent": "Norway", "teams": NORWAY_TEAMS},
     "EU_J_DEN": {"display": "Denmark", "parent": "Denmark", "teams": DENMARK_TEAMS},
@@ -347,8 +347,23 @@ def normalize_nationality(value: str) -> str:
     return _NATIONALITY_ALIASES.get(key, raw)
 
 
+#: Men's leagues a prospect can play in (see prospect_league_scoring.MENS_LEAGUE_FOR).
+MENS_LEAGUE_DISPLAY: Dict[str, str] = {
+    "SHL": "SHL",
+    "LIIGA": "Liiga",
+    "KHL": "KHL",
+    "NL": "NL",
+    "DEL": "DEL",
+    "CZE": "Czech Extraliga",
+    "SVK": "Slovak Extraliga",
+    "EUROPE_PRO": "Europe Pro",
+}
+
+
 def league_display_name(league_code: str) -> str:
     code = str(league_code or "").strip().upper()
+    if code in MENS_LEAGUE_DISPLAY:
+        return MENS_LEAGUE_DISPLAY[code]
     meta = LEAGUE_REGISTRY.get(code)
     return str(meta.get("display") if meta else code or "")
 
@@ -699,6 +714,12 @@ def apply_prospect_league_team_fix(row: Dict[str, Any]) -> Dict[str, Any]:
     out = dict(row)
     nat = normalize_nationality(out.get("nationality") or out.get("country") or "")
     code = str(out.get("league_code") or "").strip().upper()
+    if out.get("mens_league") and code in MENS_LEAGUE_DISPLAY:
+        # He plays for the club's men's team; the club name alone would say "juniors".
+        out["league_display"] = out["league"] = out["league_name"] = MENS_LEAGUE_DISPLAY[code]
+        out["league_fit_tier"] = "home"
+        out["is_import_story"] = False
+        return out
 
     team_raw = str(out.get("team_name") or out.get("team") or "").strip()
     hit = resolve_league_for_team(team_raw)

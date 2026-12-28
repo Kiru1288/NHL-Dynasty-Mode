@@ -94,8 +94,8 @@ export function AhlStatsPage({ tab, franchiseState, euro = false, echl = false }
       : col("TOI", "toi", { render: (r) => (r.toi ? formatClockFromMinutes(Number(r.toi)) : "—") }),
     ...(euro
       ? [{
-          ...col("NHLe/82", "nhle82", { render: (r) => (r.nhle82 != null ? r.nhle82 : "—") }),
-          description: `NHL-equivalent points over 82 games: points per game × league factor${Number.isFinite(nhleFactor) ? ` (${nhleFactor.toFixed(2)} here)` : ""} × 82. Factors are fixed per league in the game's league table, in the range of public NHLe research; they are not fitted to this save.`,
+          ...col("NHLe/84", "nhle82", { render: (r) => (r.nhle82 != null ? r.nhle82 : "—") }),
+          description: `NHL-equivalent points over 84 games: points per game × league factor${Number.isFinite(nhleFactor) ? ` (${nhleFactor.toFixed(2)} here)` : ""} × 82. Factors are fixed per league in the game's league table, in the range of public NHLe research; they are not fitted to this save.`,
         }]
       : []),
   ];

@@ -8,6 +8,7 @@ through league.players_by_id rather than searching rosters ad hoc.
 from __future__ import annotations
 
 from typing import Any, Dict, Iterable, Optional
+import zlib
 import logging as _logging_swallow
 _swallowed_log = _logging_swallow.getLogger(__name__)
 
@@ -56,6 +57,7 @@ def _iter_known_players(league: Any) -> Iterable[Any]:
             "prospect_pool",
             "prospects",
             "ahl_roster",
+            "echl_roster",
             "farm_roster",
             "reserve_players",
         ):
@@ -76,6 +78,37 @@ def _iter_known_players(league: Any) -> Iterable[Any]:
     for pool_attr in ("free_agents", "overseas_free_agents"):
         for p in getattr(league, pool_attr, None) or []:
             yield p
+
+
+def split_shared_player_ids(league: Any) -> int:
+    """Give every player his own id.
+
+    Weekly ECHL top-ups used to restart from one season seed, so different clubs' new players
+    carried the same id. The first man found (NHL list first) keeps it, the others get new ones."""
+    owner: Dict[str, Any] = {}
+    clash = []
+    for p in _iter_known_players(league):
+        pid = str(getattr(p, "id", "") or "")
+        if pid and owner.setdefault(pid, p) is not p:
+            clash.append(p)
+    fixed = 0
+    done = set()
+    for p in clash:
+        if id(p) in done:
+            continue
+        done.add(id(p))
+        old = str(p.id)
+        identity = getattr(p, "identity", None)
+        n = zlib.crc32(f"{old}|{getattr(identity, 'name', '')}|{len(done)}".encode()) % 2_000_000_000 + 1
+        while f"PLAYER_{n}" in owner:
+            n += 1
+        p.id = f"PLAYER_{n}"
+        owner[p.id] = p
+        reg = ensure_players_by_id(league)
+        reg[p.id] = p
+        reg[old] = owner[old]
+        fixed += 1
+    return fixed
 
 
 def rebuild_players_by_id(league: Any, *, only_if_missing: bool = False) -> Dict[str, Any]:

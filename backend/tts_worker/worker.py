@@ -2,7 +2,7 @@
 """Local neural TTS worker for the live-game commentary (NHL Dynasty Mode).
 
 A separate process on purpose: espeak-ng / phonemizer (GPL) stay out of the
-FastAPI process. Stdlib HTTP server on 127.0.0.1:8765.
+FastAPI process. Stdlib HTTP server on 127.0.0.1:8766.
 
   GET  /health         -> {"ok", "ready", "engine", "engines", "voices", "languages", "format", "pron_version"}
   GET  /capabilities   -> legacy shape {"engine", "languages", "voices"} (older backend probe)
@@ -15,7 +15,7 @@ Engines
   piper   Piper voices via piper-tts, or straight onnxruntime + phonemizer   de, sv, fr (analyst)
   fake    --fake: harmonic test tones, for testing without models
 
-Run:  venv\\Scripts\\python.exe worker.py [--data ..\\data\\tts] [--port 8765] [--fake]
+Run:  venv\\Scripts\\python.exe worker.py [--data ..\\data\\tts] [--port 8766] [--fake]
 """
 from __future__ import annotations
 
@@ -28,6 +28,7 @@ import os
 import sys
 import threading
 import time
+import zlib
 import unicodedata
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -51,10 +52,12 @@ VERSION = 1
 
 DEFAULT_VOICES: Dict[str, Dict[str, Dict[str, Any]]] = {
     "en": {
-        # warm, clear American baritone (Kokoro grade C+) -> energetic at speed 1.15-1.25
-        "pbp": {"engine": "kokoro", "voice": "am_michael", "lang": "en-us"},
-        # older, deeper British timbre (grade C): unmistakably a different person
-        "color": {"engine": "kokoro", "voice": "bm_george", "lang": "en-gb"},
+        # the livelier American: he calls the play, and he can go all the way up
+        "pbp": {"engine": "kokoro", "voice": "am_fenrir", "lang": "en-us"},
+        # lower and calmer, next to him in the booth
+        "color": {"engine": "kokoro", "voice": "am_michael", "lang": "en-us", "tone": -0.18},
+        # the building's own announcer
+        "pa": {"engine": "kokoro", "voice": "am_onyx", "lang": "en-us", "hall": True},
     },
     "fr": {
         "pbp": {"engine": "kokoro", "voice": "ff_siwis", "lang": "fr-fr"},   # only French Kokoro voice
@@ -91,7 +94,12 @@ FALLBACK_VOICES: Dict[str, List[Dict[str, Any]]] = {
     "de": [{"engine": "piper", "voice": "de_DE-thorsten-medium"}],
 }
 
-PROFILE_LUFS = {"hype": -15.5, "build": -16.0, "calm": -16.0, "somber": -16.5}
+#: Voices the player can pick from (English). The names are what the menu shows.
+CHOICES = [("am_fenrir", "Lively"), ("am_puck", "Bright"), ("am_michael", "Classic"), ("am_eric", "Sharp"), ("am_liam", "Young"),
+           ("am_echo", "Smooth"), ("am_onyx", "Deep"), ("bm_george", "British"), ("bm_lewis", "British, gruff"),
+           ("af_heart", "Warm (woman)"), ("af_bella", "Fiery (woman)"), ("af_nova", "Clear (woman)")]
+
+PROFILE_LUFS = {"hype": -13.5, "build": -14.0, "calm": -14.5, "somber": -15.0}
 
 
 # --------------------------------------------------------------------------
@@ -140,30 +148,68 @@ class KokoroEngine:
         if model is None or not voices.exists():
             raise FileNotFoundError(f"Kokoro model/voices not found in {data_dir}")
         self.model_file = model.name
-        self.k = Kokoro(str(model), str(voices))
+        self.k = self._open(Kokoro, model, voices)
+        self._styles: Dict[Any, Any] = {}
         self.voices = set(self.k.get_voices())
         sig = inspect.signature(self.k.create).parameters
         self._has_pauses = "clause_pause" in sig
         self._tok = getattr(self.k, "tokenizer", None)
         self.ready = True
 
+    @staticmethod
+    def _open(Kokoro: Any, model: Path, voices: Path) -> Any:
+        """Half the cores: the game itself is running on this machine too."""
+        try:
+            import onnxruntime as ort  # type: ignore
+            so = ort.SessionOptions()
+            so.intra_op_num_threads = max(2, min(6, (os.cpu_count() or 4) // 3))      # more only fight the browser for the same cores
+            return Kokoro.from_session(ort.InferenceSession(str(model), sess_options=so, providers=["CPUExecutionProvider"]), str(voices))
+        except Exception:
+            return Kokoro(str(model), str(voices))
+
     def has_voice(self, voice: str) -> bool:
         return voice in self.voices
 
-    def synth(self, parts: List[Tuple[str, str]], voice: str, lang: str, speed: float,
+    def style(self, voice: str, tone: float) -> Any:
+        """The same throat in another mood. A Kokoro voice is two halves: who is speaking, and how. The second half is
+        leaned toward a very excited reader or a very calm one; the first stays his own."""
+        if abs(tone) < 0.02:
+            return voice
+        other = "am_onyx" if tone < 0 else ("af_bella" if voice[:2] != "af" else "af_nova")
+        if voice == other:
+            other = "am_echo"
+        if other not in self.voices:
+            return voice
+        key = (voice, round(tone, 2))
+        hit = self._styles.get(key)
+        if hit is None:
+            own, far = np.asarray(self.k.voices[voice]), np.asarray(self.k.voices[other])
+            k = min(0.85, abs(tone))
+            hit = np.concatenate([own[..., :128], own[..., 128:] * (1.0 - k) + far[..., 128:] * k], axis=-1).astype(np.float32)
+            if len(self._styles) > 200:
+                self._styles.clear()
+            self._styles[key] = hit
+        return hit
+
+    def synth(self, parts: List[Tuple[str, str]], voice: Any, lang: str, speed: float,
               speaker_id: Optional[int] = None) -> Tuple[np.ndarray, int]:
         speed = float(min(2.0, max(0.5, speed)))
         kw: Dict[str, Any] = {}
         if self._has_pauses:
-            kw.update(sentence_pause=0.0, clause_pause=0.12)
+            kw.update(sentence_pause=0.16, clause_pause=0.05)      # only used where a very long line has to be read in two goes
         has_ipa = any(k == "ipa" for k, _ in parts)
         if has_ipa and self._tok is not None:
             ph = []
             for k, s in parts:
                 if k == "ipa":
                     ph.append(s)
-                elif s.strip():
-                    ph.append(self._tok.phonemize(s, lang))
+                    continue
+                body = s.lstrip(" .,!?;:")
+                lead = s[: len(s) - len(body)].strip()
+                if lead and ph:                          # the comma or full stop right after a name belongs to the name
+                    ph[-1] += lead
+                if body.strip():
+                    ph.append(self._tok.phonemize(body, lang).strip())
             phonemes = " ".join(p for p in ph if p)
             audio, sr = self.k.create(phonemes, voice=voice, speed=speed, is_phonemes=True, **kw)
         else:
@@ -297,6 +343,7 @@ class TTSWorker:
     # ---- setup
     def load(self) -> None:
         t0 = time.time()
+        self.engine_errors.clear()
         if self.fake:
             self.engines["kokoro"] = FakeEngine()
             self.engines["piper"] = FakeEngine()
@@ -317,7 +364,9 @@ class TTSWorker:
                 except Exception as e:
                     log.warning("warm-up %s/%s failed: %s", lang, sp, e)
         self.ready = bool(self.voice_table)
-        self.loading = False
+        self.loading = not self.ready
+        if not self.ready:                    # started before the models were there: look again, do not sit there silent for good
+            log.info("no voices yet, trying again in 20 s")
         log.info("ready in %.1fs: %s", time.time() - t0, {k: {s: v["voice"] for s, v in d.items()} for k, d in self.voice_table.items()})
 
     def _overrides(self) -> Dict[str, Any]:
@@ -332,7 +381,7 @@ class TTSWorker:
             except Exception as e:
                 log.warning("voices.json ignored: %s", e)
         for lang in list(table):
-            for sp in ("pbp", "color"):
+            for sp in ("pbp", "color", "pa"):
                 env = os.environ.get(f"NHL_TTS_VOICE_{lang.upper()}_{sp.upper()}")
                 if env:
                     cur = dict(table[lang].get(sp, {}))
@@ -349,8 +398,10 @@ class TTSWorker:
         out: Dict[str, Dict[str, Dict[str, Any]]] = {}
         for lang, spk in self._overrides().items():
             res: Dict[str, Dict[str, Any]] = {}
-            for sp in ("pbp", "color"):
+            for sp in ("pbp", "color", "pa"):
                 v = spk.get(sp)
+                if sp == "pa" and not (v and self._usable(v)):
+                    continue
                 if v and self._usable(v):
                     res[sp] = dict(v)
                     continue
@@ -370,7 +421,8 @@ class TTSWorker:
     # ---- synthesis
     def _render(self, text: str, lang: str, speaker: str, profile: str, hint: Any,
                 speed: Optional[float] = None) -> Tuple[np.ndarray, Dict[str, Any]]:
-        v = self.voice_table[lang][speaker if speaker in ("pbp", "color") else "pbp"]
+        table = self.voice_table[lang]
+        v = table.get(speaker) or table.get("pbp") or next(iter(table.values()))
         eng = self.engines[v["engine"]]
         base_speed = float(speed) if speed else prosody.speed_for(profile, hint, speaker)
         base_speed *= float(v.get("speed_mul", 1.0))
@@ -380,11 +432,15 @@ class TTSWorker:
         pieces: List[np.ndarray] = [dsp.silence(30, OUT_SR)]
         for seg in segs:
             parts = prosody.apply_pronunciations(seg.text, lang, allow_ipa=allow_ipa)
-            st = seg.pitch_st + timbre
+            tone = seg.tone + float(v.get("tone", 0.0))
+            st = seg.pitch_st + timbre + (0.0 if v["engine"] == "kokoro" else 1.6 * tone)
+            voice: Any = v["voice"]
+            if v["engine"] == "kokoro" and hasattr(eng, "style"):
+                voice = eng.style(voice, tone)
             # pitch-shifting by resampling scales duration by 2^(-st/12): pre-compensate
             syn_speed = seg.speed * (2.0 ** (-st / 12.0))
-            audio, sr = eng.synth(parts, v["voice"], v.get("lang", lang), syn_speed, v.get("speaker_id"))
-            audio = dsp.trim_silence(audio, sr)
+            audio, sr = eng.synth(parts, voice, v.get("lang", lang), syn_speed, v.get("speaker_id"))
+            audio = dsp.trim_silence(audio, sr, thresh_db=-46.0, pad_ms=35.0)
             if sr != OUT_SR:
                 audio = dsp.resample(audio, sr, OUT_SR)
             if abs(st) > 1e-3:
@@ -394,17 +450,85 @@ class TTSWorker:
             pieces.append(dsp.fade(audio, OUT_SR, 4.0, 8.0))
             if seg.pause_after_ms:
                 pieces.append(dsp.silence(seg.pause_after_ms, OUT_SR))
-        pieces.append(dsp.silence(60, OUT_SR))
+        pieces.append(dsp.silence(30, OUT_SR))
         x = np.concatenate(pieces)
+        if v.get("hall"):
+            x = dsp.hall(x, OUT_SR)
         x = dsp.master(x, OUT_SR, target_lufs=PROFILE_LUFS.get(prosody.norm_profile(profile), -16.0))
         meta = {"engine": v["engine"], "voice": v["voice"] + (f"{timbre:+.0f}st" if timbre else ""),
                 "speed": round(base_speed, 2), "segments": len(segs)}
         return x, meta
 
+    # ---- the crowd: real words, shouted by many throats, on one beat
+    CROWD = ("am_fenrir", "am_puck", "am_michael", "af_bella")
+
+    def _crowd(self, text: str) -> Tuple[np.ndarray, Dict[str, Any]]:
+        """"Go Sens go!", four times round. Every word is shouted on its own and put on the beat, so it can be understood;
+        each voice is used a few times over, a little early or late and a little high or low, so it is a building and not six people."""
+        eng = self.engines["kokoro"]
+        beat, reps = 0.56, 4
+        words = [w for w in "".join(ch if ch.isalpha() or ch in "' " else " " for ch in text).split() if w]
+        low = [w.lower() for w in words]
+        claps: List[float] = []
+        if len(words) > 2 and low[0] == low[-1] == "go":
+            plan, bar = [("Go", 0.0, 0.95), (" ".join(words[1:-1]), 1.0, 0.95), ("Go", 2.0, 1.3)], 4.0
+        elif low[:2] == ["let's", "go"] and len(words) > 2:
+            plan, bar, claps = [("Let's go", 0.0, 0.95), (" ".join(words[2:]), 1.0, 1.05)], 4.0, [2.0, 2.5, 3.0, 3.25, 3.5]
+        elif len(words) % 2 == 0 and low[: len(low) // 2] == low[len(low) // 2:]:      # "Defense! Defense!": shouted once a bar, two claps back
+            plan, bar, claps = [(" ".join(words[: len(words) // 2]), 0.0, 1.7)], 4.0, [2.0, 3.0]
+        else:
+            n = 1.0 if len(words) < 4 else 1.5
+            half = max(1, len(words) // 2) if len(words) > 3 else len(words)
+            plan = [(" ".join(words[:half]), 0.0, 2 * n)] + ([(" ".join(words[half:]), 2 * n, 2 * n)] if words[half:] else [])
+            bar = 4.0 if len(plan) == 1 else 4 * n + 2.0
+        rng = np.random.default_rng(zlib.crc32(text.encode("utf-8")))
+        size = int((bar * reps * beat + 1.2) * OUT_SR)
+        out = np.zeros(size, dtype=np.float32)
+        swell = (0.62, 0.88, 1.0, 0.95)
+        for voice in [v for v in self.CROWD if eng.has_voice(v)]:
+            style = eng.style(voice, 0.55)
+            for word, at, room in plan:
+                parts = prosody.apply_pronunciations(word + "!", "en", allow_ipa=True)
+                sr, speed, audio = OUT_SR, 0.9, None
+                for _try in range(2):
+                    with self.lock:                            # one word at a time: the announcers get in between
+                        audio, sr = eng.synth(parts, style, "en-us", speed)
+                    audio = dsp.trim_silence(audio, sr, thresh_db=-34.0, pad_ms=6.0)
+                    k = len(audio) / sr / max(0.2, room * beat)
+                    if 0.75 < k < 1.2:
+                        break
+                    speed = float(min(1.9, max(0.55, speed * k)))
+                if sr != OUT_SR:
+                    audio = dsp.resample(audio, sr, OUT_SR)
+                audio = audio / max(1e-4, float(np.sqrt(np.mean(audio ** 2)))) * 0.1
+                for copy_ in range(6):
+                    x = dsp.fade(dsp.pitch_shift(audio, float(rng.uniform(-0.6, 3.0))), OUT_SR, 4.0, 40.0)
+                    late, loud = (0.0, 1.3) if copy_ == 0 else (float(rng.uniform(0.0, 0.075)), float(rng.uniform(0.4, 0.9)))
+                    for r in range(reps):
+                        i = int(((r * bar + at) * beat + late + float(rng.uniform(0.0, 0.02))) * OUT_SR) + 200
+                        n_ = min(len(x), size - i)
+                        out[i:i + n_] += x[:n_] * loud * swell[r]
+        for c in claps:
+            for r in range(reps):
+                for _h in range(26):
+                    n_ = int(OUT_SR * 0.05)
+                    i = int(((r * bar + c) * beat + abs(float(rng.normal(0.0, 0.022)))) * OUT_SR) + 200
+                    hit = rng.standard_normal(n_).astype(np.float32) * np.exp(-np.arange(n_) / (OUT_SR * 0.007)).astype(np.float32)
+                    out[i:i + n_] += np.diff(hit, prepend=0.0) * 0.6 * float(rng.uniform(0.4, 1.0)) * swell[r]
+        # a big room: the far side of it answers a little later and duller
+        wet = np.zeros_like(out)
+        for d, g in ((0.031, 0.5), (0.057, 0.42), (0.089, 0.36), (0.137, 0.27), (0.211, 0.19), (0.305, 0.12)):
+            k = int(d * OUT_SR)
+            wet[k:] += out[:-k] * g
+        wet = np.convolve(wet, np.ones(7, dtype=np.float32) / 7.0, mode="same")
+        x = dsp.master((out + 0.7 * wet).astype(np.float32), OUT_SR, target_lufs=-16.0)
+        return x, {"engine": "kokoro", "voice": "crowd", "speed": 1.0, "segments": len(plan)}
+
     def synth(self, req: Dict[str, Any]) -> Tuple[bytes, str, Dict[str, Any]]:
         text = prosody.clean_text(req.get("text"))
         lang = str(req.get("lang") or "en").lower()[:2]
-        speaker = "color" if str(req.get("speaker") or "pbp").lower() == "color" else "pbp"
+        speaker = str(req.get("speaker") or "pbp").lower()
+        speaker = speaker if speaker in ("pbp", "color", "pa", "crowd") else "pbp"
         profile = prosody.norm_profile(req.get("profile"))
         hint = req.get("hint") if isinstance(req.get("hint"), dict) else None
         speed = req.get("speed")
@@ -413,8 +537,11 @@ class TTSWorker:
         if lang not in self.voice_table:
             raise LookupError(lang)
         t0 = time.time()
-        with self.lock:
-            x, meta = self._render(text, lang, speaker, profile, hint, float(speed) if speed else None)
+        if speaker == "crowd" and isinstance(self.engines.get("kokoro"), KokoroEngine):
+            x, meta = self._crowd(text)
+        else:
+            with self.lock:
+                x, meta = self._render(text, lang, speaker, profile, hint, float(speed) if speed else None)
         data, mime = dsp.encode(x, OUT_SR, prefer=str(req.get("format") or "ogg"))
         ms = (time.time() - t0) * 1000.0
         meta.update(synth_ms=round(ms), duration_ms=round(len(x) * 1000.0 / OUT_SR), mime=mime)
@@ -422,6 +549,26 @@ class TTSWorker:
         self.stats["synth_ms_total"] += ms
         self.stats["audio_ms_total"] += meta["duration_ms"]
         return data, mime, meta
+
+    def pick(self, lang: str, picks: Dict[str, Any]) -> bool:
+        """The player's own choice of announcers, kept for next time."""
+        table = self._overrides()
+        f = self.data_dir / "voices.json"
+        try:
+            kept = json.loads(f.read_text(encoding="utf-8")) if f.exists() else {}
+        except Exception:
+            kept = {}
+        for sp in ("pbp", "color"):
+            name = str(picks.get(sp) or "")
+            if name in {a for a, _ in CHOICES}:
+                row = {"engine": "kokoro", "voice": name, "lang": "en-gb" if name[0] == "b" else "en-us", **({"tone": -0.18} if sp == "color" else {})}
+                if self._usable(row):
+                    kept.setdefault(lang, {})[sp] = row
+                    table.setdefault(lang, {})[sp] = row
+        f.write_text(json.dumps(kept, indent=1), encoding="utf-8")
+        with self.lock:
+            self.voice_table = self._resolve_voices()
+        return True
 
     def health(self) -> Dict[str, Any]:
         engines = {}
@@ -444,14 +591,15 @@ class TTSWorker:
             primary = "fake"
         st = self.stats
         return {
-            "ok": True, "version": VERSION, "ready": self.ready, "loading": self.loading,
+            "ok": True, "crowd": isinstance(self.engines.get("kokoro"), KokoroEngine), "version": VERSION, "ready": self.ready, "loading": self.loading,
             "engine": primary, "engines": engines,
             "voices": {lang: {sp: {"engine": v["engine"], "voice": v["voice"],
                                    **({"timbre_st": v["timbre_st"]} if v.get("timbre_st") else {})}
                               for sp, v in d.items()} for lang, d in self.voice_table.items()},
             "languages": sorted(self.voice_table) if self.ready else [],
             "format": "ogg" if dsp.opus_available() else "wav",
-            "pron_version": prosody.pron_version(),
+            "pron_version": prosody.pron_version() + prosody.VERSION,
+            "choices": [{"id": a, "label": b} for a, b in CHOICES if any(e.has_voice(a) for e in self.engines.values() if e.name == "kokoro")],
             "stats": {"clips": st["clips"], "avg_synth_ms": round(st["synth_ms_total"] / st["clips"]) if st["clips"] else None,
                       "rtf": round(st["synth_ms_total"] / st["audio_ms_total"], 3) if st["audio_ms_total"] else None,
                       "errors": st["errors"]},
@@ -481,6 +629,14 @@ def make_handler(worker: TTSWorker):
                 self._json(404, {"error": "not_found"})
 
         def do_POST(self) -> None:  # noqa: N802
+            if self.path.startswith("/voices"):
+                try:
+                    body = json.loads(self.rfile.read(min(4096, int(self.headers.get("Content-Length", 0) or 0))) or b"{}")
+                    worker.pick("en", body if isinstance(body, dict) else {})
+                    self._json(200, worker.health())
+                except Exception as e:
+                    self._json(400, {"error": f"{type(e).__name__}"})
+                return
             if not self.path.startswith("/synth"):
                 self._json(404, {"error": "not_found"})
                 return
@@ -529,7 +685,7 @@ def make_handler(worker: TTSWorker):
 def main(argv: Optional[List[str]] = None) -> int:
     ap = argparse.ArgumentParser(description="NHL Dynasty live commentary TTS worker")
     ap.add_argument("--host", default="127.0.0.1")
-    ap.add_argument("--port", type=int, default=int(os.environ.get("NHL_TTS_PORT", "8765")))
+    ap.add_argument("--port", type=int, default=int(os.environ.get("NHL_TTS_PORT", "8766")))
     ap.add_argument("--data", default=os.environ.get("NHL_TTS_DATA") or str(HERE.parent / "data" / "tts"))
     ap.add_argument("--fake", action="store_true", help="test engine (no models needed)")
     ap.add_argument("--verbose", action="store_true")
@@ -539,7 +695,14 @@ def main(argv: Optional[List[str]] = None) -> int:
     worker = TTSWorker(Path(args.data).resolve(), fake=args.fake)
     srv = ThreadingHTTPServer((args.host, args.port), make_handler(worker))
     srv.daemon_threads = True
-    threading.Thread(target=worker.load, name="tts-load", daemon=True).start()
+
+    def load() -> None:
+        while not worker.ready:
+            worker.load()
+            if not worker.ready:
+                time.sleep(20.0)
+
+    threading.Thread(target=load, name="tts-load", daemon=True).start()
     log.info("TTS worker listening on http://%s:%d (data=%s)", args.host, args.port, args.data)
     try:
         srv.serve_forever()

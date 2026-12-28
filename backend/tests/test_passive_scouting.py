@@ -135,5 +135,68 @@ class PassiveScoutingTests(unittest.TestCase):
         )
 
 
+class PinnedScoutTests(unittest.TestCase):
+    """Scouts pinned to a place: distance sets the price, and being there sets the results."""
+
+    BOARD = {
+        "entries": [
+            {"key": f"S{i}", "name": f"Swede {i}", "rank": 10 + i, "position": "C", "country": "Sweden", "league_code": "EU_J_SHL"}
+            for i in range(12)
+        ] + [{"key": "O1", "name": "Ontario Kid", "rank": 5, "position": "D", "country": "Canada", "league_code": "CHL_OHL"}]
+    }
+
+    def _run(self, session, body):
+        with patch("services.franchise_scouting.get_cached_draft_class_rankings", return_value=self.BOARD):
+            return apply_scouting_command(session, body, "assign")
+
+    def test_far_trips_cost_more_and_short_hops_are_cheap(self):
+        from services.franchise_scouting import _post_flight, _post_weekly, _scout_pool
+
+        session = _minimal_session()
+        state = session.scouting_state
+        self.assertGreater(_post_flight(session, state, "scout-na", "russia"), 5 * _post_flight(session, state, "scout-na", "ontario"))
+        self.assertTrue(self._run(session, {"action": "pin_scout", "scout_id": "scout-scand", "context": {"place": "sweden"}})["ok"])
+        self.assertLess(_post_flight(session, state, "scout-scand", "finland"), 0.25 * _post_flight(session, state, "scout-na", "finland"))
+        sc = _scout_pool(session)[0]
+        self.assertGreater(_post_weekly(sc, "russia"), _post_weekly(sc, "ontario"))
+
+    def test_pinned_scout_grows_files_there_and_bills_weekly(self):
+        session = _minimal_session()
+        self._run(session, {"action": "pin_scout", "scout_id": "scout-scand", "context": {"place": "sweden"}})
+        spent = session.scouting_state["used_budget"]
+        with patch("services.franchise_scouting.get_cached_draft_class_rankings", return_value=self.BOARD):
+            for _ in range(14):
+                session.calendar_cursor += 1
+                apply_passive_scouting_progress(session)
+        files = session.scouting_state["prospects"]
+        self.assertGreater(files["S0"]["scouted_percentage"], 10.0)
+        self.assertLess(files.get("O1", {}).get("scouted_percentage", 0.0), 2.0)
+        self.assertGreater(session.scouting_state["used_budget"], spent)
+
+    def test_scout_comes_home_when_the_money_runs_out(self):
+        session = _minimal_session()
+        self._run(session, {"action": "pin_scout", "scout_id": "scout-scand", "context": {"place": "sweden"}})
+        session.scouting_state["used_budget"] = session.scouting_state["budget"] - 10
+        with patch("services.franchise_scouting.get_cached_draft_class_rankings", return_value=self.BOARD):
+            session.calendar_cursor += 8
+            apply_passive_scouting_progress(session, days=8)
+        self.assertEqual(session.scouting_state["scout_posts"], {})
+        self.assertLessEqual(session.scouting_state["used_budget"], session.scouting_state["budget"])
+
+    def test_topic_looks_narrow_and_stop_at_three(self):
+        session = _minimal_session()
+        session.scouting_state["private_truth"] = {"S0": {"true_ovr": 70.0, "true_potential": 86.0, "skills": {}}}
+        ask = {"action": "scout_topic", "prospect_id": "S0", "context": {"topic": "potential"}}
+        widths = []
+        for _ in range(3):
+            res = self._run(session, ask)
+            self.assertTrue(res["ok"])
+            widths.append(res["report"]["high"] - res["report"]["low"])
+        self.assertGreater(widths[0], widths[2])
+        spent = session.scouting_state["used_budget"]
+        self.assertFalse(self._run(session, ask)["ok"])
+        self.assertEqual(session.scouting_state["used_budget"], spent)
+
+
 if __name__ == "__main__":
     unittest.main()

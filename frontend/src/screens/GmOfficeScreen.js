@@ -1,13 +1,51 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { useGameUI } from "../game/GameUIContext";
 import { SCREENS } from "../game/constants";
+import JobDesk from "../components/game/JobDesk";
+import BuildingDesk from "../components/game/BuildingDesk";
+import AgentsDesk from "../components/game/AgentsDesk";
+import PeopleDesk from "../components/game/PeopleDesk";
+import CollegeRace from "../components/game/CollegeRace";
+import HindsightDesk from "../components/game/HindsightDesk";
+import SeasonMachine from "../components/game/SeasonMachine";
+import FamiliesDesk from "../components/game/FamiliesDesk";
+import BoxOffice from "../components/game/BoxOffice";
+import DreamCupDesk from "../components/game/DreamCupDesk";
+import TheRoomDesk from "../components/game/TheRoomDesk";
+import TraditionsDesk from "../components/game/TraditionsDesk";
+import RumoursDesk from "../components/game/RumoursDesk";
+import PlaysDesk from "../components/game/PlaysDesk";
+import PanelDesk from "../components/game/PanelDesk";
+import TodayDesk from "../components/game/TodayDesk";
+import EbugDesk from "../components/game/EbugDesk";
+import BookDesk from "../components/game/BookDesk";
+import RookiesDesk from "../components/game/RookiesDesk";
+import SaleDesk from "../components/game/SaleDesk";
+import CardsDesk from "../components/game/CardsDesk";
+import HouseDesk from "../components/game/HouseDesk";
+import ExitDesk from "../components/game/ExitDesk";
+import BloodDesk from "../components/game/BloodDesk";
+import LastYearDesk from "../components/game/LastYearDesk";
+import PollDesk from "../components/game/PollDesk";
+import ShootoutDesk from "../components/game/ShootoutDesk";
+import LongDesk from "../components/game/LongDesk";
+import AbroadDesk from "../components/game/AbroadDesk";
+import NamingDesk from "../components/game/NamingDesk";
+import AllStarDesk from "../components/game/AllStarDesk";
+import TapesDesk from "../components/game/TapesDesk";
+import RivalDesk from "../components/game/RivalDesk";
+import HockeySchoolsDesk from "../components/game/HockeySchoolsDesk";
+import FormerPlayersDesk from "../components/game/FormerPlayersDesk";
+import MoneyballDesk from "../components/game/MoneyballDesk";
+import MedicalDesk from "../components/game/MedicalDesk";
+import NationalDesk from "../components/game/NationalDesk";
 import { getGmOffice, gmOfficeAction } from "../services/franchiseService";
 import PlayerHeadshot from "../components/PlayerHeadshot";
 import { ensurePlayerHeadshotFields } from "../utils/playerHeadshots";
 
 /**
  * GM Office — the front-office powers beyond "propose a trade".
- *  Deal Desk:   three-team deals, pick protection / conditions, future considerations,
+ *  Deal Desk:   3–6 club deals, pick protection / conditions, future considerations,
  *               retention broker, physicals, dated trades, rules.
  *  Negotiation: GM relationships, bluffing, quiet/public shopping, auctions, holds,
  *               "what would it take?", rival bids.
@@ -15,16 +53,69 @@ import { ensurePlayerHeadshotFields } from "../utils/playerHeadshots";
  *               agent destinations, rights trades, draftee deadlines, AHL loans, paper moves.
  *  Intel:       pro scouts, medicals, locker room, market prices, 3-year cap, trade tree,
  *               buyers & sellers.
+ *  Coaches:     your staff, the hot seat, the coaching market, every bench in the league.
+ *  Practice:    what the club does on each off day, tired legs, flights.
  *  Org:         owner budget, coach asks, deadline frenzy, rental curve, fans, expansion.
  */
 
-const TABS = [
-  { key: "deals", label: "Deal Desk", icon: "🤝" },
-  { key: "negotiation", label: "Negotiation", icon: "📞" },
-  { key: "contracts", label: "Contracts & Clauses", icon: "📜" },
-  { key: "intel", label: "Intel", icon: "🔎" },
-  { key: "org", label: "Org & Deadline", icon: "🏢" },
+const GROUPS = [
+  { key: "today", label: "Today", tabs: [{ key: "today", label: "Today" }] },
+  { key: "deals", label: "Deals", tabs: [
+    { key: "race", label: "College race" },
+    { key: "deals", label: "Deal Desk" },
+    { key: "rumour", label: "Draft rumours" },
+    { key: "negotiation", label: "Negotiation" },
+    { key: "contracts", label: "Contracts & Clauses" },
+    { key: "agents", label: "Agents" },
+    { key: "families", label: "Families" },
+  ] },
+  { key: "season", label: "Season", tabs: [
+    { key: "machine", label: "Season machine" },
+    { key: "rookies", label: "Rookie tournament" },
+    { key: "panel", label: "TV panel" },
+    { key: "allstar", label: "All-Star weekend" },
+    { key: "tapes", label: "Goal tapes" },
+    { key: "blood", label: "Bad blood" },
+    { key: "poll", label: "Players' poll" },
+    { key: "book", label: "The book on you" },
+    { key: "number", label: "Moneyball" },
+    { key: "intel", label: "Intel" },
+    { key: "org", label: "Org & Deadline" },
+  ] },
+  { key: "club", label: "Your team", tabs: [
+    { key: "room", label: "The room" },
+    { key: "house", label: "House rules" },
+    { key: "exit", label: "Exit meetings" },
+    { key: "medical", label: "Medical room" },
+    { key: "practice", label: "Practice" },
+    { key: "plays", label: "Your plays" },
+    { key: "shots", label: "Shootout list" },
+    { key: "coaches", label: "Coaches" },
+    { key: "people", label: "Your people" },
+    { key: "last", label: "One last year" },
+    { key: "after", label: "Former players" },
+    { key: "ebug", label: "Emergency goalie" },
+  ] },
+  { key: "rink", label: "Your rink", tabs: [
+    { key: "box", label: "Box office" },
+    { key: "tradition", label: "Traditions" },
+    { key: "naming", label: "Arena name" },
+    { key: "abroad", label: "Games abroad" },
+    { key: "building", label: "Facilities" },
+    { key: "school", label: "Hockey schools" },
+  ] },
+  { key: "you", label: "You", tabs: [
+    { key: "job", label: "Your job" },
+    { key: "sale", label: "Who owns the club" },
+    { key: "rival", label: "Your rival" },
+    { key: "hindsight", label: "Was I right?" },
+    { key: "long", label: "The long view" },
+    { key: "dream", label: "Dream Cup" },
+    { key: "cards", label: "Hockey cards" },
+    { key: "country", label: "National team" },
+  ] },
 ];
+const TABS = GROUPS.flatMap((g) => g.tabs);
 
 const WHEN = [
   { key: "", label: "File it now" },
@@ -116,10 +207,14 @@ function DealDesk({ data, act, reload, teamsById, uid, partners, setPartners }) 
   const add = (tid, asset, toTid) => {
     const acq = toTid || otherTeams(tid)[0];
     if (!acq) return;
+    const sent = Object.values(deal).flat().filter((a) => String(a.team) === String(tid)).length;
+    const same = (a) => a.id === asset.id && String(a.team) === String(tid) && a.type === asset.type;
+    if (sent >= 10 && !Object.values(deal).flat().some(same)) return;
     setPreview(null);
     setDeal((d) => {
-      const rows = (d[acq] || []).filter((a) => !(a.id === asset.id && a.team === tid && a.type === asset.type));
-      return { ...d, [acq]: [...rows, { ...asset, team: tid }] };
+      // One player or pick goes to one club: sending him somewhere else moves him.
+      const next = Object.fromEntries(Object.entries(d).map(([club, rows]) => [club, rows.filter((a) => !same(a))]));
+      return { ...next, [acq]: [...(next[acq] || []), { ...asset, team: tid }] };
     });
   };
   const remove = (acq, idx) => {
@@ -179,23 +274,23 @@ function DealDesk({ data, act, reload, teamsById, uid, partners, setPartners }) 
     <div className="gmo-grid gmo-grid--deals">
       <Card
         title="Deal Desk"
-        sub="Up to three clubs. Click an asset to send it; terms appear on the slip."
+        sub="Up to six clubs and ten assets from each. Click an asset to send it; terms appear on the slip."
         className="gmo-span"
         right={
           <div className="gmo-partners">
-            {[0, 1].map((i) => (
+            {[0, 1, 2, 3, 4].map((i) => (
               <select
                 key={i}
                 value={partners[i] || ""}
                 onChange={(e) => {
                   const next = [...partners];
                   next[i] = e.target.value;
-                  setPartners(next.filter(Boolean));
+                  setPartners(next.filter(Boolean).slice(0, 5));
                   setDeal({});
                   setPreview(null);
                 }}
               >
-                <option value="">{i === 0 ? "Partner club…" : "+ Third club (optional)"}</option>
+                <option value="">{i === 0 ? "Partner club…" : i === 1 ? "+ Third club (optional)" : `+ Club ${i + 2} (optional)`}</option>
                 {cpuPartners.map((t) => (
                   <option key={t} value={t} disabled={partners.includes(t) && partners[i] !== t}>{teamsById[t]?.abbr} — {teamsById[t]?.name}</option>
                 ))}
@@ -381,8 +476,8 @@ function DealDesk({ data, act, reload, teamsById, uid, partners, setPartners }) 
           ) : null}
         </div>
         <div className="gmo-slip__go">
-          <button type="button" className="gmo-btn" disabled={sel.length < 2} onClick={doPreview}>Preview</button>
-          <button type="button" className="gmo-btn gmo-btn--go" disabled={sel.length < 2} onClick={doExecute}>{opts.when ? "Agree dated deal" : "File trade"}</button>
+          <button type="button" className="gmo-btn" disabled={sel.length < 2 || !Object.values(deal).flat().length} onClick={doPreview}>Preview</button>
+          <button type="button" className="gmo-btn gmo-btn--go" disabled={sel.length < 2 || !Object.values(deal).flat().length} onClick={doExecute}>{opts.when ? "Agree dated deal" : "File trade"}</button>
         </div>
         {ev ? (
           <div className={`gmo-verdict ${ev.accepted ? "is-yes" : "is-no"}`}>
@@ -1160,20 +1255,309 @@ function Org({ data, act, reload, teamsById }) {
   );
 }
 
+/* ───────────────────────────── Coaches ───────────────────────────── */
+
+const SEAT_TABS = [["head", "Head coach"], ["pp", "Power play"], ["pk", "Penalty kill"], ["gk", "Goalies"]];
+const heatTone = (h) => (h >= 60 ? "red" : h >= 40 ? "yellow" : "green");
+const signed = (v) => `${v > 0 ? "+" : ""}${Number(v).toFixed(1)}%`;
+
+function CoachRatings({ rows }) {
+  return (
+    <div className="gmo-cr">
+      {rows.map((r) => (
+        <div key={r.key}>
+          <span>{r.label}</span>
+          <div className="gmo-cr__bar">
+            {r.value == null
+              ? <i className="is-range" style={{ left: `${r.low - 40}%`, width: `${Math.max(6, r.high - r.low)}%`, transform: "scaleX(1.66)", transformOrigin: "0 0" }} />
+              : <i style={{ width: `${Math.max(4, (r.value - 40) / 0.6)}%` }} />}
+          </div>
+          <b>{r.value == null ? `${r.low}–${r.high}` : r.value}</b>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** Pay and years, with his answer shown before you send it. */
+function CoachOffer({ coach, seat, verb, act, onDone, onClose }) {
+  const [salary, setSalary] = useState(Number(coach.ask));
+  const [years, setYears] = useState(seat === "head" ? 3 : 2);
+  const [mind, setMind] = useState(null);
+  useEffect(() => {
+    let live = true;
+    const t = setTimeout(async () => {
+      const r = await act({ action: "coaching", do: "ask", coach_id: coach.id, seat, salary, years }, { silent: true });
+      if (live) setMind(r?.interest || null);
+    }, 180);
+    return () => { live = false; clearTimeout(t); };
+  }, [act, coach.id, seat, salary, years]);
+  const max = Math.max(1, Number(coach.ask) * 2);
+  return (
+    <div className="gmo-offer">
+      <label>
+        <span>Pay a year</span>
+        <input type="range" min={0.2} max={Math.min(9, max)} step={0.05} value={salary} onChange={(e) => setSalary(Number(e.target.value))} />
+        <b>{money(salary)}</b>
+      </label>
+      <div className="gmo-offer__yrs">
+        <span>Years</span>
+        {[1, 2, 3, 4, 5].map((y) => <button type="button" key={y} className={`gmo-mini ${years === y ? "is-on" : ""}`} onClick={() => setYears(y)}>{y}</button>)}
+      </div>
+      {mind ? (
+        <div className={`gmo-offer__mind ${mind.yes ? "is-yes" : "is-no"}`}>
+          <strong>{mind.yes ? "He would say yes" : "He would say no"}</strong>
+          {mind.why.map((w) => <span key={w.text}>{w.text} <b className={w.delta >= 0 ? "gmo-good" : "gmo-bad"}>{w.delta > 0 ? "+" : ""}{w.delta}</b></span>)}
+        </div>
+      ) : null}
+      <div className="gmo-offer__go">
+        <button type="button" className="gmo-btn" onClick={onClose}>Cancel</button>
+        <button type="button" className="gmo-btn gmo-btn--go" disabled={!mind?.yes} onClick={async () => {
+          const r = await act({ action: "coaching", do: verb === "Extend" ? "extend" : "hire", coach_id: coach.id, seat, salary, years });
+          if (r?.ok) onDone();
+        }}>{verb} {coach.name}</button>
+      </div>
+    </div>
+  );
+}
+
+function Coaches({ data, act, reload }) {
+  const c = data.coaches;
+  const [seat, setSeat] = useState("head");
+  const [offer, setOffer] = useState(null); // {id, verb}
+  const [sure, setSure] = useState(false);
+  const [boss, ...rest] = c.staff;
+  const done = () => { setOffer(null); setSure(false); reload(); };
+  const market = c.market.filter((m) => (m.hire_as || m.seat) === seat);
+  const bossOpen = !boss.interim;
+  return (
+    <div className="gmo-coaches">
+      {c.requests.map((r) => (
+        <div className="gmo-ask" key={r.id}>
+          <p><b>The {r.team}</b> want to make <b>{r.coach}</b> their head coach. Let him go?</p>
+          <button type="button" className="gmo-btn" onClick={async () => { await act({ action: "coaching", do: "deny", request_id: r.id }); reload(); }}>No, he stays</button>
+          <button type="button" className="gmo-btn gmo-btn--go" onClick={async () => { await act({ action: "coaching", do: "allow", request_id: r.id }); reload(); }}>Let him talk</button>
+        </div>
+      ))}
+
+      <section className="gmo-boss">
+        <div className="gmo-boss__who">
+          <small>{boss.interim ? "Interim head coach" : "Your head coach"}</small>
+          <h2>{boss.name}</h2>
+          <p>{boss.style}. {boss.style_note}</p>
+          <ul>
+            <li><b>{boss.record}</b><span>this season</span></li>
+            <li><b>{boss.interim ? "None" : boss.years}</b><span>{boss.interim ? "contract as head coach" : `year${boss.years === 1 ? "" : "s"} left`}</span></li>
+            <li><b>{money(boss.salary)}</b><span>a year</span></li>
+            {boss.cups ? <li><b>{boss.cups}</b><span>Stanley Cup{boss.cups === 1 ? "" : "s"}</span></li> : null}
+          </ul>
+        </div>
+        <div className="gmo-boss__rate">
+          <CoachRatings rows={boss.ratings} />
+          <div className="gmo-does">{boss.does.map((d) => <span key={d.text}>{d.text} <b className={d.value >= 0 ? "gmo-good" : "gmo-bad"}>{signed(d.value)}</b></span>)}</div>
+          {boss.bump_games ? <p className="gmo-note">New-coach lift: {boss.bump_games} more games.</p> : null}
+        </div>
+        <div className={`gmo-seat gmo-seat--${heatTone(c.seat.heat)}`}>
+          <small>Hot seat</small>
+          <strong>{c.seat.heat}</strong>
+          <Meter value={c.seat.heat} tone={heatTone(c.seat.heat)} label="Pressure to make a change" />
+          {c.seat.early ? <span>Too early to judge him.</span> : c.seat.reasons.slice(0, 3).map((r) => <span key={r.text}>{r.text}</span>)}
+        </div>
+        <div className="gmo-boss__act">
+          {bossOpen ? (
+            <>
+              <button type="button" className="gmo-btn" onClick={() => { setSure(false); setOffer(offer?.id === boss.id ? null : { id: boss.id, verb: "Extend" }); }}>Extend his deal</button>
+              {sure ? (
+                <button type="button" className="gmo-btn gmo-btn--fire" onClick={async () => { await act({ action: "coaching", do: "fire" }); done(); }}>
+                  Yes, fire him{boss.years > 0 ? `. You still owe ${money(boss.salary * boss.years)}` : ""}
+                </button>
+              ) : <button type="button" className="gmo-btn" onClick={() => { setOffer(null); setSure(true); }}>Fire him</button>}
+            </>
+          ) : <button type="button" className="gmo-btn gmo-btn--go" onClick={() => setOffer({ id: boss.id, verb: "Hire" })}>Give him the job</button>}
+        </div>
+        {offer?.id === boss.id ? <CoachOffer coach={boss} seat="head" verb={offer.verb} act={act} onDone={done} onClose={() => setOffer(null)} /> : null}
+      </section>
+
+      <section className="gmo-aides">
+        {rest.map((a) => (
+          <article key={a.seat_key}>
+            <small>{a.seat_label}</small>
+            <h4>{a.name}<span className="gmo-ovr">{a.overall}</span></h4>
+            <div className="gmo-does">{a.does.map((d) => <span key={d.text}>{d.text} <b className={(d.low_is_good ? -d.value : d.value) >= 0 ? "gmo-good" : "gmo-bad"}>{signed(d.value)}</b></span>)}</div>
+            <p>{a.years} year{a.years === 1 ? "" : "s"} left at {money(a.salary)}</p>
+            <button type="button" className="gmo-mini" onClick={() => { setSeat(a.seat_key); setOffer(null); }}>Find a replacement</button>
+          </article>
+        ))}
+        <p className="gmo-aides__bill">Staff pay: <b>{money(c.bill)}</b> a year{c.owed ? <>, plus <b>{money(c.owed)}</b> a year to {c.owed_names.join(", ")}</> : null}. It does not count against the cap.</p>
+      </section>
+
+      <div className="gmo-coachgrid">
+        <Card title="Coaching market" sub={`${c.interviews_left} interview${c.interviews_left === 1 ? "" : "s"} left this season. An interview shows exact ratings.`}
+          right={SEAT_TABS.map(([k, l]) => <button type="button" key={k} className={`gmo-mini ${seat === k ? "is-on" : ""}`} onClick={() => { setSeat(k); setOffer(null); }}>{l}</button>)}>
+          {seat === "head" && bossOpen ? <p className="gmo-note">To hire one of them, fire {boss.name} first.</p> : null}
+          <div className="gmo-market">
+            {market.map((m) => (
+              <article key={m.id} className={offer?.id === m.id ? "is-open" : ""}>
+                <div className="gmo-market__who">
+                  <b>{m.name}</b>
+                  <small>{m.age} · {m.from_team ? m.job : m.origin || "Free"}{m.wins ? ` · ${m.career}` : ""}{m.cups ? ` · ${m.cups} Cup${m.cups === 1 ? "" : "s"}` : ""}</small>
+                  <em className="gmo-tag" title={m.style_note}>{m.style}</em>
+                  {m.former_player ? <em className="gmo-tag gmo-tag--good">Played in this league</em> : null}
+                </div>
+                <CoachRatings rows={m.ratings} />
+                <div className="gmo-market__act">
+                  <span>Wants <b>{money(m.ask)}</b></span>
+                  <button type="button" className="gmo-mini" disabled={m.known || c.interviews_left <= 0} onClick={async () => { await act({ action: "coaching", do: "interview", coach_id: m.id }); reload(); }}>{m.known ? "Interviewed" : "Interview"}</button>
+                  <button type="button" className="gmo-mini is-on" disabled={seat === "head" && bossOpen} onClick={() => setOffer(offer?.id === m.id ? null : { id: m.id, verb: "Hire" })}>Make offer</button>
+                </div>
+                {offer?.id === m.id ? <CoachOffer coach={m} seat={seat} verb="Hire" act={act} onDone={done} onClose={() => setOffer(null)} /> : null}
+              </article>
+            ))}
+          </div>
+        </Card>
+        <div className="gmo-coachside">
+          <Card title="Who is in trouble" sub="Pressure on every head coach, 0 to 100">
+            <div className="gmo-scroll gmo-scroll--tall">
+              {c.league.map((r) => (
+                <div className={`gmo-hot ${r.is_you ? "is-you" : ""}`} key={r.team_id}>
+                  <b>{r.abbr}</b>
+                  <span>{r.coach}{r.interim ? " (interim)" : ""}<small>{r.record}</small></span>
+                  <Meter value={r.heat} tone={heatTone(r.heat)} label={r.why} />
+                  <strong>{r.heat}</strong>
+                </div>
+              ))}
+            </div>
+          </Card>
+          <Card title="Coaching news">
+            {c.log.length ? c.log.slice(0, 8).map((l, i) => <div className="gmo-cn" key={`${l.iso}${i}`}><b>{l.title}</b><small>{l.iso}</small><p>{l.text}</p></div>) : <Empty>No changes behind any bench yet.</Empty>}
+          </Card>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ───────────────────────────── Practice & travel ───────────────────────────── */
+
+const legs = (e) => (e >= 80 ? ["Fresh", "green"] : e >= 65 ? ["Normal", "blue"] : e >= 50 ? ["Tired", "yellow"] : ["Worn out", "red"]);
+const dayNo = (iso) => Number(String(iso || "").slice(8, 10)) || "";
+const monthOf = (iso) => ["", "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][Number(String(iso || "").slice(5, 7))] || "";
+
+function Practice({ data, act, reload }) {
+  const p = data.practice;
+  const [open, setOpen] = useState(null);
+  const [word, tone] = legs(p.energy);
+  const labels = Object.fromEntries(p.kinds.map((k) => [k.key, k.label]));
+  const send = async (body, silent) => { await act({ action: "practice", ...body }, { silent }); reload(); };
+  const you = p.travel.find((r) => r.is_you) || {};
+  const picked = p.strip.find((d) => d.day === open && !d.game && !d.closed) || p.strip.find((d) => !d.game && !d.closed);
+  return (
+    <div className="gmo-prac">
+      <section className="gmo-prac__top">
+        <div className={`gmo-seat gmo-seat--${tone}`}>
+          <small>Your club&apos;s legs</small>
+          <strong>{p.energy}</strong>
+          <Meter value={p.energy} tone={tone} label="Energy, 0 to 100" />
+          <span><b>{word}.</b> {p.energy_rank === 1 ? "Freshest club in the league." : `${p.energy_rank} of ${p.clubs} in the league.`}{p.drag < -0.05 ? ` Costs ${Math.abs(p.drag).toFixed(1)}% club strength tonight.` : ""}</span>
+        </div>
+        {p.sharp.map((s) => (
+          <div className="gmo-sharp" key={s.key}>
+            <small>{s.label}</small>
+            <strong>{s.value}</strong>
+            <Meter value={s.value} tone={s.value >= 55 ? "green" : s.value >= 45 ? "blue" : "yellow"} label={`${s.label} sharpness`} />
+            <span>{s.text} <b className={(s.low_is_good ? -s.effect : s.effect) >= 0 ? "gmo-good" : "gmo-bad"}>{signed(s.effect)}</b></span>
+            <span>Ranked {s.rank} of {p.clubs}</span>
+          </div>
+        ))}
+      </section>
+
+      {p.live ? (
+        <Card title="The next ten days" sub={p.planned ? `You set ${p.planned} day${p.planned === 1 ? "" : "s"}. Your coach plans the rest.` : "Your coach plans every off day. Pick a day to change it."}
+          right={p.planned ? <button type="button" className="gmo-mini" onClick={() => send({ do: "clear" })}>Give it back to the coach</button> : null}>
+          <div className="gmo-days">
+            {p.strip.map((d) => {
+              const [, t] = legs(d.energy);
+              const inner = (
+                <>
+                  <small>{d.weekday}</small>
+                  <b>{dayNo(d.iso)}<i>{monthOf(d.iso)}</i></b>
+                  {d.closed ? <strong>League break</strong> : d.game ? <strong>{d.home ? "vs" : "at"} {d.opp}</strong> : <strong>{labels[d.kind]}</strong>}
+                  <span>{d.closed ? "" : d.game ? (d.b2b ? "Second night in a row" : d.km ? `${d.km.toLocaleString()} km flight` : "No flight") : d.mine ? "Your pick" : "Coach's pick"}</span>
+                  <Meter value={d.energy} tone={t} label={`Energy that morning: ${d.energy}`} />
+                </>
+              );
+              return d.game || d.closed
+                ? <div key={d.day} className={`gmo-day ${d.game ? "is-game" : ""} ${d.b2b ? "is-b2b" : ""}`}>{inner}</div>
+                : <button type="button" key={d.day} className={`gmo-day is-off ${d.mine ? "is-mine" : ""} ${picked?.day === d.day ? "is-open" : ""}`} onClick={() => setOpen(d.day)}>{inner}</button>;
+            })}
+          </div>
+          {picked ? (
+            <div className="gmo-pick">
+              <h4>{picked.weekday}, {monthOf(picked.iso)} {dayNo(picked.iso)}</h4>
+              <div>
+                {p.kinds.map((k) => (
+                  <button type="button" key={k.key} className={picked.kind === k.key ? "is-on" : ""} onClick={() => { setOpen(picked.day); send({ do: "plan", day: picked.day, kind: picked.mine && picked.kind === k.key ? "coach" : k.key }, true); }}>
+                    <b>{k.label}{picked.coach === k.key ? <i>Coach</i> : null}</b>
+                    <span>{k.note}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : null}
+        </Card>
+      ) : <Card title="No practice today"><Empty>The plan opens when the regular season starts.</Empty></Card>}
+
+      <div className="gmo-prac__two">
+        <Card title="Most tired players" sub="A tired player finishes worse and gets hurt more often">
+          {p.people.length ? p.people.map((r) => {
+            const [w, t] = legs(r.energy);
+            return (
+              <div className="gmo-tired" key={r.id}>
+                <span><b>{r.name}</b><small>{r.pos}, {r.age}, {r.ovr} overall</small></span>
+                <Meter value={r.energy} tone={t} label="Energy" />
+                <em>{r.energy} {w}</em>
+                {p.live ? <button type="button" className={`gmo-mini ${r.resting ? "is-on" : ""}`} disabled={!r.spare && !r.resting} title={r.spare ? "" : "You have no healthy extra at his position"} onClick={() => send({ do: "rest_player", player_id: r.id })}>{r.resting ? "Sitting out" : r.spare ? "Rest next game" : "No spare"}</button> : null}
+              </div>
+            );
+          }) : <Empty>Nobody on the roster yet.</Empty>}
+        </Card>
+        <Card title="Flights this season" sub={`You fly ${Number(you.season_km || 0).toLocaleString()} km this season and play ${you.b2b || 0} back-to-backs`}>
+          <div className="gmo-scroll">
+            {p.travel.map((r, i) => (
+              <div className={`gmo-km ${r.is_you ? "is-you" : ""}`} key={r.abbr}>
+                <small>{i + 1}</small><b>{r.abbr}</b>
+                <Meter value={r.season_km} max={p.travel[0].season_km || 1} tone="blue" label="Flights this season" />
+                <span>{r.season_km.toLocaleString()} km</span><em>{r.b2b} b2b</em>
+              </div>
+            ))}
+          </div>
+        </Card>
+      </div>
+    </div>
+  );
+}
+
 /* ───────────────────────────── Screen ───────────────────────────── */
 
 export default function GmOfficeScreen() {
   const { setScreen } = useGameUI();
-  const [tab, setTab] = useState("deals");
+  const [tab, setTab] = useState(() => {
+    try { // an alert can open one tab directly
+      const t = sessionStorage.getItem("gmo-tab");
+      sessionStorage.removeItem("gmo-tab");
+      return TABS.some((x) => x.key === t) ? t : "today";
+    } catch { return "today"; }
+  });
   const [data, setData] = useState(null);
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState(null);
   const [partners, setPartners] = useState([]);
   const [clauseTeam, setClauseTeam] = useState("");
   const [intelTeam, setIntelTeam] = useState("");
+  const [machineTeam, setMachineTeam] = useState("");
   const [playerId, setPlayerId] = useState("");
 
-  const teamParam = tab === "deals" ? partners.join(",") : tab === "contracts" ? clauseTeam : tab === "intel" ? intelTeam : "";
+  const teamParam = tab === "deals" ? partners.join(",") : tab === "contracts" ? clauseTeam : tab === "intel" ? intelTeam : tab === "machine" ? machineTeam : "";
 
   const load = useCallback(async () => {
     setBusy(true);
@@ -1212,6 +1596,9 @@ export default function GmOfficeScreen() {
     return m;
   }, [data]);
   const uid = data?.user_team_id || "";
+  const group = GROUPS.find((g) => g.tabs.some((x) => x.key === tab)) || GROUPS[0];
+  const [last, setLast] = useState({}); // each section opens where you left it
+  useEffect(() => { setLast((m) => ({ ...m, [group.key]: tab })); }, [group.key, tab]);
   const props = { data: data || {}, act, reload: load, teamsById, uid };
 
   return (
@@ -1220,15 +1607,20 @@ export default function GmOfficeScreen() {
         <button type="button" className="gmo-back" onClick={() => setScreen(SCREENS.TRADE)}>◀ Trade Desk</button>
         <div className="gmo-title">
           <h1>GM Office</h1>
-          <span>{data?.iso || ""} · {data?.deadline?.freeze_active ? "Deadline passed" : `${data?.deadline?.days_to_deadline ?? "—"} days to deadline`}{data?.freeze ? " · HOLIDAY FREEZE" : ""}</span>
+          <span>{data?.iso || ""} · {data?.deadline?.freeze_active ? "Deadline passed" : data?.deadline?.days_to_deadline == null || data.deadline.days_to_deadline < 0 ? "Offseason" : `${data.deadline.days_to_deadline} days to deadline`}{data?.freeze ? " · HOLIDAY FREEZE" : ""}</span>
         </div>
-        <nav className="gmo-tabs">
-          {TABS.map((t) => (
-            <button type="button" key={t.key} data-tab={t.key} className={tab === t.key ? "is-on" : ""} onClick={() => { setTab(t.key); setPlayerId(""); }}>
-              <i>{t.icon}</i>{t.label}
+        <nav className="gmo-groups" aria-label="Sections">
+          {GROUPS.map((g) => (
+            <button type="button" key={g.key} aria-pressed={g === group} className={g === group ? "is-on" : ""} onClick={() => { if (g !== group) { setTab(last[g.key] || g.tabs.find((t) => t.key !== "race" || data?.race_live).key); setPlayerId(""); } }}>
+              {g.label}{g.key === "deals" && data?.race_live ? <em>New</em> : null}
             </button>
           ))}
         </nav>
+        {group.tabs.length > 1 ? <nav className="gmo-tabs" aria-label={group.label} ref={(n) => { const b = n?.querySelector(".is-on"); if (n && b && n.scrollWidth > n.clientWidth) n.scrollLeft = b.offsetLeft - n.offsetLeft - (n.clientWidth - b.offsetWidth) / 2; }}>
+          {group.tabs.filter((t) => t.key !== "race" || data?.race_live).map((t) => (
+            <button type="button" key={t.key} data-tab={t.key} aria-pressed={tab === t.key} className={tab === t.key ? "is-on" : ""} onClick={() => { setTab(t.key); setPlayerId(""); }}>{t.label}</button>
+          ))}
+        </nav> : null}
         <button type="button" className="gmo-back gmo-back--hub" onClick={() => setScreen(SCREENS.HUB)}>Hub</button>
       </header>
       {toast ? <div className={`gmo-toast gmo-toast--${toast.tone}`}>{toast.text}</div> : null}
@@ -1243,6 +1635,46 @@ export default function GmOfficeScreen() {
           {tab === "negotiation" ? <Negotiation {...props} /> : null}
           {tab === "contracts" ? <Contracts {...props} clauseTeam={clauseTeam} setClauseTeam={setClauseTeam} setPlayerId={setPlayerId} /> : null}
           {tab === "intel" ? <Intel {...props} intelTeam={intelTeam} setIntelTeam={setIntelTeam} setPlayerId={setPlayerId} /> : null}
+          {tab === "building" && data.building ? <BuildingDesk {...props} /> : null}
+          {tab === "race" && data.race ? <CollegeRace {...props} /> : null}
+          {tab === "families" && data.families ? <FamiliesDesk {...props} /> : null}
+          {tab === "after" && data.after ? <FormerPlayersDesk {...props} /> : null}
+          {tab === "number" && data.number ? <MoneyballDesk {...props} /> : null}
+          {tab === "box" && data.box ? <BoxOffice {...props} /> : null}
+          {tab === "machine" && data.machine ? <SeasonMachine {...props} setTeam={setMachineTeam} /> : null}
+          {tab === "medical" && data.medical ? <MedicalDesk {...props} /> : null}
+          {tab === "room" && data.room ? <TheRoomDesk {...props} /> : null}
+          {tab === "tradition" && data.tradition ? <TraditionsDesk {...props} /> : null}
+          {tab === "panel" && data.panel ? <PanelDesk {...props} /> : null}
+          {tab === "today" && data.today ? <TodayDesk data={data} go={(t) => { setTab(t); setPlayerId(""); window.scrollTo({ top: 0 }); }} /> : null}
+          {tab === "cards" && data.cards ? <CardsDesk {...props} Face={Face} /> : null}
+          {tab === "abroad" && data.abroad ? <AbroadDesk {...props} Face={Face} /> : null}
+          {tab === "long" && data.long ? <LongDesk {...props} Face={Face} /> : null}
+          {tab === "shots" && data.shots ? <ShootoutDesk {...props} Face={Face} /> : null}
+          {tab === "poll" && data.poll ? <PollDesk {...props} Face={Face} open={(t) => { setTab(t); window.scrollTo({ top: 0 }); }} /> : null}
+          {tab === "last" && data.last ? <LastYearDesk {...props} Face={Face} /> : null}
+          {tab === "blood" && data.blood ? <BloodDesk {...props} Face={Face} /> : null}
+          {tab === "exit" && data.exit ? <ExitDesk {...props} Face={Face} /> : null}
+          {tab === "house" && data.house ? <HouseDesk {...props} Face={Face} /> : null}
+          {tab === "sale" && data.sale ? <SaleDesk {...props} /> : null}
+          {tab === "rookies" && data.rookies ? <RookiesDesk {...props} Face={Face} /> : null}
+          {tab === "book" && data.book ? <BookDesk {...props} /> : null}
+          {tab === "ebug" && data.ebug ? <EbugDesk {...props} Face={Face} /> : null}
+          {tab === "naming" && data.naming ? <NamingDesk {...props} /> : null}
+          {tab === "allstar" && data.allstar ? <AllStarDesk {...props} /> : null}
+          {tab === "tapes" && data.tapes ? <TapesDesk {...props} /> : null}
+          {tab === "plays" && data.book ? <PlaysDesk {...props} /> : null}
+          {tab === "rumour" && data.rumour ? <RumoursDesk {...props} /> : null}
+          {tab === "rival" && data.rival ? <RivalDesk {...props} /> : null}
+          {tab === "school" && data.school ? <HockeySchoolsDesk {...props} /> : null}
+          {tab === "dream" && data.dream ? <DreamCupDesk {...props} /> : null}
+          {tab === "hindsight" && data.hindsight ? <HindsightDesk {...props} /> : null}
+          {tab === "people" && data.people_desk ? <PeopleDesk {...props} /> : null}
+          {tab === "agents" && data.agents_desk ? <AgentsDesk {...props} /> : null}
+          {tab === "country" && data.country ? <NationalDesk {...props} /> : null}
+          {tab === "job" && data.job ? <JobDesk {...props} /> : null}
+          {tab === "coaches" && data.coaches ? <Coaches {...props} /> : null}
+          {tab === "practice" && data.practice ? <Practice {...props} /> : null}
           {tab === "org" ? <Org {...props} /> : null}
         </main>
       )}

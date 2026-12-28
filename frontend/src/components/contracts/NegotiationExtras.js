@@ -1,32 +1,50 @@
 import React from "react";
 import { getNegotiationMeetings, getPlayerDossierRow, runNegotiationMeeting } from "../../services/franchiseService";
 
-/* ------------------------------------------------------------------ tactics board */
+/* ------------------------------------------------------------------ win him over */
 
-const GROUP_ORDER = ["Locker room", "Off the ice", "Promises", "Hardball", "Wildcard"];
+const MEET = "Meetings";
 const GROUP_BLURB = {
-  "Locker room": "Your players make the call",
-  "Off the ice": "Sell the club, the city, the plan",
-  Promises: "Give him something he wants",
-  Hardball: "Move the price, risk the mood",
-  Wildcard: "Who knows",
+  [MEET]: "Free. Do these before you spend a move.",
+  "Locker room": "One of your players makes the call.",
+  "Off the ice": "Sell the club, the city and the plan.",
+  Promises: "Give him something he wants.",
+  Hardball: "Push his price down. If it fails, his price goes up.",
+  Wildcard: "Anything can happen.",
 };
 
+const signed = (n) => `${n > 0 ? "+" : "−"}${Math.abs(n).toFixed(1)}`;
+
+/** What a move did, in numbers: interest and asking price. */
+function Effect({ res }) {
+  const di = Number(res?.interest_delta) || 0;
+  const ask = Number(res?.ask_shift_m) || 0;
+  return (
+    <>
+      {di ? <b className={di > 0 ? "is-up" : "is-down"}>{signed(di)} interest</b> : null}
+      {ask ? <b className={ask < 0 ? "is-up" : "is-down"}>{ask < 0 ? "−" : "+"}${Math.abs(ask).toFixed(2)}M on his price</b> : null}
+      {!di && !ask ? <b>No change</b> : null}
+    </>
+  );
+}
+
 /**
- * Thirty negotiation moves (backend: services/negotiation_tactics.py). Each one moves the real
- * interest meter and/or his ask. You get a few moves per negotiation; each tactic once.
+ * Everything you can do besides changing the offer: free meetings, then a few tactics.
+ * Each one moves the real interest meter and/or his ask (services/negotiation_tactics.py,
+ * services/negotiation_meetings.py). The odds shown are the odds the game rolls.
  */
-export function NegotiationTactics({ playerId, onTranscript, onChanged, disabled = false }) {
+export function WinHimOver({ playerId, onTranscript, onChanged, disabled = false }) {
   const [data, setData] = React.useState(null);
-  const [group, setGroup] = React.useState("Locker room");
+  const [tab, setTab] = React.useState(MEET);
   const [busy, setBusy] = React.useState("");
   const [error, setError] = React.useState("");
+  const [last, setLast] = React.useState(null);
 
   const load = React.useCallback(async () => {
     if (!playerId) return;
     try {
       const res = await getNegotiationMeetings(playerId);
-      setData(res && res.ok ? res.tactics || null : null);
+      setData(res && res.ok ? res : null);
     } catch {
       setData(null);
     }
@@ -35,18 +53,23 @@ export function NegotiationTactics({ playerId, onTranscript, onChanged, disabled
   React.useEffect(() => {
     setData(null);
     setError("");
+    setLast(null);
+    setTab(MEET);
     load();
   }, [load]);
 
-  const run = async (opt) => {
+  const run = async (kind, id, label) => {
     if (busy || disabled) return;
-    setBusy(opt.id);
+    setBusy(`${kind}:${id}`);
     setError("");
     try {
-      const res = await runNegotiationMeeting(playerId, "tactic", opt.id);
+      const res = await runNegotiationMeeting(playerId, kind, id);
       if (res?.ok) {
+        const good = kind === "tactic" ? res.landed : kind === "hometown" ? res.accepted : Number(res.interest_delta) >= 0;
+        setLast({ res, good, label, text: res.message });
         if (Array.isArray(res.transcript)) onTranscript?.(res.transcript, res);
-        if (res.options?.tactics) setData(res.options.tactics);
+        else if (res.message) onTranscript?.([{ who: "note", text: `${label}: ${res.message}` }], res);
+        if (res.options) setData(res.options);
         else await load();
         onChanged?.(res);
       } else {
@@ -59,63 +82,120 @@ export function NegotiationTactics({ playerId, onTranscript, onChanged, disabled
     }
   };
 
-  if (!data) return null;
-  const options = Array.isArray(data.options) ? data.options : [];
-  const groups = GROUP_ORDER.filter((g) => options.some((o) => o.group === g));
-  const shown = options.filter((o) => o.group === group);
-  const pips = Array.from({ length: Number(data.max) || 3 }, (_, i) => i < (Number(data.used) || 0));
+  if (!data) return <p className="nwin-blurb">Calling his agent…</p>;
+  const off = Boolean(busy) || disabled;
+  const tactics = data.tactics || {};
+  const options = Array.isArray(tactics.options) ? tactics.options : [];
+  const groups = [MEET, ...Object.keys(GROUP_BLURB).filter((g) => options.some((o) => o.group === g))];
+  const shown = options.filter((o) => o.group === tab);
+  const open = shown.filter((o) => o.available || o.result).sort((a, b) => Number(b.chance || 0) - Number(a.chance || 0));
+  const locked = shown.filter((o) => !o.available && !o.result);
+  const noMoves = Number(tactics.left) <= 0;
+  const card = (kind, o, { note, foot } = {}) => (
+    <button key={o.id || kind} type="button" className="nwin-card" disabled={off} onClick={() => run(kind, o.id || "", o.label)}>
+      <strong>{o.label}</strong>
+      <span>{note}</span>
+      <em>{busy === `${kind}:${o.id || ""}` ? "Working…" : foot}</em>
+    </button>
+  );
+  const done = (title, r) => (
+    <div className={`nwin-done ${Number(r?.interest_delta) < 0 || r?.accepted === false ? "is-bad" : "is-good"}`}>
+      <strong>{title}</strong>
+      <span>{r?.line}</span>
+    </div>
+  );
+  const ht = data.hometown;
+  const odd = data.goofy_demand;
 
   return (
-    <section className="ntac" aria-label="Negotiation tactics">
-      <div className="ntac-head">
-        <span>Tactics</span>
-        <em>
-          {data.left} of {data.max} moves left
-          <i className="ntac-pips" aria-hidden="true">
-            {pips.map((on, i) => (
-              <b key={i} className={on ? "is-used" : ""} />
-            ))}
-          </i>
-        </em>
+    <section className="nwin" aria-label="Win him over">
+      <div className="nwin-head">
+        <p>
+          <span>He cares about</span>
+          <b>{(data.priorities || []).join(", ") || "Nothing in particular"}</b>
+        </p>
+        <p className="nwin-left">
+          <b>{tactics.left ?? 0}</b>
+          <span>{Number(tactics.left) === 1 ? "move left" : "moves left"}</span>
+        </p>
       </div>
-      <div className="ntac-tabs" role="tablist">
+      {last ? (
+        <div className={`nwin-last ${last.good ? "is-good" : "is-bad"}`} role="status">
+          <strong>{last.label}: {last.good ? "it worked" : "it backfired"}</strong>
+          <p>{last.text}</p>
+          <p className="nwin-effect"><Effect res={last.res} /></p>
+        </div>
+      ) : null}
+      {error ? <p className="nwin-error" role="alert">{error}</p> : null}
+      <div className="nwin-tabs" role="tablist">
         {groups.map((g) => (
-          <button key={g} type="button" role="tab" aria-selected={g === group} className={g === group ? "is-on" : ""} onClick={() => setGroup(g)}>
+          <button key={g} type="button" role="tab" aria-selected={g === tab} className={g === tab ? "is-on" : ""} onClick={() => setTab(g)}>
             {g}
           </button>
         ))}
       </div>
-      <p className="ntac-blurb">{GROUP_BLURB[group]}</p>
-      <div className="ntac-grid">
-        {shown.map((o) => {
-          const res = o.result;
-          const state = res ? (res.ok ? "is-landed" : "is-missed") : o.available ? "" : "is-locked";
-          return (
-            <button
-              key={o.id}
-              type="button"
-              className={`ntac-move ${state} read-${String(o.read || "").toLowerCase().replace(/\s+/g, "-")}`}
-              disabled={!o.available || disabled || Boolean(busy)}
-              onClick={() => run(o)}
-              title={o.why_not || o.line}
-            >
-              <strong>{o.label}</strong>
-              <span className="ntac-line">{o.helper ? `${o.helper}: ${o.line.toLowerCase()}` : o.line}</span>
-              {o.fact ? <small>{o.fact}</small> : null}
-              <em className="ntac-read">
-                {busy === o.id
-                  ? "Working…"
-                  : res
-                    ? `${res.ok ? "Landed" : "Missed"} ${Number(res.interest_delta) > 0 ? "+" : ""}${Number(res.interest_delta || 0).toFixed(1)}${res.ask_shift_m ? ` · ask ${res.ask_shift_m > 0 ? "+" : "−"}$${Math.abs(res.ask_shift_m).toFixed(2)}M` : ""}`
-                    : o.available
-                      ? o.read
-                      : o.why_not || "Locked"}
-              </em>
-            </button>
-          );
-        })}
-      </div>
-      {error ? <p className="ntac-error">{error}</p> : null}
+      <p className="nwin-blurb">{tab !== MEET && noMoves ? "You've used every move in these talks." : GROUP_BLURB[tab]}</p>
+
+      {tab === MEET ? (
+        <>
+          {data.pitch ? (
+            data.pitch.used ? done("Your pitch", data.pitch.result) : (
+              <>
+                <h5>Pitch your club (one try)</h5>
+                <div className="nwin-grid">{(data.pitch.options || []).map((o) => card("pitch", o, { note: o.fact, foot: "Interest" }))}</div>
+              </>
+            )
+          ) : null}
+          {data.agent_meeting?.used ? done("Agent meeting", data.agent_meeting.result) : (
+            <>
+              <h5>Meet his agent (one try)</h5>
+              <div className="nwin-grid">{(data.agent_meeting?.options || []).map((o) => card("agent", o, { note: o.line, foot: "Interest and price" }))}</div>
+            </>
+          )}
+          {ht ? (
+            ht.active_discount_m ? done("Hometown discount", { line: `Agreed. He takes about $${Number(ht.active_discount_m).toFixed(2)}M less a year.` })
+              : ht.used ? done("Hometown discount", { ...ht.result, accepted: Boolean(ht.result?.accepted) })
+                : ht.eligible ? (
+                  <>
+                    <h5>Ask for a discount (one try)</h5>
+                    <div className="nwin-grid">{card("hometown", { label: "Take less to stay" }, { note: "Loyal players who trust you may say yes. A no hurts his mood.", foot: "Price" })}</div>
+                  </>
+                ) : null
+          ) : null}
+          {odd ? (
+            odd.used ? done("His odd request", odd.result) : (
+              <>
+                <h5>{odd.text}</h5>
+                <div className="nwin-grid">
+                  {card("goofy_demand", { id: "accept", label: "Say yes" }, { note: odd.reward, foot: "Costs nothing" })}
+                  {card("goofy_demand", { id: "refuse", label: "Say no" }, { note: "He'll be a little less keen.", foot: "Interest" })}
+                </div>
+              </>
+            )
+          ) : null}
+        </>
+      ) : (
+        <>
+          <div className="nwin-grid">
+            {open.map((o) => o.result ? (
+              <div key={o.id} className={`nwin-card is-used ${o.result.ok ? "is-good" : "is-bad"}`}>
+                <strong>{o.label}</strong>
+                <span>{o.result.line}</span>
+                <em><Effect res={o.result} /></em>
+              </div>
+            ) : card("tactic", o, {
+              note: o.helper ? `${o.helper}. ${o.line}` : o.line,
+              foot: <><b className={o.chance >= 55 ? "is-up" : o.chance >= 30 ? "is-mid" : "is-down"}>{o.chance}% chance</b><i>{o.moves === "price" ? "Lowers his price" : "Raises interest"}</i></>,
+            }))}
+          </div>
+          {locked.length && !noMoves ? (
+            <details className="nwin-locked">
+              <summary>{locked.length} not possible with him</summary>
+              {locked.map((o) => <p key={o.id}><b>{o.label}</b> {o.why_not}</p>)}
+            </details>
+          ) : null}
+        </>
+      )}
     </section>
   );
 }

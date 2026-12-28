@@ -27,7 +27,7 @@ const LEADER_TABS = [
   { key: "points", label: "Points", unit: "PTS" },
   { key: "goals", label: "Goals", unit: "G" },
   { key: "defense", label: "Defence", unit: "PTS" },
-  { key: "nhle", label: "NHL pace", unit: "NHLe/82" },
+  { key: "nhle", label: "NHL pace", unit: "NHLe/84" },
   { key: "goalies", label: "Goalies", unit: "SV%" },
 ];
 
@@ -105,7 +105,7 @@ function Leaders({ league, onOpen }) {
           ))}
         </div>
       </header>
-      {tab === "nhle" ? <p className="eu-hint">NHL pace: his points per game times the league's NHL-equivalency factor ({league?.nhle}), over 82 games.</p> : null}
+      {tab === "nhle" ? <p className="eu-hint">NHL pace: points per game times the league's NHL-equivalency factor ({league?.nhle}), over 84 games.</p> : null}
       <ol className="eu-lead">
         {rows.length ? rows.map((r, i) => (
           <li key={r.pid} className={i === 0 ? "is-top" : ""}>

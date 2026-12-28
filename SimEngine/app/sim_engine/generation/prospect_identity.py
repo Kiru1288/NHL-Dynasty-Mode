@@ -51,11 +51,12 @@ def _key_in_patterns(key: Any, patterns: Tuple[str, ...]) -> bool:
 _MATCHED_KEYS: Dict[Tuple[Tuple[Any, ...], Tuple[str, ...]], Tuple[Any, ...]] = {}
 
 
-def _rating_avg(player: Any, patterns: Tuple[str, ...]) -> float:
+def _rating_avg(player: Any, patterns: Tuple[str, ...], schema: Optional[Tuple[Any, ...]] = None) -> float:
+    """``schema`` is ``tuple(player.ratings)``, for callers averaging several groups in a row."""
     ratings = getattr(player, "ratings", None) or {}
     if not isinstance(ratings, dict):
         return 50.0
-    ck = (tuple(ratings), patterns)
+    ck = (tuple(ratings) if schema is None else schema, patterns)
     keys = _MATCHED_KEYS.get(ck)
     if keys is None:
         if len(_MATCHED_KEYS) > 4000:
@@ -233,11 +234,13 @@ def infer_playstyle_from_identity(player: Any, stats: Optional[Dict[str, Any]] =
 
     # Exact skill families (substring patterns used to count shot blocking as shooting
     # and passing accuracy as both).
-    shot = _rating_avg(player, ("wrist_shot", "slap_shot", "one_timer", "off_finishing", "shot_iq", "puck_placement", "off_deception"))
-    pass_r = _rating_avg(player, ("pm_pass", "playmaking_creativity", "assist_instinct", "puck_distribution", "offensive_read"))
-    skate = _rating_avg(player, ("skg_",))
-    defense = _rating_avg(player, ("def_",))
-    phys = _rating_avg(player, ("phy_strength", "phy_checking", "phy_physicality", "phy_balance"))
+    _r = getattr(player, "ratings", None)
+    schema = tuple(_r) if isinstance(_r, dict) else None
+    shot = _rating_avg(player, ("wrist_shot", "slap_shot", "one_timer", "off_finishing", "shot_iq", "puck_placement", "off_deception"), schema)
+    pass_r = _rating_avg(player, ("pm_pass", "playmaking_creativity", "assist_instinct", "puck_distribution", "offensive_read"), schema)
+    skate = _rating_avg(player, ("skg_",), schema)
+    defense = _rating_avg(player, ("def_",), schema)
+    phys = _rating_avg(player, ("phy_strength", "phy_checking", "phy_physicality", "phy_balance"), schema)
 
     if pos == "G":
         rebound = _rating_avg(player, ("rebound", "recovery"))

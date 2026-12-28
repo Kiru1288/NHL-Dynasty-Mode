@@ -14,6 +14,7 @@ import random
 import zlib
 from typing import Any, Dict, List, Optional, Tuple
 
+from services.foreground import one_at_a_time
 from services.lineup_integrity import empty_lines, player_key, player_name, player_ovr, position_bucket
 import logging as _logging_swallow
 _swallowed_log = _logging_swallow.getLogger(__name__)
@@ -231,7 +232,76 @@ def _pot99(player: Any) -> float:
             return 0.0
 
 
-def development_priority(player: Any) -> float:
+AHL_STYLES = {
+    # id: (label, growth change, team strength change, how much the kids are favoured in auto lines)
+    "kids": ("Kids first", 0.05, -1.2, 1.7),
+    "balanced": ("Balanced", 0.0, 0.0, 1.0),
+    "win": ("Win now", -0.05, 1.2, 0.0),
+}
+MENTOR_MIN_AGE = 25
+MENTOR_MAX_KIDS = 2
+
+
+def _dev_plan(session: Any) -> Dict[str, Any]:
+    plan = getattr(session, "ahl_dev_plan", None)
+    if not isinstance(plan, dict):
+        plan = {}
+        try:
+            session.ahl_dev_plan = plan
+        except Exception:
+            pass
+    if plan.get("style") not in AHL_STYLES:
+        plan["style"] = "balanced"
+    if not isinstance(plan.get("mentors"), dict):
+        plan["mentors"] = {}
+    return plan
+
+
+def _is_user_club(session: Any, team: Any) -> bool:
+    return _tid(team) == str(getattr(session, "user_team_id", "") or "")
+
+
+def _is_growing(player: Any) -> bool:
+    """Prospects the farm can still improve: 23 or under with runway left."""
+    return _age(player) <= 23 and _pot99(player) - player_ovr(player) >= 3.0
+
+
+def mentor_growth(mentor: Any, kid: Any) -> float:
+    """A strong veteran teaches; a poor one sets a bad example. Best with the same position."""
+    lift = max(-0.04, min(0.08, (_leadership(mentor) - 60) * 0.0022))
+    return lift if lift < 0 or position_bucket(mentor) == position_bucket(kid) else lift * 0.6
+
+
+def _live_mentors(session: Any, team: Any, roster: Dict[str, Any]) -> Dict[str, str]:
+    """kid -> mentor, only while both are still in the AHL."""
+    if not _is_user_club(session, team):
+        return {}
+    return {k: m for k, m in _dev_plan(session)["mentors"].items() if k in roster and m in roster}
+
+
+def _growth_parts(session: Any, team: Any, roster: Dict[str, Any], pid: str, score: float, sharing: set, mentors: Dict[str, str]) -> List[Tuple[str, float]]:
+    """Every reason this kid grows faster or slower, as (reason, change)."""
+    parts = [("Locker room", room_growth_mult(score, False) - 1.0)]
+    if pid in sharing:
+        parts.append(("Plays with a leader", room_growth_mult(score, True) - room_growth_mult(score, False)))
+    if pid in mentors:
+        parts.append((f"Mentor {player_name(roster[mentors[pid]])}", mentor_growth(roster[mentors[pid]], roster[pid])))
+    if _is_user_club(session, team):
+        style = AHL_STYLES[_dev_plan(session)["style"]]
+        if style[1]:
+            parts.append((style[0], style[1]))
+    earned = getattr(session, "ahl_award_growth", None)
+    lift = float(earned.get(pid, 1.0) or 1.0) - 1.0 if isinstance(earned, dict) else 0.0
+    if lift:
+        parts.append(("Last season's awards", lift))
+    return parts
+
+
+def _growth_mult(parts: List[Tuple[str, float]]) -> float:
+    return max(0.82, min(1.25, 1.0 + sum(v for _, v in parts)))
+
+
+def development_priority(player: Any, kids: float = 1.0) -> float:
     """How high an affiliate slots a player. The AHL is a development league:
     an NHL club wants its 20-year-old with a big ceiling on the first line, not
     behind a 29-year-old journeyman with two more overall points."""
@@ -241,21 +311,21 @@ def development_priority(player: Any) -> float:
     if age <= 0 or age > 23 or gap < 4.0:
         return ovr
     age_w = 1.0 if age <= 20 else (0.85 if age == 21 else (0.65 if age == 22 else 0.4))
-    return ovr + min(6.0, gap * 0.35) * age_w
+    return ovr + min(6.0, gap * 0.35) * age_w * kids
 
 
 def _healthy(team: Any) -> List[Any]:
     return [p for p in _ahl_players(team) if not _injured(p)]
 
 
-def auto_ahl_lines(team: Any) -> Dict[str, Any]:
+def auto_ahl_lines(team: Any, kids: float = 1.0) -> Dict[str, Any]:
     """Coach's lines: healthy players only, prospects get the big minutes,
     centres take the middle and wingers the wings when the roster has them."""
     lines = empty_lines()
-    pool = sorted(_healthy(team), key=development_priority, reverse=True)
+    pool = sorted(_healthy(team), key=lambda p: development_priority(p, kids), reverse=True)
     fw = [p for p in pool if position_bucket(p) == "F"]
     dm = [p for p in pool if position_bucket(p) == "D"]
-    gk = sorted([p for p in pool if position_bucket(p) == "G"], key=development_priority, reverse=True)
+    gk = sorted([p for p in pool if position_bucket(p) == "G"], key=lambda p: development_priority(p, kids), reverse=True)
 
     def take(cands: List[Any], prefer: Tuple[str, ...]) -> Any:
         for p in cands:
@@ -328,6 +398,7 @@ def team_ahl_lines(session: Any, team: Any) -> Dict[str, Any]:
             cleaned = _clean_lines(team, saved)
             session.ahl_lines[tid] = cleaned
             return cleaned
+        return auto_ahl_lines(team, AHL_STYLES[_dev_plan(session)["style"]][3])
     return auto_ahl_lines(team)
 
 
@@ -371,6 +442,19 @@ def _deployment(team: Any, lines: Dict[str, Any]) -> Tuple[List[Tuple[Any, float
 
 
 # ----------------------------------------------------------------- game sim
+def _room_edge(session: Any, team: Any) -> float:
+    """A strong room is worth a sliver every night (cached by refresh_ahl_development)."""
+    scores = getattr(session, "_ahl_room_scores", None)
+    if not isinstance(scores, dict):
+        return 0.0
+    score = scores.get(_tid(team))
+    if score is None:
+        return 0.0
+    # Room 92 ≈ +0.5 OVR of team strength (~2% scoring); a weak 55 ≈ −0.2.
+    style = AHL_STYLES[_dev_plan(session)["style"]][2] if _is_user_club(session, team) else 0.0
+    return (float(score) - 65.0) * 0.02 + style
+
+
 def _strength(skaters: List[Tuple[Any, float, int]]) -> float:
     tot = sum(t for _, t, _ in skaters) or 1.0
     base = sum(player_ovr(p) * t for p, t, _ in skaters) / tot if skaters else 55.0
@@ -426,7 +510,7 @@ def _play_game(session: Any, st: Dict[str, Any], home: Any, away: Any, iso: str)
         starter = goalies[0] if goalies else None
         if len(goalies) > 1:
             starter = goalies[0] if rng.random() < 0.78 else goalies[1]
-        sides.append({"team": team, "skaters": skaters, "goalie": starter, "strength": _strength(skaters)})
+        sides.append({"team": team, "skaters": skaters, "goalie": starter, "strength": _strength(skaters) + _room_edge(session, team)})
     h, a = sides
     for me, opp, home_adv in ((h, a, 1.04), (a, h, 1.0)):
         g_ovr = player_ovr(opp["goalie"]) if opp["goalie"] is not None else 55.0
@@ -608,6 +692,8 @@ def _install_lines(session: Any, st: Dict[str, Any], iso: str, touched: set) -> 
 
 
 def _day_matchups(teams: List[Any], gp_of: Dict[str, int], season: int, day: _dt.date) -> List[Tuple[Any, Any]]:
+    if (day.month, day.day) in ((2, 9), (2, 10)):
+        return []
     rng = _rng("ahlday", season, day.isoformat())
     start = _dt.date(season, *SEASON_START)
     end = _dt.date(season + 1, *SEASON_END)
@@ -644,6 +730,7 @@ def _next_ahl_game(session: Any, st: Dict[str, Any], team: Any) -> Optional[Dict
     return None
 
 
+@one_at_a_time
 def sync_ahl_to_date(session: Any, iso: Optional[str] = None, max_days: int = 400) -> int:
     """Play every AHL game day from the last synced date through ``iso``. Returns games played."""
     st = ensure_ahl_state(session)
@@ -684,6 +771,9 @@ def sync_ahl_to_date(session: Any, iso: Optional[str] = None, max_days: int = 40
                 for p in _ahl_players(t):
                     touched.add(player_key(p))
             games += 1
+        if (cur.month, cur.day) == (2, 10):
+            from services.legacy_showcases import showcase
+            showcase(session, sy, "AHL", st["players"], d_iso)
         st["last_iso"] = d_iso
         cur += _dt.timedelta(days=1)
         days += 1
@@ -827,12 +917,313 @@ def build_ahl_ledger_payload(session: Any, season: Optional[int] = None) -> Dict
             "last_game_date": st.get("last_iso") or None, "teams": trows, "skaters": skaters, "goalies": goalies}
 
 
+def _leadership(player: Any) -> int:
+    try:
+        from app.sim_engine.systems.chemistry import ensure_player_chemistry_profile
+
+        return int(ensure_player_chemistry_profile(player).get("leadership") or 50)
+    except Exception:
+        return 50
+
+
+def _chem_slim(player: Any) -> Dict[str, Any]:
+    try:
+        from app.sim_engine.systems.chemistry import ensure_player_chemistry_profile
+
+        prof = dict(ensure_player_chemistry_profile(player) or {})
+    except Exception:
+        prof = {}
+    keep = ("leadership", "playstyle", "personality", "morale", "adaptability", "ego", "coach_trust", "confidence", "room_presence")
+    return {k: prof.get(k) for k in keep if prof.get(k) is not None}
+
+
+def _leadership_book(session: Any) -> Dict[str, Any]:
+    book = getattr(session, "ahl_leadership", None)
+    if not isinstance(book, dict):
+        book = {}
+        try:
+            session.ahl_leadership = book
+        except Exception:
+            pass
+    return book
+
+
+def room_growth_mult(leadership: float, with_leader: bool) -> float:
+    """A strong room helps. Sharing the ice with the captain or an alternate helps more."""
+    base = 0.90 + (max(0.0, min(100.0, float(leadership))) / 100.0) * 0.26
+    if with_leader:
+        base += 0.06
+    return max(0.90, min(1.20, base))
+
+
+def ensure_ahl_leaders(session: Any, team: Any) -> Dict[str, Any]:
+    """Captain plus two alternates. A missing letter goes to the best leader, a veteran if he's close."""
+    roster = {player_key(p): p for p in _ahl_players(team)}
+    tid = _tid(team)
+    book = _leadership_book(session)
+    saved = book.get(tid) if isinstance(book.get(tid), dict) else {}
+    cap = str(saved.get("captain_id") or "")
+    alts = [str(x) for x in (saved.get("alternate_ids") or []) if str(x) in roster and str(x) != cap]
+    ranked = sorted(roster.values(), key=lambda p: (_leadership(p), _age(p), player_ovr(p)), reverse=True)
+    if cap not in roster:
+        vets = [p for p in ranked if _age(p) >= 24]
+        pick = vets[0] if vets and ranked and _leadership(vets[0]) >= _leadership(ranked[0]) - 12 else (ranked[0] if ranked else None)
+        cap = player_key(pick) if pick is not None else ""
+    for p in ranked:
+        if len(alts) >= 2:
+            break
+        pid = player_key(p)
+        if pid and pid != cap and pid not in alts:
+            alts.append(pid)
+    row = {"captain_id": cap, "alternate_ids": alts[:2]}
+    book[tid] = row
+    return row
+
+
+def _leader_ids_on_ice(session: Any, team: Any, leaders: Dict[str, Any]) -> set:
+    ids = {str(leaders.get("captain_id") or "")}
+    ids.update(str(x) for x in (leaders.get("alternate_ids") or []))
+    ids.discard("")
+    sharing: set = set()
+    try:
+        lines = team_ahl_lines(session, team)
+    except Exception:
+        return sharing
+    for group in ("forwards", "defense"):
+        for unit in (lines.get(group) or []):
+            slots = [str(v or "") for v in ((unit or {}).get("slots") or {}).values()]
+            if ids.intersection(slots):
+                sharing.update(s for s in slots if s)
+    return sharing
+
+
+def _room_score(roster: Dict[str, Any], leaders: Dict[str, Any]) -> float:
+    cap = roster.get(str(leaders.get("captain_id") or ""))
+    if cap is None:
+        return 50.0
+    scores = [_leadership(cap)]
+    alt_scores = [_leadership(roster[a]) for a in (leaders.get("alternate_ids") or []) if a in roster]
+    if alt_scores:
+        return scores[0] * 0.65 + (sum(alt_scores) / len(alt_scores)) * 0.35
+    return float(scores[0])
+
+
+def ahl_room_mult_for(session: Any, player: Any) -> float:
+    """Growth multiplier for one AHL prospect. 1.0 if he is not developing in the AHL."""
+    index = getattr(session, "_ahl_growth_index", None)
+    if not isinstance(index, dict):
+        try:
+            session._ahl_growth_index = {}
+        except Exception:
+            return 1.0
+        refresh_ahl_development(session)
+        index = getattr(session, "_ahl_growth_index", None) or {}
+    return float(index.get(player_key(player), 1.0) or 1.0)
+
+
+def note_ahl_room_growth(session: Any, player: Any, *, fresh_env: bool = False) -> None:
+    """Fold the room into the development environment, and rescale a season plan if the captain changes.
+
+    ``fresh_env``: the caller just wrote ``_dev_env_growth_mult`` without the room in it.
+    """
+    extra = ahl_room_mult_for(session, player)
+    prev = getattr(player, "_ahl_room_mult_applied", None)
+    try:
+        cur = float(getattr(player, "_dev_env_growth_mult", 1.0) or 1.0)
+        stored = getattr(player, "_ahl_env_without_room", None)
+        if fresh_env:
+            base = cur
+        elif stored is not None:
+            base = float(stored)
+        elif prev not in (None,) and float(prev) > 0:
+            base = cur / float(prev)
+        else:
+            base = cur
+        setattr(player, "_ahl_env_without_room", base)
+        setattr(player, "_dev_env_growth_mult", max(0.72, min(1.28, float(base) * extra)))
+    except Exception:
+        pass
+    plan = getattr(player, "_prospect_season_plan", None)
+    if isinstance(plan, dict) and prev not in (None,) and abs(float(prev) - extra) > 0.015 and float(prev or 0) > 0:
+        scale = extra / float(prev)
+        for key in ("annual", "base_annual", "total"):
+            try:
+                plan[key] = float(plan.get(key) or 0.0) * scale
+            except (TypeError, ValueError):
+                pass
+    try:
+        setattr(player, "_ahl_room_mult_applied", extra)
+    except Exception:
+        pass
+
+
+def refresh_ahl_development(session: Any) -> None:
+    """Rebuild who grows from the AHL room. Prospects only: 23 or under, with runway left.
+
+    Also caches each club's room score (read by every AHL game) and folds in last
+    season's AHL award / Calder Cup lift for the prospects who earned it."""
+    index: Dict[str, float] = {}
+    scores: Dict[str, float] = {}
+    for team in _teams(session):
+        roster = {player_key(p): p for p in _ahl_players(team)}
+        if not roster:
+            continue
+        leaders = ensure_ahl_leaders(session, team)
+        score = _room_score(roster, leaders)
+        scores[_tid(team)] = round(score, 1)
+        sharing = _leader_ids_on_ice(session, team, leaders)
+        mentors = _live_mentors(session, team, roster)
+        for pid, p in roster.items():
+            index[pid] = _growth_mult(_growth_parts(session, team, roster, pid, score, sharing, mentors)) if _is_growing(p) else 1.0
+    try:
+        session._ahl_growth_index = index
+        session._ahl_room_scores = scores
+    except Exception:
+        pass
+
+
+def ahl_room_payload(session: Any, team: Any) -> Dict[str, Any]:
+    roster = {player_key(p): p for p in _ahl_players(team)}
+    leaders = ensure_ahl_leaders(session, team)
+    score = _room_score(roster, leaders)
+    on = room_growth_mult(score, True)
+    off = room_growth_mult(score, False)
+    cap = roster.get(str(leaders.get("captain_id") or ""))
+    earned = getattr(session, "ahl_award_growth", None) or {}
+    lifted = [{"player_id": pid, "name": player_name(p), "mult": round(float(earned[pid]), 2)}
+              for pid, p in roster.items() if pid in earned and _age(p) <= 23]
+
+    def _who(pid: str) -> Optional[Dict[str, Any]]:
+        p = roster.get(pid)
+        if p is None:
+            return None
+        return {"player_id": pid, "name": player_name(p), "leadership": _leadership(p), "ovr": round(player_ovr(p)), "age": _age(p)}
+
+    return {
+        "captain_id": str(leaders.get("captain_id") or ""),
+        "alternate_ids": list(leaders.get("alternate_ids") or []),
+        "captain": _who(str(leaders.get("captain_id") or "")),
+        "alternates": [row for row in (_who(str(a)) for a in (leaders.get("alternate_ids") or [])) if row],
+        "leadership": int(round(score)),
+        "growth_with_leader_pct": int(round((on - 1.0) * 100)),
+        "growth_room_pct": int(round((off - 1.0) * 100)),
+        "game_edge": round((float(score) - 65.0) * 0.02, 2),
+        "award_lift": lifted,
+        "note": (
+            f"Room leadership {int(round(score))}"
+            + (f" · {player_name(cap)} wears the C" if cap is not None else "")
+            + f". Prospects grow about {int(round((off - 1.0) * 100))}% from the room, "
+            f"and about {int(round((on - 1.0) * 100))}% when a leader is on their line. "
+            + (f"The room is worth {'+' if score >= 65 else ''}{(float(score) - 65.0) * 0.02:.1f} team strength every AHL night"
+               if abs(float(score) - 65.0) >= 2.5 else "The room is neutral in games")
+            + ". Letters worn here count toward NHL captaincy later."
+            + (f" Carrying last season's award / Calder Cup lift: {', '.join(x['name'] for x in lifted[:4])}." if lifted else "")
+        ),
+    }
+
+
+def set_ahl_leaders(session: Any, captain_id: str, alternate_ids: List[str]) -> Dict[str, Any]:
+    team = session.team_by_id.get(str(session.user_team_id))
+    if team is None:
+        raise ValueError("No user team")
+    roster = {player_key(p) for p in _ahl_players(team)}
+    cap = str(captain_id or "")
+    if cap not in roster:
+        raise ValueError("The captain has to be on your AHL roster.")
+    alts: List[str] = []
+    for raw in alternate_ids or []:
+        pid = str(raw or "")
+        if not pid or pid == cap or pid in alts:
+            continue
+        if pid not in roster:
+            raise ValueError("An alternate is not on your AHL roster.")
+        alts.append(pid)
+        if len(alts) >= 2:
+            break
+    _leadership_book(session)[_tid(team)] = {"captain_id": cap, "alternate_ids": alts}
+    try:
+        session._ahl_growth_index = None
+    except Exception:
+        pass
+    refresh_ahl_development(session)
+    return build_ahl_lines_payload(session)
+
+
+def _line_spots(lines: Dict[str, Any]) -> Dict[str, Tuple[str, float]]:
+    out: Dict[str, Tuple[str, float]] = {}
+    for group, word, toi in (("forwards", "Line", F_TOI), ("defense", "Pair", D_TOI)):
+        for i, unit in enumerate(lines.get(group) or []):
+            for pid in ((unit or {}).get("slots") or {}).values():
+                if pid:
+                    out[str(pid)] = (f"{word} {i + 1}", toi[min(i, len(toi) - 1)])
+    slots = ((lines.get("goalies") or [{}])[0] or {}).get("slots") or {}
+    for i, pid in enumerate(slots.values()):
+        if pid:
+            out[str(pid)] = ("Starter" if i == 0 else "Backup", 60.0)
+    return out
+
+
+def ahl_development_payload(session: Any, team: Any, lines: Dict[str, Any]) -> Dict[str, Any]:
+    roster = {player_key(p): p for p in _ahl_players(team)}
+    leaders = ensure_ahl_leaders(session, team)
+    score, sharing = _room_score(roster, leaders), _leader_ids_on_ice(session, team, leaders)
+    mentors, plan, spots = _live_mentors(session, team, roster), _dev_plan(session), _line_spots(lines)
+    kids, vets = [], []
+    for pid, p in roster.items():
+        base = {"id": pid, "name": player_name(p), "pos": _raw_pos(p) or position_bucket(p), "age": _age(p),
+                "ovr": int(round(player_ovr(p))), "nhl_id": getattr(p, "nhl_id", None) or getattr(getattr(p, "identity", None), "nhl_id", None)}
+        if _is_growing(p):
+            parts = _growth_parts(session, team, roster, pid, score, sharing, mentors)
+            spot = spots.get(pid)
+            kids.append({**base, "pot": int(round(_pot99(p))), "spot": spot[0] if spot else "Not playing",
+                         "minutes": spot[1] if spot else 0, "injured": _injured(p), "mentor_id": mentors.get(pid) or "",
+                         "growth_pct": int(round((_growth_mult(parts) - 1.0) * 100)),
+                         "reasons": [{"label": k, "pct": int(round(v * 100))} for k, v in parts]})
+        elif _age(p) >= MENTOR_MIN_AGE:
+            vets.append({**base, "leadership": _leadership(p), "growth_pct": int(round(max(-0.04, min(0.08, (_leadership(p) - 60) * 0.0022)) * 100)),
+                         "kids": sum(1 for m in mentors.values() if m == pid)})
+    kids.sort(key=lambda r: (-(r["pot"]), -r["ovr"]))
+    vets.sort(key=lambda r: -r["leadership"])
+    return {"style": plan["style"], "max_kids": MENTOR_MAX_KIDS, "kids": kids, "mentors": vets,
+            "styles": [{"id": k, "label": v[0], "growth_pct": int(round(v[1] * 100)), "strength": v[2]} for k, v in AHL_STYLES.items()]}
+
+
+def set_ahl_development(session: Any, body: Dict[str, Any]) -> Dict[str, Any]:
+    """Change the club style, or pair a kid with a mentor (empty mentor_id ends it)."""
+    team = session.team_by_id.get(str(session.user_team_id))
+    if team is None:
+        raise ValueError("No user team")
+    plan = _dev_plan(session)
+    roster = {player_key(p): p for p in _ahl_players(team)}
+    if "style" in body:
+        if body["style"] not in AHL_STYLES:
+            raise ValueError("Pick kids first, balanced or win now.")
+        plan["style"] = body["style"]
+    if body.get("kid_id"):
+        kid, mentor = str(body["kid_id"]), str(body.get("mentor_id") or "")
+        pairs = {k: m for k, m in _live_mentors(session, team, roster).items() if k != kid}
+        if mentor:
+            if kid not in roster or not _is_growing(roster[kid]):
+                raise ValueError("Mentors work with AHL players 23 or under who still have room to grow.")
+            if mentor not in roster or _age(roster[mentor]) < MENTOR_MIN_AGE:
+                raise ValueError(f"A mentor has to be an AHL player aged {MENTOR_MIN_AGE} or older.")
+            if sum(1 for m in pairs.values() if m == mentor) >= MENTOR_MAX_KIDS:
+                raise ValueError(f"{player_name(roster[mentor])} already mentors {MENTOR_MAX_KIDS} players.")
+            pairs[kid] = mentor
+        plan["mentors"] = pairs
+    refresh_ahl_development(session)
+    return build_ahl_lines_payload(session)
+
+
 def build_ahl_lines_payload(session: Any) -> Dict[str, Any]:
     team = session.team_by_id.get(str(session.user_team_id))
     if team is None:
         return {"ok": False, "reason": "No user team"}
     lines = team_ahl_lines(session, team)
     st = ensure_ahl_state(session)
+    leaders = ensure_ahl_leaders(session, team)
+    cap_id = str(leaders.get("captain_id") or "")
+    alt_ids = {str(x) for x in (leaders.get("alternate_ids") or [])}
     roster = []
     for p in _ahl_players(team):
         r = st["players"].get(player_key(p)) or {}
@@ -855,6 +1246,9 @@ def build_ahl_lines_payload(session: Any) -> Dict[str, Any]:
             "injury_games_remaining": int(getattr(p, "_world_injury_games_remaining", 0) or 0),
             "shoots": str(getattr(ident, "shoots", None) or getattr(p, "shoots", None) or getattr(ident, "handedness", "") or ""),
             "dev_priority": round(development_priority(p), 1),
+            "leadership": _leadership(p),
+            "letter": "C" if player_key(p) == cap_id else ("A" if player_key(p) in alt_ids else ""),
+            "chemistry_profile": _chem_slim(p),
         })
         try:
             from app.sim_engine.generation.player_headshots import merge_headshot_into_row
@@ -864,6 +1258,7 @@ def build_ahl_lines_payload(session: Any) -> Dict[str, Any]:
             _swallowed_log.debug("suppressed exception", exc_info=True)
     roster.sort(key=lambda x: x["ovr"], reverse=True)
     return {"ok": True, "team_name": _affiliate_name(team), "lines": lines, "roster": roster, "next_game": _next_ahl_game(session, st, team),
+            "room": ahl_room_payload(session, team), "development": ahl_development_payload(session, team, lines),
             "custom": bool(session.ahl_lines.get(str(session.user_team_id))), "toi_by_line": {"forwards": F_TOI, "defense": D_TOI}}
 
 

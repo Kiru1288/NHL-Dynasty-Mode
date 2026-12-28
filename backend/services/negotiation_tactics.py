@@ -23,6 +23,13 @@ _swallowed_log = _logging_swallow.getLogger(__name__)
 
 MAX_TACTICS = 3
 
+#: A move lands when fit + luck reaches LAND_AT. The luck is wide enough that a good fit can
+#: miss and a long shot can land, so no player has one fixed answer.
+LAND_AT = 0.32
+LUCK = (-0.38, 0.26)
+#: Even the best idea can miss and the worst can land: nothing is a sure thing.
+FIT_RANGE = (0.10, 0.60)
+
 # (id, label, group, scope, one-line description). scope: "all" | "fa" | "own"
 TACTICS: Tuple[Tuple[str, str, str, str, str], ...] = (
     # --- Your locker room
@@ -134,18 +141,54 @@ def _morale(session: Any, p: Any) -> float:
         return 55.0
 
 
-def _captain(session: Any, target: Any) -> Optional[Any]:
-    from services.negotiation_meetings import _user_team
+def _ids_match(a: str, b: str) -> bool:
+    def norm(raw: str) -> str:
+        s = str(raw or "").strip()
+        if s.upper().startswith("NHL_"):
+            s = s[4:]
+        return s
+
+    left, right = norm(a), norm(b)
+    return bool(left) and left == right
+
+
+def _named_captain(p: Any) -> bool:
+    if bool(getattr(p, "is_captain", False)):
+        return True
+    return str(getattr(p, "captaincy", "") or "").upper() in ("C", "CAPTAIN")
+
+
+def _captain(session: Any, target: Any) -> Tuple[Optional[Any], str]:
+    """The C you appointed. A high-overall veteran is only used when nobody wears the C."""
+    from services.negotiation_meetings import _uid, _user_team
 
     team = _user_team(session)
-    cid = str(getattr(team, "captain_id", getattr(team, "captain", "")) or "") if team is not None else ""
-    roster = [p for p in _roster(session) if _pid(p) != _pid(target)]
-    if cid:
-        for p in roster:
-            if _pid(p) == cid:
-                return p
-    vets = sorted((p for p in roster if _age(p) >= 26), key=lambda p: -(_ovr(p) + _age(p) * 0.4))
-    return vets[0] if vets else (roster[0] if roster else None)
+    full = list(_roster(session))
+    target_id = _pid(target)
+    others = [p for p in full if not _ids_match(_pid(p), target_id)]
+    cid = ""
+    try:
+        from services.legacy_hall import current_captains
+
+        cap = (current_captains(session, _uid(session)) or {}).get("captain") or {}
+        cid = str(cap.get("player_id") or "")
+    except Exception:
+        _swallowed_log.debug("captain tenure lookup failed", exc_info=True)
+    appointed = next((p for p in full if cid and _ids_match(_pid(p), cid)), None)
+    if appointed is None:
+        appointed = next((p for p in full if _named_captain(p)), None)
+    if appointed is None and team is not None:
+        stale = str(getattr(team, "captain_id", None) or getattr(team, "captain", "") or "")
+        appointed = next((p for p in full if stale and _ids_match(_pid(p), stale)), None)
+    if appointed is not None:
+        if _ids_match(_pid(appointed), target_id):
+            return None, "Your captain is the one in the room."
+        return appointed, ""
+    vets = sorted((p for p in others if _age(p) >= 26), key=lambda p: -(_ovr(p) + _age(p) * 0.4))
+    pick = vets[0] if vets else (others[0] if others else None)
+    if pick is None:
+        return None, "You need a captain on the roster."
+    return pick, ""
 
 
 def _star(session: Any, target: Any) -> Optional[Any]:
@@ -286,7 +329,10 @@ def _spec(session: Any, player: Any, where: str, tid: str, traits: Dict[str, flo
         return p
 
     if tid == "captain_call":
-        c = need(_captain(session, player), "You need a captain or veteran on the roster.")
+        c, blocked = _captain(session, player)
+        if blocked or c is None:
+            s["available"] = False
+            s["why_not"] = blocked or "You need a captain on the roster."
         if c is not None:
             s.update(helper=c, speaker=("teammate", _name(c)), care=0.35 + traits["winning"] * 0.5,
                      strength=min(1.0, (_ovr(c) - 70) / 22 + 0.15), fact=f"{_name(c)} · {int(_ovr(c))} OVR")
@@ -484,6 +530,34 @@ def _lines(tid: str, ok: bool, big: bool, player_name: str, helper_name: str, ag
     return opener, (win if ok else miss), big
 
 
+# --------------------------------------------------------------------------- odds
+
+
+def _backfire_chance(group: str, score: float) -> float:
+    """A good read can still be taken the wrong way. Hardball and long shots backfire more often."""
+    if group == "Hardball":
+        return 0.34
+    return 0.22 if group == "Wildcard" or score < 0.40 else 0.14
+
+
+def _fit(spec: Dict[str, Any]) -> float:
+    """How well a move suits him: how much he cares times how well you back it up."""
+    raw = max(0.0, min(1.0, float(spec["care"]))) * max(0.0, min(1.0, float(spec["strength"])))
+    return max(FIT_RANGE[0], min(FIT_RANGE[1], raw))
+
+
+def land_chance(fit: float, group: str) -> int:
+    """Real odds (percent) that a move lands, from the same numbers run_tactic rolls with."""
+    lo, hi = LUCK
+
+    def above(cut: float) -> float:
+        return max(0.0, min(1.0, (fit + hi - cut) / (hi - lo)))
+
+    sure = above(0.40)
+    close = max(0.0, above(LAND_AT) - sure)
+    return round(100 * (sure * (1 - _backfire_chance(group, 1.0)) + close * (1 - _backfire_chance(group, LAND_AT))))
+
+
 # --------------------------------------------------------------------------- public API
 
 
@@ -501,14 +575,17 @@ def tactic_options(session: Any, player: Any, where: str, traits: Dict[str, floa
         except Exception:
             _swallowed_log.debug("suppressed exception", exc_info=True)
             continue
-        fit = spec["care"] * spec["strength"]
+        fit = _fit(spec)
+        chance = land_chance(fit, group)
         opts.append({
             "id": tid, "label": label, "group": group, "line": desc,
             "available": bool(spec["available"]) and tid not in used and left > 0,
             "why_not": spec["why_not"] if not spec["available"] else ("Already used" if tid in used else ("No moves left" if left <= 0 else "")),
             "fact": spec["fact"],
             "helper": _name(spec["helper"]) if spec.get("helper") is not None else "",
-            "read": "Strong fit" if fit >= 0.42 else "Worth a try" if fit >= 0.24 else "Long shot",
+            "chance": chance,
+            "read": "Good chance" if chance >= 55 else "Worth a try" if chance >= 30 else "Long shot",
+            "moves": "price" if spec["ask_shift"] else "interest",
             "hardball": group == "Hardball",
             "result": used.get(tid),
         })
@@ -517,7 +594,7 @@ def tactic_options(session: Any, player: Any, where: str, traits: Dict[str, floa
 
 def run_tactic(session: Any, player: Any, where: str, tid: str) -> Dict[str, Any]:
     from services.negotiation_meetings import (
-        _contract_expiry, _current_ask, _ledger, _log, _price_swing_pct, _rng, _traits, _uid, _window,
+        _contract_expiry, _current_ask, _dice, _ledger, _log, _price_swing_pct, _traits, _uid, _window,
     )
 
     if tid not in _LABEL:
@@ -534,25 +611,31 @@ def run_tactic(session: Any, player: Any, where: str, tid: str) -> Dict[str, Any
     if not spec["available"]:
         return {"ok": False, "reason": spec["why_not"] or "Not available."}
 
-    rng = _rng("tactic", pid, _window(session), tid)
-    roll = rng.uniform(-0.12, 0.12)
-    care = max(0.0, min(1.0, float(spec["care"])))
-    strength = max(0.0, min(1.0, float(spec["strength"])))
-    score = care * strength + roll
+    rng = _dice()
+    roll = rng.uniform(*LUCK)
+    score = _fit(spec) + roll
     group = dict((t[0], t[2]) for t in TACTICS)[tid]
-    ok = score >= 0.24
-    big = score >= 0.45
+    hardball = group == "Hardball"
+    ok = score >= LAND_AT
+    big = ok and score >= 0.55
+    blindsided = ok and rng.random() < _backfire_chance(group, score)
+    if blindsided:
+        ok = False
+        big = False
     if ok:
-        delta = 2.0 + (score - 0.24) * 22.0
+        delta = 2.0 + (score - 0.32) * 20.0
     else:
-        delta = -(0.24 - score) * 14.0 * float(spec["risk"])
-    if not ok and group in ("Locker room", "Off the ice"):
+        delta = -(0.32 - min(score, 0.32)) * 16.0 * float(spec["risk"])
+        if blindsided:
+            delta = min(delta, -2.5) - (1.5 if hardball else 0.5)
+    if not ok and group in ("Locker room", "Off the ice") and not blindsided:
         # A friendly gesture that falls flat costs a little, not a lot.
         delta = max(-3.0, delta)
-    hardball = group == "Hardball"
-    if hardball:
-        # Hardball works on the price, not the love: a win barely moves interest, a miss stings.
-        delta = 0.5 if ok else delta * 1.2
+    if hardball and ok:
+        # Hardball works on the price, not the love: a win barely moves interest.
+        delta = 0.5
+    elif hardball and not ok:
+        delta *= 1.25
     delta = round(max(-9.0, min(9.0, delta)), 1)
 
     intensity = float(spec["ask_shift"] or 0.0)
@@ -600,6 +683,8 @@ def run_tactic(session: Any, player: Any, where: str, tid: str) -> Dict[str, Any
         tail.append(f"interest {delta:+.1f}")
     if moved:
         tail.append(f"ask {'+' if moved > 0 else '−'}${abs(moved):.2f}M")
+    if blindsided:
+        transcript.append({"who": "note", "text": f"{name} was blindsided. He took it the wrong way."})
     if tail:
         transcript.append({"who": "note", "text": " · ".join(tail)})
 

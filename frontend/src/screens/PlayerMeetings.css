@@ -1,0 +1,251 @@
+/* Player Meetings (Bench Buzz). One surface rule for the whole desk.
+   game.css forces dark ink on every text element inside .mtg1, but older layers still painted
+   several panels navy (tension meters, result popup, verdict, promises, history), so ink landed
+   on navy. Every panel here is therefore paper or a light tint, and colour means something:
+     red = urgent / worse / dangerous   orange = needs a talk / risky   yellow = watch / mixed
+     green = good / better / safe       sky = calm / routine            violet = he asked for you
+   --pt tint (panel fill), --ps solid (bands, chips, bars). Ink on any of them clears 4.5:1.
+   The long :not() matches the Bench Buzz theme's specificity in game.css. */
+
+/* tones */
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 { --pt: #dcefff; --ps: #8fd0ff; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .pmf-grid { --pt: #dcefff; --ps: #8fd0ff; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .md-result__card { --pt: #fff0ad; --ps: #ffdc4a; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .is-request { --pt: #e6dbff; --ps: #b794ff; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 :is(.mtg1-tally__item, .mtg1-row, .mtg1-flag, .md-issue, .pm-file).is-critical, html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 :is(.sl-feel--bad, .sl-verdict--bad, .sl-mchoice--danger, .sl-tension--edge, .sl-pm-effect--neg, .sl-meeting-outcome--negative, .md-result__card.is-negative), html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 :is(.md-result__impacts .is-bad, .sl-life__feed .is-bad, .sl-life__bonds .is-friction, .pgm-issue.is-active, .sl-promise.is-broken, .bbg-goal.is-missed, .dir-track__row.is-opposite) { --pt: #ffd9d4; --ps: #ff8f84; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 :is(.mtg1-tally__item, .mtg1-row, .mtg1-flag, .md-issue, .pm-file).is-warning, html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 :is(.sl-feel--warn, .sl-mchoice--risky, .sl-tension--hot) { --pt: #ffe6c2; --ps: #ffb52e; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 :is(.mtg1-row, .mtg1-flag, .md-issue, .pm-file).is-watch, html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 :is(.sl-verdict--mixed, .sl-mchoice--uncertain, .sl-tension--tense, .sl-tension--uneasy, .sl-meeting-outcome--neutral, .sl-promise.is-partial, .bbg-goal.is-partial) { --pt: #fff0ad; --ps: #ffdc4a; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 :is(.mtg1-tally__item, .mtg1-row, .mtg1-flag, .md-issue, .pm-file).is-good, html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 :is(.sl-feel--good, .sl-verdict--good, .sl-mchoice--safe, .sl-tension--calm, .sl-pm-effect--pos, .sl-meeting-outcome--positive, .md-result__card.is-positive), html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 :is(.md-result__impacts .is-good, .sl-life__feed .is-good, .sl-life__bonds .is-close, .pgm-issue.is-ok, .pmf-content, .sl-promise.is-kept, .sl-promise.is-accepted, .bbg-goal.is-hit, .dir-track__row.is-working) { --pt: #dcf8d3; --ps: #7fe86f; }
+
+/* conversation types */
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .pm-cat { --pt: #dcefff; --ps: #8fd0ff; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .pm-cat--role { --pt: #ffe6c2; --ps: #ffb52e; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .pm-cat--performance { --pt: #dcf8d3; --ps: #7fe86f; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .pm-cat--development { --pt: #e6dbff; --ps: #b794ff; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .pm-cat--contract { --pt: #fff0ad; --ps: #ffdc4a; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .pm-cat--trade { --pt: #ffe0d2; --ps: #ff9f7a; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .pm-cat--team { --pt: #d3f7f0; --ps: #6fe3d2; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .pm-cat--personal { --pt: #ffdfef; --ps: #ff9fcf; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .pm-cat--social { --pt: #e0e5ff; --ps: #a9b8ff; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .pm-cat--request { --pt: #e6dbff; --ps: #b794ff; }
+
+/* surfaces: nothing in this desk stays navy */
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 :is(.sl-tension, .sl-verdict, .sl-mchoice, .sl-promise, .sl-feel, .sl-meeting-outcome, .sl-pm-effect, .pmf-content, .pgm-card, .pgm-issues, .pgm-life, .sl-life__bonds, .sl-life__feed, .bbg-goal, .sl-histrow, .md-issue, .dir-track) { color: var(--ek) !important; background: var(--pt) !important; border: 2px solid var(--ek) !important; border-radius: 0 !important; box-shadow: none !important; clip-path: none !important; opacity: 1 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 :is(.sl-dialogue, .md-player-issues, .sl-pm-decision, .sl-bubble__tail) { background: none !important; border: 0 !important; box-shadow: none !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 :is(.sl-muted, .sl-notice) { font-size: 16px !important; line-height: 1.35 !important; color: var(--ek) !important; opacity: 1 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .sl-notice { padding: 12px 14px 8px !important; background: #ffe6c2 !important; border: 2px solid var(--ek) !important; border-radius: 0 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .sl-back { font-size: 16px !important; line-height: 1 !important; padding: 12px 14px 8px !important; background: #fff !important; border: 2px solid var(--ek) !important; border-radius: 0 !important; box-shadow: 3px 3px 0 var(--ek) !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .sl-back:hover { background: var(--ey) !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .trade-meeting-link { font-size: 17px !important; line-height: 1.1 !important; padding: 13px 16px 9px !important; background: #ff9f7a !important; border: 2px solid var(--ek) !important; border-radius: 0 !important; box-shadow: 3px 3px 0 var(--ek) !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .trade-meeting-link:hover { background: var(--ey) !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 button:focus-visible { outline: 3px solid #6b34dc !important; outline-offset: 2px !important; }
+
+/* desk header and tallies */
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1.sl-room { padding: 0 !important; gap: 0 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .mtg1-head { padding: 14px 18px !important; background: linear-gradient(180deg, #2f6fdc, #2559bd) !important; border-bottom: var(--eb) !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .mtg1-head h2.bbc-h { font-size: 32px !important; color: #fff !important; text-shadow: 2px 2px 0 var(--ek), -2px -2px 0 var(--ek), 2px -2px 0 var(--ek), -2px 2px 0 var(--ek) !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .mtg1-tally__item { background: var(--ps) !important; padding: 9px 14px 5px !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .mtg1-tally__item span { color: var(--ek) !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .mtg1-grid { padding: 14px 18px 16px !important; }
+
+/* player list */
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .mtg1-row { background: var(--pt) !important; border-bottom: 2px solid var(--ek) !important; box-shadow: inset 8px 0 0 var(--ps) !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .mtg1-row:hover { background: #fff !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .mtg1-row.is-active { background: var(--ey) !important; box-shadow: inset 8px 0 0 #6b34dc !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .mtg1-row.is-active :is(em, small) { color: var(--ek) !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .mtg1-row .bbc-face { background: var(--ps) !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .mtg1-flag { background: var(--ps) !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .mtg1-row__meters { width: 80px !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .md-mini { display: flex !important; align-items: center !important; gap: 4px !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .md-mini__track { flex: 1 1 0 !important; display: block !important; height: 9px !important; min-width: 0 !important; background: #fff !important; border: 2px solid var(--ek) !important; border-radius: 0 !important; overflow: hidden !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .md-mini i { display: block !important; height: 100% !important; background: #ffb52e !important; border-radius: 0 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .md-mini.is-good i { background: #2fc53a !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .md-mini.is-critical i { background: #e23b2e !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .md-mini b { width: auto !important; font-size: 13px !important; }
+
+/* player file and meeting header band */
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .sl-room__head--meet { padding: 12px 14px !important; background: var(--ps) !important; border: 2px solid var(--ek) !important; box-shadow: 4px 4px 0 var(--ek) !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .sl-room__head--meet .bbc-face { background: #fff !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 :is(.sl-room__kicker, .sl-room__sub, .sl-pm-identity__line) { font-size: 16px !important; line-height: 1.25 !important; color: var(--ek) !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .sl-pm-rel-panel__head { background: #8fd0ff !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .sl-pm-stat__fill { background: #ffb52e !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .sl-pm-stat--good .sl-pm-stat__fill { background: #2fc53a !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .sl-pm-stat--critical .sl-pm-stat__fill { background: #e23b2e !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .sl-feel { padding: 0 0 12px !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .sl-feel__head { padding: 12px 14px 8px !important; background: var(--ps) !important; border-bottom: 2px solid var(--ek) !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .sl-feel__head strong { font-size: 24px !important; line-height: 1.1 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .sl-feel__why { padding: 0 12px !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .sl-feel__why li { background: #fff !important; border: 0 !important; border-radius: 0 !important; padding: 9px 10px 6px 28px !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .sl-feel__why li::before { top: 12px !important; color: var(--ek) !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .sl-ovr { background: #efe6ff !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .sl-ovr h4 { font-size: 18px !important; line-height: 1.2 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .sl-pm-cause { background: #fff0ad !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .sl-pm-cause h4 { font-size: 15px !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .sl-request { background: #e6dbff !important; box-shadow: inset 8px 0 0 #b794ff !important; padding-left: 24px !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .sl-request .sl-request__flag { padding: 8px 10px 4px !important; background: #b794ff !important; border: 2px solid var(--ek) !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .sl-request blockquote { border-left-color: #6b34dc !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .pmf-content { padding: 14px 16px 10px !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .pmf-content strong { font-size: 20px !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .pmf-content span { font-size: 16px !important; line-height: 1.35 !important; }
+
+/* issues and openings */
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .md-section__title { display: inline-block !important; margin: 6px 0 8px !important; padding: 9px 12px 5px !important; font-size: 18px !important; line-height: 1 !important; border: 2px solid var(--ek) !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .md-section__title--bad { background: #ffb52e !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .md-section__title--good { background: #7fe86f !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .md-issue { padding: 12px 14px 8px 22px !important; box-shadow: inset 8px 0 0 var(--ps) !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .md-issue strong { font-size: 18px !important; line-height: 1.2 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .md-issue p { font-size: 16px !important; line-height: 1.35 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .md-fix { font-size: 15px !important; line-height: 1.15 !important; padding: 10px 12px 7px !important; background: var(--ps) !important; border: 2px solid var(--ek) !important; border-radius: 0 !important; opacity: 1 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 button.md-fix { box-shadow: 3px 3px 0 var(--ek) !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 button.md-fix:hover { background: var(--ey) !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .md-fix--none { background: #fff !important; }
+
+/* topics, coloured by conversation type */
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .sl-topic-group header { background: var(--ps) !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .sl-topic { background: var(--pt) !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .sl-topic:hover:not(:disabled) { background: var(--ey) !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .sl-topic.is-recommended { background: #dcf8d3 !important; box-shadow: inset 8px 0 0 #2fc53a !important; padding-left: 20px !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .sl-topic__rec { font-size: 14px !important; line-height: 1 !important; padding: 6px 8px 3px !important; background: #7fe86f !important; border: 2px solid var(--ek) !important; border-radius: 0 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .sl-topic__desc { font-size: 15px !important; line-height: 1.3 !important; }
+
+/* life, promises, history */
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 :is(.pgm-issues, .pgm-life, .sl-life__bonds) { background: #ffdfef !important; padding: 12px 14px !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 :is(.pgm-issues, .pgm-life, .sl-life__bonds) h4 { font-size: 18px !important; line-height: 1.1 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 :is(.pgm-issue, .sl-life__feed li) { background: var(--pt) !important; border: 0 !important; border-radius: 0 !important; box-shadow: inset 8px 0 0 var(--ps) !important; padding: 10px 12px 6px 20px !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .sl-life__bonds li em { padding: 5px 7px 2px !important; background: var(--ps) !important; border: 2px solid var(--ek) !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .sl-life__bonds li { background: none !important; border: 0 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .sl-life__feed { padding: 0 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .sl-life__feed li + li { border-top: 2px solid var(--ek) !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 :is(.pgm-issue, .pgm-life, .sl-life__bonds, .sl-life__feed, .pgm-card, .pgm-issues, .dir-track, .sl-promise, .bbg-goal, .sl-histrow) :is(p, li, span, em, small, time, b) { font-size: 15px !important; line-height: 1.3 !important; opacity: 1 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 :is(.pgm-issue, .pgm-card, .sl-promise, .bbg-goal, .sl-histrow) strong { font-size: 18px !important; line-height: 1.2 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 :is(.sl-promise, .bbg-goal, .sl-histrow, .pgm-card) { padding: 12px 14px 9px 22px !important; box-shadow: inset 8px 0 0 var(--ps) !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .pgm-card.is-archetype { --pt: #e6dbff; --ps: #b794ff; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .pgm-card.is-skill { --pt: #dcf8d3; --ps: #7fe86f; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .pgm-card.is-character { --pt: #ffdfef; --ps: #ff9fcf; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .sl-promise.is-active { --pt: #fff0ad; --ps: #ffdc4a; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 :is(.pgm-card__kind, .bbg-goal-state, .dir-track__row small) { padding: 5px 8px 2px !important; background: var(--ps) !important; border: 2px solid var(--ek) !important; border-radius: 0 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .dir-track { background: #fff !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .dir-track__row i { color: var(--ek) !important; font-size: 15px !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 :is(.pgm-card__bar, .bbg-goal-bar) { height: 14px !important; background: #fff !important; border: 2px solid var(--ek) !important; border-radius: 0 !important; box-shadow: none !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 :is(.pgm-card__bar, .bbg-goal-bar) i { background: #2fc53a !important; }
+
+/* the meeting itself */
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .sl-tension { padding: 12px 14px !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .sl-tension__chip { font-size: 15px !important; line-height: 1 !important; padding: 8px 10px 4px !important; background: #fff !important; border: 2px solid var(--ek) !important; border-radius: 0 !important; box-shadow: none !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .sl-tension__chip--read { background: var(--ps) !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .sl-tension__row :is(span, b) { font-size: 16px !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .sl-tension__bar { height: 16px !important; background: #fff !important; border: 2px solid var(--ek) !important; border-radius: 0 !important; box-shadow: none !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .sl-tension__bar i { border-radius: 0 !important; background: #2fc53a !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .sl-tension__bar--uneasy i { background: #c3d62f !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .sl-tension__bar--tense i { background: #ffcf1f !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .sl-tension__bar--hot i { background: #f7801a !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .sl-tension__bar--edge i { background: #e23b2e !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .sl-tension__bar--gm i { background: #6b34dc !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .sl-tension__stakes { font-size: 17px !important; line-height: 1.35 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .sl-bubble { background: #ffe6c2 !important; border: 2px solid var(--ek) !important; border-radius: 0 !important; box-shadow: 4px 4px 0 var(--ek) !important; opacity: 1 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .sl-bubble--gm { background: #dcefff !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .sl-bubble__speaker { font-size: 15px !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .sl-bubble p { font-size: 18px !important; line-height: 1.35 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .sl-typing i { background: var(--ek) !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .sl-narration { font-size: 16px !important; line-height: 1.35 !important; margin: 4px 0 !important; padding: 2px 0 2px 12px !important; border-left: 5px solid #b794ff !important; opacity: 1 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .sl-skip { font-size: 16px !important; padding: 10px 12px 6px !important; background: #fff !important; border: 2px solid var(--ek) !important; border-radius: 0 !important; opacity: 1 !important; text-decoration: none !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .sl-pm-decision { padding: 0 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .sl-pm-decision h4 { font-size: 22px !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .sl-mchoice { padding: 13px 14px 10px 22px !important; box-shadow: inset 8px 0 0 var(--ps), 4px 4px 0 var(--ek) !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .sl-mchoice:hover:not(:disabled) { background: #fff !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .sl-mchoice strong { font-size: 18px !important; line-height: 1.2 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .sl-mchoice :is(.bbc-say, .sl-mchoice__detail) { font-size: 16px !important; line-height: 1.35 !important; opacity: 1 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .sl-mchoice__read { justify-self: start !important; font-size: 14px !important; line-height: 1 !important; padding: 6px 8px 3px !important; background: var(--ps) !important; border: 2px solid var(--ek) !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 :is(.sl-choice, .sl-choices button) { color: var(--ek) !important; background: #fff !important; border: 2px solid var(--ek) !important; border-radius: 0 !important; box-shadow: 3px 3px 0 var(--ek) !important; opacity: 1 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .sl-choices button:hover { background: var(--ey) !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .sl-verdict { padding: 16px !important; box-shadow: inset 0 8px 0 var(--ps), 4px 4px 0 var(--ek) !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .sl-verdict__kicker { font-size: 16px !important; margin-top: 6px !important; opacity: 1 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .sl-verdict h3 { font-size: 26px !important; line-height: 1.15 !important; }
+
+/* one-line outcomes without an impact breakdown */
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .sl-meeting-outcome__glow { display: none !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .sl-meeting-outcome { padding: 14px 16px !important; box-shadow: inset 0 8px 0 var(--ps) !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .sl-pm-effect { background: var(--pt) !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .sl-pm-effect :is(span, strong, p, em) { font-size: 16px !important; line-height: 1.3 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .sl-meeting-outcome__kicker { font-size: 15px !important; }
+
+/* result popup */
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .md-result { background: rgba(21, 17, 43, .86) !important; -webkit-backdrop-filter: none !important; backdrop-filter: none !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .md-result__card { color: var(--ek) !important; background: var(--ec) !important; border: var(--eb) !important; border-radius: 0 !important; box-shadow: 6px 6px 0 #0a0818 !important; padding: 0 22px 20px !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .md-result__verdict { margin: 0 -22px !important; padding: 20px 22px 14px !important; font-size: 28px !important; line-height: 1.1 !important; background: var(--ps) !important; border-bottom: var(--eb) !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .md-result__who strong { font-size: 24px !important; line-height: 1.1 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .md-result__who span { font-size: 17px !important; line-height: 1.3 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .md-result__who .player-headshot { border: 2px solid var(--ek) !important; box-shadow: none !important; background-color: #8fc4ff !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .md-result__quote { font-size: 20px !important; line-height: 1.35 !important; padding: 14px 16px 10px !important; background: #fff !important; border: 0 !important; border-left: 8px solid var(--ps) !important; border-radius: 0 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .md-result__read { background: var(--pt) !important; border: 2px solid var(--ek) !important; border-radius: 0 !important; box-shadow: none !important; padding: 12px 14px 8px !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .md-result__read b { font-size: 18px !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .md-result__read span { font-size: 16px !important; line-height: 1.35 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .md-result__sub { font-size: 22px !important; color: #6b34dc !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .md-result__headline { font-size: 17px !important; line-height: 1.35 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .md-result__impacts li { background: var(--pt) !important; border: 2px solid var(--ek) !important; border-radius: 0 !important; padding: 11px 12px 8px !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .md-result__impacts li span { font-size: 16px !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .md-result__impacts li strong { font-size: 22px !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .md-result__impacts li em { font-size: 16px !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .md-result__impacts .md-result__verdict-tag { font-size: 14px !important; color: var(--ek) !important; padding: 5px 8px 2px !important; background: var(--ps) !important; border: 2px solid var(--ek) !important; border-radius: 0 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .md-result__note { font-size: 16px !important; line-height: 1.35 !important; background: #fff0ad !important; border: 2px solid var(--ek) !important; border-radius: 0 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .md-result__close { font-size: 18px !important; line-height: 1 !important; padding: 15px 18px 10px !important; color: var(--ek) !important; background: var(--ey) !important; border: var(--eb) !important; border-radius: 0 !important; box-shadow: 4px 4px 0 var(--ek) !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .md-result__card > .md-result__close:last-child { background: linear-gradient(180deg, #a5ff94 0 18%, #6df35c 0 60%, #2fc53a 0) !important; }
+
+/* relationship pill */
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .sl-pm-rel { background: #ffdc4a !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .sl-pm-rel.is-strong { background: #7fe86f !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .sl-pm-rel.is-strained { background: #ff8f84 !important; }
+
+/* stacked layout: the desk scrolls as one page so the list and the file both keep their height */
+@media (max-width: 1000px) {
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1.sl-room { flex: none !important; height: auto !important; max-height: none !important; overflow: visible !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .mtg1-grid { flex: none !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .mtg1-list { flex: none !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .mtg1-rows { flex: none !important; max-height: 260px !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .mtg1-pane { overflow: visible !important; padding: 14px 6px 6px 0 !important; }
+}
+
+/* plans agreed in a meeting */
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .pgm-card.is-plan { --pt: #dcefff; --ps: #8fd0ff; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .pgm-card.is-worked { --pt: #dcf8d3; --ps: #7fe86f; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .pgm-card.is-backfired { --pt: #ffd9d4; --ps: #ff8f84; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .pgm-card.is-no_change { --pt: #fff; --ps: #d9d9e3; }
+
+/* around the league */
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .mtg1-league { flex: none !important; margin: 16px 0 6px !important; background: #fff !important; border: 2px solid var(--ek) !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .mtg1-league summary { cursor: pointer; padding: 14px 16px 10px !important; font-size: 18px !important; line-height: 1.2 !important; color: var(--ek) !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .mtg1-league summary em { font-style: normal !important; font-size: 15px !important; margin-left: 8px !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .mtg1-league[open] { max-height: none !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .mtg1-league ul { list-style: none !important; margin: 0 !important; padding: 0 16px 12px !important; max-height: 340px; overflow-y: auto !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .mtg1-league li { display: grid !important; gap: 4px !important; padding: 12px 0 10px !important; border-top: 2px solid var(--ek) !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .mtg1-league li strong { font-size: 17px !important; line-height: 1.2 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .mtg1-league li :is(span, small, em) { font-style: normal !important; font-size: 15px !important; line-height: 1.35 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .mtg1-league__fx { display: flex !important; flex-wrap: wrap !important; gap: 6px !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .mtg1-league__fx b { font-size: 14px !important; line-height: 1 !important; padding: 6px 8px 3px !important; border: 2px solid var(--ek) !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .mtg1-league__fx .is-good { background: #7fe86f !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .mtg1-league__fx .is-critical { background: #ff8f84 !important; }
+
+/* desktop: the league list sits under the desk, so the player file keeps its full height */
+@media (min-width: 1001px) {
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1.sl-room { flex: none !important; height: auto !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .mtg1-grid { flex: none !important; height: max(420px, calc(100vh - 330px)) !important; }
+}
+
+/* phones: nothing may be wider than its card */
+@media (max-width: 600px) {
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .mtg1-tally { display: grid !important; grid-template-columns: repeat(3, minmax(0, 1fr)) !important; width: 100% !important; gap: 8px !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .mtg1-tally__item { min-width: 0 !important; padding: 8px 4px 5px !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .mtg1-grid { padding-left: 10px !important; padding-right: 10px !important; grid-template-columns: minmax(0, 1fr) !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .mtg1-pane { padding: 14px 0 6px !important; border-left: 0 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 :is(.mtg1-list, .mtg1-pane, .mtg1-pane *) { min-width: 0 !important; max-width: 100%; box-sizing: border-box; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .mtg1-pane :is(h2, h3, h4, strong, p, button) { white-space: normal !important; overflow-wrap: anywhere !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .md-issue { display: grid !important; grid-template-columns: minmax(0, 1fr) !important; gap: 10px !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .md-issue .md-fix { width: calc(100% - 4px) !important; min-height: 44px !important; text-align: left !important; justify-content: flex-start !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 :is(.sl-topic-board, .sl-topic-grid) { grid-template-columns: minmax(0, 1fr) !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .mtg1-pane .sl-pm-rel { white-space: nowrap !important; flex: none !important; overflow-wrap: normal !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .mtg1-pane .sl-room__head { display: flex !important; flex-direction: column !important; align-items: flex-start !important; gap: 12px !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .mtg1-pane .sl-room__head > * { width: auto !important; flex: none !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .mtg1-pane .sl-room__head > .sl-pm-hero { width: 100% !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .mtg1-pane .sl-back { min-height: 44px !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p) .bzz-root .mtg1 .pgm-card__top { display: grid !important; grid-template-columns: minmax(0, 1fr) !important; justify-items: start !important; gap: 6px !important; }
+}

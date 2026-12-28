@@ -7,21 +7,22 @@
  * rail of sections on the left, and each section as a grid of cream panels: big number tiles first,
  * then the chart or leaderboard, then the detail lists.
  */
+import { galleries, Gallery, Honors } from "../components/legacy/LivingHall";
+import FilmRoom from "../components/legacy/FilmRoom";
+import TradeTrees from "../components/legacy/TradeTrees";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { useGameUI } from "../game/GameUIContext";
 import { SCREENS } from "../game/constants";
 import { loadTeamIdentities } from "../components/teamIdentity/teamIdentityStore";
-import { apiError, legacyApi, seasonLabel, takeLegacyFocus } from "../components/legacy/legacyApi";
+import { apiError, legacyApi, peekLegacyFocus, seasonLabel, takeLegacyFocus } from "../components/legacy/legacyApi";
 
-const SECTIONS = [
-  { id: "franchise", label: "Franchise", sub: "Banners & records", glyph: "★" },
-  { id: "players", label: "Players", sub: "Leaders & careers", glyph: "♛" },
-  { id: "league", label: "League", sub: "Champions by season", glyph: "🏆" },
-  { id: "drafts", label: "Drafts", sub: "How the picks turned out", glyph: "✎" },
-  { id: "trades", label: "Trades", sub: "Who won the deal", glyph: "⇄" },
-  { id: "eras", label: "Eras", sub: "The franchise story", glyph: "◷" },
-  { id: "rivalries", label: "Rivalries", sub: "Bad blood", glyph: "⚔" },
-  { id: "archive", label: "Archive", sub: "Every event on file", glyph: "▤" },
+const GALLERY_IDS = new Set(galleries.map((g) => g.id));
+/** Four subjects, each with a few pages. Labels say what is on the page. */
+const GROUPS = [
+  { id: "club", label: "The club", pages: [["franchise", "Titles and records"], ["honour", "Retired numbers"], ["rivalries", "Rivals"], ["films", "Season films"], ["eras", "The story so far"], ["gm", "Your career"]] },
+  { id: "players", label: "Players", pages: [["players", "All-time leaders"], ["ballot", "Hall of Fame"], ["museum", "Museum"], ["pulse", "Records in reach"]] },
+  { id: "league", label: "The league", pages: [["league", "Champions"], ["stars", "All-Star Game"], ["farm", "AHL"]] },
+  { id: "moves", label: "Drafts and trades", pages: [["drafts", "How picks turned out"], ["trades", "Who won the trade"], ["trees", "Trade trees"], ["archive", "Everything on file"]] },
 ];
 const STATS = [["pts", "Points"], ["g", "Goals"], ["a", "Assists"], ["gp", "Games"], ["plus_minus", "+/-"], ["w", "Goalie wins"], ["so", "Shutouts"]];
 const EVENT_TYPES = ["", "championship", "career_milestone", "franchise_record", "captaincy_start", "captaincy_end", "rebrand", "retirement", "death", "hall_of_fame", "number_retired", "first_playoffs_in_save"];
@@ -125,7 +126,7 @@ const Note = ({ children }) => (children ? <p className="lgh-note">{children}</p
 export default function LegacyHall() {
   const { setScreen, franchiseState } = useGameUI();
   const userTid = String(franchiseState?.user_team_id ?? franchiseState?.user_team?.team_id ?? "");
-  const [section, setSection] = useState("franchise");
+  const [section, setSection] = useState(() => peekLegacyFocus()?.section || "franchise");
   const [teamId, setTeamId] = useState("");
   const [teams, setTeams] = useState([]);
   const [player, setPlayer] = useState(null);
@@ -137,6 +138,7 @@ export default function LegacyHall() {
       setTeams([...seen.values()].sort((a, b) => String(a.team_name).localeCompare(String(b.team_name))));
     });
     const f = takeLegacyFocus();
+    if (f?.section) setSection(f.section);
     if (f?.type === "player") {
       setSection("players");
       setPlayer(f.player_id);
@@ -154,49 +156,40 @@ export default function LegacyHall() {
     setPlayer(pid);
     setSection("players");
   };
-  const cur = SECTIONS.find((s) => s.id === section) || SECTIONS[0];
+  const group = GROUPS.find((g) => g.pages.some(([id]) => id === section)) || GROUPS[0];
 
   return (
     <div className="lgh">
-      <header className="lgh-top">
-        <button type="button" className="lgh-back" onClick={() => setScreen(SCREENS.HUB)}>
-          ◀ Back
-        </button>
-        <div className="lgh-title">
-          <span className="lgh-kicker">The permanent record of this save</span>
-          <h1>Legacy Hall</h1>
-        </div>
-        <label className="lgh-teampick">
-          <span>Franchise</span>
-          <select value={tid} onChange={(e) => setTeamId(e.target.value)}>
-            {teams.map((t) => (
-              <option key={t.team_id} value={String(t.team_id)}>
-                {t.team_name}
-                {String(t.team_id) === userTid ? " (you)" : ""}
-              </option>
-            ))}
-          </select>
-        </label>
-      </header>
-      <div className="lgh-frame">
-        <nav className="lgh-rail" aria-label="Legacy Hall sections">
-          {SECTIONS.map((s) => (
-            <button key={s.id} type="button" className={`lgh-cup ${section === s.id ? "is-on" : ""}`} aria-current={section === s.id ? "page" : undefined} onClick={() => setSection(s.id)}>
-              <span className="lgh-cup__glyph" aria-hidden="true">
-                {s.glyph}
-              </span>
-              <span className="lgh-cup__txt">
-                <b>{s.label}</b>
-                <small>{s.sub}</small>
-              </span>
+      <header className="hall-top">
+        <button type="button" className="hall-hub" onClick={() => setScreen(SCREENS.HUB)}>Hub</button>
+        <h1>Legacy Hall</h1>
+        <nav aria-label="Subjects">
+          {GROUPS.map((g) => (
+            <button key={g.id} type="button" className={group.id === g.id ? "is-on" : ""} aria-pressed={group.id === g.id} onClick={() => setSection(g.pages[0][0])}>
+              {g.label}
             </button>
           ))}
         </nav>
+        <select aria-label="Club" value={tid} onChange={(e) => setTeamId(e.target.value)}>
+          {teams.map((t) => (
+            <option key={t.team_id} value={String(t.team_id)}>
+              {t.team_name}
+              {String(t.team_id) === userTid ? " (you)" : ""}
+            </option>
+          ))}
+        </select>
+      </header>
+      <nav className="hall-pages" aria-label={group.label}>
+        {group.pages.map(([id, label]) => (
+          <button key={id} type="button" className={section === id ? "is-on" : ""} aria-current={section === id ? "page" : undefined} onClick={() => setSection(id)}>
+            {label}
+          </button>
+        ))}
+      </nav>
+      <div className="lgh-frame">
         <main className="lgh-main">
-          <div className="lgh-sechead">
-            <h2>{cur.label}</h2>
-            <span>{tid ? teamName(tid) : ""}</span>
-          </div>
+          {section === "trees" && tid ? <TradeTrees key={tid} teamId={tid} userTeamId={userTid} openPlayer={openPlayer} teamName={teamName} /> : null}
+          {GALLERY_IDS.has(section) && section !== "trees" && tid && <Gallery key={section+tid} page={section} tid={tid} user={tid===userTid} open={openPlayer} team={teamName}/>}
           {section === "franchise" && tid && (
             <FranchiseHall
               tid={tid}
@@ -211,6 +204,7 @@ export default function LegacyHall() {
               }}
             />
           )}
+          {section === "films" ? <FilmRoom /> : null}
           {section === "players" && <PlayerLegacy tid={tid} player={player} setPlayer={setPlayer} teamName={teamName} isUser={tid === userTid} />}
           {section === "league" && <LeagueHistory teamName={teamName} openPlayer={openPlayer} />}
           {section === "drafts" && <DraftHistory tid={tid} teamName={teamName} openPlayer={openPlayer} />}
@@ -272,7 +266,7 @@ function FranchiseHall({ tid, fs, isUser, openPlayer, onOpen }) {
         <Tile
           label={d.current_playoff_drought ? "Playoff drought" : "Playoff streak"}
           value={d.current_playoff_drought || d.longest_playoff_streak || 0}
-          sub="seasons"
+          sub={(d.current_playoff_drought || d.longest_playoff_streak || 0) === 1 ? "season" : "seasons"}
           tone={d.current_playoff_drought ? "coral" : "orange"}
         />
       </div>
@@ -340,7 +334,7 @@ function Rafters({ champs, finals, retired, openPlayer }) {
   ];
   const empties = Math.max(0, 6 - banners.length);
   return (
-    <Panel title="The rafters" className="is-wide lgh-rafters-panel" right={<span className="lgh-chips"><span>{champs.length} cups</span><span>{retired.length} numbers retired</span></span>}>
+    <Panel title="The rafters" className="is-wide lgh-rafters-panel" right={<span className="lgh-chips"><span>{champs.length} {champs.length === 1 ? "cup" : "cups"}</span><span>{retired.length} {retired.length === 1 ? "number" : "numbers"} retired</span></span>}>
       <div className="lgh-rafters">
         <span className="lgh-rafters__beam" aria-hidden="true" />
         {banners.map((b) => (
@@ -372,7 +366,7 @@ function SeasonNow({ fs, tid }) {
   const pts = Number(row?.pts ?? rec.pts ?? 2 * w + otl);
   const sorted = [...rows].sort((a, b) => Number(b.pts ?? 0) - Number(a.pts ?? 0));
   const rank = row ? sorted.indexOf(row) + 1 : null;
-  const pace = gp ? Math.round((pts / gp) * 82) : null;
+  const pace = gp ? Math.round((pts / gp) * 84) : null;
   const steps = [
     { done: gp > 0, txt: "Play the regular season" },
     { done: false, txt: "Finish the season: standings, leaders and awards are archived" },
@@ -399,9 +393,9 @@ function SeasonNow({ fs, tid }) {
             <span>{rows.length ? `of ${rows.length}` : "standings not loaded"}</span>
           </div>
         </div>
-        <div className="lgh-progress" aria-label={`${gp} of 82 games`}>
-          <i style={{ width: `${Math.min(100, Math.round((gp / 82) * 100))}%` }} />
-          <span>{gp} / 82</span>
+        <div className="lgh-progress" aria-label={`${gp} of 84 games`}>
+          <i style={{ width: `${Math.min(100, Math.round((gp / 84) * 100))}%` }} />
+          <span>{gp} / 84</span>
         </div>
       </Panel>
       <Panel title="How the Hall fills up" className="lgh-how">
@@ -511,9 +505,11 @@ function PlayerLegacy({ tid, player, setPlayer, teamName, isUser }) {
     [stat, scope, mine, tid, page]
   );
   const rows = st.data?.rows || [];
+  // Open on the leader of the list instead of an empty box.
+  const shown = player || rows[0]?.player_id || null;
   return (
     <div className="lgh-split">
-      <Panel title="Leaderboard" tone="gold">
+      <Panel title="All-time leaders" tone="gold">
         <div className="lgh-filters">
           <Pills label="Stat" value={stat} options={STATS} onChange={(k) => { setStat(k); setPage(0); }} />
           <div className="lgh-filters__row">
@@ -524,8 +520,8 @@ function PlayerLegacy({ tid, player, setPlayer, teamName, isUser }) {
         {!st.data ? <Status state={st} /> : rows.length ? <Board rows={rows} start={page * 25 + 1} stat={stat} openPlayer={setPlayer} /> : <Status state={{}} empty={st.data.coverage_note || "No one qualifies yet."} />}
         <Pager page={page} total={st.data?.total} per={25} onPage={setPage} />
       </Panel>
-      {player ? (
-        <Dossier pid={player} teamName={teamName} tid={tid} isUser={isUser} />
+      {shown ? (
+        <Dossier key={shown} pid={shown} teamName={teamName} tid={tid} isUser={isUser} />
       ) : (
         <Panel title="Career dossier">
           <Status state={{}} empty="Pick a player on the board to open his career." />
@@ -542,7 +538,7 @@ function Dossier({ pid, teamName, tid, isUser }) {
   const [msg, setMsg] = useState("");
   const d = st.data;
   if (!d) return <Panel title="Career dossier"><Status state={st} /></Panel>;
-  if (!d.found) return <Panel title="Career dossier"><Status state={{}} empty="No history on record for this player." /></Panel>;
+  if (!d.found) return <Honors pid={pid}/>;
   const c = d.career_in_save || {};
   const goalie = isG(d.position);
   const playedHere = (d.teams || []).some((t) => String(t.team_id) === String(tid));
@@ -554,6 +550,7 @@ function Dossier({ pid, teamName, tid, isUser }) {
     : d.active ? "Active" : d.retired_season ? `Retired ${seasonLabel(d.retired_season)}` : "Not on a roster";
   return (
     <section className="lgh-panel lgh-dossier">
+      <Honors pid={pid}/>
       <header className="lgh-dossier__banner">
         <span className="lgh-dossier__pos">{d.position || "–"}</span>
         <div>
@@ -617,10 +614,10 @@ function Dossier({ pid, teamName, tid, isUser }) {
               </tr>
             </thead>
             <tbody>
-              {seasons.map((s) => {
+              {seasons.map((s, i) => {
                 const v = (goalie ? s.w : s.pts) || 0;
                 return (
-                  <tr key={`${s.season}-${s.team_id}`} className={v === peak ? "is-peak" : ""}>
+                  <tr key={`${s.season}-${s.team_id}-${i}`} className={v === peak ? "is-peak" : ""}>
                     <td>{seasonLabel(s.season)}</td>
                     <td>{teamName(s.team_id)}</td>
                     <td>{s.gp}</td>

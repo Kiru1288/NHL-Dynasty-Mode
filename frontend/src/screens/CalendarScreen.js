@@ -1,7 +1,9 @@
 // frontend/src/components/game/CalendarScreen.js
+import { useHistoryPage } from "../components/legacy/LivingHall";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { CalendarStyles } from "./calendarScreenStyles";
-import { isFutureIso, selectionOutsideViewedMonth, simTargetLabel } from "./calendarDate";
+import QuickSim from "./QuickSim";
+import "./CalendarDays.css";
+import { isFutureIso, simTargetLabel } from "./calendarDate";
 import { useGameUI } from "../game/GameUIContext";
 import { SCREENS } from "../game/constants";
 import { getTeamLogoSrc as getSharedTeamLogoSrc } from "../utils/teamLogos";
@@ -11,6 +13,7 @@ import WorldJuniorsEvent from "../events/worldJuniors/WorldJuniorsEvent";
 import InternationalTournamentMenu from "../events/internationalTournament/InternationalTournamentMenu";
 import { resolveWorldJuniorsPayload } from "../events/worldJuniors/wjcPayload";
 import { BoxScoreModal } from "../components/dossier/ProspectVisuals";
+import { TEAM_COLORS } from "../components/boxscore/BoxScoreArcade";
 import {
   getBoxScore,
   getSeasonHub,
@@ -23,21 +26,8 @@ import {
 
 /**
  * CalendarScreen.js
- * Full visual overhaul inspired by a premium hockey franchise calendar layout.
- *
- * FIXED VERSION GOALS:
- * - Keeps backend-connected data paths intact.
- * - Does not hardcode real players.
- * - Does not require new files.
- * - Uses live franchiseState/game data wherever available.
- * - Properly renders special events directly on the calendar.
- * - Gives special events visible icons/badges on the day tile.
- * - Allows special-event-only dates to be visible, hoverable, clickable, and explainable.
- * - Fixes Team Only toggle so it can actually turn on/off.
- * - Fixes drawerOpen so the drawer can actually open.
- * - Removes duplicate special event helper definitions inside game tile.
- * - Merges event feeds instead of accidentally using only the first available array.
- * - Improves missing-score handling so unplayed games do not become fake 0-0 finals.
+ * The season month by month: today's strip on top, the month in the middle,
+ * the chosen day and the standings beside it. Styles: .cld-* in game.css.
  */
 
 const MONTH_NAMES = [
@@ -177,6 +167,7 @@ const EVENT_TYPE_LABELS = {
   winter_classic: "Winter Classic",
   heritage_classic: "Heritage Classic",
   stadium_series: "Stadium Series",
+  global_series: "Global Series",
   all_star_weekend: "All-Star Weekend",
   allstar_game: "All-Star Game",
   trade_deadline: "Trade Deadline",
@@ -205,20 +196,6 @@ const EVENT_TYPE_LABELS = {
   four_nations_tournament: "4 Nations / International Tournament",
   four_nations_faceoff: "4 Nations Face-Off",
 };
-
-// ASSUMPTION: "league-wide break" is inferred from calendar_events matching known break-type event keys,
-// not a dedicated backend flag. If the backend later adds an explicit is_league_break field, prefer that instead.
-const LEAGUE_BREAK_EVENT_TYPES = new Set([
-  "roster_freeze",
-  "all_star_weekend",
-  "allstar_game",
-  "thanksgiving_checkpoint",
-]);
-
-function isLeagueWideBreakEvent(event) {
-  const type = normalizeKey(event?.type || event?.event_type || "");
-  return LEAGUE_BREAK_EVENT_TYPES.has(type);
-}
 
 const LOGO_CONTEXT = (() => {
   try {
@@ -564,13 +541,6 @@ function getSpecialEventLogoSrc(eventOrType) {
   return null;
 }
 
-function firstDefined(...values) {
-  for (const value of values) {
-    if (value !== null && value !== undefined && value !== "") return value;
-  }
-
-  return undefined;
-}
 
 function firstNumberOrNull(...values) {
   for (const value of values) {
@@ -599,10 +569,6 @@ function safeNumber(value, fallback = "—") {
   return number;
 }
 
-function safeScore(value) {
-  const n = Number(value);
-  return Number.isFinite(n) ? Math.max(0, Math.round(n)) : null;
-}
 
 
 function normalizeArrayMerged(...values) {
@@ -648,6 +614,7 @@ function getSpecialEventDefaultTitle(type) {
 
   if (key.includes("intl_olympics")) return "Winter Olympics";
   if (key.includes("intl_four_nations")) return "4 Nations Face-Off";
+  if (key.includes("intl_world_cup")) return "World Cup of Hockey";
   if (key.includes("intl_worlds")) return "IIHF World Championship";
   if (key.includes("injury")) return "Injury Report";
   if (key.includes("trade_deadline")) return "Trade Deadline";
@@ -771,7 +738,7 @@ function isInternationalCalendarEvent(event) {
   if (!event || typeof event !== "object") return false;
   const type = normalizeKey(event.type || event.kind || event.event_type || event.eventType || "");
   const id = normalizeKey(event.id || event.event_id || "");
-  return type.includes("intl_") || id.includes("olympics_") || id.includes("four_nations_") || id.includes("worlds_");
+  return type.includes("intl_") || id.includes("olympics_") || id.includes("four_nations_") || id.includes("world_cup_") || id.includes("worlds_");
 }
 
 function isWorldJuniorsCalendarEvent(event) {
@@ -1052,156 +1019,84 @@ const EVENT_TITLE_SHORTHAND = [
   [/trade deadline/i, "Deadline"],
   [/all-star (weekend|game|break)/i, "All-Star"],
   [/4 nations face-off/i, "4 Nations"],
+  [/world cup of hockey/i, "World Cup"],
   [/winter olympics?/i, "Olympics"],
   [/^nhl\s+/i, ""],
 ];
+function isSmallEvent(event) {
+  const type = String(event?.type || "");
+  return type === "injury_report" || type === "storyline" || /^(on this day|injury report)/i.test(String(event?.title || ""));
+}
 function shortEventTitle(title) {
   let t = String(title || "").trim();
   EVENT_TITLE_SHORTHAND.forEach(([re, to]) => { t = t.replace(re, to); });
   return t.replace(/\s{2,}/g, " ").replace(/^[\s:·-]+/, "").trim() || String(title || "");
 }
 
-function CalendarSpecialEventTile({ event, compact, onOpen }) {
-  const priority = String(event?.priority || "MEDIUM").toLowerCase();
-  const type = normalizeKey(event?.type || "league_event");
-  const tone = normalizeKey(event?.tone || getSpecialEventTone(type, event?.priority));
-  const logoSrc = event?.logoSrc || getSpecialEventLogoSrc(event);
 
-  return (
-    <div
-      className={`nhlcal-special-event-tile priority-${priority} type-${type} tone-${tone} ${
-        logoSrc ? "has-logo" : ""
-      }`}
-      role="button"
-      tabIndex={0}
-      title={event?.description || event?.title || "League Event"}
-      onClick={(clickEvent) => {
-        clickEvent.stopPropagation();
-        onOpen?.(event);
-      }}
-      onKeyDown={(keyEvent) => {
-        if (keyEvent.key === "Enter" || keyEvent.key === " ") {
-          keyEvent.preventDefault();
-          keyEvent.stopPropagation();
-          onOpen?.(event);
-        }
-      }}
-    >
-      <div className="nhlcal-special-event-icon">
-        {logoSrc ? (
-          <img src={logoSrc} alt={`${event?.title || "Special event"} logo`} loading="lazy" />
-        ) : (
-          event?.icon || "◆"
-        )}
-      </div>
-
-      <div className="nhlcal-special-event-copy">
-        <strong title={event?.title || "League Event"}>
-          {shortEventTitle(event?.title || "League Event")}
-        </strong>
-        {!compact && event?.description ? (
-          <span title={event.description}>{event.description}</span>
-        ) : null}
-      </div>
-    </div>
-  );
+/* What an event changed, in plain words. Anything not listed is the game's own bookkeeping. */
+const EVENT_EFFECT_LABELS = {
+  team_morale: "Team morale",
+  player_morale: "Player morale",
+  player_confidence: "Player confidence",
+  goalie_confidence: "Goalie confidence",
+  fan_confidence: "Fan confidence",
+  development_confidence: "Development",
+  media_pressure: "Media pressure",
+  trade_market_heat: "Trade interest",
+  gm_trust: "Trust in you",
+  coach_trust: "Trust in the coach",
+  coach_security: "Coach's job security",
+  headline: "What happened",
+  promise_how_to: "To keep your promise",
+};
+function readableEventEffects(effects) {
+  if (!effects || typeof effects !== "object") return [];
+  const rows = [];
+  const missed = Math.abs(Number(effects.availability_games_delta) || 0);
+  if (missed) rows.push(["Games missed", String(missed)]);
+  Object.entries(EVENT_EFFECT_LABELS).forEach(([key, label]) => {
+    const value = effects[key];
+    if (typeof value === "string" && value.trim()) rows.push([label, sanitizeDisplayText(value)]);
+    else if (typeof value === "number" && value) rows.push([label, `${value > 0 ? "+" : ""}${Math.round(value * 10) / 10}`]);
+  });
+  return rows;
 }
 
 function SpecialEventDetailsModal({ event, dateLabel, onClose, onOpenWorldJuniors, onOpenPlayoffs, onOpenInternational }) {
   if (!event) return null;
 
-  const effects = event.effects && typeof event.effects === "object" ? Object.entries(event.effects) : [];
+  const effects = readableEventEffects(event.effects);
+  const eventTeam = event.team_name || event.team_abbr || (/[a-z]/i.test(String(event.team_id || "")) ? event.team_id : "");
   const logoSrc = event.logoSrc || getSpecialEventLogoSrc(event);
 
+  const lead = String(event.priority || "").toUpperCase() === "CRITICAL" ? "Key date" : "League event";
   return (
-    <div className="nhlcal-event-backdrop" onMouseDown={onClose} role="presentation">
-      <div
-        className={`nhlcal-event-modal tone-${normalizeKey(event.tone || "league")}`}
-        onMouseDown={(mouseEvent) => mouseEvent.stopPropagation()}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="nhlcal-event-title"
-      >
-        <header className="nhlcal-event-modal-head">
-          <div className={`nhlcal-event-modal-icon ${logoSrc ? "has-logo" : ""}`}>
-            {logoSrc ? (
-              <img src={logoSrc} alt={`${event.title || "Special event"} logo`} loading="lazy" />
-            ) : (
-              event.icon || "◆"
-            )}
-          </div>
-
+    <div className="cld-shade" onMouseDown={onClose} role="presentation">
+      <div className="cld-pop" onMouseDown={(press) => press.stopPropagation()} role="dialog" aria-modal="true" aria-labelledby="cld-event-name">
+        <header>
+          {logoSrc ? <img src={logoSrc} alt="" /> : null}
           <div>
-            <p>{event.priority || "LEAGUE"} EVENT · {dateLabel || formatLongDate(event.date)}</p>
-            <h2 id="nhlcal-event-title">{sanitizeDisplayText(event.title) || "League Event"}</h2>
+            <p>{lead}, {dateLabel || formatLongDate(event.date)}</p>
+            <h2 id="cld-event-name">{sanitizeDisplayText(event.title) || "League event"}</h2>
           </div>
-
-          <button type="button" onClick={onClose} aria-label="Close event details">
-            ×
-          </button>
+          <button type="button" onClick={onClose} aria-label="Close">✕</button>
         </header>
-
-        <div className="nhlcal-event-modal-body">
-          {event.description ? (
-            <p className="nhlcal-event-modal-description">{sanitizeDisplayText(event.description)}</p>
+        <div className="cld-pop__body">
+          {event.description ? <p>{sanitizeDisplayText(event.description)}</p> : null}
+          {event.effect_summary ? <p>{sanitizeDisplayText(event.effect_summary)}</p> : null}
+          {event.player_name || eventTeam || effects.length ? (
+            <dl>
+              {event.player_name ? <div><dt>Player</dt><dd>{event.player_name}</dd></div> : null}
+              {eventTeam ? <div><dt>Team</dt><dd>{eventTeam}</dd></div> : null}
+              {effects.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
+            </dl>
           ) : null}
-
-          {event.effect_summary ? (
-            <article className="nhlcal-event-modal-callout">
-              <span>Effect</span>
-              <strong>{sanitizeDisplayText(event.effect_summary)}</strong>
-            </article>
-          ) : null}
-
-          {effects.length ? (
-            <div className="nhlcal-event-effect-grid">
-              {effects.map(([key, value]) => (
-                <article key={key}>
-                  <span>{key.replace(/_/g, " ")}</span>
-                  <strong>
-                    {Number(value) > 0 ? "+" : ""}
-                    {String(value)}
-                  </strong>
-                </article>
-              ))}
-            </div>
-          ) : null}
-
-          {event.player_name ? (
-            <article className="nhlcal-event-modal-callout">
-              <span>Player</span>
-              <strong>{event.player_name}</strong>
-            </article>
-          ) : null}
-
-          {event.team_id ? (
-            <article className="nhlcal-event-modal-callout">
-              <span>Team</span>
-              <strong>{event.team_id}</strong>
-            </article>
-          ) : null}
-
-          {typeof onOpenWorldJuniors === "function" ? (
-            <footer className="nhlcal-event-modal-actions">
-              <button type="button" className="nhlcal-wjc-hub-button is-modal" onClick={onOpenWorldJuniors}>
-                Open World Juniors Hub
-              </button>
-            </footer>
-          ) : null}
-
-          {typeof onOpenInternational === "function" ? (
-            <footer className="nhlcal-event-modal-actions">
-              <button type="button" className="nhlcal-wjc-hub-button is-modal" onClick={onOpenInternational}>
-                Open International Hub
-              </button>
-            </footer>
-          ) : null}
-
-          {typeof onOpenPlayoffs === "function" ? (
-            <footer className="nhlcal-event-modal-actions">
-              <button type="button" className="nhlcal-wjc-hub-button is-modal" onClick={onOpenPlayoffs}>
-                Enter Playoffs
-              </button>
+          {onOpenWorldJuniors || onOpenInternational || onOpenPlayoffs ? (
+            <footer>
+              {onOpenWorldJuniors ? <button type="button" className="cld-go" onClick={onOpenWorldJuniors}>Open World Juniors</button> : null}
+              {onOpenInternational ? <button type="button" className="cld-go" onClick={onOpenInternational}>Open tournament</button> : null}
+              {onOpenPlayoffs ? <button type="button" className="cld-go" onClick={onOpenPlayoffs}>Enter playoffs</button> : null}
             </footer>
           ) : null}
         </div>
@@ -1226,66 +1121,37 @@ function InjuryReportFullModal({ injuries, userTeamId, activeTeam, onClose }) {
     return String(row.teamId || "").toLowerCase() === String(userTeamId || "").toLowerCase();
   }).length;
 
+  const mine = (row) => Boolean(row.teamId) && ((activeTeam && isSameTeamIdentifier(row.teamId, activeTeam)) || String(row.teamId).toLowerCase() === String(userTeamId || "").toLowerCase());
+  const rows = [...activeInjuries].sort((a, b) => Number(mine(b)) - Number(mine(a)));
   return (
-    <div className="nhlcal-injury-backdrop" onMouseDown={onClose} role="presentation">
-      <div
-        className="nhlcal-injury-report-modal"
-        onMouseDown={(event) => event.stopPropagation()}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="nhlcal-injury-report-title"
-      >
-        <header className="nhlcal-injury-report-head">
+    <div className="cld-shade" onMouseDown={onClose} role="presentation">
+      <div className="cld-pop is-wide" onMouseDown={(event) => event.stopPropagation()} role="dialog" aria-modal="true" aria-labelledby="cld-injury-name">
+        <header>
           <div>
-            <p className="nhlcal-injury-report-kicker">Medical</p>
-            <h2 id="nhlcal-injury-report-title">Injury Report</h2>
-            <p className="nhlcal-injury-report-stats">
-              Active: <strong>{leagueCount}</strong> league-wide · Your club: <strong>{userCount}</strong>
-            </p>
+            <p>{userCount} on your club, {leagueCount} across the league</p>
+            <h2 id="cld-injury-name">Injury report</h2>
           </div>
-
-          <button type="button" className="nhlcal-injury-report-close" onClick={onClose} aria-label="Close injury report">
-            ×
-          </button>
+          <button type="button" onClick={onClose} aria-label="Close">✕</button>
         </header>
-
-        <div className="nhlcal-injury-report-body">
-          {activeInjuries.length ? (
-            <table className="nhlcal-injury-table">
-              <thead>
-                <tr>
-                  <th>Player</th>
-                  <th>Team</th>
-                  <th>Pos</th>
-                  <th>Status</th>
-                  <th>Injury</th>
-                  <th>Severity</th>
-                  <th>GR</th>
-                  <th>Return</th>
-                </tr>
-              </thead>
+        <div className="cld-pop__body">
+          {rows.length ? (
+            <table>
+              <thead><tr><th>Player</th><th>Team</th><th>Pos</th><th>Injury</th><th>Status</th><th>Games left</th><th>Back</th></tr></thead>
               <tbody>
-                {activeInjuries.map((row) => (
-                  <tr key={row.id}>
+                {rows.map((row) => (
+                  <tr key={row.id} className={mine(row) ? "is-me" : ""}>
                     <td>{row.playerName}</td>
-                    <td>{row.teamAbbr || row.teamId || "—"}</td>
-                    <td>{row.position}</td>
-                    <td>{row.status}</td>
-                    <td>{row.injuryLabel}</td>
-                    <td>{row.severity}</td>
-                    <td>{row.gamesRemaining}</td>
-                    <td>{row.returnText || row.date || "—"}</td>
+                    <td>{row.teamAbbr || row.teamId || ""}</td>
+                    <td>{row.position === "—" ? "" : row.position}</td>
+                    <td>{row.injuryLabel}{row.severity && row.severity !== "—" ? `, ${row.severity}` : ""}</td>
+                    <td>{row.status === "—" ? "" : row.status}</td>
+                    <td>{row.gamesRemaining || ""}</td>
+                    <td>{row.returnText || row.date || ""}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
-          ) : (
-            <p className="nhlcal-small-empty">
-              <b>MED · ROOM CLEAR</b>
-              No active injury has been filed anywhere in the league on this
-              date.
-            </p>
-          )}
+          ) : <p>Nobody in the league is hurt right now.</p>}
         </div>
       </div>
     </div>
@@ -1375,14 +1241,9 @@ function CalendarScreen(props = {}) {
     games,
     standings,
     leagueEvents,
-    notifications,
-    players,
-    prospects,
     injuries,
-    draftClass,
     
     statsCentral,
-    finance,
     inbox,
   } = normalized;
 
@@ -1394,17 +1255,6 @@ function CalendarScreen(props = {}) {
     return toISODate(currentDate || new Date());
   });
 
-  const [activePanel, setActivePanel] = useState("game_preview");
-  const [drawerOpen, setDrawerOpen] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [denseMode, setDenseMode] = useState(() => {
-    try {
-      const stored = localStorage.getItem("nhlcal:denseMode");
-      return stored !== null ? stored === "true" : false;
-    } catch {
-      return false;
-    }
-  });
   const [showOnlyTeamGames, setShowOnlyTeamGames] = useState(() => {
     try {
       const stored = localStorage.getItem("nhlcal:showOnlyTeamGames");
@@ -1413,17 +1263,18 @@ function CalendarScreen(props = {}) {
       return true;
     }
   });
-  const [expandedGameKey, setExpandedGameKey] = useState("");
-  const [hoveredDay, setHoveredDay] = useState(null);
+  const [boxScoreId, setBoxScoreId] = useState("");
   const [injuryReportOpen, setInjuryReportOpen] = useState(false);
   const [selectedEvent, setSelectedEvent] = useState(null);
   const [choiceBusyId, setChoiceBusyId] = useState("");
   const [choiceError, setChoiceError] = useState("");
   const [advanceBlockedMessage, setAdvanceBlockedMessage] = useState("");
   const [advanceErrorMessage, setAdvanceErrorMessage] = useState("");
+  const [quickGame, setQuickGame] = useState(null);
+  const [openingGame, setOpeningGame] = useState(false);
+  const openingRef = useRef(false);
   const [liveOpenId, setLiveOpenId] = useState(null);
   const [simStopNotice, setSimStopNotice] = useState("");
-  const [legendFilter, setLegendFilter] = useState(null);
   const [worldJuniorsMenuOpen, setWorldJuniorsMenuOpen] = useState(false);
   const [intlMenuOpen, setIntlMenuOpen] = useState(false);
   const [intlInitialId, setIntlInitialId] = useState("");
@@ -1470,10 +1321,6 @@ function CalendarScreen(props = {}) {
   }, [currentDate]);
 
   useEffect(() => {
-    setExpandedGameKey("");
-  }, [selectedDateISO, denseMode, showOnlyTeamGames]);
-
-  useEffect(() => {
     let cancelled = false;
   const poll = () => {
       liveOpen()
@@ -1491,14 +1338,6 @@ function CalendarScreen(props = {}) {
       clearInterval(id);
     };
   }, [currentDate, isAdvancing]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem("nhlcal:denseMode", String(denseMode));
-    } catch {
-      /* localStorage unavailable */
-    }
-  }, [denseMode]);
 
   useEffect(() => {
     try {
@@ -1590,15 +1429,19 @@ function CalendarScreen(props = {}) {
     });
   }, [rootState]);
 
+  const history=useHistoryPage(quickGame?null:"pulse",undefined,undefined,String(currentDate));
   const specialEventsByDate = useMemo(() => {
     const grouped = new Map();
 
-    calendarSpecialEvents.forEach((event) => {
+    const extras=(history?.ceremonies || []).map(c=>({type:"legacy",date:c.iso,title:c.kind+" · "+c.name,priority:"HIGH",description:(c.guests || []).join(", ")}));
+    (history?.today || []).forEach(x=>extras.push({type:"legacy",date:toISODate(currentDate),title:"On this day · "+(x.payload.headline || String(x.type || "").replace(/_/g, " ")),description:x.iso}));
+    [...calendarSpecialEvents,...extras].forEach((event) => {
       const iso = toISODate(event.date);
       if (!iso) return;
 
       if (!grouped.has(iso)) grouped.set(iso, []);
-      grouped.get(iso).push(event);
+      const rows = grouped.get(iso);
+      if (!rows.some((row) => row.title === event.title && row.type === event.type)) rows.push(event);
     });
 
     grouped.forEach((rows) => {
@@ -1618,7 +1461,7 @@ function CalendarScreen(props = {}) {
     });
 
     return grouped;
-  }, [calendarSpecialEvents]);
+  }, [calendarSpecialEvents,history,currentDate]);
 
   const userTeamGameByDate = useMemo(() => {
     const out = new Map();
@@ -1652,6 +1495,19 @@ function CalendarScreen(props = {}) {
         byIso.set(dates[i], { ...(byIso.get(dates[i]) || {}), b2b: true });
       }
     }
+    const laneByIso = new Map();
+    let from = 0;
+    for (let i = 0; i < dates.length; i += 1) {
+      const type = byIso.get(dates[i])?.type;
+      if (i + 1 < dates.length && byIso.get(dates[i + 1])?.type === type) continue;
+      const day = toDateObject(dates[from]);
+      const last = toDateObject(dates[i]);
+      while (day && last && day <= last) {
+        laneByIso.set(toISODate(day), type);
+        day.setDate(day.getDate() + 1);
+      }
+      from = i + 1;
+    }
     const monthPrefix = `${viewDate.getFullYear()}-${String(viewDate.getMonth() + 1).padStart(2, "0")}`;
     const rec = { W: 0, L: 0, OTL: 0 };
     const monthResults = [];
@@ -1675,6 +1531,7 @@ function CalendarScreen(props = {}) {
     }
     return {
       byIso,
+      laneByIso,
       monthRecord: monthResults.length ? `${rec.W}-${rec.L}-${rec.OTL}` : "",
       streak,
       played,
@@ -1690,11 +1547,6 @@ function CalendarScreen(props = {}) {
     return specialEventsByDate.get(selectedDateISO) || EMPTY_ARRAY;
   }, [specialEventsByDate, selectedDateISO]);
 
-  const selectedDayGames = useMemo(() => {
-    // The calendar tile can be Team Only, but the right-side selected-day panel
-    // should still know the full league slate so it does not look empty/misleading.
-    return selectedDayGamesRaw;
-  }, [selectedDayGamesRaw]);
 
   const selectedTeamGame = useMemo(() => {
     const userGame = selectedDayGamesRaw.find((game) => isTeamGame(game, activeTeam));
@@ -1706,9 +1558,6 @@ function CalendarScreen(props = {}) {
     return Boolean(selectedTeamGame && isTeamGame(selectedTeamGame, activeTeam));
   }, [selectedTeamGame, activeTeam]);
 
-  const selectedDayTeamGameCount = useMemo(() => {
-    return selectedDayGamesRaw.filter((game) => isTeamGame(game, activeTeam)).length;
-  }, [selectedDayGamesRaw, activeTeam]);
 
   const todayTeamGame = useMemo(() => {
     const todayISO = toISODate(currentDate || new Date());
@@ -1717,10 +1566,6 @@ function CalendarScreen(props = {}) {
     return todayGames.find((game) => isTeamGame(game, activeTeam)) || todayGames[0] || null;
   }, [gamesByDate, currentDate, activeTeam]);
 
-  const todaySpecialEvents = useMemo(() => {
-    const todayISO = toISODate(currentDate || new Date());
-    return specialEventsByDate.get(todayISO) || EMPTY_ARRAY;
-  }, [specialEventsByDate, currentDate]);
 
 
   const teamGames = useMemo(() => {
@@ -1785,11 +1630,6 @@ function CalendarScreen(props = {}) {
     return buildScheduleDiagnostics(teamGames, activeTeam, currentDate, standings);
   }, [teamGames, activeTeam, currentDate, standings]);
 
-  const leagueStateRows = useMemo(() => {
-    const rows = buildLeagueStateRows(games, currentDate, activeTeam);
-    const visible = showOnlyTeamGames ? rows.filter((row) => row.involvesUserTeam) : rows;
-    return visible.slice(0, 6);
-  }, [games, currentDate, activeTeam, showOnlyTeamGames]);
 
   const gamePreview = useMemo(() => {
     return buildGamePreview(
@@ -1858,42 +1698,14 @@ function CalendarScreen(props = {}) {
     }
   }, [activeTeam, standings, games, currentDate]);
 
-  const calendarInsights = useMemo(() => {
-    return buildCalendarInsights(scheduleDiagnostics, activeTeam, standings, games, selectedDayEvents);
-  }, [scheduleDiagnostics, activeTeam, standings, games, selectedDayEvents]);
 
   const inboxCount = useMemo(() => {
     return Array.isArray(inbox) ? inbox.filter((item) => !item.read && !item.is_read).length : 0;
   }, [inbox]);
 
-  const activeMonthGames = useMemo(() => {
-    const month = viewDate.getMonth();
-    const year = viewDate.getFullYear();
-    const scoped = showOnlyTeamGames ? games.filter((game) => isTeamGame(game, activeTeam)) : games;
 
-    return scoped.filter((game) => {
-      const date = toDateObject(game.date);
-      return date && date.getMonth() === month && date.getFullYear() === year;
-    });
-  }, [games, viewDate, showOnlyTeamGames, activeTeam]);
 
-  const activeMonthEvents = useMemo(() => {
-    const month = viewDate.getMonth();
-    const year = viewDate.getFullYear();
 
-    return calendarSpecialEvents.filter((event) => {
-      const date = toDateObject(event.date);
-      return date && date.getMonth() === month && date.getFullYear() === year;
-    });
-  }, [calendarSpecialEvents, viewDate]);
-
-  const selectedDateHeader = useMemo(() => {
-    return formatLongDate(selectedDateISO);
-  }, [selectedDateISO]);
-
-  const activeTeamLabel = useMemo(() => {
-    return getTeamDisplayName(activeTeam);
-  }, [activeTeam]);
 
   const recentStorylines = useMemo(() => {
     const rows = Array.isArray(leagueEvents) ? leagueEvents : EMPTY_ARRAY;
@@ -1950,7 +1762,6 @@ function CalendarScreen(props = {}) {
   }, [injuryUiRows, selectedDateISO, activeTeam]);
   const handleNavigate = useCallback(
     (screenKey) => {
-      setDrawerOpen(false);
       const resolved = NAV_ALIAS_TO_SCREEN[screenKey] || screenKey;
 
       if (typeof setScreen === "function") {
@@ -2009,7 +1820,7 @@ function CalendarScreen(props = {}) {
               String(lastStep?.message || step?.message || "Fill every even-strength slot before simulating.")
             );
           }
-          setActivePanel("events");
+          if (reason === "pending_decisions") setSimStopNotice("A decision is waiting on you before the season can go on.");
           return;
         }
 
@@ -2023,7 +1834,7 @@ function CalendarScreen(props = {}) {
                 String(lastStep?.message || step?.message || "Fill every even-strength slot before simulating.")
               );
             }
-            setActivePanel("events");
+            if (bulkStopped === "pending_decisions") setSimStopNotice("A decision is waiting on you before the season can go on.");
           }
           return;
         }
@@ -2040,7 +1851,6 @@ function CalendarScreen(props = {}) {
           return;
         }
 
-        const landedIso = toISODate(nextState?.nhl_today?.iso || nextState?.nhlToday?.iso || "");
 
         if (status === "post_cup" || status === "offseason") {
           gameUI?.openFranchiseEvent?.();
@@ -2105,18 +1915,23 @@ function CalendarScreen(props = {}) {
     return Boolean(todayTeamGame && isTeamGame(todayTeamGame, activeTeam) && !isCompletedGame(todayTeamGame));
   }, [todayTeamGame, activeTeam, rootState]);
 
-  const handleLiveSimStart = useCallback(async () => {
+  const handleLiveSimStart = useCallback(async (quick = false) => {
+    if (openingRef.current || isAdvancing) return;
+    openingRef.current = true;
+    setOpeningGame(true);
     setAdvanceErrorMessage("");
     try {
-      await liveStart();
-      setLiveOpenId("open");
-      if (typeof setScreen === "function") setScreen(SCREENS.SIM_TRACKER);
+      const game = await liveStart();
+      setLiveOpenId(game.live_id);
+      if (quick) setQuickGame(game);
+      else setScreen(SCREENS.SIM_TRACKER);
     } catch (error) {
-      setAdvanceErrorMessage(
-        error?.response?.data?.detail?.message || error?.message || "Could not start live sim."
-      );
+      setAdvanceErrorMessage(formatFranchiseApiError(error) || "Could not open the game.");
+    } finally {
+      openingRef.current = false;
+      setOpeningGame(false);
     }
-  }, [setScreen]);
+  }, [setScreen, isAdvancing]);
 
   const handleResumeLiveSim = useCallback(() => {
     if (typeof setScreen === "function") setScreen(SCREENS.SIM_TRACKER);
@@ -2141,10 +1956,6 @@ function CalendarScreen(props = {}) {
   const simToDateLabel = useMemo(
     () => (canSimToSelectedDate ? simTargetLabel(selectedDateISO, todayISO) : "Pick a future date"),
     [canSimToSelectedDate, selectedDateISO, todayISO]
-  );
-  const selectionOutsideMonth = useMemo(
-    () => selectionOutsideViewedMonth(selectedDateISO, viewDate.getFullYear(), viewDate.getMonth()),
-    [selectedDateISO, viewDate]
   );
   const seasonHasGames = useMemo(
     () => (standings || []).some((row) => Number(row?.gp || 0) > 0),
@@ -2197,8 +2008,6 @@ function CalendarScreen(props = {}) {
   );
 
   const openFranchiseEventMenu = useCallback(async () => {
-    setDrawerOpen(false);
-    setSettingsOpen(false);
     setInjuryReportOpen(false);
     setSelectedEvent(null);
 
@@ -2230,8 +2039,6 @@ function CalendarScreen(props = {}) {
   }, [gameUI, rootState]);
 
   const openWorldJuniorsMenu = useCallback(() => {
-    setDrawerOpen(false);
-    setSettingsOpen(false);
     setInjuryReportOpen(false);
     setSelectedEvent(null);
 
@@ -2248,27 +2055,7 @@ function CalendarScreen(props = {}) {
   }, [gameUI, rootState]);
 
 
-  const openDrawer = useCallback(() => {
-    setSettingsOpen(false);
-    setInjuryReportOpen(false);
-    setSelectedEvent(null);
-    setDrawerOpen(true);
-  }, []);
-  
-  const closeDrawer = useCallback(() => {
-    setDrawerOpen(false);
-  }, []);
-  
-  const openSettings = useCallback(() => {
-    setDrawerOpen(false);
-    setInjuryReportOpen(false);
-    setSelectedEvent(null);
-    setSettingsOpen((value) => !value);
-  }, []);
-  
   const openInjuryReport = useCallback(() => {
-    setDrawerOpen(false);
-    setSettingsOpen(false);
     setSelectedEvent(null);
     setInjuryReportOpen(true);
   }, []);
@@ -2289,8 +2076,6 @@ function CalendarScreen(props = {}) {
         return;
       }
 
-      setDrawerOpen(false);
-      setSettingsOpen(false);
       setInjuryReportOpen(false);
       setSelectedEvent(event);
     },
@@ -2317,13 +2102,6 @@ function CalendarScreen(props = {}) {
         closeInjuryReport();
         return;
       }
-      if (settingsOpen) {
-        setSettingsOpen(false);
-        return;
-      }
-      if (drawerOpen) {
-        closeDrawer();
-      }
     };
 
     window.addEventListener("keydown", onKeyDown);
@@ -2332,12 +2110,9 @@ function CalendarScreen(props = {}) {
     worldJuniorsMenuOpen,
     selectedEvent,
     injuryReportOpen,
-    settingsOpen,
-    drawerOpen,
     closeWorldJuniorsMenu,
     closeSpecialEvent,
     closeInjuryReport,
-    closeDrawer,
   ]);
 
   const goPreviousMonth = useCallback(() => {
@@ -2362,18 +2137,39 @@ function CalendarScreen(props = {}) {
     setShowOnlyTeamGames(false);
   }, []);
 
-  /** Upcoming Stretch → team-only month view, opened on the next club game. */
-  const viewTeamSchedule = useCallback(() => {
-    setShowOnlyTeamGames(true);
-    const date = toDateObject(nextTeamGames[0]?.date) || toDateObject(currentDate);
+  const pickDay = useCallback((iso) => {
+    const date = toDateObject(iso);
     if (!date) return;
     setViewDate(new Date(date.getFullYear(), date.getMonth(), 1));
-    setSelectedDateISO(toISODate(date));
-  }, [nextTeamGames, currentDate]);
+    setSelectedDateISO(iso);
+  }, []);
+
+  const recentTeamResults = useMemo(
+    () => teamGames.filter(isCompletedGame).slice(-5).map((game) => {
+      const result = getGameResult(game, activeTeam);
+      const opponent = getOpponentFromGame(game, activeTeam, allTeams);
+      return {
+        iso: toISODate(game.date),
+        result,
+        text: `${formatMonthDay(game.date)} ${isHomeGame(game, activeTeam) ? "vs" : "at"} ${getTeamAbbreviation(opponent)}: ${result} ${getTeamScoreFromGame(game, activeTeam)}-${getOpponentScoreFromGame(game, activeTeam)}`,
+      };
+    }),
+    [teamGames, activeTeam, allTeams]
+  );
+
+  const divisionPlace = useMemo(() => {
+    const row = leagueStandingsSnapshot.rows.find((item) => isSameTeam(resolveStandingsTeamRow(item, allTeams), activeTeam));
+    if (!row || !seasonHasGames) return "";
+    const n = Number(row.rank);
+    const end = n % 100 > 10 && n % 100 < 14 ? "th" : ["th", "st", "nd", "rd"][n % 10] || "th";
+    return `${n}${end} in the ${leagueStandingsSnapshot.label.replace(/ Division$/, "").replace(/ Standings$/, "")}`;
+  }, [leagueStandingsSnapshot, allTeams, activeTeam, seasonHasGames]);
+
+  const viewingCurrentMonth = todayISO.startsWith(`${viewDate.getFullYear()}-${String(viewDate.getMonth() + 1).padStart(2, "0")}`);
 
   useEffect(() => {
     const onKeyDown = (event) => {
-      if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+      if (quickGame || (event.key !== "ArrowLeft" && event.key !== "ArrowRight")) return;
 
       const target = event.target;
       const tag = String(target?.tagName || "").toUpperCase();
@@ -2388,770 +2184,216 @@ function CalendarScreen(props = {}) {
 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [goPreviousMonth, goNextMonth]);
+  }, [goPreviousMonth, goNextMonth, quickGame]);
+
+  const soon = { games: nextTeamGames, runs: teamSchedule.byIso, diagnostics: scheduleDiagnostics, activeTeam, allTeams, standings, onPick: pickDay };
+
+  // The next few dates that matter, for the side of the page.
+  const keyDates = useMemo(() => {
+    const seen = new Set();
+    return calendarSpecialEvents
+      .map((event) => ({ event, iso: toISODate(event.date) }))
+      .filter(({ event, iso }) => iso >= todayISO && ["CRITICAL", "HIGH"].includes(String(event.priority || "").toUpperCase()))
+      .sort((a, b) => a.iso.localeCompare(b.iso))
+      .filter(({ event }) => !seen.has(event.title) && seen.add(event.title))
+      .slice(0, 7);
+  }, [calendarSpecialEvents, todayISO]);
+
+  if (quickGame) return (
+    <QuickSim initial={quickGame}
+      onWatch={() => { setQuickGame(null); handleResumeLiveSim(); }}
+      onClose={() => setQuickGame(null)}
+      onSaved={async (notice) => {
+        setLiveOpenId(null);
+        if (notice) setAdvanceErrorMessage(notice);
+        try { await gameUI.refreshFranchise(); }
+        catch { setAdvanceErrorMessage(notice || "Game saved. Calendar refresh failed."); }
+        setQuickGame(null);
+      }}
+    />
+  );
 
   return (
-    <div className="nhlcal-root nhlcal-dd" ref={calendarRootRef}>
-      <CalendarStyles />
-      <aside className="nhlcal-sidebar">
-        <button
-          className="nhlcal-brand-button"
-          type="button"
-          onClick={() => handleNavigate(SCREEN_KEYS.office)}
-          title="Office"
-        >
-          <span className="nhlcal-shield-icon">⌂</span>
-        </button>
-
-        <nav className="nhlcal-side-nav" aria-label="Main navigation">
-          <SideNavButton
-            active={false}
-            icon="▦"
-            label="Office"
-            navId="office"
-            onClick={() => handleNavigate(SCREEN_KEYS.office)}
-          />
-
-          <SideNavButton
-            active
-            icon="◫"
-            label="Calendar"
-            navId="calendar"
-            onClick={() => handleNavigate(SCREEN_KEYS.calendar)}
-          />
-
-          <SideNavButton
-            active={false}
-            icon="⌛"
-            label="Season"
-            navId="season"
-            title="Season Timeline: what's next and what needs a decision"
-            onClick={() => setScreen?.(SCREENS.SEASON_HUB)}
-          />
-
-          <SideNavButton
-            active={false}
-            icon="≡"
-            label="Storylines"
-            navId="storylines"
-            onClick={() => handleNavigate(SCREEN_KEYS.storylines_report)}
-          />
-
-          <SideNavButton
-            active={false}
-            icon="✚"
-            label="Injury Report"
-            navId="injuries"
-            onClick={openInjuryReport}
-          />
-
-          <SideNavButton
-            active={false}
-            icon="✉"
-            label="Inbox"
-            navId="inbox"
-            badge={inboxCount > 99 ? "99+" : inboxCount > 0 ? inboxCount : null}
-            onClick={() => handleNavigate(SCREEN_KEYS.inbox)}
-            title={inboxCount ? `${inboxCount} unread messages` : "Inbox"}
-          />
+    <>
+    <div className="cld-root" ref={calendarRootRef}>
+      <header className="cld-top">
+        <button type="button" className="cld-hub" onClick={() => handleNavigate(SCREEN_KEYS.office)}>◀ Hub</button>
+        <h1>Calendar</h1>
+        <nav aria-label="Season pages">
+          <button type="button" onClick={() => setScreen?.(SCREENS.SEASON_HUB)}>Season</button>
+          <button type="button" onClick={() => handleNavigate(SCREEN_KEYS.storylines_report)}>
+            Storylines{inboxCount ? <i aria-label={`${inboxCount} unread`}>{inboxCount > 99 ? "99+" : inboxCount}</i> : null}
+          </button>
+          <button type="button" onClick={openInjuryReport}>Injuries</button>
+          <button type="button" onClick={() => { setIntlInitialId(""); setIntlMenuOpen(true); }}>Tournaments</button>
+          {worldJuniorsWindowOpen ? <button type="button" onClick={openWorldJuniorsMenu}>World Juniors</button> : null}
         </nav>
+        <p className="cld-date">
+          <b>{formatWeekday(currentDate).slice(0, 3)}, {formatShortDate(currentDate)}</b>
+          {seasonPhaseLabel ? <span>{seasonPhaseLabel.toLowerCase() === "regular" ? "Regular season" : seasonPhaseLabel.toLowerCase()}</span> : null}
+        </p>
+      </header>
 
-        <button
-          className="nhlcal-settings-button"
-          type="button"
-          onClick={openSettings}
-          title="Settings"
+      <main className="cld-page">
+        {advanceErrorMessage ? <p className="cld-note is-bad" role="alert"><b>The sim stopped.</b> {advanceErrorMessage}</p> : null}
+        {advanceBlockedMessage ? <p className="cld-note is-bad" role="alert"><b>You can't move on yet.</b> {advanceBlockedMessage}</p> : null}
+        {lineupGaps.length ? (
+          <p className="cld-note" role="status">
+            <b>Your lines have holes:</b> {lineupGaps.slice(0, 4).join(", ")}{lineupGaps.length > 4 ? ` and ${lineupGaps.length - 4} more` : ""}.
+            <button type="button" onClick={() => setScreen?.(SCREENS.EDIT_LINES)}>Fix lines</button>
+          </p>
+        ) : null}
+        {simStopNotice ? <p className="cld-note" role="status">{simStopNotice}</p> : null}
+        {scheduleDataMissing ? <p className="cld-note" role="status">The schedule hasn't loaded yet.</p> : null}
+
+        <CalendarNextUp
+          game={nextTeamGame}
+          todayISO={todayISO}
+          activeTeam={activeTeam}
+          allTeams={allTeams}
+          standings={standings}
+          results={recentTeamResults}
+          place={divisionPlace}
+          streak={scheduleDiagnostics?.currentStreak}
+          lane={<CalendarSoon {...soon} />}
         >
-          <span>⚙</span>
-          <small>Settings</small>
-        </button>
-      </aside>
-
-      <main className="nhlcal-main">
-        <header className="nhlcal-topbar">
-          <section className="nhlcal-team-identity">
-            <TeamIdentityBadge team={activeTeam} size="large" />
-            <div>
-              <p className="nhlcal-team-city">{getTeamCity(activeTeam)}</p>
-              <h1>{activeTeamLabel}</h1>
-            </div>
-          </section>
-
-          <section className="nhlcal-month-control" aria-label="Calendar month controls">
-            <div className="nhlcal-month-row">
-              <button type="button" onClick={goPreviousMonth} aria-label="Previous month">
-                ‹
+          {liveOpenId ? (
+            <>
+              <button type="button" className="cld-go" onClick={handleResumeLiveSim}>Resume live game</button>
+              <button type="button" className="cld-alt" disabled={openingGame} onClick={() => handleLiveSimStart(true)}>Resume in quick sim</button>
+            </>
+          ) : canLiveSimToday ? (
+            <>
+              <button type="button" className="cld-go" disabled={isAdvancing || openingGame} onClick={() => handleLiveSimStart(false)}>
+                {openingGame ? "Opening..." : "Play live"}
               </button>
-              <div className="nhlcal-month-title-block">
-                <span className="nhlcal-month-year">{viewDate.getFullYear()}</span>
-                <h2>{MONTH_NAMES[viewDate.getMonth()]}</h2>
-                {teamSchedule.monthRecord || teamSchedule.played ? (
-                  <span className="nhlcal-month-context">
-                    {teamSchedule.monthRecord ? <b>{teamSchedule.monthRecord}</b> : null}
-                    {teamSchedule.streak ? <em className={`is-${teamSchedule.streak.charAt(0).toLowerCase()}`}>{teamSchedule.streak}</em> : null}
-                    <span>{teamSchedule.played} GP · {teamSchedule.remaining} left</span>
-                  </span>
+              <button type="button" className="cld-alt" disabled={isAdvancing || openingGame} onClick={() => handleLiveSimStart(true)} title="Text play-by-play with a shot map">
+                Quick sim
+              </button>
+              <button type="button" className="cld-alt" disabled={isAdvancing || openingGame} onClick={handleAdvanceDay} title="Sims tonight's game and moves to the next day">
+                {isAdvancing ? "Simming..." : "Just the result"}
+              </button>
+              <button type="button" className="cld-alt" disabled={isAdvancing || openingGame} onClick={handleAdvance15Days}>Sim 15 days</button>
+            </>
+          ) : (
+            <>
+              <button type="button" className="cld-go" disabled={isAdvancing} onClick={handleAdvanceDay}>
+                {isAdvancing ? "Simming..." : "Advance day"}
+              </button>
+              {nextTeamGame ? (
+                <button type="button" className="cld-alt" disabled={isAdvancing} onClick={handleAdvanceToNextGame} title="Sims through your next game">Sim next game</button>
+              ) : null}
+              <button type="button" className="cld-alt" disabled={isAdvancing} onClick={handleAdvance15Days}>Sim 15 days</button>
+            </>
+          )}
+        </CalendarNextUp>
+
+        <div className="cld-cols">
+          <div className="cld-main">
+            <section className="cld-month" aria-label="Month">
+              <header className="cld-month__head" style={{ backgroundImage: `url("${sceneImage(seasonOf(viewDate.getMonth()))}")` }}>
+                <div className="cld-month__nav">
+                  <button type="button" onClick={goPreviousMonth} aria-label="Previous month">◀</button>
+                  <h2>{MONTH_NAMES[viewDate.getMonth()]} <span>{viewDate.getFullYear()}</span></h2>
+                  <button type="button" onClick={goNextMonth} aria-label="Next month">▶</button>
+                </div>
+                {teamSchedule.monthRecord ? <p>{teamSchedule.monthRecord} this month</p> : null}
+                {!viewingCurrentMonth || selectedDateISO !== todayISO ? (
+                  <button type="button" className="cld-back" onClick={goCurrentMonth}>Back to today</button>
                 ) : null}
-              </div>
-              <button type="button" onClick={goNextMonth} aria-label="Next month">
-                ›
-              </button>
-              <button type="button" className="nhlcal-today-chip" onClick={goCurrentMonth}>
-                Today
-              </button>
-            </div>
-          </section>
-
-          {/* Alerts in priority order: failure, then hard block, then lineup warning. */}
-          {advanceErrorMessage ? (
-            <div className="nhlcal-advance-alert is-error" role="alert">
-              <div>
-                <strong>Advance Failed</strong>
-                <p>{advanceErrorMessage}</p>
-              </div>
-            </div>
-          ) : null}
-
-          {advanceBlockedMessage ? (
-            <div className="nhlcal-advance-alert is-blocked" role="alert">
-              <div>
-                <strong>Advance Blocked</strong>
-                <p>{advanceBlockedMessage}</p>
-              </div>
-            </div>
-          ) : null}
-
-          {lineupGaps.length ? (
-            <p className="nhlcal-lineup-block" role="status">
-              Lines are incomplete ({lineupGaps.slice(0, 4).join(", ")}
-              {lineupGaps.length > 4 ? "…" : ""}). Fill every even-strength slot in Edit Lines before advancing.
-            </p>
-          ) : null}
-
-          <section className="nhlcal-action-cluster">
-            <div className="nhlcal-action-secondary">
-              <button
-                className="nhlcal-menu-toggle"
-                type="button"
-                onClick={openDrawer}
-                aria-label="Open command drawer"
-                title="Open command drawer"
-              >
-                <span />
-                <span />
-                <span />
-              </button>
-
-
-              <div className="nhlcal-date-chip compact" title="The franchise date. Browsing another month does not change it.">
-                <span className="nhlcal-date-icon">◫</span>
-                <div>
-                  <strong>{formatShortDate(currentDate)}</strong>
-                  <span>{seasonPhaseLabel ? `${seasonPhaseLabel} · ${formatWeekday(currentDate)}` : formatWeekday(currentDate)}</span>
+                <div className="cld-seg" role="group" aria-label="Games shown">
+                  <button type="button" className={showOnlyTeamGames ? "is-on" : ""} aria-pressed={showOnlyTeamGames} onClick={setCalendarModeTeamOnly}>My games</button>
+                  <button type="button" className={!showOnlyTeamGames ? "is-on" : ""} aria-pressed={!showOnlyTeamGames} onClick={setCalendarModeLeague}>Whole league</button>
                 </div>
+              </header>
+
+              <div className="cld-week" aria-hidden="true">
+                {WEEKDAY_NAMES.map((day) => <span key={day}>{day}</span>)}
               </div>
-            </div>
-          </section>
-        </header>
-        <section className="nhlcal-hero" aria-label="Next game and day controls">
-          <div className="nhlcal-hero-next">
-            {nextTeamGame ? (
-              <>
-                <TeamIdentityBadge team={getOpponentFromGame(nextTeamGame, activeTeam, allTeams)} size="hero" />
-                <div className="nhlcal-hero-copy">
-                  <p className="nhlcal-hero-kicker">
-                    Next game · {formatWeekday(nextTeamGame.date)} {formatShortDate(nextTeamGame.date)}
-                  </p>
-                  <h2 className="nhlcal-hero-title">
-                    {isHomeGame(nextTeamGame, activeTeam) ? "Home vs" : "Away at"}{" "}
-                    {getTeamDisplayName(getOpponentFromGame(nextTeamGame, activeTeam, allTeams))}
-                  </h2>
-                  <div className="nhlcal-hero-intel" aria-label="Full-season schedule shape, not this game">
-                    <span>Season</span>
-                    <span title="Back-to-backs on the full club schedule">
-                      <b>{scheduleDiagnostics?.backToBacks ?? "—"}</b> back-to-backs
-                    </span>
-                    <span title="Three games inside any four-day window, full schedule">
-                      <b>{scheduleDiagnostics?.threeInFour ?? "—"}</b> three-in-four
-                    </span>
-                    <span title={scheduleDiagnostics?.longestRoadTripDates || "Longest road trip on the full schedule"}>
-                      <b>{scheduleDiagnostics?.longestRoadTrip ?? "—"}</b> longest road trip
-                    </span>
-                    <span
-                      className={String(scheduleDiagnostics?.currentStreak || "").startsWith("L") ? "is-cold" : "is-hot"}
-                      title={scheduleDiagnostics?.currentStreakSub || "Current streak"}
-                    >
-                      <b>{scheduleDiagnostics?.currentStreak ?? "—"}</b> streak
-                    </span>
-                  </div>
-                </div>
-              </>
-            ) : (
-              <div className="nhlcal-hero-copy">
-                <p className="nhlcal-hero-kicker">Next game</p>
-                <h2 className="nhlcal-hero-title">No game scheduled</h2>
+              <div className="cld-grid" role="grid">
+                {monthGrid.map((cell) => {
+                  const iso = toISODate(cell.date);
+                  const dayGames = gamesByDate.get(iso) || EMPTY_ARRAY;
+                  return (
+                    <CalendarDay
+                      key={iso}
+                      iso={iso}
+                      number={cell.date.getDate()}
+                      outside={cell.outsideMonth}
+                      game={userTeamGameByDate.get(iso) || null}
+                      otherGames={showOnlyTeamGames ? 0 : dayGames.filter((game) => !isTeamGame(game, activeTeam)).length}
+                      events={specialEventsByDate.get(iso) || EMPTY_ARRAY}
+                      run={teamSchedule.byIso.get(iso)}
+                      lane={teamSchedule.laneByIso.get(iso) || ""}
+                      date={cell.date}
+                      activeTeam={activeTeam}
+                      allTeams={allTeams}
+                      isToday={iso === todayISO}
+                      isPast={iso < todayISO}
+                      isPicked={iso === selectedDateISO}
+                      onPick={setSelectedDateISO}
+                      onOpenEvent={openSpecialEvent}
+                      onOpenBox={setBoxScoreId}
+                    />
+                  );
+                })}
               </div>
-            )}
+            </section>
+
+            <CalendarSoon {...soon} />
+            <CalendarSeasonNumbers stats={visibleQuickStats} />
           </div>
-          <div className="nhlcal-hero-actions">
-            <div className="nhlcal-action-primary">
-              <button
-                className="nhlcal-wjc-hub-button nhlcal-intl-hub-button"
-                type="button"
-                onClick={() => { setIntlInitialId(""); setIntlMenuOpen(true); }}
-                title="World Juniors, youth events, 4 Nations, Olympics and Worlds"
-              >
-                <span aria-hidden="true">◎</span>
-                International
-              </button>
-              {worldJuniorsWindowOpen ? (
-                <button
-                  className="nhlcal-wjc-hub-button"
-                  type="button"
-                  onClick={openWorldJuniorsMenu}
-                  title="Open U-20 World Juniors tournament hub"
-                >
-                  <span aria-hidden="true">U20</span>
-                  World Juniors
-                </button>
-              ) : null}
 
-              {liveOpenId ? (
-                <button
-                  className="ccx-btn ccx-btn--primary nhlcal-live-resume"
-                  type="button"
-                  onClick={handleResumeLiveSim}
-                  title="Live game in progress"
-                >
-                  Resume Live
-                </button>
-              ) : canLiveSimToday ? (
-                <>
-                  <button
-                    className="ccx-btn ccx-btn--primary"
-                    type="button"
-                    onClick={handleLiveSimStart}
-                    disabled={isAdvancing}
-                    title="Play tonight's game in the live tracker"
-                  >
-                    Live Sim
-                  </button>
-                  <button
-                    className="ccx-btn"
-                    type="button"
-                    onClick={handleAdvanceDay}
-                    disabled={isAdvancing}
-                    title="Fast-sim tonight with the calendar advance"
-                  >
-                    Fast Sim
-                  </button>
-                </>
-              ) : null}
-
-              {nextTeamGame && !canLiveSimToday ? (
-                <button
-                  className={`nhlcal-advance-button ${isAdvancing ? "is-busy" : ""}`}
-                  type="button"
-                  onClick={handleAdvanceToNextGame}
-                  disabled={isAdvancing || Boolean(liveOpenId)}
-                  title="Simulate through the next club game, using the same advance rules as a multi-day sim."
-                >
-                  Next game
-                </button>
-              ) : null}
-
-              <button
-                className={`nhlcal-advance-button ${isAdvancing ? "is-busy" : ""}`}
-                type="button"
-                onClick={handleAdvanceDay}
-                disabled={isAdvancing || Boolean(liveOpenId)}
-                title={liveOpenId ? "Live game in progress" : "Sim the next calendar day"}
-              >
-                <span>{isAdvancing ? "…" : "▶"}</span>
-                {isAdvancing ? "Advancing" : "Advance Day"}
-              </button>
-
-              <button
-                className={`nhlcal-advance-button nhlcal-advance-button-secondary ${isAdvancing ? "is-busy" : ""}`}
-                type="button"
-                onClick={handleAdvance15Days}
-                disabled={isAdvancing}
-                title="Sim 15 calendar days"
-              >
-                +15 Days
-              </button>
-
-              <button
-                className={`nhlcal-advance-button nhlcal-advance-button-secondary ${isAdvancing ? "is-busy" : ""}`}
-                type="button"
-                onClick={handleSimToSelectedDate}
-                disabled={isAdvancing || !canSimToSelectedDate}
-                title={
-                  canSimToSelectedDate
-                    ? "Sim every day up to the date selected on the calendar"
-                    : "Select a future date on the calendar to sim to it"
-                }
-              >
-                {simToDateLabel}
-              </button>
-            </div>
-
-          </div>
-        </section>
-
-        {scheduleDataMissing ? (
-          <div className="nhlcal-schedule-alert" role="status">
-            Schedule data is missing or not loaded from the backend yet.
-          </div>
-        ) : null}
-
-        {simStopNotice ? (
-          <div className="nhlcal-schedule-alert" role="status">
-            {simStopNotice}
-          </div>
-        ) : null}
-
-        {visibleQuickStats.length ? (
-        <section className="nhlcal-stat-strip" aria-label="Team season snapshot">
-          {visibleQuickStats.map((stat) => (
-            <StatPill
-              key={stat.key}
-              icon={stat.icon}
-              label={stat.label}
-              value={stat.value}
-              sub={stat.sub}
-              tone={stat.tone}
-              tooltip={stat.tooltip}
-              loading={isAdvancing}
+          <aside className="cld-side">
+            <CalendarChoices
+              choices={storylineChoices}
+              stories={recentStorylines}
+              busyId={choiceBusyId}
+              error={choiceError}
+              onChoose={handleStorylineChoice}
             />
-          ))}
-        </section>
-        ) : null}
-
-        <section className="nhlcal-content-grid">
-          <section className="nhlcal-calendar-panel">
-            <div className="nhlcal-calendar-toolbar">
-              {selectionOutsideMonth ? (
-                <p className="nhlcal-selection-outside">
-                  Selected day is {formatShortDate(selectedDateISO)}, outside {MONTH_NAMES[viewDate.getMonth()]}.
-                  <button type="button" onClick={goCurrentMonth}>Back to franchise date</button>
-                </p>
-              ) : null}
-              <div className="nhlcal-calendar-toolbar-group">
-                <button
-                  type="button"
-                  title="Changes how much fits in a day cell. It does not hide games."
-                  onClick={() => setDenseMode((value) => !value)}
-                >
-                  {denseMode ? "Comfortable cells" : "Compact cells"}
-                </button>
-                <button
-                  type="button"
-                  className={showOnlyTeamGames ? "is-active" : ""}
-                  onClick={setCalendarModeTeamOnly}
-                  title="Show only your team's games on the calendar"
-                >
-                  Team Only
-                </button>
-                <button
-                  type="button"
-                  className={!showOnlyTeamGames ? "is-active" : ""}
-                  onClick={setCalendarModeLeague}
-                  title="Show the full league slate plus calendar events"
-                >
-                  League + Events
-                </button>
-              </div>
-            </div>
-            <div className="nhlcal-week-header">
-              {WEEKDAY_NAMES.map((day) => (
-                <div key={day}>{day}</div>
-              ))}
-            </div>
-
-            <div className={`nhlcal-month-grid nhlcal-scroll-surface ${denseMode ? "is-dense" : ""}`} style={{ "--weeks": Math.max(4, Math.round(monthGrid.length / 7)) }}>
-              {monthGrid.map((dayCell) => {
-                const iso = toISODate(dayCell.date);
-                const dayGamesRaw = gamesByDate.get(iso) || EMPTY_ARRAY;
-                const daySpecialEvents = specialEventsByDate.get(iso) || EMPTY_ARRAY;
-                const sortedDayEvents = [...daySpecialEvents].sort((a, b) => {
-                  const ap = PRIORITY_ORDER[String(a.priority || "MEDIUM").toUpperCase()] ?? 2;
-                  const bp = PRIORITY_ORDER[String(b.priority || "MEDIUM").toUpperCase()] ?? 2;
-                  return ap - bp;
-                });
-                
-                const criticalDayEvents = sortedDayEvents.filter(
-                  (event) => String(event.priority || "").toUpperCase() === "CRITICAL"
-                );
-                
-                const regularDayEvents = sortedDayEvents.filter(
-                  (event) => String(event.priority || "").toUpperCase() !== "CRITICAL"
-                );
-                
-                const visibleDayEvents = denseMode
-                  ? [...criticalDayEvents, ...regularDayEvents.slice(0, Math.max(1, 2 - criticalDayEvents.length))]
-                  : sortedDayEvents.slice(0, 4);
-
-                const visibleGames = showOnlyTeamGames
-                  ? userTeamGameByDate.get(iso)
-                    ? [userTeamGameByDate.get(iso)]
-                    : EMPTY_ARRAY
-                  : dayGamesRaw;
-
-                const teamGame = dayGamesRaw.find((game) => isTeamGame(game, activeTeam));
-                const runInfo = teamGame ? teamSchedule.byIso.get(iso) : null;
-                const isSelected = iso === selectedDateISO;
-                const isToday = iso === toISODate(currentDate || new Date());
-                const isSimTarget = isSelected && isFutureIso(iso, toISODate(currentDate || new Date()));
-                const isOtherMonth = dayCell.outsideMonth;
-                const hasGames = visibleGames.length > 0;
-                const hasRawGames = dayGamesRaw.length > 0;
-                const hasSpecialEvents = daySpecialEvents.length > 0;
-                const hasCriticalEvent = daySpecialEvents.some(
-                  (event) => String(event.priority || "").toUpperCase() === "CRITICAL"
-                );
-                const hasHighEvent = daySpecialEvents.some(
-                  (event) => String(event.priority || "").toUpperCase() === "HIGH"
-                );
-
-                const maxEvents = denseMode ? 1 : 2;
-                const maxGames = denseMode ? 2 : hasSpecialEvents ? 1 : 2;
-                const legendDimmed =
-                  legendFilter === "critical"
-                    ? !hasCriticalEvent
-                    : legendFilter === "special"
-                      ? !hasSpecialEvents
-                      : false;
-                const hasLeagueWideBreak = sortedDayEvents.some(isLeagueWideBreakEvent);
-                const isScheduleMissingDay = scheduleDataMissing && !hasRawGames;
-                const showEmptyDayLine =
-                  !visibleGames.length &&
-                  ((showOnlyTeamGames && hasRawGames) ||
-                    isScheduleMissingDay ||
-                    (hasLeagueWideBreak && !hasRawGames) ||
-                    !daySpecialEvents.length);
-                const emptyDayLabel =
-                  showOnlyTeamGames && hasRawGames
-                    ? "League slate"
-                    : isScheduleMissingDay
-                      ? "No data"
-                      : hasLeagueWideBreak && !hasRawGames
-                        ? "League Break"
-                        : "Off day";
-
-                return (
-                  <div
-                    key={iso}
-                    role="gridcell"
-                    tabIndex={0}
-                    aria-selected={isSelected}
-                    onKeyDown={(event) => {
-                      if (event.target !== event.currentTarget) return;
-                      if (event.key === "Enter" || event.key === " ") {
-                        event.preventDefault();
-                        setSelectedDateISO(iso);
-                      }
-                    }}
-                    aria-label={`${formatLongDate(iso)}${teamGame ? ", your team plays" : ""}${
-                      hasSpecialEvents ? `, ${daySpecialEvents.length} events` : ""
-                    }${isToday ? ", today" : ""}`}
-                    className={[
-                      "nhlcal-day-cell",
-                      isSelected ? "is-selected" : "",
-                      isSimTarget ? "is-sim-target" : "",
-                      isToday ? "is-today" : "",
-                      isOtherMonth ? "is-muted" : "",
-                      hasGames ? "has-games" : "",
-                      hasRawGames ? "has-raw-games" : "",
-                      teamGame ? "has-team-game" : "",
-                      runInfo?.type ? `run-${runInfo.type}` : "",
-                      runInfo?.b2b ? "is-b2b" : "",
-                      hasSpecialEvents ? "has-special-events" : "",
-                      hasCriticalEvent ? "has-critical-event" : "",
-                      hasHighEvent ? "has-high-event" : "",
-                      legendDimmed ? "is-legend-dimmed" : "",
-                    ]
-                      .filter(Boolean)
-                      .join(" ")}
-                    onClick={() => setSelectedDateISO(iso)}
-                    onMouseEnter={() => setHoveredDay(iso)}
-                    onMouseLeave={() => setHoveredDay(null)}
-                  >
-                    <div className="nhlcal-day-number-row">
-                      <span className="nhlcal-day-number">{dayCell.date.getDate()}</span>
-                      {runInfo?.b2b ? <span className="nhlcal-b2b-tag" title="Second night of a back-to-back">B2B</span> : null}
-                      {runInfo?.runStart && runInfo.runLength >= 3 ? (
-                        <span className={`nhlcal-run-tag is-${runInfo.type}`}>
-                          {runInfo.type === "away" ? "Road trip" : "Homestand"} · {runInfo.runLength}
-                        </span>
-                      ) : null}
-
-                      <span className="nhlcal-day-marker-row">
-                      {hasSpecialEvents ? (
-                        <span className="nhlcal-event-corner-badge" title={`${daySpecialEvents.length} special event(s)`}>
-                          {sortedDayEvents[0]?.logoSrc || getSpecialEventLogoSrc(sortedDayEvents[0]) ? (
-                            <img
-                              src={sortedDayEvents[0]?.logoSrc || getSpecialEventLogoSrc(sortedDayEvents[0])}
-                              alt={`${sortedDayEvents[0]?.title || "Special event"} logo`}
-                              loading="lazy"
-                            />
-                          ) : (
-                            sortedDayEvents[0]?.icon || "◆"
-                          )}
-                        </span>
-                      ) : null}
-
-                        {teamGame ? (
-                          <span className="nhlcal-corner-cut" title="Your team plays this day" aria-label="Your team plays" />
-                        ) : null}
-                      </span>
-                    </div>
-
-                    <div className="nhlcal-day-content">
-                      {daySpecialEvents.length ? (
-                        <div className="nhlcal-day-special-events">
-                          {visibleDayEvents.map((event) => (
-                            <CalendarSpecialEventTile
-                              key={event.id}
-                              event={event}
-                              compact={denseMode}
-                              onOpen={openSpecialEvent}
-                            />
-                          ))}
-
-                          {daySpecialEvents.length > maxEvents ? (
-                            <div
-                              className="nhlcal-more-events"
-                              role="button"
-                              tabIndex={0}
-                              onClick={(event) => {
-                                event.stopPropagation();
-                                setSelectedDateISO(iso);
-                                setActivePanel("events");
-                              }}
-                              onKeyDown={(event) => {
-                                if (event.key === "Enter" || event.key === " ") {
-                                  event.preventDefault();
-                                  event.stopPropagation();
-                                  setSelectedDateISO(iso);
-                                  setActivePanel("events");
-                                }
-                              }}
-                            >
-                              +{daySpecialEvents.length - maxEvents} event
-                              {daySpecialEvents.length - maxEvents === 1 ? "" : "s"}
-                            </div>
-                          ) : null}
-                        </div>
-                      ) : null}
-
-                      <div className="nhlcal-day-games">
-                        {visibleGames.slice(0, maxGames).map((game, index) => {
-                          const gameKey = getGameStableKey(game, index);
-
-                          return (
-                            <CalendarGameTile
-                              key={gameKey}
-                              game={game}
-                              activeTeam={activeTeam}
-                              allTeams={allTeams}
-                              standings={standings}
-                              compact={denseMode}
-                              expanded={isSelected && expandedGameKey === gameKey}
-                              onToggle={() => {
-                                setSelectedDateISO(iso);
-                                setExpandedGameKey((prev) => (prev === gameKey ? "" : gameKey));
-                              }}
-                            />
-                          );
-                        })}
-
-                        {visibleGames.length > maxGames ? (
-                          <div className="nhlcal-more-games">
-                            +{visibleGames.length - maxGames} game{visibleGames.length - maxGames === 1 ? "" : "s"}
-                          </div>
-                        ) : null}
-
-                        {showEmptyDayLine ? (
-                          <div
-                            className={`nhlcal-empty-day-line ${isScheduleMissingDay ? "is-muted" : ""}`}
-                            title={
-                              showOnlyTeamGames && hasRawGames
-                                ? `${dayGamesRaw.length} league game(s) hidden by Team Only filter`
-                                : undefined
-                            }
-                          >
-                            {emptyDayLabel}
-                          </div>
-                        ) : null}
-                      </div>
-                    </div>
-
-                    {hoveredDay === iso && (dayGamesRaw.length > 0 || daySpecialEvents.length > 0) ? (
-                      <div className="nhlcal-day-hover-card">
-                        <strong>{formatLongDate(iso)}</strong>
-                        {dayGamesRaw.length ? (
-                          <span>
-                            {dayGamesRaw.length} scheduled game{dayGamesRaw.length === 1 ? "" : "s"}
-                          </span>
-                        ) : null}
-                        {daySpecialEvents.length ? (
-                          <span>
-                            {daySpecialEvents.length} special event{daySpecialEvents.length === 1 ? "" : "s"} ·{" "}
-                            {daySpecialEvents
-                              .slice(0, 3)
-                              .map((event) => event.title)
-                              .join(" / ")}
-                          </span>
-                        ) : null}
-                      </div>
-                    ) : null}
-                  </div>
-                );
-              })}
-            </div>
-
-            <footer className="nhlcal-calendar-footer">
-              <div className="nhlcal-legend">
-                <span>
-                  <i className="dot home" />
-                  Home
-                </span>
-                <span>
-                  <i className="dot away" />
-                  Away
-                </span>
-                <span>
-                  <i className="dot team-game" />
-                  Team Game
-                </span>
-                <span>
-                  <i className="dot win" />
-                  Win
-                </span>
-                <span>
-                  <i className="dot loss" />
-                  Loss
-                </span>
-                <span>
-                  <i className="dot otl" />
-                  OTL
-                </span>
-                <button
-                  type="button"
-                  className={`nhlcal-legend-filter ${legendFilter === "special" ? "is-active" : ""}`}
-                  onClick={() => setLegendFilter((prev) => (prev === "special" ? null : "special"))}
-                >
-                  <i className="dot special" />
-                  Special Event
-                </button>
-                <button
-                  type="button"
-                  className={`nhlcal-legend-filter ${legendFilter === "critical" ? "is-active" : ""}`}
-                  onClick={() => setLegendFilter((prev) => (prev === "critical" ? null : "critical"))}
-                >
-                  <i className="dot critical" />
-                  Critical Date
-                </button>
-              </div>
-
-            </footer>
-          </section>
-
-          <aside className="nhlcal-right-rail">
-            <div className="nhlcal-rail-preview-wrap">
-              <GamePreviewCard
-                activePanel={activePanel}
-                setActivePanel={setActivePanel}
-                preview={gamePreview}
-                selectedDateHeader={selectedDateHeader}
-                activeTeam={activeTeam}
-                allTeams={allTeams}
-                standings={standings}
-                selectedDayGames={selectedDayGames}
-                selectedDayGamesRaw={selectedDayGamesRaw}
-                selectedDayEvents={selectedDayEvents}
-                selectedDayInjuryRows={selectedDayInjuryRows}
-                selectedDayTeamGameCount={selectedDayTeamGameCount}
-                todayTeamGame={todayTeamGame}
-                todaySpecialEvents={todaySpecialEvents}
-                storylineRows={recentStorylines}
-                storylineChoices={storylineChoices}
-                choiceError={choiceError}
-                choiceBusyId={choiceBusyId}
-                onStorylineChoice={handleStorylineChoice}
-                onNavigate={handleNavigate}
-                onOpenEvent={openSpecialEvent}
-                onOpenInjuryReport={openInjuryReport}
-              />
-            </div>
-
-            <StandingsCard
+            <CalendarDayDetails
+              iso={selectedDateISO}
+              todayISO={todayISO}
+              preview={selectedPreviewIsUserGame ? gamePreview : null}
+              games={selectedDayGamesRaw}
+              events={selectedDayEvents}
+              injuries={selectedDayInjuryRows}
               activeTeam={activeTeam}
               allTeams={allTeams}
-              rows={seasonHasGames ? leagueStandingsSnapshot.rows : []}
-              groupLabel={leagueStandingsSnapshot.label}
-              seasonStarted={seasonHasGames}
-              extended
-              onOpenFull={() => handleNavigate(SCREEN_KEYS.standings)}
+              onOpenEvent={openSpecialEvent}
+              onOpenBox={setBoxScoreId}
+              simLine={canSimToSelectedDate && !liveOpenId ? simToDateLabel : ""}
+              onSim={handleSimToSelectedDate}
+              busy={isAdvancing}
             />
-
-            {nextTeamGames.length ? (
-              <UpcomingStretchCard
-                games={nextTeamGames}
+            {seasonHasGames ? (
+              <CalendarStandings
                 activeTeam={activeTeam}
                 allTeams={allTeams}
-                onViewSchedule={viewTeamSchedule}
+                rows={leagueStandingsSnapshot.rows}
+                name={leagueStandingsSnapshot.label}
+                onOpenFull={() => handleNavigate(SCREEN_KEYS.standings)}
               />
             ) : null}
+            {keyDates.length ? (
+              <section className="cld-dates">
+                <h2>Key dates</h2>
+                <ul>
+                  {keyDates.map(({ event, iso }) => (
+                    <li key={event.id || event.title}>
+                      <button type="button" className={String(event.priority).toUpperCase() === "CRITICAL" ? "is-key" : ""} onClick={() => pickDay(iso)}>
+                        <time dateTime={iso}><small>{formatMonthDay(iso).split(" ")[0]}</small><b>{formatMonthDay(iso).split(" ")[1]}</b></time>
+                        <span><b>{event.title}</b><small>{dayDistanceText(iso, todayISO)}</small></span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            ) : null}
           </aside>
-        </section>
-
-        <section className="nhlcal-bottom-grid nhlcal-bottom-grid--collapsed">
-          <DiagnosticsPanel
-            diagnostics={scheduleDiagnostics}
-            insights={calendarInsights}
-          />
-
-          <MonthSnapshotPanel
-            activeMonthGames={activeMonthGames}
-            activeMonthEvents={activeMonthEvents}
-            activeTeam={activeTeam}
-            allTeams={allTeams}
-            selectedDateISO={selectedDateISO}
-          />
-        </section>
+        </div>
       </main>
-
-      {drawerOpen ? (
-        <FranchiseDrawer
-          activeTeam={activeTeam}
-          rootState={rootState}
-          onClose={closeDrawer}
-          onNavigate={handleNavigate}
-          players={players}
-          prospects={prospects}
-          injuries={injuries}
-          draftClass={draftClass}
-          standings={standings}
-          notifications={notifications}
-          leagueEvents={leagueEvents}
-          finance={finance}
-          calendarSpecialEvents={calendarSpecialEvents}
-          nextTeamGames={nextTeamGames}
-          leagueStateRows={leagueStateRows}
-        />
-      ) : null}
-
-      {settingsOpen ? (
-        <CalendarSettingsModal
-          onClose={() => setSettingsOpen(false)}
-          currentDate={currentDate}
-          activeTeam={activeTeam}
-          games={games}
-          events={calendarSpecialEvents}
-        />
-      ) : null}
 
       {injuryReportOpen ? (
         <InjuryReportFullModal
@@ -3190,265 +2432,495 @@ function CalendarScreen(props = {}) {
         />
       ) : null}
 
-      {intlMenuOpen ? <InternationalTournamentMenu key={intlInitialId || "hub"} initialId={intlInitialId} onClose={() => setIntlMenuOpen(false)} /> : null}
-
-      {worldJuniorsMenuOpen ? (
-        <div className="nhlcal-wjc-menu-host" role="presentation">
-          <WorldJuniorsEvent
-            franchiseState={gameUI?.franchiseState || rootState}
-            eventData={wjcMenuSnapshot || worldJuniorsEventData}
-            onClose={closeWorldJuniorsMenu}
-            onBackToHub={closeWorldJuniorsMenu}
-            onSimNextTournamentDay={handleAdvanceDay}
-            onOpenDraftBoard={(prospectId) => {
-              closeWorldJuniorsMenu();
-              if (typeof gameUI?.openDraftClassFromWjc === "function") {
-                gameUI.openDraftClassFromWjc(prospectId);
-              } else {
-                handleNavigate(SCREEN_KEYS.draft);
-              }
-            }}
-          />
-        </div>
-      ) : null}
     </div>
-  );
-}
-
-// Franchise Command Network department codes. Purely presentational: the
-// rail keeps its text label, the code just gives each department a callsign.
-const DEPARTMENT_CODES = {
-  Office: "OFF",
-  Calendar: "SKD",
-  Season: "TML",
-  Storylines: "WIRE",
-  "Injury Report": "MED",
-  Inbox: "MSG",
-};
-
-function SideNavButton({ active, icon, label, badge, onClick, title, navId }) {
-  const code = DEPARTMENT_CODES[label];
-  return (
-    <button
-      type="button"
-      className={`nhlcal-side-button ${active ? "is-active" : ""}`}
-      data-nav={navId || undefined}
-      onClick={onClick}
-      title={title || label}
-      aria-label={title || label}
-    >
-      {code ? (
-        <span className="nhlcal-side-code" aria-hidden="true">
-          {code}
-        </span>
-      ) : null}
-      <span className="nhlcal-side-icon">{icon}</span>
-      <span className="nhlcal-side-label">{label}</span>
-      {badge ? <em aria-label={`${badge} unread`}>{badge}</em> : null}
-    </button>
-  );
-}
-
-function StatPill({ icon, label, value, sub, tone, tooltip, loading = false }) {
-  if (loading) {
-    return (
-      <article className="nhlcal-stat-pill is-skeleton">
-        <div className="nhlcal-stat-icon" />
-        <div>
-          <span>{label}</span>
-          <strong className="nhlcal-skeleton-bar" />
-          <small className="nhlcal-skeleton-bar short" />
-        </div>
-      </article>
-    );
-  }
-
-  return (
-    <article
-      className={`nhlcal-stat-pill ${tone ? `tone-${tone}` : ""}`}
-      title={tooltip || undefined}
-    >
-      <div className="nhlcal-stat-icon">{icon}</div>
-      <div>
-        <span>{label}</span>
-        <strong className={value === "—" || value == null || value === "" ? "is-missing" : undefined}>
-          {value == null || value === "" ? "—" : value}
-        </strong>
-        {sub ? <small>{sub}</small> : null}
-      </div>
-    </article>
-  );
-}
-
-function CalendarGameTile({ game, activeTeam, allTeams, standings = [], compact, expanded, onToggle }) {
-  const [boxScoreOpen, setBoxScoreOpen] = useState(false);
-  const opponent = getOpponentFromGame(game, activeTeam, allTeams);
-  const isHome = isHomeGame(game, activeTeam);
-  const isUserGame = isTeamGame(game, activeTeam);
-  const completed = isCompletedGame(game);
-  const result = getGameResultLabel(game, activeTeam);
-  const opponentName = getTeamAbbreviation(opponent);
-  const opponentColor =
-    customJerseyForTeam(opponent)?.body ||
-    opponent?.primary_color || opponent?.primaryColor || opponent?.colors?.primary || opponent?.color || "";
-  const relation = isHome ? "vs" : "@";
-  const awayTeam = getAwayTeam(game, allTeams);
-  const homeTeam = getHomeTeam(game, allTeams);
-
-  const awayScore = safeScore(
-    firstDefined(game.awayScore, game.away_score, game.away_goals, game.awayGoals, game.score?.away)
-  );
-
-  const homeScore = safeScore(
-    firstDefined(game.homeScore, game.home_score, game.home_goals, game.homeGoals, game.score?.home)
-  );
-
-  const hasVisibleScore = awayScore !== null && homeScore !== null;
-  // TBD is expected here when the backend has not yet assigned a broadcast time for this game.
-  const detailsTime = normalizeGameTime(game.time || game.start_time || game.startTime);
-  const venue = game.venue || game.arena || getArenaName(homeTeam);
-  const finalLabel = completed ? "FINAL" : detailsTime;
-  const statusPillText = completed ? finalLabel : detailsTime || "Scheduled";
-  const resultToken = String(result || "").trim().toUpperCase();
-
-  const resultClass =
-    completed && isUserGame
-      ? resultToken.startsWith("OTL") || resultToken === "OT" || resultToken === "SO"
-        ? "result-otl"
-        : resultToken.startsWith("W")
-          ? "result-win"
-          : resultToken.startsWith("L")
-            ? "result-loss"
-            : ""
-      : "";
-
-  const opponentFullName = getTeamDisplayName(opponent);
-  const awayFullName = getTeamDisplayName(awayTeam);
-  const homeFullName = getTeamDisplayName(homeTeam);
-  const scoreTooltip =
-    hasVisibleScore && completed ? ` ${awayScore}-${homeScore}` : completed && result ? ` — ${result}` : "";
-  const tileTooltip = isUserGame
-    ? `${relation} ${opponentFullName}${completed && result ? ` — ${result}` : detailsTime ? ` · ${detailsTime}` : ""}`
-    : `${awayFullName} @ ${homeFullName}${scoreTooltip || (detailsTime ? ` · ${detailsTime}` : "")}`;
-  const tileAriaLabel = tileTooltip;
-
-  return (
-    <div
-      className={`nhlcal-game-tile ${completed ? "is-final" : "is-upcoming"} ${isHome ? "is-home" : "is-away"} ${resultClass} ${
-        expanded ? "is-expanded" : ""
-      }`}
-      title={tileTooltip}
-      aria-label={tileAriaLabel}
-      role="button"
-      tabIndex={0}
-      style={opponentColor ? { "--opp-color": opponentColor } : undefined}
-      onKeyDown={(event) => {
-        if (event.key === "Enter" || event.key === " ") {
-          event.preventDefault();
-          event.stopPropagation();
-          onToggle?.();
-        }
-      }}
-      onClick={(event) => {
-        event.stopPropagation();
-        // A played game opens its box score straight from the icons.
-        if (completed && String(game?.id || game?.game_id || "").trim()) {
-          setBoxScoreOpen(true);
-          return;
-        }
-        onToggle?.();
-      }}
-    >
-      <div className="nhlcal-game-tile-accent" />
-
-      <div className="nhlcal-game-tile-logo">
-        <TeamIdentityBadge team={opponent} size={compact ? "tile-compact" : "tile-main"} />
-      </div>
-
-      <div className="nhlcal-game-tile-main">
-        <div className="nhlcal-game-match-line">
-          <span className={`nhlcal-game-relation ${isHome ? "home" : "away"}`}>
-            {isUserGame ? (isHome ? "HOME" : "AWAY") : "NHL"}
-          </span>
-
-          <strong>
-            {isUserGame ? (
-              opponentName
-            ) : (
-              <>
-                {getTeamAbbreviation(getAwayTeam(game, allTeams))} @ {getTeamAbbreviation(getHomeTeam(game, allTeams))}
-              </>
-            )}
-          </strong>
-        </div>
-
-        <div className="nhlcal-game-meta-line">
-          <span>{completed ? result : detailsTime || "Scheduled"}</span>
-          {venue ? <em>{venue}</em> : null}
-        </div>
-      </div>
-
-      <div className="nhlcal-game-tile-side">
-        {hasVisibleScore ? (
-          <div className="nhlcal-game-score-mini">
-            <span>{awayScore}</span>
-            <em>-</em>
-            <span>{homeScore}</span>
-          </div>
-        ) : statusPillText && statusPillText !== "Scheduled" ? (
-          <div className="nhlcal-game-status-pill">{statusPillText}</div>
-        ) : null}
-
-        <span className="nhlcal-game-chevron">{expanded ? "⌃" : "⌄"}</span>
-      </div>
-
-      {expanded ? (
-        <div className="nhlcal-game-expand-details">
-          <div className="nhlcal-game-expand-header">
-            <strong>{finalLabel}</strong>
-            <span>{venue || getArenaName(homeTeam) || "TBD"}</span>
-          </div>
-
-          <div className="nhlcal-game-expand-row">
-            <div>
-              <TeamIdentityBadge team={awayTeam} size="mini" />
-              <span>{getTeamAbbreviation(awayTeam)}</span>
-              <small>{formatTeamRecord(awayTeam, standings)}</small>
+    {boxScoreId ? <BoxScoreModal gameId={boxScoreId} fetchBox={getBoxScore} onClose={() => setBoxScoreId("")} /> : null}
+      {/* Own styles, so outside .cld-root. The tournament desks still need the shared nhlcal parent. */}
+      {intlMenuOpen || worldJuniorsMenuOpen ? (
+        <div className="nhlcal-root nhlcal-dd cld-host">
+          {intlMenuOpen ? <InternationalTournamentMenu key={intlInitialId || "hub"} initialId={intlInitialId} onClose={() => setIntlMenuOpen(false)} /> : null}
+          {worldJuniorsMenuOpen ? (
+            <div className="nhlcal-wjc-menu-host" role="presentation">
+              <WorldJuniorsEvent
+                franchiseState={gameUI?.franchiseState || rootState}
+                eventData={wjcMenuSnapshot || worldJuniorsEventData}
+                onClose={closeWorldJuniorsMenu}
+                onBackToHub={closeWorldJuniorsMenu}
+                onSimNextTournamentDay={handleAdvanceDay}
+                onOpenDraftBoard={(prospectId) => {
+                  closeWorldJuniorsMenu();
+                  if (typeof gameUI?.openDraftClassFromWjc === "function") {
+                    gameUI.openDraftClassFromWjc(prospectId);
+                  } else {
+                    handleNavigate(SCREEN_KEYS.draft);
+                  }
+                }}
+              />
             </div>
-
-            <div>
-              <TeamIdentityBadge team={homeTeam} size="mini" />
-              <span>{getTeamAbbreviation(homeTeam)}</span>
-              <small>{formatTeamRecord(homeTeam, standings)}</small>
-            </div>
-          </div>
-          {completed && String(game?.id || game?.game_id || "").trim() ? (
-            <button
-              type="button"
-              className="nhlcal-game-boxscore-btn"
-              onClick={(event) => {
-                event.stopPropagation();
-                setBoxScoreOpen(true);
-              }}
-              onKeyDown={(event) => event.stopPropagation()}
-            >
-              Box score
-            </button>
           ) : null}
         </div>
       ) : null}
-      {boxScoreOpen ? (
-        <div onClick={(event) => event.stopPropagation()} onKeyDown={(event) => event.stopPropagation()}>
-          <BoxScoreModal
-            gameId={String(game?.id || game?.game_id || "").trim()}
-            fetchBox={getBoxScore}
-            onClose={() => setBoxScoreOpen(false)}
-          />
+    </>
+  );
+}
+
+function daysBetween(fromIso, toIso) {
+  const from = toDateObject(fromIso);
+  const to = toDateObject(toIso);
+  return from && to ? Math.round((startOfDay(to) - startOfDay(from)) / 86400000) : 0;
+}
+
+function dayDistanceText(iso, todayISO) {
+  const days = daysBetween(todayISO, iso);
+  if (days === 0) return "Today";
+  if (days === 1) return "Tomorrow";
+  if (days === -1) return "Yesterday";
+  return days > 0 ? `In ${days} days` : `${-days} days ago`;
+}
+
+function streakText(streak) {
+  const match = /^(OTL|W|L)(\d+)$/.exec(String(streak || ""));
+  if (!match) return "";
+  const once = match[2] === "1";
+  if (match[1] === "OTL") return once ? "Lost the last one in overtime" : `Lost ${match[2]} straight in overtime`;
+  const word = match[1] === "W" ? "Won" : "Lost";
+  return once ? `${word} the last one` : `${word} ${match[2]} straight`;
+}
+
+function resultTone(result) {
+  return result === "W" ? "is-w" : result === "L" ? "is-l" : result === "OTL" ? "is-ot" : "";
+}
+
+// ── Pixel art for the month. Each letter is one square; drawn once, reused as an image. ──
+const PIXEL_INK = { k: "#15112b", w: "#ffffff", g: "#5b5873", s: "#b9c2d8", y: "#ffcf1f", r: "#e23b2e", d: "#a3201a", b: "#2f62d9", l: "#a9dcff", o: "#ff8a1f", n: "#7a4a22", e: "#2f9e4a", m: "#1c6b35", p: "#ff7fb0" };
+const PIXEL_ART = {
+  bus: ["..kkkkkkkkkkkkkkkkkk.", ".kTTTTTTTTTTTTTTTTTTk", "kTTTTTTTTTTTTTTTTTTTk", "kTllkllkllkllkllkTllk", "kTllkllkllkllkllkTllk", "kTTTTTTTTTTTTTTTTTllk", "kwwwwwwwwwwwwwwwwwwwk", "kTTTTTTTTTTTTTTTTTTyk", "kTTkkkTTTTTTTTTkkkTTk", "kkksssk.kkkkkksssskkk", "..ksgsk......ksgsk...", "...kkk........kkk...."],
+  net: [".rrrrrrrrrrrrrrrr.", "rrddddddddddddddrr", "rrwswswswswswswsrr", "rrswswswswswswswrr", "rrwswswswswswswsrr", "rrswswswswswswswrr", "rrwswswswswswswsrr", "rrswswswswswswswrr", "rrwswswswswswswsrr", "rrrrrrrrrrrrrrrrrr"],
+  resurfacer: ["......kkkkkk........", "......kllllk........", ".kkkkkkllllk........", "kwwwwwkllllkkkkkkkk.", "kwwwwwkkkkkkbbbbbbbk", "kwwwwwwwwwwkbbbbbbbk", "krrrrrrrrrrkrrrrrrrk", "kwwwwwwwwwwkbbbbbbbk", "kkkkkkkkkkkkkkkkkkkk", ".kkssk.........kssk.", "..kkk...........kkk."],
+  pumpkin: [".....mm.....", "......m.....", "..oooooooo..", ".oodoooodoo.", "ooodoooodooo", "ooodoooodooo", "ooodoooodooo", ".oodoooodoo.", "..oooooooo.."],
+  leaf: ["....oooo....", "..oooooooo..", ".ooroooyooo.", "oooooooooooo", "ooyoooorooo.", ".oooooooooo.", "...oonnoo...", ".....nn.....", ".....nn.....", ".....nn....."],
+  oak: ["....eeee....", "..eeeeeeee..", ".eemeeeemee.", "eeeeeeeeeeee", "eemeeeeeeme.", ".eeeeeeeeee.", "...eennee...", ".....nn.....", ".....nn.....", ".....nn....."],
+  tree: [".....w.......", "....wwe......", "...wweem.....", "...eeeemm....", "..wwweeem....", "..eeeeeemm...", ".wwwweeeeem..", "..eeeeeemm...", ".wwwwweeeemm.", "wwweeeeeeeemm", ".....nn......", ".....nn......"],
+  snow: ["....kkkk.....", "....kkkk.....", "...kkkkkk....", "....wwww.....", "...wkwwkw....", "...wwoowwn...", "....wwww.n...", "n.rrrrrrnn...", ".nwwwwwww....", ".wwwwkwwww...", ".wwwwwwwww...", ".wwwwkwwww...", "..wwwwwww...."],
+  bloom: ["..pp...yy..", ".pyyp.yooy.", ".pyyp.yooy.", "..pp...yy..", "..e.....e..", "e.e.e.e.e.e", ".eee...eee.", "..e.....e.."],
+  sun: [".....yy.....", ".y...yy...y.", "..y......y..", "....yyyy....", "...yyooyy...", "yy.yooooy.yy", "yy.yooooy.yy", "...yyooyy...", "....yyyy....", "..y......y..", ".y...yy...y.", ".....yy....."],
+};
+const pixelCache = new Map();
+
+function pixelSvg(rows, paint = "", back = "") {
+  const wide = Math.max(...rows.map((row) => row.length));
+  let body = back;
+  rows.forEach((row, y) => {
+    for (let x = 0; x < row.length;) {
+      let end = x + 1;
+      while (end < row.length && row[end] === row[x]) end += 1;
+      const fill = row[x] === "T" ? paint : PIXEL_INK[row[x]];
+      if (fill) body += `<rect x="${x}" y="${y}" width="${end - x}" height="1" fill="${fill}"/>`;
+      x = end;
+    }
+  });
+  return `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="${wide}" height="${rows.length}" viewBox="0 0 ${wide} ${rows.length}" shape-rendering="crispEdges">${body}</svg>`)}`;
+}
+
+function PixelArt({ name, paint = "" }) {
+  const key = `${name}|${paint}`;
+  if (!pixelCache.has(key)) pixelCache.set(key, pixelSvg(PIXEL_ART[name], paint));
+  return <img className={`cld-pix is-${name}`} src={pixelCache.get(key)} alt="" draggable={false} style={{ "--cols": PIXEL_ART[name][0].length }} />;
+}
+
+function seasonOf(monthIndex) {
+  return monthIndex === 11 || monthIndex < 2 ? "winter" : monthIndex < 5 ? "spring" : monthIndex < 8 ? "summer" : "autumn";
+}
+
+const SCENES = {
+  winter: { sky: ["#1b2a6b", "#27408f", "#3a5fb8", "#5c86d6"], far: "#8fb0e6", near: "#ffffff", art: ["tree", "snow", "tree"] },
+  spring: { sky: ["#3f9be8", "#5fb2f2", "#8accf8", "#b5e2ff"], far: "#58b368", near: "#2f9e4a", art: ["bloom", "oak", "bloom"] },
+  summer: { sky: ["#1f8ff0", "#37a6ff", "#62c0ff", "#9adbff"], far: "#f2c14e", near: "#ffe08a", art: ["sun", "oak", "bloom"] },
+  autumn: { sky: ["#7a2f8f", "#c2456b", "#f0703f", "#ffa63d"], far: "#a8472a", near: "#6b8f2f", art: ["leaf", "leaf", "tree"] },
+};
+
+/** The strip behind the month name: stepped sky, two rows of hills, a few trees. */
+function sceneImage(season) {
+  const key = `scene|${season}`;
+  if (pixelCache.has(key)) return pixelCache.get(key);
+  const W = 192;
+  const H = 24;
+  const look = SCENES[season];
+  let body = "";
+  const box = (x, y, w, h, fill) => { body += `<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${fill}"/>`; };
+  look.sky.forEach((fill, i) => {
+    box(0, i * 6, W, 6, fill);
+    if (i) for (let x = 0; x < W; x += 2) box(x, i * 6 - 1, 1, 1, fill);
+  });
+  for (let i = 0; i < 34; i += 1) {
+    const x = (i * 47) % W;
+    if (season === "winter") box(x, (i * 7) % 17, 1, 1, "#ffffff");
+  }
+  [[14, 4, 14], [70, 2, 18], [118, 6, 12], [158, 3, 16]].forEach(([x, y, w]) => {
+    const cloud = season === "autumn" ? "#ffd0a0" : season === "winter" ? "#7fa0de" : "#ffffff";
+    box(x, y + 1, w, 2, cloud);
+    box(x + 3, y, w - 7, 1, cloud);
+  });
+  for (let x = 0; x < W; x += 2) {
+    const turn = (x / W) * Math.PI * 2;
+    const far = Math.round(7 + 3 * Math.sin(turn * 3) + 1.5 * Math.sin(turn * 7));
+    const near = Math.round(4 + 1.5 * Math.sin(turn * 5 + 1));
+    box(x, H - far, 2, far, look.far);
+    box(x, H - near, 2, near, look.near);
+  }
+  look.art.forEach((name, i) => {
+    PIXEL_ART[name].forEach((row, y) => [...row].forEach((c, x) => {
+      if (PIXEL_INK[c]) box(24 + i * 66 + x, (name === "sun" ? 2 : H - 2 - PIXEL_ART[name].length) + y, 1, 1, PIXEL_INK[c]);
+    }));
+  });
+  const image = `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" shape-rendering="crispEdges">${body}</svg>`)}`;
+  pixelCache.set(key, image);
+  return image;
+}
+
+/** What stands on the ground on a day off: the bus on a trip, rink gear at home, the season otherwise. */
+function offDayArt(lane, date) {
+  const odd = date.getDate() % 2;
+  if (lane === "away") return "bus";
+  if (lane === "home") return odd ? "net" : "resurfacer";
+  const pair = { winter: ["tree", "snow"], spring: ["bloom", "oak"], summer: ["bloom", "sun"], autumn: ["leaf", "pumpkin"] }[seasonOf(date.getMonth())];
+  return pair[odd];
+}
+
+function teamPaint(team) {
+  return customJerseyForTeam(team)?.body || team?.primary_color || team?.primaryColor || team?.colors?.primary || team?.color || TEAM_COLORS[getTeamAbbreviation(team)]?.[0] || "#2f62d9";
+}
+
+/** Today's strip: who is next, how the club is going, and the way to move on. */
+function CalendarNextUp({ game, todayISO, activeTeam, allTeams, standings, results, place, streak, lane, children }) {
+  const opponent = game ? getOpponentFromGame(game, activeTeam, allTeams) : null;
+  const iso = game ? toISODate(game.date) : "";
+  const home = game ? isHomeGame(game, activeTeam) : false;
+  const venue = game ? game.venue || game.arena || getArenaName(getHomeTeam(game, allTeams)) : "";
+  const time = game ? normalizeGameTime(game.time || game.start_time || game.startTime) : "";
+  const record = game ? getVerifiedTeamRecord(opponent, standings) : "";
+  const own = getVerifiedTeamRecord(activeTeam, standings);
+
+  return (
+    <section className="cld-next" aria-label="Next game" style={{ "--opp": game ? teamPaint(opponent) : "#2f62d9" }}>
+      <div className="cld-next__game">
+        {game ? <TeamIdentityBadge team={opponent} size="cld" /> : null}
+        <div>
+          <p>{!game ? "Schedule" : iso === todayISO ? "Game day" : `${dayDistanceText(iso, todayISO)}, ${formatWeekday(game.date)} ${formatMonthDay(game.date)}`}</p>
+          <h2>{game ? `${home ? "vs" : "at"} ${getTeamDisplayName(opponent)}` : "No games left to play"}</h2>
+          {game ? <p>{[record ? `They are ${record}` : "", time, venue].filter(Boolean).join("  •  ")}</p> : null}
         </div>
+      </div>
+      {own ? (
+        <div className="cld-next__club">
+          <b>{own}</b>
+          <div>
+            <p>{[place, streakText(streak)].filter(Boolean).join(". ")}</p>
+            {results.length ? (
+              <ol aria-label="Last five results, newest last">
+                {results.map((row) => <li key={row.iso} className={resultTone(row.result)} title={row.text}>{row.result === "OTL" ? "OT" : row.result}</li>)}
+              </ol>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
+      {lane}
+      <div className="cld-next__go">{children}</div>
+    </section>
+  );
+}
+
+function CalendarSoon({ games, runs, diagnostics, activeTeam, allTeams, standings, onPick }) {
+  if (!games.length) return null;
+  return (
+    <section className="cld-soon" aria-label="Coming up">
+      <header>
+        <h2>Coming up</h2>
+        {diagnostics?.backToBacks ? (
+          <p>{diagnostics.backToBacks} back-to-backs this season. Longest road trip: {diagnostics.longestRoadTrip}{diagnostics.longestRoadTripDates ? `, ${diagnostics.longestRoadTripDates}` : ""}.</p>
+        ) : null}
+      </header>
+      <div>
+        {games.map((game, index) => {
+          const iso = toISODate(game.date);
+          const opponent = getOpponentFromGame(game, activeTeam, allTeams);
+          return (
+            <button type="button" key={getGameStableKey(game, index)} style={{ "--opp": teamPaint(opponent) }} onClick={() => onPick(iso)}>
+              <TeamIdentityBadge team={opponent} size="cld" />
+              <span>
+                <small>{formatWeekday(game.date).slice(0, 3)}, {formatMonthDay(game.date)}</small>
+                <b>{isHomeGame(game, activeTeam) ? "vs" : "at"} {getTeamAbbreviation(opponent)}</b>
+                {runs.get(iso)?.b2b ? <em>Back to back</em> : <small>{getVerifiedTeamRecord(opponent, standings) || ""}</small>}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
+function CalendarDay({ iso, date, number, outside, game, otherGames, events, run, lane, activeTeam, allTeams, isToday, isPast, isPicked, onPick, onOpenEvent, onOpenBox }) {
+  const opponent = game ? getOpponentFromGame(game, activeTeam, allTeams) : null;
+  const home = game ? isHomeGame(game, activeTeam) : false;
+  const done = game ? isCompletedGame(game) : false;
+  const result = done ? getGameResult(game, activeTeam) : "";
+  const score = done ? `${getTeamScoreFromGame(game, activeTeam)}-${getOpponentScoreFromGame(game, activeTeam)}` : "";
+  const boxId = done ? String(game?.id || game?.game_id || "").trim() : "";
+  const corner = run?.b2b
+      ? "2 in 2"
+      : run?.runStart && run.runLength >= 3
+        ? `${run.runLength} ${run.type === "away" ? "away" : "home"}`
+        : "";
+  // A square has room for the club, the score and one real event. Injury notes and
+  // anniversaries are counted, and read in the panel once the day is picked.
+  const big = events.filter((event) => !isSmallEvent(event));
+  const shown = big.slice(0, game ? 1 : 2);
+  const rest = events.length - shown.length;
+  const press = (run2) => (event) => {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    event.preventDefault();
+    event.stopPropagation();
+    run2();
+  };
+  const openGame = () => {
+    onPick(iso);
+    if (boxId) onOpenBox(boxId);
+  };
+  const says = [
+    formatLongDate(iso),
+    game ? `${home ? "home to" : "away at"} ${getTeamDisplayName(opponent)}${done ? `, ${result} ${score}` : ""}` : "",
+    ...events.map((event) => event.title),
+  ].filter(Boolean).join(". ");
+
+  return (
+    <div
+      role="gridcell"
+      tabIndex={0}
+      aria-selected={isPicked}
+      aria-label={says}
+      className={["cld-day", isPast ? "is-past" : "", game ? (home ? "is-home" : "is-away") : "", done ? resultTone(result) : "", isToday ? "is-today" : "", isPicked ? "is-picked" : "", outside ? "is-out" : "", `on-${lane || seasonOf(date.getMonth())}`, `sky-${seasonOf(date.getMonth())}`, events.length ? "has-event" : ""].filter(Boolean).join(" ")}
+      style={game ? { "--opp": teamPaint(opponent) } : undefined}
+      onClick={() => onPick(iso)}
+      onKeyDown={(event) => { if (event.target === event.currentTarget) press(() => onPick(iso))(event); }}
+    >
+      <div className="cld-day__top">
+        <b>{number}</b>
+        {isToday ? <strong>Today</strong> : corner ? <span title={corner === "2 in 2" ? "Second game in two nights" : `${corner} games in a row`}>{corner}</span> : null}
+        {rest > 0 ? <i title={events.map((event) => event.title).join("\n")}>+{rest}</i> : null}
+      </div>
+      {game || shown.length ? null : <PixelArt name={offDayArt(lane, date)} paint={teamPaint(activeTeam)} />}
+      {game ? (
+        <div
+          className="cld-day__game"
+          role="button"
+          tabIndex={boxId ? 0 : -1}
+          title={boxId ? "Open the box score" : undefined}
+          onClick={(event) => { event.stopPropagation(); openGame(); }}
+          onKeyDown={press(openGame)}
+        >
+          <TeamIdentityBadge team={opponent} size="cld" />
+          <span>
+            <b>{home ? "vs" : "at"} {getTeamAbbreviation(opponent)}</b>
+            {done ? <strong>{result === "OTL" ? "OT" : result} {score}</strong> : null}
+          </span>
+        </div>
+      ) : null}
+      {shown.map((event) => (
+        <div
+          key={event.id || event.title}
+          className={`cld-day__event ${String(event.priority || "").toUpperCase() === "CRITICAL" ? "is-key" : ""}`}
+          role="button"
+          tabIndex={0}
+          title={event.title}
+          onClick={(click) => { click.stopPropagation(); onOpenEvent(event); }}
+          onKeyDown={press(() => onOpenEvent(event))}
+        >
+          {shortEventTitle(event.title || "League event")}
+        </div>
+      ))}
+      {otherGames && !shown.length ? (
+        <p className="cld-day__more">{otherGames} {game ? "other " : ""}game{otherGames === 1 ? "" : "s"}</p>
       ) : null}
     </div>
   );
 }
+
+function CalendarDayDetails({ iso, todayISO, preview, games, events, injuries, activeTeam, allTeams, onOpenEvent, onOpenBox, simLine, onSim, busy }) {
+  const game = preview?.game || null;
+  const done = game ? isCompletedGame(game) : false;
+  const boxId = done ? String(game?.id || game?.game_id || "").trim() : "";
+  const others = games.filter((row) => !isTeamGame(row, activeTeam));
+  const side = (team, record, score) => (
+    <div>
+      <TeamIdentityBadge team={team} size="cld" />
+      <b>{getTeamAbbreviation(team)}</b>
+      {done ? <strong>{score}</strong> : <small>{record || ""}</small>}
+    </div>
+  );
+  const awayGoals = game ? firstNumberOrNull(game.awayScore, game.away_score) : null;
+  const homeGoals = game ? firstNumberOrNull(game.homeScore, game.home_score) : null;
+
+  return (
+    <section className="cld-info" aria-label="Selected day">
+      <header>
+        <h2>{formatWeekday(iso)}, {formatMonthDay(iso)}</h2>
+        <p>{dayDistanceText(iso, todayISO)}</p>
+      </header>
+
+      {game ? (
+        <>
+          <div className="cld-duel">
+            {side(preview.awayTeam, preview.awayRecord, awayGoals)}
+            <p><b>{done ? "Final" : "at"}</b>{preview.venue ? <small>{preview.venue}</small> : null}</p>
+            {side(preview.homeTeam, preview.homeRecord, homeGoals)}
+          </div>
+          {preview.compare?.length ? (
+            <dl className="cld-compare">
+              {preview.compare.map((row) => (
+                <div key={row.name}>
+                  <dd className={row.better === "away" ? "is-best" : ""}>{row.away}</dd>
+                  <dt>{row.name}</dt>
+                  <dd className={row.better === "home" ? "is-best" : ""}>{row.home}</dd>
+                </div>
+              ))}
+            </dl>
+          ) : null}
+          {preview.history?.length ? <p className="cld-info__line">{preview.history.join(". ")}</p> : null}
+        </>
+      ) : (
+        <p className="cld-info__line">{others.length ? "Your club is off." : "No NHL games."}</p>
+      )}
+
+      {boxId || simLine ? (
+        <div className="cld-info__do">
+          {boxId ? <button type="button" className="cld-alt" onClick={() => onOpenBox(boxId)}>Box score</button> : null}
+          {simLine ? <button type="button" className="cld-go" disabled={busy} onClick={onSim}>{simLine}</button> : null}
+        </div>
+      ) : null}
+
+      {events.length ? (
+        <>
+          <h3>On this day</h3>
+          <ul className="cld-events">
+            {events.map((event) => (
+              <li key={event.id || event.title}>
+                <button type="button" className={String(event.priority || "").toUpperCase() === "CRITICAL" ? "is-key" : ""} onClick={() => onOpenEvent(event)}>
+                  <b>{event.title || "League event"}</b>
+                  {event.description && event.description !== event.title ? <small>{event.description}</small> : null}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </>
+      ) : null}
+
+      {injuries.length ? (
+        <>
+          <h3>Injuries</h3>
+          <ul className="cld-lines">
+            {injuries.map((row) => <li key={row.id}><b>{row.playerName}</b><small>{[row.injuryLabel, row.returnText].filter(Boolean).join(", ")}</small></li>)}
+          </ul>
+        </>
+      ) : null}
+
+      {others.length ? (
+        <>
+          <h3>Around the league</h3>
+          <ul className="cld-slate">
+            {others.map((row, index) => {
+              const over = isCompletedGame(row);
+              const id = over ? String(row.id || row.game_id || "").trim() : "";
+              const away = getAwayTeam(row, allTeams);
+              const homeTeam = getHomeTeam(row, allTeams);
+              const words = <><span>{getTeamAbbreviation(away)} at {getTeamAbbreviation(homeTeam)}</span>{over ? <b>{getScoreLine(row)}</b> : null}</>;
+              return <li key={getGameStableKey(row, index)}>{id ? <button type="button" title="Open the box score" onClick={() => onOpenBox(id)}>{words}</button> : words}</li>;
+            })}
+          </ul>
+        </>
+      ) : null}
+    </section>
+  );
+}
+
+function CalendarChoices({ choices, stories, busyId, error, onChoose }) {
+  const open = (Array.isArray(choices) ? choices : EMPTY_ARRAY).filter((row) => Array.isArray(row?.action_options) && row.action_options.length);
+  if (!open.length && !error) return null;
+  return (
+    <section className="cld-choices" aria-label="Waiting on you">
+      <h2>Waiting on you</h2>
+      {error ? <p role="alert">{error}</p> : null}
+      {open.map((row) => {
+        const id = String(row.storyline_id || row.decision_id || row.id || "");
+        const story = stories.find((item) => String(item.id) === id);
+        return (
+          <article key={id}>
+            <b>{sanitizeDisplayText(row.headline || row.title || story?.headline || "A decision is waiting")}</b>
+            {story?.cause ? <small>{story.cause}</small> : null}
+            <div>
+              {row.action_options.map((option) => (
+                <button key={option.id} type="button" className="cld-alt" disabled={busyId === `${id}:${option.id}`} title={option.effect_summary || undefined} onClick={() => onChoose(id, option.id)}>
+                  {busyId === `${id}:${option.id}` ? "Saving..." : option.label}
+                </button>
+              ))}
+            </div>
+          </article>
+        );
+      })}
+    </section>
+  );
+}
+
+function CalendarSeasonNumbers({ stats }) {
+  const facts = stats.filter((row) => row.key !== "record");
+  if (!facts.length) return null;
+  return (
+    <dl className="cld-season" aria-label="Season so far">
+      {facts.map((row) => (
+        <div key={row.key} title={row.tooltip || undefined}>
+          <dt>{row.label}</dt>
+          <dd>{row.value}</dd>
+          {row.sub ? <small>{row.sub}</small> : null}
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+function CalendarStandings({ activeTeam, allTeams, rows, name, onOpenFull }) {
+  return (
+    <section className="cld-table" aria-label="Standings">
+      <header>
+        <h2>{name}</h2>
+        <button type="button" onClick={onOpenFull}>All standings</button>
+      </header>
+      {rows.length ? (
+        <table>
+          <thead><tr><th scope="col" colSpan={2}>Team</th><th scope="col">GP</th><th scope="col">W</th><th scope="col">L</th><th scope="col">OT</th><th scope="col">PTS</th></tr></thead>
+          <tbody>
+            {rows.map((row, index) => {
+              const team = resolveStandingsTeamRow(row, allTeams);
+              return (
+                <tr key={row.id || getTeamId(team) || index} className={isSameTeam(team, activeTeam) ? "is-me" : ""}>
+                  <td>{row.rank || index + 1}</td>
+                  <td><span><TeamIdentityBadge team={team} size="cld" />{getTeamAbbreviation(team)}</span></td>
+                  <td>{safeNumber(row.gp, 0)}</td>
+                  <td>{safeNumber(row.w, 0)}</td>
+                  <td>{safeNumber(row.l, 0)}</td>
+                  <td>{safeNumber(row.otl, 0)}</td>
+                  <td>{safeNumber(row.pts, 0)}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      ) : <p>Standings start on opening night.</p>}
+    </section>
+  );
+}
+
+
+
+
 
 function getGameStableKey(game, index = 0) {
   const gid = String(game?.id || game?.game_id || game?.gameId || "").trim();
@@ -3461,1282 +2933,21 @@ function getGameStableKey(game, index = 0) {
 
   return `${date}|${home}|${away}|${time}|${index}`;
 }
-function GamePreviewCard({
-  activePanel,
-  setActivePanel,
-  preview,
-  selectedDateHeader,
-  activeTeam,
-  allTeams,
-  standings = [],
-  selectedDayGames,
-  selectedDayGamesRaw,
-  selectedDayEvents,
-  selectedDayInjuryRows,
-  selectedDayTeamGameCount = 0,
-  todayTeamGame,
-  todaySpecialEvents,
-  storylineRows = EMPTY_ARRAY,
-  storylineChoices = EMPTY_ARRAY,
-  choiceError = "",
-  choiceBusyId = "",
-  onStorylineChoice,
-  onNavigate,
-  onOpenEvent,
-  onOpenInjuryReport,
-}) {
-  const game = preview?.game || null;
-  const home = preview?.homeTeam || null;
-  const away = preview?.awayTeam || null;
-  const previewTitle = preview?.previewLabel || (game ? "Game Preview" : "Calendar Day");
 
-  const hasEvents = Array.isArray(selectedDayEvents) && selectedDayEvents.length > 0;
 
-  const eventCount = selectedDayEvents?.length || 0;
-  const gameCount = selectedDayGamesRaw?.length || selectedDayGames?.length || 0;
-  const showDayCounts = gameCount > 0 || selectedDayTeamGameCount > 0 || eventCount > 0;
-  const venue = preview?.venue || game?.venue || game?.arena || getArenaName(home);
-  const hasAnalysis = Array.isArray(preview?.analysis) && preview.analysis.length > 0;
-  const completedPreview = game ? isCompletedGame(game) : false;
 
-  useEffect(() => {
-    if (activePanel === "matchup_analysis" && !hasAnalysis) {
-      setActivePanel("game_preview");
-    }
-  }, [activePanel, hasAnalysis, setActivePanel]);
 
-  return (
-    <section className="nhlcal-broadcast-strip nhlcal-preview-card nhlcal-scroll-surface">
-      <header className="nhlcal-card-header">
-        <div>
-          <p>{selectedDateHeader}</p>
-          <h3>{game ? previewTitle : hasEvents ? "Calendar Events" : "Calendar Day"}</h3>
-        </div>
 
-        {showDayCounts ? (
-          <span className="nhlcal-header-pill">
-            {gameCount} game{gameCount === 1 ? "" : "s"} · {selectedDayTeamGameCount} team · {eventCount} event
-            {eventCount === 1 ? "" : "s"}
-          </span>
-        ) : null}
-      </header>
 
-      {showDayCounts ? (
-      <div className="nhlcal-selected-summary-strip">
-        {gameCount > 0 ? <span>{gameCount} league games</span> : null}
-        {selectedDayTeamGameCount > 0 ? <span>{selectedDayTeamGameCount} team games</span> : null}
-        {eventCount > 0 ? <span>{eventCount} events</span> : null}
-      </div>
-      ) : null}
 
-      <div className={`nhlcal-tab-row ${hasAnalysis ? "nhlcal-tab-row-three" : "nhlcal-tab-row-two"}`}>
-        <button
-          type="button"
-          className={activePanel === "game_preview" ? "is-active" : ""}
-          onClick={() => setActivePanel("game_preview")}
-        >
-          Preview
-        </button>
 
-        {hasAnalysis ? (
-          <button
-            type="button"
-            className={activePanel === "matchup_analysis" ? "is-active" : ""}
-            onClick={() => setActivePanel("matchup_analysis")}
-          >
-            Matchup
-          </button>
-        ) : null}
 
-        <button
-          type="button"
-          className={activePanel === "events" ? "is-active" : ""}
-          onClick={() => setActivePanel("events")}
-        >
-          Events
-        </button>
-      </div>
 
-      {activePanel === "events" ? (
-        <>
-          {choiceError ? (
-            <div className="nhlcal-advance-error-banner" role="alert">
-              {choiceError}
-            </div>
-          ) : null}
-          <SelectedDayEventsPanel
-            events={selectedDayEvents}
-            injuries={selectedDayInjuryRows}
-            games={selectedDayGamesRaw}
-            activeTeam={activeTeam}
-            allTeams={allTeams}
-            storylineRows={storylineRows}
-            storylineChoices={storylineChoices}
-            choiceBusyId={choiceBusyId}
-            onStorylineChoice={onStorylineChoice}
-            onOpenEvent={onOpenEvent}
-            onOpenInjuryReport={onOpenInjuryReport}
-          />
-        </>
-      ) : game ? (
-        <>
-          {!preview?.isUserTeamGame ? (
-            <div className="nhlcal-preview-mode-banner">League Game Preview - your club is not on the ice this date.</div>
-          ) : null}
 
-          {preview?.missingFields?.length ? (
-            <div className="nhlcal-preview-missing">
-              Backend data missing for: {preview.missingFields.join(", ")}.
-            </div>
-          ) : null}
 
-          <div className="nhlcal-matchup-stage nhlcal-matchup-stage-compact">
-            <div className="nhlcal-matchup-team">
-              <TeamIdentityBadge team={away} size="matchup" />
-              <strong>{getTeamAbbreviation(away)}</strong>
-              {preview?.awayRecord ? <span>{preview.awayRecord}</span> : null}
-            </div>
 
-            <div className="nhlcal-versus">
-              <strong>{completedPreview ? "FINAL" : "VS"}</strong>
-              <span>
-                {completedPreview
-                  ? getScoreLine(game)
-                  : normalizeGameTime(game.time || game.start_time || game.startTime) || "Scheduled"}
-              </span>
-              {venue ? <small>{venue}</small> : null}
-            </div>
 
-            <div className="nhlcal-matchup-team">
-              <TeamIdentityBadge team={home} size="matchup" />
-              <strong>{getTeamAbbreviation(home)}</strong>
-              {preview?.homeRecord ? <span>{preview.homeRecord}</span> : null}
-            </div>
-          </div>
 
-          {activePanel === "game_preview" ? (
-            preview.lines.length ? (
-              <div className="nhlcal-preview-lines nhlcal-preview-lines-compact">
-                {preview.lines.map((line) => (
-                  <div key={line.label}>
-                    <span>{line.label}</span>
-                    <strong>{line.value}</strong>
-                  </div>
-                ))}
-              </div>
-            ) : null
-          ) : preview.analysis.length ? (
-            <div className="nhlcal-preview-lines nhlcal-preview-lines-compact">
-              {preview.analysis.map((line) => (
-                <div key={line.label}>
-                  <span>{line.label}</span>
-                  <strong>{line.value}</strong>
-                </div>
-              ))}
-            </div>
-          ) : (
-            <div className="nhlcal-preview-empty-stats">Team stats will appear when backend data is available.</div>
-          )}
-
-          {hasEvents ? (
-            <div className="nhlcal-selected-event-strip">
-              {selectedDayEvents.slice(0, 3).map((event) => (
-                <button
-                  type="button"
-                  key={event.id}
-                  className={`nhlcal-selected-event-chip tone-${normalizeKey(event.tone || "league")}`}
-                  title={event.title || event.description || "League Event"}
-                  onClick={() => onOpenEvent?.(event)}
-                >
-                  <span>{event.icon || "◆"}</span>
-                  <strong title={event.title || event.description || "League Event"}>{event.title}</strong>
-                </button>
-              ))}
-              {activePanel === "game_preview" && !preview?.isUserTeamGame ? (
-                <button
-                  type="button"
-                  className="nhlcal-selected-event-chip tone-league"
-                  title="Open the Events tab for full details"
-                  onClick={() => setActivePanel("events")}
-                >
-                  <span>◆</span>
-                  <strong title="Open Events tab">View all events ({eventCount})</strong>
-                </button>
-              ) : null}
-            </div>
-          ) : null}
-
-          <div className="nhlcal-wide-action muted" style={{ textAlign: "center" }}>
-            Storylines + injury reports drive live sim effects.
-          </div>
-        </>
-      ) : (
-        <div className="nhlcal-empty-preview">
-          <div className="nhlcal-empty-orb">
-            {hasEvents ? "SKD · EVENTS FILED" : "SKD · NO FIXTURE"}
-          </div>
-          <h4>{hasEvents ? "League events this day" : "No club game"}</h4>
-          <p>
-            {hasEvents
-              ? `${eventCount} league calendar event${eventCount === 1 ? "" : "s"} on this date — open Events for details, deadlines, and actions.`
-              : `This day has ${selectedDayGames.length || "no"} visible game${
-                  selectedDayGames.length === 1 ? "" : "s"
-                }. Select another date or advance the calendar.`}
-          </p>
-
-          {hasEvents ? (
-            <>
-              <div className="nhlcal-selected-event-strip">
-                {selectedDayEvents.slice(0, 3).map((event) => (
-                  <button
-                    type="button"
-                    key={event.id}
-                    className={`nhlcal-selected-event-chip tone-${normalizeKey(event.tone || "league")}`}
-                    title={event.title || event.description || "League Event"}
-                    onClick={() => onOpenEvent?.(event)}
-                  >
-                    <span>{event.icon || "◆"}</span>
-                    <strong title={event.title || event.description || "League Event"}>{event.title}</strong>
-                  </button>
-                ))}
-              </div>
-              <button
-                type="button"
-                className="nhlcal-wide-action"
-                onClick={() => setActivePanel("events")}
-              >
-                Open Events Panel
-              </button>
-            </>
-          ) : null}
-
-          {!hasEvents && todayTeamGame ? (
-            <p className="nhlcal-empty-subnote">
-              Today: {getTeamAbbreviation(getAwayTeam(todayTeamGame, allTeams))} @{" "}
-              {getTeamAbbreviation(getHomeTeam(todayTeamGame, allTeams))}
-            </p>
-          ) : null}
-
-          {!hasEvents && !todayTeamGame && todaySpecialEvents?.length ? (
-            <p className="nhlcal-empty-subnote">
-              Today has {todaySpecialEvents.length} league event{todaySpecialEvents.length === 1 ? "" : "s"}.
-            </p>
-          ) : null}
-        </div>
-      )}
-    </section>
-  );
-}
-
-function SelectedDayEventsPanel({
-  events,
-  injuries,
-  games,
-  activeTeam,
-  allTeams,
-  storylineRows = EMPTY_ARRAY,
-  storylineChoices = EMPTY_ARRAY,
-  choiceBusyId = "",
-  onStorylineChoice,
-  onOpenEvent,
-  onOpenInjuryReport,
-}) {
-  const visibleEvents = Array.isArray(events) ? events : EMPTY_ARRAY;
-  const visibleInjuries = Array.isArray(injuries) ? injuries : EMPTY_ARRAY;
-  const visibleGames = Array.isArray(games) ? games : EMPTY_ARRAY;
-  const visibleStorylines = Array.isArray(storylineRows) ? storylineRows : EMPTY_ARRAY;
-
-  const choicesByStoryId = useMemo(() => {
-    const map = new Map();
-
-    (storylineChoices || []).forEach((row) => {
-      map.set(String(row.storyline_id || row.decision_id || row.id || ""), row);
-    });
-
-    return map;
-  }, [storylineChoices]);
-
-  return (
-    <div className="nhlcal-selected-day-panel">
-      {visibleEvents.length ? (
-        <section className="nhlcal-selected-section">
-          <header className="nhlcal-selected-section-head">
-            <span>Special Events</span>
-            <strong>{visibleEvents.length}</strong>
-          </header>
-
-          <div className="nhlcal-selected-event-list">
-            {visibleEvents.map((event) => (
-              <button
-                key={event.id}
-                type="button"
-                className={`nhlcal-selected-event-row tone-${normalizeKey(event.tone || "league")}`}
-                title={event.title || event.description || "League Event"}
-                onClick={() => onOpenEvent?.(event)}
-              >
-                <span className="nhlcal-selected-event-icon">{event.icon || "◆"}</span>
-                <div>
-                  <strong title={event.title || event.description || "League Event"}>
-                    {event.title || "League Event"}
-                  </strong>
-                  <small>
-                    {event.priority || "MEDIUM"}
-                    {event.description ? ` · ${event.description}` : ""}
-                  </small>
-                </div>
-              </button>
-            ))}
-          </div>
-        </section>
-      ) : (
-        <section className="nhlcal-selected-section">
-          <header className="nhlcal-selected-section-head">
-            <span>Special Events</span>
-            <strong>0</strong>
-          </header>
-          <p className="nhlcal-small-empty">
-            <b>SKD · NO ENTRIES</b>
-            No league event is attached to this date.
-          </p>
-        </section>
-      )}
-
-      {visibleStorylines.length ? (
-        <section className="nhlcal-selected-section">
-          <header className="nhlcal-selected-section-head">
-            <span>Storylines</span>
-            <strong>{visibleStorylines.length}</strong>
-          </header>
-
-          <div className="nhlcal-stretch-list nhlcal-storyline-list">
-            {visibleStorylines.map((row, index) => {
-              const choiceRow = choicesByStoryId.get(String(row.id || row.storyline_id || ""));
-
-              return (
-                <div key={row.id || index} className="nhlcal-storyline-row">
-                  <div className="nhlcal-storyline-topline">
-                    <span>{formatMonthDay(row.date) || "Today"}</span>
-                    <strong>{row.headline}</strong>
-                    <em className={String(row.priority || "").toLowerCase()}>{row.priority}</em>
-                  </div>
-
-                  {row.cause ? <div className="nhlcal-subtext">Cause: {row.cause}</div> : null}
-                  {row.effect_summary ? <div className="nhlcal-subtext">Effect: {row.effect_summary}</div> : null}
-
-                  {choiceRow && Array.isArray(choiceRow.action_options) ? (
-                    <div className="nhlcal-storyline-choice-row">
-                      {choiceRow.action_options.map((opt) => (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          className="nhlcal-storyline-choice-button"
-                          disabled={choiceBusyId === `${choiceRow.storyline_id}:${opt.id}`}
-                          onClick={() => onStorylineChoice?.(choiceRow.storyline_id, opt.id)}
-                          title={opt.effect_summary || ""}
-                        >
-                          {choiceBusyId === `${choiceRow.storyline_id}:${opt.id}` ? "Applying..." : opt.label}
-                        </button>
-                      ))}
-                    </div>
-                  ) : null}
-                </div>
-              );
-            })}
-          </div>
-        </section>
-      ) : null}
-
-      {visibleInjuries.length ? (
-        <section className="nhlcal-selected-section">
-          <header className="nhlcal-selected-section-head">
-            <span>Date Injury Notes</span>
-            <button type="button" onClick={onOpenInjuryReport}>
-              Full Report
-            </button>
-          </header>
-
-          <div className="nhlcal-selected-injury-list">
-            {visibleInjuries.map((injury) => (
-              <article key={injury.id}>
-                <strong>{injury.playerName}</strong>
-                <span>
-                  {injury.teamAbbr || injury.teamId || getTeamAbbreviation(activeTeam)} · {injury.injuryLabel} ·{" "}
-                  {injury.returnText || injury.status || "Active"}
-                </span>
-              </article>
-            ))}
-          </div>
-        </section>
-      ) : null}
-
-      {visibleGames.length ? (
-        <section className="nhlcal-selected-section">
-          <header className="nhlcal-selected-section-head">
-            <span>League Slate</span>
-            <strong>{visibleGames.length}</strong>
-          </header>
-
-          <div className="nhlcal-selected-slate-list">
-            {visibleGames.slice(0, 8).map((game, index) => {
-              const away = getAwayTeam(game, allTeams);
-              const home = getHomeTeam(game, allTeams);
-              const scoreOrTime = isCompletedGame(game) ? getScoreLine(game) : normalizeGameTime(game.time);
-
-              return (
-                <article
-                  key={game.id || `${game.date}-${index}`}
-                  className={isTeamGame(game, activeTeam) ? "is-user-game" : ""}
-                >
-                  <span>{getTeamAbbreviation(away)}</span>
-                  <em>@</em>
-                  <span>{getTeamAbbreviation(home)}</span>
-                  <strong>{scoreOrTime}</strong>
-                </article>
-              );
-            })}
-
-            {visibleGames.length > 8 ? (
-              <p className="nhlcal-selected-more">+{visibleGames.length - 8} more games on league slate</p>
-            ) : null}
-          </div>
-        </section>
-      ) : null}
-    </div>
-  );
-}
-
-function StandingsCard({ activeTeam, allTeams = [], rows, groupLabel = "League Standings", extended = false, seasonStarted = true, onOpenFull }) {
-  return (
-    <section className={`nhlcal-broadcast-strip nhlcal-standings-card ${extended ? "nhlcal-standings-card--extended" : ""}`}>
-      <header className="nhlcal-card-header compact nhlcal-standings-header">
-        <div>
-          <p>{groupLabel}</p>
-          <h3>Standings Snapshot</h3>
-        </div>
-
-        <div className="nhlcal-standings-header-actions">
-          {rows.length ? <span className="nhlcal-standings-count">{rows.length} teams</span> : null}
-          <button type="button" className="nhlcal-standings-full-link" onClick={onOpenFull}>
-            Full standings
-          </button>
-        </div>
-      </header>
-
-      <div className="nhlcal-standings-table" role="table" aria-label={`${groupLabel} standings`}>
-        <div className="nhlcal-standings-head" role="row">
-          <span role="columnheader">#</span>
-          <span role="columnheader">Team</span>
-          <span role="columnheader">GP</span>
-          <span role="columnheader">W</span>
-          <span role="columnheader">L</span>
-          <span role="columnheader">OTL</span>
-          <span role="columnheader">PTS</span>
-          <span role="columnheader">P%</span>
-        </div>
-
-        <div className="nhlcal-standings-body nhlcal-scroll-surface" role="rowgroup">
-          {rows.length ? (
-            rows.map((row, index) => {
-              const team = resolveStandingsTeamRow(row, allTeams);
-              const isUserTeam = isSameTeam(team, activeTeam);
-              const gp = safeNumber(row.gp, 0);
-
-              return (
-                <div
-                  key={row.id || getTeamId(team) || row.abbr || index}
-                  className={`nhlcal-standings-row ${isUserTeam ? "is-user-team" : ""}`}
-                  role="row"
-                >
-                  <span role="cell">{row.rank || index + 1}</span>
-                  <span role="cell">
-                    <TeamIdentityBadge team={team} size="mini" />
-                    <strong title={getTeamDisplayName(team)}>{getTeamAbbreviation(team)}</strong>
-                  </span>
-                  <span role="cell">{gp}</span>
-                  <span role="cell">{safeNumber(row.w, 0)}</span>
-                  <span role="cell">{safeNumber(row.l, 0)}</span>
-                  <span role="cell">{safeNumber(row.otl, 0)}</span>
-                  <span role="cell">{safeNumber(row.pts, 0)}</span>
-                  <span role="cell">{gp === 0 ? "—" : formatPointPct(row.pointPct, gp)}</span>
-                </div>
-              );
-            })
-          ) : (
-            <div className="nhlcal-table-empty">
-              {seasonStarted
-                ? "Standings will appear once the season begins."
-                : "No games played. Division order starts on opening night."}
-            </div>
-          )}
-        </div>
-      </div>
-
-    </section>
-  );
-}
-
-function UpcomingStretchCard({ games, activeTeam, allTeams, onViewSchedule }) {
-  return (
-    <section className="nhlcal-broadcast-strip nhlcal-stretch-card">
-      <header className="nhlcal-mini-header">
-        <h3>Upcoming Stretch</h3>
-        <span>Next {games.length || 0}</span>
-      </header>
-
-      <div className="nhlcal-stretch-list">
-        {games.length ? (
-          games
-            .filter((game, index, list) => {
-              const opp = getOpponentFromGame(game, activeTeam, allTeams);
-              const abbr = getTeamAbbreviation(opp);
-              if (!opp || !abbr || abbr === "TBD") return false;
-              return list.findIndex((g) => String(g.date) === String(game.date)) === index;
-            })
-            .map((game, index) => {
-            const opponent = getOpponentFromGame(game, activeTeam, allTeams);
-            const isHome = isHomeGame(game, activeTeam);
-
-            return (
-              <div key={game.id || `${game.date}-${index}`} className="nhlcal-stretch-row">
-                <span>{formatMonthDay(game.date)}</span>
-                <TeamIdentityBadge team={opponent} size="mini" />
-                <strong>
-                  {isHome ? "vs" : "@"} {getTeamAbbreviation(opponent)}
-                  {opponent?.record || opponent?.record_display ? <small>{opponent.record || opponent.record_display}</small> : null}
-                </strong>
-                <em className={isHome ? "home" : "away"}>{isHome ? "Home" : "Away"}</em>
-              </div>
-            );
-          })
-        ) : (
-          <p className="nhlcal-small-empty">
-            <b>SKD · CLEAR</b>
-            No upcoming team game is on the club schedule.
-          </p>
-        )}
-      </div>
-
-      <button type="button" className="nhlcal-mini-button" onClick={onViewSchedule}>
-        View Full Schedule ›
-      </button>
-    </section>
-  );
-}
-
-function DiagnosticsPanel({ diagnostics, insights }) {
-  return (
-    <section className="nhlcal-card nhlcal-diagnostics-panel">
-      <header className="nhlcal-section-title">
-        <div>
-          <p>Schedule Diagnostics & Insights</p>
-          <h3>Calendar Intelligence</h3>
-        </div>
-        <span>{diagnostics?.scheduleStrengthLabel || "Live"}</span>
-      </header>
-
-      <div className="nhlcal-diagnostic-grid">
-        <DiagnosticTile
-          label="Back-to-Backs"
-          value={diagnostics.backToBacks}
-          sub={diagnostics.backToBackRank}
-          icon="▣"
-        />
-
-        <DiagnosticTile
-          label="3-in-4 Stretches"
-          value={diagnostics.threeInFour}
-          sub={diagnostics.threeInFourRank}
-          icon="⌁"
-        />
-
-        <DiagnosticTile
-          label="Longest Road Trip"
-          value={diagnostics.longestRoadTrip}
-          sub={diagnostics.longestRoadTripDates}
-          icon="⌖"
-        />
-
-        <DiagnosticTile
-          label="Current Streak"
-          value={diagnostics.currentStreak}
-          sub={diagnostics.currentStreakSub}
-          icon="↗"
-          danger={String(diagnostics.currentStreak || "").startsWith("L")}
-        />
-      </div>
-
-      <div className="nhlcal-insight-row">
-        {insights.map((insight, index) => (
-          <article key={`${insight.title}-${index}`} className="nhlcal-insight-pill">
-            <span>{insight.icon}</span>
-            <p>{insight.title}</p>
-          </article>
-        ))}
-      </div>
-    </section>
-  );
-}
-
-function DiagnosticTile({ label, value, sub, icon, danger }) {
-  return (
-    <article className={`nhlcal-diagnostic-tile ${danger ? "is-danger" : ""}`}>
-      <div>
-        <span>{label}</span>
-        <strong>{value}</strong>
-        <small>{sub}</small>
-      </div>
-      <em>{icon}</em>
-    </article>
-  );
-}
-
-function MonthSnapshotPanel({ activeMonthGames, activeMonthEvents, activeTeam, allTeams, selectedDateISO }) {
-  const monthGames = activeMonthGames || EMPTY_ARRAY;
-  const monthEvents = activeMonthEvents || EMPTY_ARRAY;
-
-  const teamMonthGames = monthGames.filter((game) => isTeamGame(game, activeTeam));
-  const completed = teamMonthGames.filter(isCompletedGame);
-  const upcoming = teamMonthGames.filter((game) => !isCompletedGame(game));
-
-  const homeGames = teamMonthGames.filter((game) => isHomeGame(game, activeTeam)).length;
-  const awayGames = teamMonthGames.filter((game) => !isHomeGame(game, activeTeam)).length;
-
-  const criticalEvents = monthEvents.filter((event) => String(event.priority || "").toUpperCase() === "CRITICAL").length;
-  const highEvents = monthEvents.filter((event) => String(event.priority || "").toUpperCase() === "HIGH").length;
-
-  const featuredOpponents = upcoming
-    .slice(0, 4)
-    .map((game) => getOpponentFromGame(game, activeTeam, allTeams))
-    .filter(Boolean);
-
-  return (
-    <section className="nhlcal-card nhlcal-month-snapshot">
-      <header className="nhlcal-section-title">
-        <div>
-          <p>Month Snapshot</p>
-          <h3>{formatMonthYear(selectedDateISO)}</h3>
-        </div>
-        <span>
-          {teamMonthGames.length} team games · {monthEvents.length} events
-        </span>
-      </header>
-
-      <div className="nhlcal-snapshot-grid">
-        <div>
-          <span>Completed</span>
-          <strong>{completed.length}</strong>
-        </div>
-
-        <div>
-          <span>Upcoming</span>
-          <strong>{upcoming.length}</strong>
-        </div>
-
-        <div>
-          <span>Home</span>
-          <strong>{homeGames}</strong>
-        </div>
-
-        <div>
-          <span>Away</span>
-          <strong>{awayGames}</strong>
-        </div>
-
-        <div>
-          <span>Events</span>
-          <strong>{monthEvents.length}</strong>
-        </div>
-
-        <div>
-          <span>Critical</span>
-          <strong>{criticalEvents}</strong>
-        </div>
-
-        <div>
-          <span>High</span>
-          <strong>{highEvents}</strong>
-        </div>
-
-        <div>
-          <span>Special</span>
-          <strong>{monthEvents.filter((event) => normalizeKey(event.type).includes("classic") || normalizeKey(event.type).includes("star")).length}</strong>
-        </div>
-      </div>
-
-      <div className="nhlcal-opponent-strip">
-        {featuredOpponents.length ? (
-          featuredOpponents.map((team, index) => (
-            <div key={`${getTeamId(team)}-${index}`}>
-              <TeamIdentityBadge team={team} size="small" />
-              <span>{getTeamAbbreviation(team)}</span>
-            </div>
-          ))
-        ) : monthEvents.length ? (
-          monthEvents.slice(0, 4).map((event, index) => (
-            <div key={event.id || index} className="nhlcal-opponent-event">
-              <strong>{event.icon || "◆"}</strong>
-              <span>{event.title}</span>
-            </div>
-          ))
-        ) : (
-          <p>No upcoming opponents or special events loaded for this month.</p>
-        )}
-      </div>
-    </section>
-  );
-}
-function FranchiseDrawer({
-  activeTeam,
-  rootState,
-  onClose,
-  onNavigate,
-  players,
-  prospects,
-  injuries,
-  draftClass,
-  standings,
-  notifications,
-  leagueEvents,
-  finance,
-  calendarSpecialEvents,
-  nextTeamGames,
-  leagueStateRows,
-}) {
-  const [tab, setTab] = useState("hub");
-  const statsCentral = useMemo(() => {
-    return rootState?.stats_central || rootState?.statsCentral || EMPTY_OBJECT;
-  }, [rootState]);
-
-  const topPlayers = useMemo(() => {
-    const rows = normalizeArrayMerged(
-      statsCentral?.user_leaders,
-      statsCentral?.userLeaders,
-      statsCentral?.leaders,
-      statsCentral?.league_leaders,
-      players
-    );
-  
-    const teamRows = rows.filter((player) => {
-      if (isGoalieRow(player)) return false;
-  
-      const tid =
-        player?.team_id ||
-        player?.teamId ||
-        player?.team ||
-        player?.team_abbr ||
-        player?.teamAbbr ||
-        "";
-  
-      if (!tid) return true;
-  
-      return isSameTeamIdentifier(tid, activeTeam);
-    });
-  
-    return teamRows
-      .map((player) => ({
-        ...player,
-        points: getPlayerPoints(player),
-        goals: getPlayerGoals(player),
-        assists: getPlayerAssists(player),
-        gp: getPlayerGamesPlayed(player),
-        ppg: getPlayerPointsPerGame(player),
-      }))
-      .sort((a, b) => {
-        if (getPlayerPoints(b) !== getPlayerPoints(a)) {
-          return getPlayerPoints(b) - getPlayerPoints(a);
-        }
-  
-        if (getPlayerGoals(b) !== getPlayerGoals(a)) {
-          return getPlayerGoals(b) - getPlayerGoals(a);
-        }
-  
-        return String(a.name || a.player_name || "").localeCompare(String(b.name || b.player_name || ""));
-      })
-      .slice(0, 10);
-  }, [statsCentral, players, activeTeam]);
-
-  const teamProspects = useMemo(() => {
-    return [...prospects]
-      .filter((player) => {
-        const playerTeamId =
-          player.team_id ||
-          player.teamId ||
-          player.rights_team_id ||
-          player.rightsTeamId ||
-          player.team ||
-          player.rightsTeam;
-
-        return !playerTeamId || isSameTeamIdentifier(playerTeamId, activeTeam);
-      })
-      .sort((a, b) => {
-        const aEta = nhlEtaSortValue(a.eta || a.nhl_eta || a.arrival_year);
-        const bEta = nhlEtaSortValue(b.eta || b.nhl_eta || b.arrival_year);
-        if (aEta !== bEta) return aEta - bEta;
-        return getPotentialScore(b) - getPotentialScore(a);
-      })
-      .slice(0, 6);
-  }, [prospects, activeTeam]);
-
-  const visibleDraftClass = useMemo(() => {
-    return [...draftClass]
-      .sort((a, b) => {
-        const ar = Number(a.rank || a.overall_rank || a.draft_rank || 999);
-        const br = Number(b.rank || b.overall_rank || b.draft_rank || 999);
-        if (ar !== br) return ar - br;
-        return getPotentialScore(b) - getPotentialScore(a);
-      })
-      .slice(0, 8);
-  }, [draftClass]);
-
-  const teamInjuries = useMemo(() => {
-    const raw = Array.isArray(injuries) ? injuries : EMPTY_ARRAY;
-    const mapped = raw.map((inj, i) => normalizeInjuryRowForUi(inj, i));
-
-    return mapped
-      .filter((row) => row.teamId && isSameTeamIdentifier(row.teamId, activeTeam))
-      .slice(0, 6);
-  }, [injuries, activeTeam]);
-
-  const importantEvents = useMemo(() => {
-    return [...(calendarSpecialEvents || EMPTY_ARRAY)]
-      .sort((a, b) => {
-        const ap = PRIORITY_ORDER[String(a.priority || "MEDIUM").toUpperCase()] ?? 2;
-        const bp = PRIORITY_ORDER[String(b.priority || "MEDIUM").toUpperCase()] ?? 2;
-        if (ap !== bp) return ap - bp;
-        return String(a.date || "").localeCompare(String(b.date || ""));
-      })
-      .slice(0, 8);
-  }, [calendarSpecialEvents]);
-
-  const drawerTabs = [
-    { key: "hub", label: "Hub" },
-    { key: "roster", label: "Roster" },
-    { key: "draft", label: "Draft" },
-    { key: "league", label: "League" },
-    { key: "office", label: "Office" },
-  ];
-
-  return (
-    <div className="nhlcal-drawer-backdrop" onMouseDown={onClose}>
-      <aside className="nhlcal-drawer" onMouseDown={(event) => event.stopPropagation()}>
-        <header className="nhlcal-drawer-header">
-          <div>
-            <p>Command Menu</p>
-            <h2>{getTeamDisplayName(activeTeam)}</h2>
-          </div>
-
-          <button type="button" onClick={onClose}>
-            ×
-          </button>
-        </header>
-
-        <nav className="nhlcal-drawer-tabs">
-          {drawerTabs.map((item) => (
-            <button
-              key={item.key}
-              type="button"
-              className={tab === item.key ? "is-active" : ""}
-              onClick={() => setTab(item.key)}
-            >
-              {item.label}
-            </button>
-          ))}
-        </nav>
-
-        {tab === "hub" ? (
-          <div className="nhlcal-drawer-body">
-            <DrawerSection title="Quick Navigation">
-              <div className="nhlcal-drawer-grid">
-                <DrawerNavCard title="Office" sub="Owner, inbox, goals" onClick={() => onNavigate(SCREEN_KEYS.office)} />
-                <DrawerNavCard title="Roster" sub="Depth, contracts, roles" onClick={() => onNavigate(SCREEN_KEYS.roster)} />
-                <DrawerNavCard title="Lineup" sub="Lines, special teams" onClick={() => onNavigate(SCREEN_KEYS.lineup)} />
-                <DrawerNavCard title="Scouting" sub="Reports, draft board" onClick={() => onNavigate(SCREEN_KEYS.scouting)} />
-                <DrawerNavCard title="Analytics" sub="Team trends" onClick={() => onNavigate(SCREEN_KEYS.analytics)} />
-                <DrawerNavCard title="Finances" sub="Budget, cap, revenue" onClick={() => onNavigate(SCREEN_KEYS.finances)} />
-              </div>
-            </DrawerSection>
-
-            <DrawerSection title="Calendar Alerts">
-              <div className="nhlcal-drawer-feed">
-                {importantEvents.length ? (
-                  importantEvents.map((event, index) => (
-                    <article key={event.id || index} className={`nhlcal-drawer-event tone-${normalizeKey(event.tone || "league")}`}>
-                      <strong>
-                        <span>{event.icon || "◆"}</span> {event.title || event.headline || "League Event"}
-                      </strong>
-                      <p>
-                        {formatMonthDay(event.date)} · {event.priority || "MEDIUM"}
-                        {event.description ? ` · ${event.description}` : ""}
-                      </p>
-                    </article>
-                  ))
-                ) : (
-                  <p className="nhlcal-drawer-empty">No special calendar events are currently loaded.</p>
-                )}
-              </div>
-            </DrawerSection>
-
-            <DrawerSection title="Recent Notifications">
-              <div className="nhlcal-drawer-feed">
-                {(notifications || EMPTY_ARRAY).slice(0, 6).map((item, index) => (
-                  <article key={item.id || index}>
-                    <strong>{item.title || item.headline || item.type || "Notification"}</strong>
-                    <p>{item.message || item.body || item.text || item.description || "No details available."}</p>
-                  </article>
-                ))}
-
-                {!(notifications || EMPTY_ARRAY).length ? (
-                  <p className="nhlcal-drawer-empty">No notifications are currently loaded.</p>
-                ) : null}
-              </div>
-            </DrawerSection>
-          </div>
-        ) : null}
-
-        {tab === "roster" ? (
-          <div className="nhlcal-drawer-body">
-            <DrawerSection title="Team Leaders">
-              <div className="nhlcal-player-list">
-                {topPlayers.length ? (
-                  topPlayers.map((player, index) => (
-                    <PlayerMiniRow key={player.id || player.player_id || player.name || index} player={player} index={index} />
-                  ))
-                ) : (
-                  <p className="nhlcal-drawer-empty">No player stat data loaded for this team yet.</p>
-                )}
-              </div>
-            </DrawerSection>
-
-            <DrawerSection title="Injury Watch">
-              <div className="nhlcal-drawer-feed">
-                {teamInjuries.length ? (
-                  teamInjuries.map((injury, index) => (
-                    <article key={injury.id || index}>
-                      <strong>{injury.playerName || injury.player || "Injured Player"}</strong>
-                      <p>
-                        {injury.injuryLabel || injury.description || "Injury"} ·{" "}
-                        {injury.duration ||
-                          injury.returnText ||
-                          (injury.gamesRemaining > 0 ? `${injury.gamesRemaining} games` : "") ||
-                          "—"}
-                        {injury.status ? ` · ${injury.status}` : ""}
-                      </p>
-                    </article>
-                  ))
-                ) : (
-                  <p className="nhlcal-drawer-empty">No active injuries found for this team.</p>
-                )}
-              </div>
-            </DrawerSection>
-
-            <DrawerSection title="Upcoming Stretch">
-              <div className="nhlcal-drawer-feed">
-                {(nextTeamGames || EMPTY_ARRAY).length ? (
-                  nextTeamGames.map((game, index) => {
-                    const opponent = getOpponentFromGame(game, activeTeam, []);
-                    return (
-                      <article key={game.id || index}>
-                        <strong>
-                          {formatMonthDay(game.date)} · {isHomeGame(game, activeTeam) ? "vs" : "@"}{" "}
-                          {getTeamAbbreviation(opponent)}
-                        </strong>
-                        <p>{normalizeGameTime(game.time)} · {game.venue || game.arena || "Arena TBD"}</p>
-                      </article>
-                    );
-                  })
-                ) : (
-                  <p className="nhlcal-drawer-empty">No upcoming team games loaded.</p>
-                )}
-              </div>
-            </DrawerSection>
-          </div>
-        ) : null}
-
-        {tab === "draft" ? (
-          <div className="nhlcal-drawer-body">
-            <DrawerSection title="Draft Board Snapshot">
-              <div className="nhlcal-draft-board">
-                {visibleDraftClass.length ? (
-                  visibleDraftClass.map((player, index) => (
-                    <DraftMiniRow key={player.id || player.player_id || player.name || index} player={player} index={index} />
-                  ))
-                ) : (
-                  <p className="nhlcal-drawer-empty">No draft class loaded yet.</p>
-                )}
-              </div>
-            </DrawerSection>
-
-            <DrawerSection title="Prospect Pipeline">
-              <div className="nhlcal-player-list">
-                {teamProspects.length ? (
-                  teamProspects.map((player, index) => (
-                    <ProspectMiniRow key={player.id || player.player_id || player.name || index} player={player} index={index} />
-                  ))
-                ) : (
-                  <p className="nhlcal-drawer-empty">No owned prospects found yet.</p>
-                )}
-              </div>
-            </DrawerSection>
-          </div>
-        ) : null}
-
-        {tab === "league" ? (
-          <div className="nhlcal-drawer-body">
-            <DrawerSection title="Today League Slate">
-              <div className="nhlcal-drawer-feed">
-                {(leagueStateRows || EMPTY_ARRAY).length ? (
-                  leagueStateRows.map((row, index) => (
-                    <article key={row.id || index}>
-                      <strong>
-                        {row.away} @ {row.home}
-                      </strong>
-                      <p>{row.time}{row.involvesUserTeam ? " · Your club" : ""}</p>
-                    </article>
-                  ))
-                ) : (
-                  <p className="nhlcal-drawer-empty">No league slate loaded for today.</p>
-                )}
-              </div>
-            </DrawerSection>
-
-            <DrawerSection title="League Events">
-              <div className="nhlcal-drawer-feed">
-                {(leagueEvents || EMPTY_ARRAY).slice(0, 8).map((event, index) => (
-                  <article key={event.id || index}>
-                    <strong>{event.title || event.headline || event.type || "League Event"}</strong>
-                    <p>{event.message || event.description || event.summary || event.date || "No event details available."}</p>
-                  </article>
-                ))}
-
-                {!(leagueEvents || EMPTY_ARRAY).length ? (
-                  <p className="nhlcal-drawer-empty">No league events are currently loaded.</p>
-                ) : null}
-              </div>
-            </DrawerSection>
-
-            <DrawerSection title="Standings Pulse">
-              <div className="nhlcal-drawer-feed">
-                {(standings || EMPTY_ARRAY).slice(0, 8).map((row, index) => (
-                  <article key={row.id || row.team_id || row.team || index}>
-                    <strong>
-                      {index + 1}. {getTeamDisplayName(row.team || row)}
-                    </strong>
-                    <p>
-                      {safeNumber(row.wins || row.w, 0)}-{safeNumber(row.losses || row.l, 0)}-
-                      {safeNumber(row.otl || row.ot || row.overtime_losses, 0)} ·{" "}
-                      {safeNumber(row.points || row.pts, 0)} pts
-                    </p>
-                  </article>
-                ))}
-              </div>
-            </DrawerSection>
-          </div>
-        ) : null}
-
-        {tab === "office" ? (
-          <div className="nhlcal-drawer-body">
-            <DrawerSection title="Office Snapshot">
-              <div className="nhlcal-office-grid">
-                <OfficeMetric label="GM" value={rootState?.gm_name || rootState?.general_manager || "User GM"} />
-                <OfficeMetric label="Budget" value={formatMoney(finance?.budget || rootState?.budget)} />
-                <OfficeMetric label="Cap Space" value={formatMoney(finance?.cap_space || rootState?.cap_space)} />
-                <OfficeMetric label="Owner Trust" value={formatPercentLoose(rootState?.owner_trust || rootState?.ownerTrust)} />
-              </div>
-            </DrawerSection>
-
-            <DrawerSection title="Office Actions">
-              <div className="nhlcal-drawer-grid">
-                <DrawerNavCard title="Inbox" sub="Messages and tasks" onClick={() => onNavigate(SCREEN_KEYS.inbox)} />
-                <DrawerNavCard title="Finances" sub="Cap and revenue" onClick={() => onNavigate(SCREEN_KEYS.finances)} />
-                <DrawerNavCard title="Analytics" sub="Reports and trends" onClick={() => onNavigate(SCREEN_KEYS.analytics)} />
-                <DrawerNavCard title="Settings" sub="Game options" onClick={() => onNavigate(SCREEN_KEYS.settings)} />
-              </div>
-            </DrawerSection>
-          </div>
-        ) : null}
-      </aside>
-    </div>
-  );
-}
-
-function DrawerSection({ title, children }) {
-  return (
-    <section className="nhlcal-drawer-section">
-      <h3>{title}</h3>
-      {children}
-    </section>
-  );
-}
-
-function DrawerNavCard({ title, sub, onClick }) {
-  return (
-    <button type="button" className="nhlcal-drawer-nav-card" onClick={onClick}>
-      <strong>{title}</strong>
-      <span>{sub}</span>
-    </button>
-  );
-}
-
-function PlayerMiniRow({ player, index }) {
-  const name = player?.name || player?.player_name || player?.player || "Player";
-  const pos = player?.position || player?.pos || "—";
-
-  if (isGoalieRow(player)) {
-    return (
-      <article className="nhlcal-player-mini-row">
-        <span>{index + 1}</span>
-        <div>
-          <strong>{name}</strong>
-          <small>
-            {pos} · {getPlayerGamesPlayed(player)} GP · {formatSavePct(getGoalieSavePct(player))} SV% ·{" "}
-            {Number(getGoalieGAA(player)).toFixed(2)} GAA
-          </small>
-        </div>
-        <b>{formatSavePct(getGoalieSavePct(player))}</b>
-      </article>
-    );
-  }
-
-  return (
-    <article className="nhlcal-player-mini-row">
-      <span>{index + 1}</span>
-      <div>
-        <strong>{name}</strong>
-        <small>
-          {pos} · {getPlayerGamesPlayed(player)} GP · {getPlayerGoals(player)}G · {getPlayerAssists(player)}A
-        </small>
-      </div>
-      <b>{getPlayerPoints(player)}P</b>
-    </article>
-  );
-}
-
-function DraftMiniRow({ player, index }) {
-  const stock = Number(player.stock_change || player.stockChange || player.rank_change || 0);
-
-  return (
-    <article className="nhlcal-draft-mini-row">
-      <span>{player.rank || player.overall_rank || index + 1}</span>
-      <div>
-        <strong>{getPlayerName(player)}</strong>
-        <small>
-          {getPlayerPosition(player)} · {player.league || player.current_league || player.country || "Scouted"}
-        </small>
-      </div>
-      <em className={stock >= 0 ? "up" : "down"}>
-        {stock >= 0 ? "+" : ""}
-        {stock}
-      </em>
-    </article>
-  );
-}
-
-function formatNhlEta(value, fallback = "TBD") {
-  if (value == null || value === "") return fallback;
-  if (typeof value === "object") {
-    const label = value.label;
-    const years = value.years;
-    if (label === "Now" || years === 0) return "NHL Ready";
-    if (label != null && label !== "") return String(label);
-    if (years != null && years !== "") return `${years}Y`;
-    return fallback;
-  }
-  return String(value);
-}
-
-function nhlEtaSortValue(value) {
-  if (value == null || value === "") return 9999;
-  if (typeof value === "object") {
-    const years = Number(value.years);
-    if (Number.isFinite(years)) return years;
-    const label = String(value.label || "");
-    if (label === "Now") return 0;
-    const match = label.match(/(\d+)/);
-    if (match) return Number(match[1]);
-    return 9999;
-  }
-  const n = Number(value);
-  if (Number.isFinite(n)) return n;
-  const match = String(value).match(/(\d+)/);
-  return match ? Number(match[1]) : 9999;
-}
-
-function ProspectMiniRow({ player, index }) {
-  return (
-    <article className="nhlcal-player-mini-row">
-      <span>{index + 1}</span>
-      <div>
-        <strong>{getPlayerName(player)}</strong>
-        <small>
-          {getPlayerPosition(player)} · ETA {formatNhlEta(player.eta || player.nhl_eta || player.arrival_year, "TBD")}
-        </small>
-      </div>
-      <em>{player.potential || player.ceiling || player.grade || "—"}</em>
-    </article>
-  );
-}
-
-function OfficeMetric({ label, value }) {
-  return (
-    <article className="nhlcal-office-metric">
-      <span>{label}</span>
-      <strong>{value || "—"}</strong>
-    </article>
-  );
-}
-
-function CalendarSettingsModal({ onClose, currentDate, activeTeam, games, events }) {
-  const totalGames = Array.isArray(games) ? games.length : 0;
-  const teamGames = Array.isArray(games) ? games.filter((game) => isTeamGame(game, activeTeam)).length : 0;
-  const totalEvents = Array.isArray(events) ? events.length : 0;
-  const criticalEvents = Array.isArray(events)
-    ? events.filter((event) => String(event.priority || "").toUpperCase() === "CRITICAL").length
-    : 0;
-
-  return (
-    <div className="nhlcal-modal-backdrop" onMouseDown={onClose}>
-      <section className="nhlcal-modal" onMouseDown={(event) => event.stopPropagation()}>
-        <header>
-          <div>
-            <p>Calendar Settings</p>
-            <h2>Schedule Display</h2>
-          </div>
-
-          <button type="button" onClick={onClose}>
-            ×
-          </button>
-        </header>
-
-        <div className="nhlcal-settings-summary">
-          <article>
-            <span>Current Date</span>
-            <strong>{formatLongDate(currentDate)}</strong>
-          </article>
-
-          <article>
-            <span>Loaded League Games</span>
-            <strong>{totalGames}</strong>
-          </article>
-
-          <article>
-            <span>{getTeamAbbreviation(activeTeam)} Games</span>
-            <strong>{teamGames}</strong>
-          </article>
-
-          <article>
-            <span>Special Events</span>
-            <strong>{totalEvents}</strong>
-          </article>
-
-          <article>
-            <span>Critical Events</span>
-            <strong>{criticalEvents}</strong>
-          </article>
-        </div>
-      </section>
-    </div>
-  );
-}
 
 function TeamInitialBadge({ team, size = "small" }) {
   const abbr = getTeamAbbreviation(team);
@@ -5205,6 +3416,10 @@ function normalizeGames(rootState, allTeams) {
 
   const uniqueRaw = [];
   const seen = new Set();
+  // The same game arrives from several lists, some without an id or team names. Two clubs
+  // meet at most once a day, so date + clubs is the game; fill what the first copy lacks.
+  const byClubs = new Map();
+  const scored = (g) => g?.home_score != null || g?.homeScore != null || g?.home_goals != null;
 
   candidates.forEach((g, index) => {
     const dt = toISODate(g?.date || g?.game_date || g?.gameDate || g?.day || g?.start_date || "");
@@ -5217,6 +3432,16 @@ function normalizeGames(rootState, allTeams) {
 
     if (seen.has(key)) return;
     seen.add(key);
+    const clubs = dt && hid && aid ? `${dt}|${hid}|${aid}` : "";
+    if (clubs && byClubs.has(clubs)) {
+      const at = byClubs.get(clubs);
+      const [base, extra] = scored(g) && !scored(uniqueRaw[at]) ? [g, uniqueRaw[at]] : [uniqueRaw[at], g];
+      const merged = { ...base };
+      Object.entries(extra).forEach(([k, v]) => { if (merged[k] == null || merged[k] === "") merged[k] = v; });
+      uniqueRaw[at] = merged;
+      return;
+    }
+    if (clubs) byClubs.set(clubs, uniqueRaw.length);
     uniqueRaw.push(g);
   });
 
@@ -5946,11 +4171,38 @@ function buildGamePreview(
     });
   }
 
+  // Both clubs side by side, in the same away / home order as the logos above them.
+  const sideIsHome = isSameTeam(previewSideTeam, homeTeam);
+  const compare = [];
+  const perGame = (bundle, key) => (isVerifiedGoalMetric(bundle, key) && bundle.gp > 0 ? bundle[key].value / bundle.gp : null);
+  const addCompare = (name, side, other, show, lowWins = false) => {
+    if (side === null || other === null) return;
+    const [away, home] = sideIsHome ? [other, side] : [side, other];
+    const same = show(away) === show(home);
+    compare.push({ name, away: show(away), home: show(home), better: same ? "" : (away > home) !== lowWins ? "away" : "home" });
+  };
+  addCompare("Goals a game", perGame(activeBundle, "goalsFor"), perGame(oppBundle, "goalsFor"), (v) => v.toFixed(2));
+  addCompare("Goals against", perGame(activeBundle, "goalsAgainst"), perGame(oppBundle, "goalsAgainst"), (v) => v.toFixed(2), true);
+  if (isVerifiedSpecialTeamsBundle(activeBundle) && isVerifiedSpecialTeamsBundle(oppBundle)) {
+    addCompare("Power play", activeBundle.ppPct, oppBundle.ppPct, formatPercentLoose);
+    addCompare("Penalty kill", activeBundle.pkPct, oppBundle.pkPct, formatPercentLoose);
+  }
+  const goalies = [activeGoalie, opponentGoalie].map((name) => (isVerifiedGoalieLabel(name) ? name : ""));
+  if (goalies[0] || goalies[1]) {
+    const [away, home] = sideIsHome ? [goalies[1], goalies[0]] : goalies;
+    compare.push({ name: "Goalie", away: away || "Not set", home: home || "Not set", better: "" });
+  }
+  const history = [];
+  if (isVerifiedMeetingLabel(lastMeeting)) history.push(`Last meeting: ${lastMeeting}`);
+  if (isVerifiedSeriesLabel(series)) history.push(`Season series: ${series}`);
+
   return {
     game,
     homeTeam,
     awayTeam,
     userOpponent,
+    compare,
+    history,
     isUserTeamGame: isUserTeamGame && userInGame,
     previewLabel: isUserTeamGame && userInGame ? "Game Preview" : "League Game Preview",
     venue,
@@ -6063,96 +4315,7 @@ function sortGamesByDate(a, b) {
   return String(a?.time || "").localeCompare(String(b?.time || ""));
 }
 
-function buildCalendarInsights(diagnostics, activeTeam, standings, games, selectedDayEvents = EMPTY_ARRAY) {
-  const insights = [];
 
-  const criticalEvents = selectedDayEvents.filter((event) => String(event.priority || "").toUpperCase() === "CRITICAL");
-  const highEvents = selectedDayEvents.filter((event) => String(event.priority || "").toUpperCase() === "HIGH");
-
-  if (criticalEvents.length) {
-    insights.push({
-      icon: "!",
-      title: `${criticalEvents.length} critical calendar event${criticalEvents.length === 1 ? "" : "s"} on selected date.`,
-    });
-  } else if (highEvents.length) {
-    insights.push({
-      icon: "★",
-      title: `${highEvents.length} major league event${highEvents.length === 1 ? "" : "s"} attached to selected date.`,
-    });
-  }
-
-  if (diagnostics.backToBacks > 0) {
-    insights.push({
-      icon: "!",
-      title: `${diagnostics.backToBacks} back-to-back set${diagnostics.backToBacks === 1 ? "" : "s"} demand goalie rotation planning.`,
-    });
-  } else {
-    insights.push({
-      icon: "✓",
-      title: "No loaded back-to-back sets in the visible team schedule.",
-    });
-  }
-
-  if (diagnostics.nextTenDivisionOpponents > 0) {
-    insights.push({
-      icon: "+",
-      title: `${diagnostics.nextTenDivisionOpponents} of the next 10 are divisional matchups.`,
-    });
-  }
-
-  if (diagnostics.nextTenTopOpponents > 0) {
-    insights.push({
-      icon: "↯",
-      title: `${diagnostics.nextTenTopOpponents} upcoming games are against high point-percentage teams.`,
-    });
-  }
-
-  const row = findStandingForTeam(standings, activeTeam);
-
-  if (row && row.pointPct < 0.45) {
-    insights.push({
-      icon: "⌁",
-      title: "Current standings pace is below playoff range. Upcoming home games matter.",
-    });
-  } else if (row && row.pointPct >= 0.6) {
-    insights.push({
-      icon: "◎",
-      title: "Strong standings pace. Manage fatigue without chasing every matchup.",
-    });
-  }
-
-  if (!insights.length) {
-    insights.push({
-      icon: "◌",
-      title: "Schedule profile is neutral based on currently loaded data.",
-    });
-  }
-
-  return insights.slice(0, 3);
-}
-
-function buildLeagueStateRows(games, currentDate, activeTeam) {
-  const today = toISODate(currentDate || new Date());
-
-  return games
-    .filter((game) => toISODate(game.date) === today)
-    .sort((a, b) => {
-      const aUser = isTeamGame(a, activeTeam);
-      const bUser = isTeamGame(b, activeTeam);
-
-      if (aUser && !bUser) return -1;
-      if (!aUser && bUser) return 1;
-
-      return String(a.time || "").localeCompare(String(b.time || ""));
-    })
-    .map((game) => ({
-      id: game.id,
-      away: getTeamAbbreviation(game.awayTeam),
-      home: getTeamAbbreviation(game.homeTeam),
-      time: isCompletedGame(game) ? getScoreLine(game) : normalizeGameTime(game.time),
-      involvesUserTeam: isTeamGame(game, activeTeam),
-    }));
-}
 
 function calculateHomeRoadRecord(games, activeTeam, type, currentDate) {
   const filtered = games.filter((game) => {
@@ -6405,10 +4568,11 @@ function getLastMeetingLabel(previousTeamGame, activeTeam, opponent) {
   if (!opponent) return getScoreLine(previousTeamGame);
 
   const result = getGameResult(previousTeamGame, activeTeam);
-  const score = getScoreLine(previousTeamGame);
+  // The club's own goals first, so a win reads 4-2 and not 2-4.
+  const score = `${getTeamScoreFromGame(previousTeamGame, activeTeam)}-${getOpponentScoreFromGame(previousTeamGame, activeTeam)}`;
   const date = formatMonthDay(previousTeamGame.date);
 
-  return `${date} · ${result} ${score}`;
+  return `${date}, ${result} ${score}`;
 }
 
 function getSeasonSeriesLabel(game, activeTeam, opponent) {
@@ -6638,10 +4802,6 @@ function getGameResult(game, activeTeam) {
   return "—";
 }
 
-function getGameResultLabel(game, activeTeam) {
-  if (!isCompletedGame(game)) return normalizeGameTime(game?.time || game?.start_time || game?.startTime);
-  return `${getGameResult(game, activeTeam)} ${getScoreLine(game)}`;
-}
 
 function getTeamScoreFromGame(game, team) {
   if (!game || !team || !isCompletedGame(game)) return null;
@@ -6747,10 +4907,6 @@ function getTeamDisplayName(team) {
   );
 }
 
-function getTeamCity(team) {
-  if (!team || typeof team !== "object") return "";
-  return team.city || team.location || team.market || team.region || "";
-}
 
 function lookupNhlAbbrFromLabel(label) {
   const raw = String(label || "")
@@ -6907,152 +5063,15 @@ function isSameTeamIdentifier(identifier, team) {
   return id === teamId || id === abbr || id === name;
 }
 
-function getPlayerName(player) {
-  if (!player) return "Player";
-  if (typeof player === "string") return player;
 
-  return (
-    player.name ||
-    player.player_name ||
-    player.full_name ||
-    player.fullName ||
-    `${player.first_name || player.firstName || ""} ${player.last_name || player.lastName || ""}`.trim() ||
-    "Player"
-  );
-}
 
-function getPlayerPosition(player) {
-  if (!player || typeof player !== "object") return "—";
-  return player.position || player.pos || player.primary_position || player.primaryPosition || "—";
-}
 
-function getPlayerGoals(player) {
-  return Math.max(
-    0,
-    firstNumber(
-      player?.goals,
-      player?.g,
-      player?.stats?.goals,
-      player?.season_stats?.goals,
-      player?.seasonStats?.goals
-    )
-  );
-}
 
-function getPlayerAssists(player) {
-  return Math.max(
-    0,
-    firstNumber(
-      player?.assists,
-      player?.a,
-      player?.stats?.assists,
-      player?.season_stats?.assists,
-      player?.seasonStats?.assists
-    )
-  );
-}
 
-function getPlayerPoints(player) {
-  const explicit = firstNumberOrNull(
-    player?.points,
-    player?.pts,
-    player?.stats?.points,
-    player?.season_stats?.points,
-    player?.seasonStats?.points
-  );
 
-  if (explicit !== null) {
-    return Math.max(0, Number(explicit));
-  }
 
-  return getPlayerGoals(player) + getPlayerAssists(player);
-}
-function isGoalieRow(player) {
-  const pos = String(player?.position || player?.pos || "").toUpperCase();
 
-  if (pos === "G" || pos === "GOALIE") return true;
 
-  return Boolean(
-    player?.is_goalie ||
-      player?.stat_type === "goalie" ||
-      player?.save_pct !== undefined ||
-      player?.gaa !== undefined ||
-      player?.shots_against !== undefined
-  );
-}
-
-function getGoalieSavePct(player) {
-  const raw = firstNumberOrNull(
-    player?.save_pct,
-    player?.savePct,
-    player?.sv_pct,
-    player?.stats?.save_pct,
-    player?.season_stats?.save_pct
-  );
-
-  if (raw === null) return 0;
-
-  const n = Number(raw);
-  if (!Number.isFinite(n)) return 0;
-
-  return n > 1 ? n / 100 : n;
-}
-
-function getGoalieGAA(player) {
-  return firstNumber(
-    player?.gaa,
-    player?.goals_against_average,
-    player?.stats?.gaa,
-    player?.season_stats?.gaa
-  );
-}
-function getPlayerGamesPlayed(player) {
-  return Math.max(
-    0,
-    firstNumber(
-      player?.gp,
-      player?.games_played,
-      player?.gamesPlayed,
-      player?.stats?.gp,
-      player?.season_stats?.gp,
-      player?.seasonStats?.gp
-    )
-  );
-}
-
-function getPlayerPointsPerGame(player) {
-  const gp = getPlayerGamesPlayed(player);
-  if (!gp) return 0;
-  return getPlayerPoints(player) / gp;
-}
-
-function getPotentialScore(player) {
-  const raw = player?.potential_score || player?.potentialScore || player?.overall || player?.ovr || player?.rating;
-
-  if (Number.isFinite(Number(raw))) return Number(raw);
-
-  const grade = String(player?.potential || player?.ceiling || player?.grade || "").toUpperCase();
-
-  if (grade.includes("A+")) return 98;
-  if (grade.includes("A")) return 92;
-  if (grade.includes("B+")) return 86;
-  if (grade.includes("B")) return 80;
-  if (grade.includes("C+")) return 74;
-  if (grade.includes("C")) return 68;
-  if (grade.includes("D")) return 60;
-
-  return 0;
-}
-
-function formatPointPct(value, gp) {
-  if (gp != null && Number(gp) === 0) return "—";
-
-  const number = Number(value);
-  if (!Number.isFinite(number)) return "—";
-  if (number <= 0) return ".000";
-
-  return number.toFixed(3).replace(/^0/, "");
-}
 
 function formatSavePct(value) {
   const number = Number(value);
@@ -7076,20 +5095,6 @@ function formatPercentLoose(value) {
   return `${number.toFixed(1)}%`;
 }
 
-function formatMoney(value) {
-  const number = Number(value);
-  if (!Number.isFinite(number)) return "—";
-
-  if (Math.abs(number) >= 1000000) {
-    return `$${(number / 1000000).toFixed(1)}M`;
-  }
-
-  if (Math.abs(number) >= 1000) {
-    return `$${(number / 1000).toFixed(1)}K`;
-  }
-
-  return `$${number.toLocaleString()}`;
-}
 
 
 function toDateObject(value) {
@@ -7162,12 +5167,6 @@ function formatMonthDay(value) {
   return `${MONTH_NAMES[date.getMonth()].slice(0, 3)} ${date.getDate()}`;
 }
 
-function formatMonthYear(value) {
-  const date = toDateObject(value);
-  if (!date) return "Month";
-
-  return `${MONTH_NAMES[date.getMonth()]} ${date.getFullYear()}`;
-}
 
 function normalizeGameTime(value) {
   // Terminal fallback for scheduled games with no broadcast time in backend payload (see GAME TIME DIAGNOSIS above).
@@ -7400,7 +5399,12 @@ export function SeasonHubScreen() {
     [busy, load, mergeFranchiseState]
   );
 
-  const go = (target) => {
+  const go = (target, tab) => {
+    if (target === "gm_office") {
+      try { sessionStorage.setItem("gmo-tab", tab || "today"); } catch { /* opens on Today */ }
+      setScreen?.(SCREENS.GM_OFFICE);
+      return;
+    }
     if (target === "cba") { document.getElementById("shub-cba")?.scrollIntoView({ block: "nearest" }); return; }
     setScreen?.(HUB_TARGETS[target] || SCREENS.CALENDAR);
   };
@@ -7483,7 +5487,7 @@ export function SeasonHubScreen() {
                 <li key={`${d.kind}-${d.storyline_id || i}`} className={`shub-decision is-u${d.urgency || 1}`}>
                   <div className="shub-decision__top">
                     <b>{d.label}</b>
-                    <button type="button" className="shub-link" onClick={() => go(d.target)}>
+                    <button type="button" className="shub-link" onClick={() => go(d.target, d.tab)}>
                       Open
                     </button>
                   </div>

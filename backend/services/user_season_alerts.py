@@ -44,6 +44,20 @@ def _iso_for(session: Any, idx: int) -> str:
     return ""
 
 
+def _story_day(ev: Dict[str, Any], today_iso: str) -> str:
+    """"Since Nov 12" for the hub row; blank when the stamp is missing or later than today."""
+    iso = str(ev.get("calendar_iso") or "")[:10]
+    if len(iso) != 10 or (today_iso and iso > today_iso[:10]):
+        return ""
+    try:
+        from datetime import date
+
+        d = date.fromisoformat(iso)
+    except ValueError:
+        return ""
+    return f"Since {d:%b} {d.day}"
+
+
 def _user_team(session: Any) -> Any:
     by_id = getattr(session, "team_by_id", None) or {}
     uid = getattr(session, "user_team_id", None)
@@ -207,6 +221,13 @@ def _suspension_watch(session: Any) -> None:
                     if r["player_id"] in mine:
                         entry.update({"group": r["group"], "unit_id": r["unit_id"], "slot": r["slot"], "label": r["label"]})
                         break
+                if not entry.get("slot"):
+                    # The pregame check already took the player off the sheet: use the spot it noted.
+                    noted = getattr(session, "_suspended_from_slot", None) or {}
+                    entry.update(next((noted[i] for i in mine if i in noted), {}))
+                    if entry.get("slot"):
+                        holder = next((r["player_id"] for r in rows if (r["group"], r["unit_id"], r["slot"]) == (entry["group"], entry["unit_id"], entry["slot"])), "")
+                        entry["replacement"] = next((player_name(q) for q in roster if holder and holder in _ids_of(q)), None)
             watch[key] = entry
             changed = True
             # Take him out of the lineup now and dress the best available replacement.
@@ -229,12 +250,20 @@ def _suspension_watch(session: Any) -> None:
                 getattr(p, "_conduct_incident_id", None)
             )
             what = "placed on leave" if leave else "suspended"
+            from app.sim_engine.franchise.conduct_incidents import suspension_story
+
+            why = suspension_story(session, p)
+            if not why["reason"]:
+                why = {"reason": str(getattr(p, "_conduct_reason", "") or getattr(p, "_unavailable_reason", "") or ""), "detail": ""}
             span = f" for {games} game{'s' if games != 1 else ''}" if games > 0 else ""
             slot_txt = (
-                f" {entry['replacement']} takes his spot at {entry['label']}."
+                f" {entry['replacement']} takes over at {entry['label']}."
                 if entry.get("replacement") and entry.get("label")
-                else (f" His spot at {entry['label']} has been filled." if entry.get("label") else "")
+                else (f" The spot at {entry['label']} has been filled." if entry.get("label") else "")
             )
+            if games <= 1 and getattr(p, "_house_sit", False):
+                p._house_sit = False                     # the GM sat him himself, a minute ago
+                continue
             _popup(
                 session,
                 f"gm_susp:{key}:{_season(session)}:{int(getattr(session, 'calendar_cursor', 0) or 0)}",
@@ -242,9 +271,15 @@ def _suspension_watch(session: Any) -> None:
                     "source_label": "Discipline",
                     "theme": "warning",
                     "headline": f"{entry['name']} {what}{span}",
+                    "facts": [f for f in (
+                        {"label": "Why", "value": why["reason"]},
+                        {"label": "Out", "value": span.replace(" for ", "")},
+                        {"label": "Cap", "value": "His cap hit comes off your books" if getattr(p, "_unavailable_long", False) else "His cap hit still counts"},
+                    ) if f["value"]],
                     "body": (
-                        f"{entry['name']} has been {what}{span} and cannot dress.{slot_txt} "
-                        "He returns to his line automatically when he is eligible again."
+                        (f"{why['detail']} " if why["detail"] else "")
+                        + f"They cannot dress until it ends.{slot_txt} "
+                        "Your lines take them back in the same spot on their own."
                     ),
                     "player_id": str(getattr(p, "id", "") or ""),
                     "player_name": entry["name"],
@@ -258,6 +293,8 @@ def _suspension_watch(session: Any) -> None:
             label = None
             try:
                 label = _restore_returning_player(session, p, entry)
+                noted = dict(getattr(session, "_suspended_from_slot", None) or {})
+                session._suspended_from_slot = {k: v for k, v in noted.items() if k not in _ids_of(p)}
             except Exception:
                 log.exception("suspension return lineup restore failed")
             name = entry.get("name") or player_name(p)
@@ -271,7 +308,7 @@ def _suspension_watch(session: Any) -> None:
                     "body": (
                         f"{name} is eligible again and is back in the lineup at {label}."
                         if label
-                        else f"{name} is eligible again. Every slot of his position is taken, so slot him back in Edit Lines."
+                        else f"{name} is eligible again. Every spot at that position is taken, so put them back in Edit Lines."
                     ),
                     "player_id": str(getattr(p, "id", "") or ""),
                     "player_name": name,
@@ -626,7 +663,7 @@ def _pressure_watch(session: Any) -> None:
 
 _MILESTONE_TAGS = (
     ("world_juniors", "World Juniors"), ("winter_classic", "Winter Classic"), ("allstar_break", "All-Star break"),
-    ("heritage_classic", "Heritage Classic"), ("four_nations", "4 Nations"), ("olympics", "Olympic break"),
+    ("heritage_classic", "Heritage Classic"), ("four_nations", "4 Nations"), ("world_cup", "World Cup"), ("olympics", "Olympic break"),
     ("playoff_race", "Playoff race heats up"), ("round_one_window", "Playoffs begin"),
     ("cup_final_window", "Stanley Cup Final"), ("draft_window", "Entry Draft"),
 )
@@ -726,6 +763,7 @@ def build_season_hub(session: Any) -> Dict[str, Any]:
                               "options": story_opts.get(e["storyline_id"], [])})
     except Exception:
         log.debug("hub drama rows failed", exc_info=True)
+    today_iso = _iso_for(session, max(0, int(getattr(session, "calendar_cursor", 0) or 0)))
     for ev in list(getattr(session, "storyline_events", None) or [])[-200:]:
         if not isinstance(ev, dict) or not ev.get("requires_action"):
             continue
@@ -733,7 +771,7 @@ def build_season_hub(session: Any) -> Dict[str, Any]:
         if sid in seen or str(ev.get("status") or "") == "resolved" or str(ev.get("team_id") or uid) != uid:
             continue
         seen.add(sid)
-        decisions.append({"kind": "story", "label": str(ev.get("headline") or "Story needs a decision"), "detail": str(ev.get("calendar_iso") or ""),
+        decisions.append({"kind": "story", "label": str(ev.get("headline") or "Story needs a decision"), "detail": _story_day(ev, today_iso),
                           "target": "storylines", "urgency": 2, "storyline_id": sid, "options": story_opts.get(sid, [])})
     for d in list(getattr(session, "pending_decisions", None) or []):
         if isinstance(d, dict):
@@ -755,6 +793,15 @@ def build_season_hub(session: Any) -> Dict[str, Any]:
     if dlm and dlm["days_away"] is not None and 0 <= dlm["days_away"] <= 10:
         decisions.append({"kind": "deadline", "label": "Trade deadline approaching",
                           "detail": "Today" if dlm["days_away"] == 0 else f"{dlm['days_away']} days left to buy or sell", "target": "tradehub", "urgency": 2})
+    try:
+        from services.office_today import payload as office_today
+
+        for r in office_today(session)["must"][:4]:
+            left = r["days"]
+            decisions.append({"kind": "office", "label": r["title"], "tab": r["tab"], "target": "gm_office", "urgency": 3 if left is not None and left <= 1 else 2 if left is not None and left <= 5 else 1,
+                              "detail": r["text"] + ("" if left is None else " Last day." if left <= 0 else f" {left} day{'s' if left != 1 else ''} left.")})
+    except Exception:
+        pass
     popups = len(list(getattr(session, "pending_ui_popups", None) or []))
     if popups:
         decisions.append({"kind": "alerts", "label": f"{popups} unread alert{'s' if popups != 1 else ''}", "detail": "Breaking news and GM alerts",
@@ -1043,7 +1090,7 @@ def _league_wire_watch(session: Any) -> None:
                 "source_label": "League Wire",
                 "title": "LEAGUE WIRE",
                 "headline": f"{abbr}: {name} out about {int(row.get('games') or 0)} games",
-                "summary": f"{name} ({ovr:.0f} OVR) is hurt. {abbr} may look for help before the deadline, and the race around them just changed.",
+                "summary": f"{name} ({ovr:.0f} OVR) {str(row.get('cause') or 'is hurt')}. " + (f"{row['injury_type']}. " if row.get("cause") else "") + f"{abbr} may look for help before the deadline, and the race around them just changed.",
                 "impact_lines": [f"{name} · {ovr:.0f} OVR · {abbr}", f"Out about {int(row.get('games') or 0)} games"],
                 "theme": "info",
                 "actions": [{"id": "tradehub", "label": "Open Trade Hub"}, {"id": "standings", "label": "Standings"}],
@@ -1206,7 +1253,7 @@ def _weekly_report(session: Any, since: int, day: int, league_lines: List[str], 
             rank = conf.index(me) + 1
             gp = max(1, int(me.get("gp") or 1))
             you["standing"] = {"rank": rank, "conference": me.get("conference"), "pts": int(me.get("pts") or 0), "gp": gp,
-                               "pace": int(round(int(me.get("pts") or 0) / gp * 82)),
+                               "pace": int(round(int(me.get("pts") or 0) / gp * int(getattr(session, "games_per_team_schedule", 84) or 84))),
                                "cut_gap": (int(me.get("pts") or 0) - int(conf[7].get("pts") or 0)) if len(conf) >= 8 else None}
         top3 = [{"name": _team_name(session, r["team_id"]), "pts": int(r.get("pts") or 0)} for r in rows[:3]]
     except Exception:

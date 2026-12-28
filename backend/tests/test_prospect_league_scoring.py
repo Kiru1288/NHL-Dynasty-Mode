@@ -122,7 +122,7 @@ def test_ncaa_and_shl_not_inflated_like_chl():
         p = _prospect(pid=f"cmp-{i}", ovr=0.50)
         chl_ppgs.append(generate_prospect_scoring_line(p, "CHL_WHL", rng=rng)["ppg"])
         ncaa_ppgs.append(generate_prospect_scoring_line(p, "NCAA", rng=rng)["ppg"])
-        shl_ppgs.append(generate_prospect_scoring_line(p, "EU_J_SHL", rng=rng)["ppg"])
+        shl_ppgs.append(generate_prospect_scoring_line(p, "SHL", rng=rng)["ppg"])
     assert max(chl_ppgs) > max(ncaa_ppgs) + 0.25
     assert max(ncaa_ppgs) > max(shl_ppgs) + 0.15
 

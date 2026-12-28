@@ -390,9 +390,9 @@ def trade_advice(view: LiveView, slots: Dict[str, Any], ctx: Dict[str, Any]) -> 
     if st:
         rank = int(st.get("league_rank") or st.get("rank") or 0)
         if rank and rank >= 22:
-            sell += 1; notes.append(f"Team is {rank}th in the league, a seller's position.")
+            sell += 1; notes.append(f"Team is number {rank} in the league, a seller's position.")
         elif rank and rank <= 8:
-            keep += 1; notes.append(f"Team is {rank}th in the league, a contender keeps its core.")
+            keep += 1; notes.append(f"Team is number {rank} in the league, a contender keeps its core.")
     verdict = "Keep him" if keep > sell else ("Shop him" if sell > keep else "Only move him for a clear win")
     return _answer(f"{verdict}: {r['name']} ({r['age']}, {r['ovr']:.0f}/{r['pot']:.0f}, {_money(c['cap_hit_m'])} x {c['years_left']}y).",
                    analysis=notes or ["Nothing strongly pushes either way."], rows=[r], extra=("cap", "status", "pts"),

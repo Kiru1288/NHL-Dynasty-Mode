@@ -42,4 +42,6 @@ def scoring_env(is_defense: bool = False) -> float:
     env = knob("scoring_env", 1.0)
     if is_defense:
         env *= knob("defense_scoring_env", 1.0)
-    return max(0.6, min(1.6, env))
+    # Same range the sliders can reach. A 0.6-1.6 clamp here meant a maxed scoring
+    # slider still inflated ratings even with era adjustment on.
+    return max(0.15, min(4.0, env))

@@ -18,9 +18,11 @@ from __future__ import annotations
 import json
 import logging
 import os
+import socket
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -86,6 +88,25 @@ def save_config(enabled: Optional[bool] = None, model: Optional[str] = None) -> 
 
 
 # --------------------------------------------------------------------------- ollama
+def _local_port_closed(url: str) -> bool:
+    """True when ``url`` is on this machine and nothing listens there.
+
+    Windows retries a refused loopback connection for about two seconds, so asking for the
+    status without Ollama running stalled the screen. A live local server answers at once."""
+    parts = urllib.parse.urlsplit(url)
+    host = (parts.hostname or "").lower()
+    if host not in ("127.0.0.1", "localhost", "::1"):
+        return False
+    port = parts.port or (443 if parts.scheme == "https" else 80)
+    for addr in (("127.0.0.1", "::1") if host == "localhost" else (host,)):
+        try:
+            with socket.create_connection((addr, port), timeout=0.25):
+                return False
+        except OSError:
+            continue
+    return True
+
+
 def _http(url: str, payload: Optional[Dict[str, Any]] = None, timeout: float = 5.0) -> Dict[str, Any]:
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
     req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"}, method="POST" if data else "GET")
@@ -111,6 +132,8 @@ def status(force: bool = False) -> Dict[str, Any]:
         out["reason"] = "Turned off — PuckGPT is using the classic engine."
     else:
         try:
+            if _local_port_closed(cfg["url"]):
+                raise ConnectionError("Ollama is not listening")
             tags = _http(f"{cfg['url']}/api/tags", timeout=2.5)
             out["ollama"] = True
             names = [str(m.get("name") or m.get("model") or "") for m in tags.get("models") or []]

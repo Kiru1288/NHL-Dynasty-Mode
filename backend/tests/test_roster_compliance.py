@@ -52,6 +52,29 @@ def _team(roster=None, ahl=None):
 
 
 class RosterComplianceUnitTests(unittest.TestCase):
+    def test_recall_after_ir_or_send_down(self):
+        from services.roster_moves import available_roster_moves, execute_roster_move
+        from services.roster_compliance import iter_active_nhl_roster
+        from unittest.mock import patch
+
+        team = _team([_player(str(i)) for i in range(23)], [_player("call", buried=True)])
+        team.roster.extend([_player("ir", on_ir=True), _player("ltir", on_ltir=True), _player("retired", retired=True)])
+        team.injured_reserve = [team.roster[0]]
+        session = types.SimpleNamespace(user_team_id="OTT", team_by_id={"OTT":team},
+                                        sim=types.SimpleNamespace(league=types.SimpleNamespace(teams=[team])))
+        body = {"player_id":"call", "action":"call_up_ahl"}
+        self.assertTrue(available_roster_moves(session, "call")["actions"][0]["enabled"])
+        with patch("services.contract_economy.sync_team_cap_fields"), patch("services.roster_moves._sync_lineup_after_move"), patch("services.contract_economy.is_waiver_required_for_assignment", return_value=False):
+            self.assertTrue(execute_roster_move(session, body)["ok"])
+            self.assertEqual(len(iter_active_nhl_roster(team)), 23)
+            team.injured_reserve.clear()
+            self.assertTrue(execute_roster_move(session, {"player_id":"call","action":"send_down_ahl"})["ok"])
+            self.assertFalse(available_roster_moves(session,"call")["actions"][0]["enabled"])
+            self.assertFalse(execute_roster_move(session, body)["ok"])
+            self.assertTrue(execute_roster_move(session, {"player_id":"2","action":"send_down_ahl"})["ok"])
+            self.assertTrue(execute_roster_move(session, body)["ok"])
+            self.assertEqual(len(iter_active_nhl_roster(team)), 23)
+
     def test_position_enum_unwrap(self):
         from app.sim_engine.entities.player import Position
         from services.roster_compliance import position_code, position_bucket

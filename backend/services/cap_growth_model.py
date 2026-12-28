@@ -24,7 +24,9 @@ from typing import Any, Dict, List, Optional
 
 TV_DEAL_TERM = 10
 GROWTH_MIN = -0.035
-GROWTH_MAX = 0.10
+GROWTH_MAX = 0.07
+#: Raw factor growth above this is damped (HRR split / escrow), see compute_cap_growth.
+HRR_DAMP_FROM = 0.045
 
 #: User choices at a TV negotiation (applied for the next decade).
 TV_DEAL_OPTIONS: Dict[str, Dict[str, Any]] = {
@@ -273,7 +275,7 @@ def compute_cap_growth(
         # Deal expired and the user has not signed yet: project on a stopgap rollover.
         # (Auto-signed at the cap rollover if the user never chooses.)
         _factor(rows, "tv_expired", "National TV deal expired", -0.004,
-                "No new national deal signed yet - negotiate it in the Cap Ledger.", "media")
+                "No new national deal signed yet - vote on it at the Negotiation Table.", "media")
     esc = _f(st.get("escalator"), 0.006) * (0.5 if pending_tv else 1.0)
     phase_mult = 1.15 if dy <= 3 else (1.0 if dy <= 7 else 0.75)
     _factor(rows, "tv_escalator", "National TV deal escalator", esc * phase_mult,
@@ -344,14 +346,25 @@ def compute_cap_growth(
                 "governance")
     elif last_pct < 0.0 and raw < 0.02:
         _factor(rows, "smoothing", "Cap smoothing", 0.006, "League cushions a second weak year.", "governance")
-    growth = _clamp(sum(r["impact_pct"] for r in rows) / 100.0, GROWTH_MIN, GROWTH_MAX)
+    # The cap tracks Hockey-Related Revenue under a 50/50 split with an escrow
+    # buffer, so only part of a big revenue year reaches the upper limit. Without
+    # this the factors summed to 7-8% almost every year (cap $127.5M -> $159.5M in
+    # three seasons) and payrolls could not keep up. Real growth runs ~3-6%.
+    # The Board / commissioner adjustment is a rule, not revenue: it is not split or damped.
+    board = float(gov_growth_pts or 0.0) / 100.0
+    raw_now = sum(r["impact_pct"] for r in rows) / 100.0 - board
+    if raw_now > HRR_DAMP_FROM:
+        _factor(rows, "hrr_split", "50/50 revenue split and escrow buffer", -(raw_now - HRR_DAMP_FROM) * 0.6,
+                "Only part of a big revenue year reaches the cap: players and owners split HRR 50/50 "
+                "and the league holds back an escrow cushion.", "governance")
+    growth = _clamp(sum(r["impact_pct"] for r in rows) / 100.0, GROWTH_MIN + min(0.0, board), GROWTH_MAX + max(0.0, board))
     ups = sorted((r for r in rows if r["direction"] == "up" and r["key"] != "hrr_trend"), key=lambda r: -r["impact_pct"])
     downs = sorted((r for r in rows if r["direction"] == "down"), key=lambda r: r["impact_pct"])
     if growth < 0:
         headline = "The cap goes DOWN: " + ", ".join(r["label"].lower() for r in downs[:2]) + "."
     elif growth < 0.02:
         headline = "The cap barely moves: " + ", ".join(r["label"].lower() for r in downs[:2]) + " offset revenue growth."
-    elif growth >= 0.065:
+    elif growth >= 0.055:
         headline = "Big cap jump: " + ", ".join(r["label"].lower() for r in ups[:2]) + "."
     else:
         lead = ups[:1] + downs[:1]

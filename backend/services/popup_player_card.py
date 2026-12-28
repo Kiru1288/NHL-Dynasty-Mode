@@ -415,6 +415,18 @@ def _tail(card: Dict[str, Any], session: Any, fs: Any, pid: str, pos: str, playe
     return card
 
 
+def _face_of(session: Any, pid: str) -> Dict[str, Any]:
+    """His photo, so the popup shows the same man as the roster does."""
+    from services.trade_trees import _face
+
+    for t in (getattr(session, "team_by_id", None) or {}).values():
+        for level in ("roster", "ahl_roster", "prospect_pool"):
+            for p in getattr(t, level, None) or []:
+                if str(getattr(p, "id", "")) == pid:
+                    return _face(p)
+    return {}
+
+
 def enrich_popups(session: Any, pops: List[Dict[str, Any]], limit: int = 12) -> List[Dict[str, Any]]:
     """Attach a player card to the first few popups that name a player (cached on the popup)."""
     out = []
@@ -428,5 +440,8 @@ def enrich_popups(session: Any, pops: List[Dict[str, Any]], limit: int = 12) -> 
                 logger.debug("popup card failed", exc_info=True)
                 card = None
             p["player_card"] = card or {}
+            if not p.get("nhl_headshot_url") and not p.get("avatar_seed"):
+                face = _face_of(session, str(p.get("player_id")))
+                p.update({k: v for k, v in face.items() if k not in p})
         out.append(p)
     return out

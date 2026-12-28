@@ -816,14 +816,14 @@ def _player_age(player: Any) -> int:
 def safe_get_psych(player: Any) -> Dict[str, float]:
     psych = getattr(player, "psych", None)
     if psych is None:
-        return {"morale": 0.5, "confidence": 0.5, "role_satisfaction": 0.5}
+        return {"morale": 0.80, "confidence": 0.5, "role_satisfaction": 0.5}
 
     conf = getattr(psych, "confidence", None)
     if conf is None:
         conf = getattr(psych, "confidence_level", 0.5)
 
     return {
-        "morale": clamp(_to_num(getattr(psych, "morale", 0.5), 0.5), 0.0, 1.0),
+        "morale": clamp(_to_num(getattr(psych, "morale", 0.80), 0.80), 0.0, 1.0),
         "confidence": clamp(_to_num(conf, 0.5), 0.0, 1.0),
         "role_satisfaction": clamp(_to_num(getattr(psych, "role_satisfaction", 0.5), 0.5), 0.0, 1.0),
     }

@@ -182,12 +182,33 @@ def _risk(session: Any, p: Any) -> float:
 
 
 # ----------------------------------------------------------------- effects
+#: While an event is being applied, what it really did, in plain words (see _publish).
+_TRACE: Optional[List[str]] = None
+
+
+def _note(text: str) -> None:
+    if _TRACE is not None and text and text not in _TRACE:
+        _TRACE.append(text)
+
+
+#: What the player dossier says for a temporary change in overall.
+_REASON_TEXT = {
+    "hungover": "Out late before a game", "probe": "Betting inquiry", "line rift": "Falling-out on his line",
+    "motivated": "Fired up by a rival", "conditioning": "Failed the fitness test", "distracted": "Distracted off the ice",
+    "healing": "Back from personal leave",
+}
+
+
 def _psych(session: Any, team_id: str, pid: str, effects: Dict[str, Any]) -> None:
     if not effects:
         return
     try:
-        from app.sim_engine.franchise.storyline_engine import _apply_storyline_effects
+        from app.sim_engine.franchise.storyline_engine import _apply_storyline_effects, _effect_summary
 
+        if _TRACE is not None:
+            who = _last(_player_by_id(session, pid)[0]) if pid else ""
+            text = _effect_summary(effects, has_player=bool(pid))
+            _note(f"{who}: {text}" if who else text)
         _apply_storyline_effects(session, str(team_id), str(pid), dict(effects))
     except Exception:
         _swallowed_log.debug("drama psych failed", exc_info=True)
@@ -197,7 +218,8 @@ def _temp_ovr(p: Any, amount: int, games: int, sid: str, reason: str) -> None:
     try:
         from app.sim_engine.franchise.storyline_conduct import apply_temporary_ovr_modifier
 
-        apply_temporary_ovr_modifier(p, source="drama", amount=int(amount), reason=reason,
+        _note(f"{_last(p)}: overall {int(amount):+d} for {int(games)} games")
+        apply_temporary_ovr_modifier(p, source="drama", amount=int(amount), reason=_REASON_TEXT.get(reason, reason),
                                      duration_games=int(games), storyline_id=f"{sid}:{reason[:12]}")
     except Exception:
         _swallowed_log.debug("drama ovr modifier failed", exc_info=True)
@@ -221,6 +243,7 @@ def _scratch(p: Any, games: int) -> int:
         return 0
     cur = int(getattr(p, "_world_conduct_games_remaining", 0) or 0)
     setattr(p, "_world_conduct_games_remaining", max(cur, int(games)))
+    _note(f"{_last(p)} sits {int(games)} game{'s' if int(games) != 1 else ''}")
     return int(games)
 
 
@@ -229,6 +252,7 @@ def _chem(team: Any, a: Any, b: Any, delta: float, form: Optional[float] = None)
         from app.sim_engine.systems import chemistry as C
 
         C._bump_pair_familiarity(a, b, float(delta))
+        _note(f"{_last(a)} and {_last(b)}: chemistry {'up' if delta > 0 else 'down'}")
         if form is not None:
             C._bump_pair_form(a, b, float(form))
         C.invalidate_team_chemistry_cache(team)
@@ -249,7 +273,17 @@ def _promise_minutes(session: Any, pid: str, sid: str) -> None:
 
 def _room(session: Any, team: Any, effects: Dict[str, Any], *, exclude: Tuple[str, ...] = (), share: float = 0.5) -> None:
     """A slice of the room feels it: apply ``effects`` to some of the other players."""
+    global _TRACE
     rng = _rng("droom", _cursor(session), _tid(team))
+    _note("Some teammates: " + ", ".join(f"{k.replace('player_', '')} {v:+d}" for k, v in effects.items()))
+    held, _TRACE = _TRACE, None
+    try:
+        _room_apply(session, team, effects, exclude, share, rng)
+    finally:
+        _TRACE = held
+
+
+def _room_apply(session: Any, team: Any, effects: Dict[str, Any], exclude: Tuple[str, ...], share: float, rng: random.Random) -> None:
     for p in list(getattr(team, "roster", None) or []):
         if _pid(p) in exclude or rng.random() > share:
             continue
@@ -384,18 +418,18 @@ def _ev_social_beef(session: Any, team: Any, p: Any, rng: random.Random, others:
 def _ev_curfew(session: Any, team: Any, p: Any, rng: random.Random, others: List[Any]) -> Optional[Spec]:
     city = str(getattr(team, "city", "") or "town")
     def impact(s: Any, t: Any, c: Dict[str, Any]) -> None:
-        _temp_ovr(p, -4, 2, c["sid"], "hungover")
+        _temp_ovr(p, -2, 2, c["sid"], "hungover")
         _psych(s, _tid(t), _pid(p), {"media_pressure": 3})
     return {
         "type": "drama_curfew", "category": "locker_room", "severity": "medium",
         "headline": f"{_name(p)} spotted at a nightclub hours before game time",
-        "summary": f"Fans posted video of {_name(p)} out in {city} at 3 a.m. the night before a game. He looked it on the ice (-4 for the next 2 games).",
+        "summary": f"Fans posted video of {_name(p)} out in {city} at 3 a.m. the night before a game. He looked it on the ice (-2 for the next 2 games).",
         "pids": [_pid(p)], "impact": impact,
         "options": [
             {"id": "dr_bench", "label": "Healthy scratch next game", "effect_summary": "Sits 1 game · Morale -4 · Team morale +2",
              "effects": {"player_morale": -4}, "act": lambda s, t, c: (_scratch(p, 1), _psych(s, _tid(t), "", {"team_morale": 2}))},
             {"id": "dr_fine", "label": "Fine him", "effect_summary": "Morale -2 · Media -1", "effects": {"player_morale": -2, "media_pressure": -1}, "act": None},
-            {"id": "dr_ignore", "label": "Boys will be boys", "effect_summary": "Morale +1 · He'll do it again",
+            {"id": "dr_ignore", "label": "Let it go", "effect_summary": "Morale +1 · He'll do it again",
              "effects": {"player_morale": 1}, "act": lambda s, t, c: setattr(p, "_drama_repeat_risk", float(getattr(p, "_drama_repeat_risk", 1.0) or 1.0) * 1.8)},
         ],
         "default": "dr_ignore", "cpu_weights": {"dr_bench": 3, "dr_fine": 5, "dr_ignore": 2},
@@ -539,12 +573,11 @@ def _ev_family_emergency(session: Any, team: Any, p: Any, rng: random.Random, ot
 
 
 def _ev_good_deed(session: Any, team: Any, p: Any, rng: random.Random, others: List[Any]) -> Optional[Spec]:
-    deed = rng.choice(["paid off a single mom's grocery bill in line", "spent his day off at the children's hospital",
-                       "pulled a driver out of a car crash on the highway", "bought the whole minor-hockey team new gear"])
+    deed = rng.choice(["spent his day off at the children's hospital", "bought new gear for a local minor-hockey team"])
     return {
         "type": "drama_good_deed", "category": "community", "severity": "low",
-        "headline": f"{_name(p)} goes viral for the right reasons",
-        "summary": f"Video of {_name(p)}: he {deed}. The city loves him.",
+        "headline": f"{_name(p)} gives back to the city",
+        "summary": f"{_name(p)} {deed}. Fans and teammates noticed.",
         "pids": [_pid(p)],
         "impact": lambda s, t, c: (_psych(s, _tid(t), _pid(p), {"player_morale": 4, "player_confidence": 2, "media_pressure": -2}),
                                    _psych(s, _tid(t), "", {"fan_confidence": 3, "team_morale": 1})),
@@ -623,7 +656,7 @@ def _ev_star_feud(session: Any, team: Any, p: Any, rng: random.Random, others: L
     return {
         "type": "drama_star_feud", "category": "rivalry", "severity": "low",
         "headline": f"{_name(p)} and {_name(foe)} trade shots in the media",
-        "summary": f"{_name(foe)} of the {_team_name(opp)} called {_name(p)} \"overrated\" on a podcast. {_last(p)} fired back. Circle the next meeting.",
+        "summary": f"{_name(foe)} of the {_team_name(opp)} called {_name(p)} \"overrated\" in an interview. {_last(p)} fired back. Circle the next meeting.",
         "pids": [_pid(p)],
         "impact": lambda s, t, c: _psych(s, _tid(t), _pid(p), {"player_confidence": 2, "media_pressure": 2}),
         "options": [
@@ -734,32 +767,43 @@ def _ev_holdout(session: Any, team: Any, p: Any, rng: random.Random, others: Lis
         return None
     worth = _fair_value_m(p)
 
+    def _report(player: Any, sid: str) -> None:
+        """He's back in the lineup. A holdout does not dock overall once he's playing."""
+        if getattr(player, "_conduct_incident_id", None):
+            return
+        setattr(player, "_world_conduct_games_remaining", 0)
+        _clear_temp(player, sid)
+
     def impact(s: Any, t: Any, c: Dict[str, Any]) -> None:
-        _temp_ovr(p, -1, 6, c["sid"], "holdout")
+        # He is sitting, not dressing. No overall hit while the holdout is only a story.
+        _scratch(p, 4)
         _psych(s, _tid(t), _pid(p), {"player_morale": -3, "gm_trust": -2, "media_pressure": 2})
 
     def talks(s: Any, t: Any, c: Dict[str, Any]) -> None:
-        _clear_temp(p, c["sid"])
+        _report(p, c["sid"])
         setattr(p, "_holdout_talks_cursor", _cursor(s))
 
     def hold(s: Any, t: Any, c: Dict[str, Any]) -> None:
-        _scratch(p, 2)
+        _scratch(p, 6)
         _psych(s, _tid(t), "", {"team_morale": 1})
         _followup(s, c["sid"], due_days=14, kind="holdout_after", pid=_pid(p), team_id=_tid(t))
+
+    def fine(s: Any, t: Any, c: Dict[str, Any]) -> None:
+        _report(p, c["sid"])
 
     return {
         "type": "drama_holdout", "category": "business", "severity": "medium",
         "headline": f"{_name(p)} skips practice over his contract",
         "summary": (f"{_name(p)} is playing like a ${worth:.1f}M player on a ${cap:.2f}M deal with {yrs} year{'s' if yrs != 1 else ''} left. "
-                    f"His camp says he won't practice until there's a new deal on the table (-1 for about 6 games)."),
+                    f"His camp says he won't dress until there's a new deal on the table. He is scratched, not losing overall while he plays."),
         "pids": [_pid(p)], "impact": impact,
         "options": [
-            {"id": "dr_talks", "label": "Open extension talks now", "effect_summary": "Penalty ends · Morale +4 · Trust in you +4",
+            {"id": "dr_talks", "label": "Open extension talks now", "effect_summary": "He reports · Scratch ends · Morale +4 · Trust in you +4",
              "effects": {"player_morale": 4, "gm_trust": 4}, "act": talks},
-            {"id": "dr_hold", "label": "Hold firm: he honours his deal", "effect_summary": "Sits 2 games · Morale -5 · Room +1 · He may report angry or go public",
+            {"id": "dr_hold", "label": "Hold firm: he honours his deal", "effect_summary": "Stays scratched · Morale -5 · Room +1 · He may report angry or go public",
              "effects": {"player_morale": -5, "gm_trust": -5}, "act": hold},
-            {"id": "dr_fine_holdout", "label": "Fine him for missed practices", "effect_summary": "Morale -3 · Penalty stays",
-             "effects": {"player_morale": -3, "gm_trust": -2}, "act": None},
+            {"id": "dr_fine_holdout", "label": "Fine him for missed practices", "effect_summary": "He reports and plays · Morale -3 · No overall change",
+             "effects": {"player_morale": -3, "gm_trust": -2}, "act": fine},
         ],
         "default": "dr_fine_holdout", "cpu_weights": {"dr_talks": 5, "dr_hold": 3, "dr_fine_holdout": 2},
     }
@@ -857,15 +901,79 @@ def _ev_hometown_hero(session: Any, team: Any, p: Any, rng: random.Random, other
     }
 
 
+# ----------------------------------------------------------------- why it happens
+# Every event needs a cause in the player's or the club's real situation. No cause, no story.
+def _mind(session: Any, p: Any) -> Tuple[Dict[str, Any], Dict[str, Any], Dict[str, Any]]:
+    ent = (getattr(session, "universe_players", None) or {}).get(_pid(p)) or {}
+    return ent.get("state") or {}, ent.get("personality") or {}, ent.get("life") or {}
+
+
+def _n(d: Dict[str, Any], key: str, default: float) -> float:
+    try:
+        return float(d.get(key, default))
+    except (TypeError, ValueError):
+        return default
+
+
+def _rival_in_room(session: Any, team: Any, p: Any) -> Tuple[Optional[Any], float]:
+    """The teammate he gets on with worst, and how tense it is."""
+    rels = (((getattr(session, "universe_locker_rooms", None) or {}).get(_tid(team)) or {}).get("relationships")) or {}
+    me, worst, tension = _pid(p), "", 0.0
+    for rel in rels.values():
+        ids = [str(x) for x in (rel or {}).get("player_ids") or []]
+        if len(ids) == 2 and me in ids and _n(rel, "tension", 0) > tension:
+            worst, tension = next(x for x in ids if x != me), _n(rel, "tension", 0)
+    return next((x for x in list(getattr(team, "roster", None) or []) if _pid(x) == worst), None), tension
+
+
+def _why(session: Any, team: Any, p: Any, kind: str, month: int, skid: int) -> str:
+    """The real reason this could happen to him now, or "" when there is none."""
+    st, pe, life = _mind(session, p)
+    pro, vol, ego = _n(pe, "professionalism", 50), _n(pe, "volatility", 50), _n(pe, "ego", 50)
+    role, morale = _n(st, "role_satisfaction", 55), _n(st, "morale", 60)
+    if kind == "missed_flight":
+        return "He has never been the most careful professional." if pro < 38 else ""
+    if kind == "curfew":
+        if "curfew" not in (getattr(team, "_house_rules", None) or ["curfew"]):
+            return ""                                    # no curfew here to break
+        return "Discipline away from the rink has been an issue for him." if pro < 40 and _age(p) <= 28 and _n(pe, "sociability", 50) >= 50 else ""
+    if kind == "practice_fight":
+        if vol < 58 or _rival_in_room(session, team, p)[1] < 45:
+            return ""
+        return "The two had not been getting along for a while." + (f" The {skid}-game skid did not help." if skid >= 3 else "")
+    if kind == "bench_blowup":
+        return "He has been unhappy with his role for weeks." if role < 42 and vol >= 50 else ""
+    if kind == "captain_callout":
+        return f"The club has dropped {skid} straight." if skid >= 3 else ""
+    if kind == "line_rift":
+        return f"Tempers are short after {skid} losses in a row." if skid >= 3 and vol >= 45 else ""
+    if kind == "agent_rant":
+        if role < 42:
+            return "The player is unhappy with how much he plays."
+        return "The player no longer trusts the front office." if _n(st, "gm_trust", 60) < 36 else ""
+    if kind == "star_feud":
+        return "Two proud players, one easy headline." if _ovr(p) >= 83 and ego >= 58 else ""
+    if kind == "out_of_shape":
+        return "He did not put the work in over the summer." if month in (9, 10) and pro < 45 else ""
+    if kind == "gambling":
+        return "Questions about his habits away from the rink are not new." if pro < 35 else ""
+    if kind == "good_deed":
+        return "It is not the first time he has done something like this." if max(pro, _n(pe, "leadership", 50)) >= 62 else ""
+    if kind == "family_emergency":
+        return "His family comes first." if life.get("partner") or int(_n(life, "dependents", 0)) > 0 else ""
+    return "ok"  # holdout and hometown hero check their own facts in the builder
+
+
 CATALOGUE: List[Tuple[Callable[..., Optional[Spec]], float]] = [
-    (_ev_missed_flight, 1.2), (_ev_practice_fight, 1.0), (_ev_cheating, 0.6), (_ev_social_beef, 1.2),
-    (_ev_curfew, 1.0), (_ev_bench_blowup, 0.9), (_ev_captain_callout, 0.8), (_ev_hazing, 0.6),
-    (_ev_gambling, 0.04), (_ev_rehab_party, 0.5), (_ev_family_emergency, 0.5), (_ev_good_deed, 0.9),
-    (_ev_agent_rant, 0.7), (_ev_partners_feud, 0.6),
-    (_ev_storm, 0.6), (_ev_star_feud, 0.9), (_ev_out_of_shape, 0.8), (_ev_prank, 0.8), (_ev_business, 0.6),
-    (_ev_holdout, 0.9), (_ev_line_rift, 0.8), (_ev_hometown_hero, 0.7),
+    (_ev_missed_flight, 1.0), (_ev_practice_fight, 1.0), (_ev_curfew, 0.9), (_ev_bench_blowup, 1.0),
+    (_ev_captain_callout, 1.0), (_ev_gambling, 0.04), (_ev_family_emergency, 0.4), (_ev_good_deed, 0.7),
+    (_ev_agent_rant, 0.8), (_ev_star_feud, 0.6), (_ev_out_of_shape, 0.9),
+    (_ev_holdout, 0.9), (_ev_line_rift, 0.9), (_ev_hometown_hero, 0.5),
 ]
-_BUILDERS = {fn.__name__: fn for fn, _ in CATALOGUE}
+#: Never fire any more: tabloid or slapstick events that came from nowhere. Kept only so a
+#: decision still open in an older save can be answered.
+RETIRED = (_ev_cheating, _ev_social_beef, _ev_hazing, _ev_rehab_party, _ev_partners_feud, _ev_storm, _ev_prank, _ev_business)
+_BUILDERS = {fn.__name__: fn for fn in [f for f, _ in CATALOGUE] + list(RETIRED)}
 
 
 # ----------------------------------------------------------------- follow-ups
@@ -888,6 +996,15 @@ def _flag_followup(session: Any, sid: str, key: str, val: Any) -> None:
     for f in _state(session)["followups"]:
         if f.get("sid") == sid:
             f[key] = val
+
+
+def _trouble(session: Any, tid: str) -> float:
+    try:
+        from services.house_rules import trouble
+
+        return trouble(session, tid)
+    except Exception:
+        return 1.0
 
 
 def _run_followups(session: Any) -> None:
@@ -963,15 +1080,32 @@ def fire_drama(session: Any, team: Any, rng: random.Random) -> Optional[Dict[str
     roster = _eligible_roster(team)
     if len(roster) < 6:
         return None
-    p = random.Random(rng.random()).choices(roster, weights=[_risk(session, x) * float(getattr(x, "_drama_repeat_risk", 1.0) or 1.0) for x in roster])[0]
-    others = [x for x in roster if x is not p]
-    builders = list(CATALOGUE)
-    rng.shuffle(builders)
-    spec = None
+    try:
+        month = int(str(_today_iso(session))[5:7])
+    except (TypeError, ValueError):
+        month = 0
+    skid = _losing_run(session, _tid(team))
+    # What could really happen here today: every event with someone it fits, and why.
+    fits: List[Tuple[Callable[..., Optional[Spec]], float, List[Tuple[Any, str]]]] = []
+    for fn, weight in CATALOGUE:
+        who = [(x, _why(session, team, x, fn.__name__[4:], month, skid)) for x in roster]
+        who = [(x, why) for x, why in who if why]
+        if who:
+            fits.append((fn, weight, who))
+    p, spec = None, None
     for _ in range(6):
-        fn = rng.choices([b for b, _ in builders], weights=[w for _, w in builders])[0]
+        if not fits:
+            break
+        fn, _w, who = rng.choices(fits, weights=[f[1] for f in fits])[0]
+        p, why = rng.choices(who, weights=[_risk(session, x) * float(getattr(x, "_drama_repeat_risk", 1.0) or 1.0) for x, _y in who])[0]
+        others = [x for x in roster if x is not p]
+        if fn is _ev_practice_fight:
+            foe = _rival_in_room(session, team, p)[0]
+            others = [foe] if foe is not None and foe in others else []
         spec = fn(session, team, p, rng, others)
         if spec:
+            if why != "ok":
+                spec["summary"] = f"{spec['summary']} {why}"
             break
     if not spec:
         return None
@@ -985,10 +1119,14 @@ def _publish(session: Any, team: Any, spec: Spec, primary: Any, rng: random.Rand
     session._drama_seq = seq
     sid = f"drama_{_tid(team)}_{_cursor(session)}_{seq}"
     ctx = {"sid": sid}
+    global _TRACE
+    _TRACE = done = []
     try:
         spec["impact"](session, team, ctx)
     except Exception:
         _swallowed_log.debug("drama impact failed", exc_info=True)
+    finally:
+        _TRACE = None
     user_tid = str(getattr(session, "user_team_id", "") or "")
     user = _tid(team) == user_tid
     pr = "HIGH" if spec["severity"] == "high" else ("MEDIUM" if spec["severity"] == "medium" else "LOW")
@@ -1001,6 +1139,7 @@ def _publish(session: Any, team: Any, spec: Spec, primary: Any, rng: random.Rand
         "players": [_name(primary)] if primary is not None else [],
         "related_player_ids": spec["pids"], "priority": pr, "severity": spec["severity"],
         "source_label": spec.get("source_label") or "Locker room",
+        "effect_summary": " · ".join(done[:6]),
     }
     st = _state(session)
     opts = spec.get("options") or []
@@ -1031,6 +1170,7 @@ def _publish(session: Any, team: Any, spec: Spec, primary: Any, rng: random.Rand
         return ev
     # CPU club (or no choice): resolve it now.
     if opts:
+        _TRACE = done
         w = spec.get("cpu_weights") or {}
         o = rng.choices(opts, weights=[float(w.get(x["id"], 1.0)) for x in opts])[0]
         if primary is not None:
@@ -1042,6 +1182,8 @@ def _publish(session: Any, team: Any, spec: Spec, primary: Any, rng: random.Rand
                 o["act"](session, team, ctx)
             except Exception:
                 _swallowed_log.debug("drama cpu act failed", exc_info=True)
+        _TRACE = None
+        ev["effect_summary"] = " · ".join(done[:6])
         ev["summary"] = f"{spec['summary']} The club's response: {o['label'].lower()}."
     # League stories: only the ones people would talk about (a big name, or a real scandal).
     if primary is not None:
@@ -1158,6 +1300,18 @@ def tick_drama(session: Any) -> int:
         tick_cba(session)
     except Exception:
         _swallowed_log.debug("cba tick failed", exc_info=True)
+    try:
+        from services.tv_rights import tick as tick_tv  # your local TV renewal has its own table
+
+        tick_tv(session)
+    except Exception:
+        _swallowed_log.debug("tv tick failed", exc_info=True)
+    try:
+        from services.fan_mail import tick as tick_mail  # promises made to fans come due
+
+        tick_mail(session)
+    except Exception:
+        _swallowed_log.debug("fan mail tick failed", exc_info=True)
     iso = _today_iso(session)
     try:
         month = int(str(iso)[5:7])
@@ -1178,7 +1332,7 @@ def tick_drama(session: Any) -> int:
     for d in range(days):
         rng = _rng("drama", getattr(session, "session_id", ""), now - d)
         for team in teams:
-            p = USER_DAILY_P if _tid(team) == user_tid else CPU_DAILY_P
+            p = (USER_DAILY_P if _tid(team) == user_tid else CPU_DAILY_P) * _trouble(session, _tid(team))
             if rng.random() < p:
                 try:
                     if fire_drama(session, team, rng):
@@ -1357,15 +1511,24 @@ def _tm_tv(session: Any, team: Any, rng: random.Random, data: Dict[str, Any]) ->
     net = data.get("network") or rng.choice(["Sportsnet North", "Bally Regional", "Coastline Sports", "Prairie TV", "Metro Sports Network"])
     data["network"] = net
 
+    def covered(s: Any, t: Any) -> bool:  # already signed at the negotiation table
+        return int((_state(s).get("tv") or {}).get(_tid(t), 0) or 0) > _season(s)
+
     def long_deal(s: Any, t: Any, c: Dict[str, Any]) -> None:
+        if covered(s, t):
+            return
         _market_rev(s, t, 3.0, f"{net}: 3-year deal", seasons=3, tag="TV Deal")
         _tv_mark(s, t, 3)
 
     def perf(s: Any, t: Any, c: Dict[str, Any]) -> None:
+        if covered(s, t):
+            return
         _followup(s, c["sid"], due_days=110, kind="tv_perf", team_id=_tid(t), network=net)
         _tv_mark(s, t, 1)
 
     def stream(s: Any, t: Any, c: Dict[str, Any]) -> None:
+        if covered(s, t):
+            return
         _market_rev(s, t, 5.0, "Streaming rights", seasons=2, tag="Streaming")
         _psych(s, _tid(t), "", {"fan_confidence": -3})
         _tv_mark(s, t, 2)
@@ -1438,7 +1601,7 @@ def _tm_relocation(session: Any, team: Any, rng: random.Random, data: Dict[str, 
 
     return {
         "type": "drama_relocation_bid", "category": "ownership", "severity": "high", "source_label": "Ownership",
-        "headline": f"A {city} group bids to move the {_team_name(team)}",
+        "headline": f"{'An' if str(city)[:1].upper() in 'AEIO' else 'A'} {city} group bids to move the {_team_name(team)}",
         "summary": (f"An investment group from {city} has made ownership an offer, with a new arena waiting. "
                     f"Fans are nervous and the story is everywhere."),
         "pids": [], "impact": lambda s, t, c: (_psych(s, _tid(t), "", {"fan_confidence": -2}), _market_reloc(s, t, 0.04)),
@@ -1522,6 +1685,8 @@ def _fu_holdout(session: Any, f: Dict[str, Any]) -> None:
         return
     user = _tid(team) == str(getattr(session, "user_team_id", "") or "")
     if _rng("hold", f.get("sid")).random() < 0.4:
+        if not getattr(p, "_conduct_incident_id", None):
+            setattr(p, "_world_conduct_games_remaining", 0)
         _temp_ovr(p, 1, 5, str(f.get("sid")) + "r", "playing angry")
         _say(session, team, f"{_name(p)} ends his holdout", f"{_name(p)} is back at practice and playing with a chip on his shoulder (+1 for about 5 games).",
              notable=user, typ="drama_holdout_end")
@@ -1536,7 +1701,7 @@ def _fu_tv(session: Any, f: Dict[str, Any]) -> None:
     if team is None:
         return
     pct = _point_pct(session, _tid(team)) or 0.0
-    amt = 7.0 if pct >= 0.575 else (3.5 if pct >= 0.5 else 0.5)
+    amt = round((7.0 if pct >= 0.575 else (3.5 if pct >= 0.5 else 0.5)) * float(f.get("scale") or 1.0), 1)
     _market_rev(session, team, amt, f"{f.get('network') or 'TV'}: ratings bonus", tag="TV Deal")
     _say(session, team, f"Ratings deal pays ${amt:.1f}M", f"At a .{int(round(pct * 1000)):03d} points pace, the ratings-based TV deal pays ${amt:.1f}M this season.",
          typ="drama_tv_payout")
@@ -1585,11 +1750,6 @@ def tick_market(session: Any, days: int) -> int:
             P = MARKET_USER_P if user else MARKET_CPU_P
             pct = _point_pct(session, tid)
             fans = _fan_conf(session, tid)
-            # Regional TV renewal: your club, Oct-Nov, when no deal covers this season.
-            if user and month in (10, 11) and int((_state(session).get("tv") or {}).get(tid, 0) or 0) <= sy and rng.random() < P["tv"]:
-                if fire_team_event(session, team, "drama_tv_deal"):
-                    fired += 1
-                continue
             # Fan protest: a real losing streak and a sour fan base.
             run = _losing_run(session, tid)
             if run >= 5 and fans < 60 and _cooldown_ok(session, tid, "protest", 30) and rng.random() < P["protest"]:

@@ -57,7 +57,7 @@ def main():
         if ph in ("offseason", "preseason"):
             break
         if ph == "playoff_ready":
-            advance_season_phase(s, target="playoffs")
+            advance_season_phase(s, target="playoffs", instant_playoffs=True)
         else:
             advance_season_phase(s)
     print("phase", getattr(s, "phase"), getattr(s, "offseason_stage"), round(time.time() - t0, 1))

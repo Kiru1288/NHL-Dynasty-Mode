@@ -353,7 +353,7 @@ def contender(view: Any, tid: str, goalie_only: bool = False) -> Answer:
                        f"{max(0.0, read['median']['g'] - g['ovr']):.1f} points under the league median.")
         lines = []
         if g.get("sv_pct") and g.get("gp"):
-            lines.append(f"This season: {g['sv_pct']:.3f} save percentage in {g['gp']} games.")
+            lines.append(f"This season: {f"{g['sv_pct']:.3f}".lstrip('0')} save percentage in {g['gp']} game{'' if g['gp'] == 1 else 's'}.")
         if len(read["gl"]) > 1:
             b = read["gl"][1]
             lines.append(f"Behind him: {b['name']} ({b['ovr']:.0f} overall).")

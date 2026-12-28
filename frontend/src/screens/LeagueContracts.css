@@ -1,0 +1,93 @@
+/* Other clubs' contracts: clubs on the left, one club's deals on the right */
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc { display: grid !important; grid-template-columns: minmax(0, 5fr) minmax(0, 8fr) !important; gap: 16px !important; align-items: start !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc .lc-pad { padding: 24px 18px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc .lc-list, html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc .lc-club { min-width: 0 !important; color: #15112b !important; background: #fbf5e4 !important; border: 4px solid #15112b !important; box-shadow: 6px 6px 0 #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc .lc-logo { width: 38px; height: 38px; flex: 0 0 auto !important; object-fit: contain !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc .lc-sort { display: flex !important; align-items: center !important; gap: 12px !important; padding: 10px 14px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc .lc-sort span { font-size: 17px !important; white-space: nowrap !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc .lc-sort select { flex: 1 1 auto !important; min-width: 0 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc .lc-head, html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc .lc-list li button { display: grid !important; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.1fr) !important; align-items: center !important; gap: 8px !important; width: 100%; padding: 8px 14px 6px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc .lc-head { background: #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc .lc-head span { font-size: 15px !important; line-height: 1.05 !important; color: #fff !important; text-align: right !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc .lc-head span:first-child { text-align: left !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc .lc-list li button { min-height: 54px !important; color: #15112b !important; background: #fbf5e4 !important; border: 0 !important; border-bottom: 2px solid #d6cfba !important; box-shadow: none !important; text-align: right !important; cursor: pointer !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc .lc-list li button:hover { background: #fff3bf !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc .lc-list li button.is-on { background: #ffcf1f !important; box-shadow: inset 7px 0 0 #6b34dc !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc .lc-list li b { font-size: 20px !important; line-height: 1 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc .lc-name { display: flex !important; align-items: center !important; gap: 10px !important; min-width: 0 !important; text-align: left !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc .lc-name strong { font-size: 18px !important; line-height: 1.05 !important; min-width: 0 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc .lc-name small { display: block !important; font-size: 14px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc :is(b, li).is-good, html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc .is-good > b { color: #157a33 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc :is(b, li).is-bad, html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc .is-bad > b { color: #c4271b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc .lc-ends { display: flex !important; flex-wrap: wrap !important; justify-content: flex-end !important; gap: 4px !important; font-size: 15px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc .lc-ends em { padding: 5px 7px 2px !important; font-size: 15px !important; line-height: 1 !important; font-style: normal !important; white-space: nowrap !important; color: #15112b !important; background: #ffb877 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc .lc-ends em.is-rfa { color: #fff !important; background: #6b34dc !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc .lc-back { display: none !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc .lc-club > header { display: flex !important; align-items: center !important; gap: 14px !important; padding: 12px 16px 10px !important; background: #fff !important; border-bottom: 4px solid #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc .lc-club > header .lc-logo { width: 58px; height: 58px; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc .lc-club h2 { font-size: 32px !important; padding-top: 5px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc .lc-room { display: grid !important; grid-template-columns: repeat(4, minmax(0, 1fr)) !important; border-bottom: 4px solid #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc .lc-room li { padding: 12px 14px 12px !important; border-right: 3px solid #15112b !important; color: #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc .lc-room li:first-child { background: #fff !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc .lc-room li:last-child { border-right: 0 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc .lc-room small { display: block !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc .lc-room b { display: block !important; font-size: 30px !important; line-height: 1 !important; padding-top: 5px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc .lc-room span { display: block !important; font-size: 15px !important; color: #57507a !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc .lc-room i { display: block !important; height: 14px; margin-top: 6px !important; background: #fff !important; border: 2px solid #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc .lc-room i s { display: block !important; height: 100%; background: #57507a !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc .lc-club > .dk-tabs { gap: 0 !important; background: #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc .lc-club > .dk-tabs button { min-height: 44px !important; padding: 12px 18px 8px !important; color: #fff !important; background: #15112b !important; border: 0 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc .lc-club > .dk-tabs button.is-on { color: #15112b !important; background: #fbf5e4 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc .lc-cols, html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc .lc-deal { display: grid !important; align-items: center !important; gap: 12px !important; width: 100%; padding: 7px 14px 6px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc .lc-cols { grid-template-columns: minmax(0, 1fr) 118px repeat(4, 66px) !important; gap: 0 !important; padding-top: 12px !important; border-bottom: 4px solid #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc .lc-cols span { font-size: 15px !important; line-height: 1 !important; color: #57507a !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc .lc-cols span:nth-child(n+3) { text-align: center !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc .lc-deal { grid-template-columns: 46px minmax(0, 1fr) 116px 118px 264px !important; min-height: 60px !important; color: #15112b !important; text-align: left !important; background: #fbf5e4 !important; border: 0 !important; border-bottom: 2px solid #d6cfba !important; box-shadow: none !important; cursor: pointer !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc .lc-deal:hover { background: #fff3bf !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc .lc-face { width: 46px; height: 46px; overflow: hidden !important; background: #cfe3ff !important; border: 2px solid #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc .lc-face > * { width: 100%; height: 100%; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc .lc-who { display: flex !important; flex-direction: column !important; min-width: 0 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc .lc-who strong { font-size: 19px !important; line-height: 1.05 !important; overflow-wrap: anywhere !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc .lc-deal .dk-rate { gap: 8px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc .lc-deal .dk-rate b { font-size: 21px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc .lc-deal .dk-rate small { font-size: 12px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc .lc-pay { display: flex !important; flex-direction: column !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc .lc-pay b { font-size: 20px !important; line-height: 1.05 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc .lc-pay small { font-size: 14px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc .lc-years { display: grid !important; grid-template-columns: repeat(4, 66px) !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc .lc-years i { display: grid !important; place-items: center !important; height: 28px; padding-top: 4px !important; font-size: 16px !important; line-height: 1 !important; font-style: normal !important; color: #15112b !important; border-left: 2px dotted #d6cfba !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc .lc-years i.is-on { background: #35c04a !important; border: 2px solid #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc .lc-years i.is-ext { background: #a8e8b0 !important; border: 2px solid #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc .lc-years i.is-ufa { background: #ffb877 !important; border: 2px solid #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc .lc-years i.is-rfa { color: #fff !important; background: #6b34dc !important; border: 2px solid #15112b !important; }
+@media (max-width: 1500px) {
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc .lc-cols { grid-template-columns: minmax(0, 1fr) 112px repeat(4, 54px) !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc .lc-cols span:nth-child(n+3) { font-size: 13px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc .lc-deal { grid-template-columns: 46px minmax(0, 1fr) 110px 104px 216px !important; gap: 10px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc .lc-years { grid-template-columns: repeat(4, 54px) !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc .lc-list li b { font-size: 18px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc .lc-name .lc-logo { width: 32px; height: 32px; }
+}
+@media (max-width: 1100px) {
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc { grid-template-columns: minmax(0, 1fr) !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc:not(.is-club) .lc-club { display: none !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc.is-club .lc-list { display: none !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc .lc-back { display: block !important; width: 100%; min-height: 44px !important; padding: 12px 16px 8px !important; font-size: 18px !important; text-align: left !important; color: #ffcf1f !important; background: #15112b !important; border: 0 !important; box-shadow: none !important; }
+}
+@media (max-width: 620px) {
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc .lc-list, html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc .lc-club { box-shadow: none !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc .lc-head, html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc .lc-list li button { grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr) minmax(0, 1fr) !important; padding-left: 10px !important; padding-right: 10px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc .lc-head span:last-child { display: none !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc .lc-list li .lc-ends { grid-column: 1 / -1 !important; justify-content: flex-start !important; padding-left: 42px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc .lc-club h2 { font-size: 24px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc .lc-room { grid-template-columns: 1fr 1fr !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc .lc-room li:nth-child(2) { border-right: 0 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc .lc-room li:nth-child(-n+2) { border-bottom: 3px solid #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc .lc-club > .dk-tabs { flex-wrap: nowrap !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc .lc-club > .dk-tabs button { flex: 1 1 auto !important; padding: 10px 6px 6px !important; font-size: 14px !important; line-height: 1.05 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc .lc-cols { display: none !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc .lc-deal { grid-template-columns: 46px minmax(0, 1fr) auto !important; padding: 9px 10px 8px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc .lc-pay { grid-column: 2 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc .lc-deal .dk-rate { grid-column: 3 !important; grid-row: 1 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .lc .lc-years { grid-column: 1 / -1 !important; grid-template-columns: repeat(4, minmax(0, 1fr)) !important; }
+}

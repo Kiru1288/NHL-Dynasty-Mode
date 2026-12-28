@@ -35,10 +35,19 @@ def _pid(player: Any) -> str:
 
 
 def _age(player: Any) -> int:
-    try:
-        return int(getattr(player, "age", 18) or 18)
-    except (TypeError, ValueError):
-        return 18
+    ident = getattr(player, "identity", None)
+    ages = []
+    for raw in (
+        getattr(ident, "age", None) if ident is not None else None,
+        getattr(player, "age", None),
+    ):
+        if raw is None:
+            continue
+        try:
+            ages.append(int(raw))
+        except (TypeError, ValueError):
+            continue
+    return max(ages) if ages else 18
 
 
 def _path(player: Any) -> str:

@@ -340,7 +340,13 @@ def _safe_format(template: str, ctx: Dict[str, Any]) -> str:
     if not template:
         return ""
     try:
-        return template.format(**ctx)
+        text = template.format(**ctx)
+        # "{draft_pick}th" must read 1st, 2nd, 3rd, 22nd.
+        return re.sub(
+            r"\b(\d+)(?:st|nd|rd|th)\b",
+            lambda m: m.group(1) + ("th" if 10 <= int(m.group(1)) % 100 <= 20 else {1: "st", 2: "nd", 3: "rd"}.get(int(m.group(1)) % 10, "th")),
+            text,
+        )
     except (KeyError, ValueError, IndexError):
         return ""
 

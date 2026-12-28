@@ -123,7 +123,7 @@ def _scoring_chunk(
                         if ap2:
                             _stat_add(session, ap2, tid, a=1)
         nm = _name_str(scorer)
-        high.append(f"{nm} ├ù{ng}" if ng > 1 else nm)
+        high.append(f"{nm} ×{ng}" if ng > 1 else nm)
     return high
 def _goalie_game(
     session: FranchiseSession,
@@ -912,13 +912,13 @@ def _finalize_regular_calendar_day(
     iso = str(day_meta.get("iso") or "")
     ui_phase = str(day_meta.get("ui_phase") or "")
     total_reg_days = int(getattr(session, "nhl_regular_season_last_index", 0) or 0) + 1
-    day_label = f"{iso} ┬╖ {ui_phase} ┬╖ league day {int(day_ordinal)} / {total_reg_days}"
+    day_label = f"{iso} · {ui_phase} · league day {int(day_ordinal)} / {total_reg_days}"
     session.timeline.append(day_label)
     if league_lines:
         cap = 10
         bits = league_lines[:cap]
         tail = len(league_lines) - len(bits)
-        slate = " ┬╖ ".join(bits)
+        slate = " · ".join(bits)
         if tail > 0:
             slate += f" … +{tail} more"
         session.timeline.append(f"League: {slate}")

@@ -233,34 +233,11 @@ def get_effective_ovr_display(player: Any) -> int:
 
 
 def format_ovr_modifier_badge(player: Any) -> str:
-    """Short label for the roster, like '−3 conduct'. The overall number stays the base."""
-    mods = serialize_ovr_modifiers_for_ui(player)
-    if not mods:
+    """The number only, like '−3'. The dossier says which story, how much and for how long."""
+    total = sum_active_modifier_amount(player)
+    if not total:
         return ""
-    total = 0
-    for mod in mods:
-        try:
-            total += int(mod.get("amount") or 0)
-        except (TypeError, ValueError):
-            continue
-    if total == 0:
-        return ""
-    primary = max(mods, key=lambda mod: abs(int(mod.get("amount") or 0)))
-    cause = str(primary.get("cause_type") or "").upper()
-    source = str(primary.get("source") or "").lower()
-    if "CONDUCT" in cause or "conduct" in source:
-        label = "conduct"
-    elif "TRADE" in cause or "rumor" in source:
-        label = "trade"
-    elif "LINE" in cause or "SCRATCH" in cause or "lineup" in source:
-        label = "lineup"
-    else:
-        reason = str(primary.get("reason") or "").strip()
-        label = reason.split(":")[0].split("—")[0].strip().lower() if reason else "story"
-        if len(label) > 22:
-            label = "story"
-    mag = f"−{abs(total)}" if total < 0 else f"+{total}"
-    return f"{mag} {label}".strip()
+    return f"−{abs(total)}" if total < 0 else f"+{total}"
 
 
 def apply_permanent_ovr_delta(
@@ -470,15 +447,15 @@ def apply_temporary_ovr_modifier(
     }
 
 
-def tick_player_ovr_modifiers(player: Any) -> None:
-    """Decrement modifier duration after a team game."""
+def tick_player_ovr_modifiers(player: Any, games: int = 1) -> None:
+    """Decrement modifier duration after ``games`` team games."""
     for m in _ensure_modifiers(player):
         if m.get("resolved"):
             continue
         gr = int(m.get("games_remaining") or 0)
         if gr <= 0:
             continue
-        m["games_remaining"] = gr - 1
+        m["games_remaining"] = max(0, gr - max(1, int(games)))
         if m["games_remaining"] <= 0:
             m["resolved"] = True
 
@@ -884,6 +861,19 @@ def get_player_stat_allocation_modifiers(player: Any) -> Dict[str, float]:
     }
 
 
+def modifier_label(mod: Dict[str, Any]) -> str:
+    """What the player dossier says for one modifier: the story behind it, in plain words."""
+    reason = str(mod.get("reason") or "").strip().replace("_", " ")
+    if reason:
+        return reason[0].upper() + reason[1:]
+    cause = str(mod.get("cause_type") or mod.get("source") or "").upper()
+    for token, text in (("CONDUCT", "Off-ice matter"), ("TRADE", "Trade talk"), ("LINE", "Lineup change"),
+                        ("SCRATCH", "Scratched"), ("DEMOT", "Lineup change"), ("MEETING", "Meeting with the GM")):
+        if token in cause:
+            return text
+    return "Recent story"
+
+
 def serialize_ovr_modifiers_for_ui(player: Any) -> List[Dict[str, Any]]:
     out: List[Dict[str, Any]] = []
     for m in _ensure_modifiers(player):
@@ -895,6 +885,7 @@ def serialize_ovr_modifiers_for_ui(player: Any) -> List[Dict[str, Any]]:
                 "cause_type": str(m.get("cause_type") or ""),
                 "amount": int(m.get("amount") or 0),
                 "reason": str(m.get("reason") or ""),
+                "label": modifier_label(m),
                 "games_remaining": int(m.get("games_remaining") or 0),
                 "duration_games": int(m.get("duration_games") or 0),
             }

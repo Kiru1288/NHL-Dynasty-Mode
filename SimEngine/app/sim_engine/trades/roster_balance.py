@@ -76,9 +76,47 @@ def _waiver_exempt(p: Any) -> bool:
         return False
 
 
+def _injured(p: Any) -> bool:
+    try:
+        return int(getattr(p, "_world_injury_games_remaining", 0) or 0) > 0
+    except (TypeError, ValueError):
+        return False
+
+
+def _waiver_loss(p: Any) -> float:
+    """What the club stands to lose on the wire, in rating points. Clubs used to expose
+    a 22-year-old with an 88 ceiling to keep a 78 who will never be better."""
+    if _waiver_exempt(p):
+        return 0.0
+    ident = getattr(p, "identity", None)
+    try:
+        age = int((getattr(ident, "age", None) if ident is not None else None) or getattr(p, "age", None) or 99)
+    except (TypeError, ValueError):
+        age = 99
+    if age > 26:
+        return 3.0
+    try:
+        from app.sim_engine.trades.cpu_trade_proposer import _player_potential_ovr
+
+        ceiling = float(_player_potential_ovr(p) or 0.0)
+    except Exception:
+        ceiling = 0.0
+    return 3.0 + max(0.0, min(12.0, ceiling - 80.0)) * 0.5
+
+
 def _send_down_order(players: List[Any]) -> List[Any]:
-    """Waiver-exempt players first (sending them down is free), then lowest-rated."""
-    return sorted(players, key=lambda p: (0 if _waiver_exempt(p) else 1, _ovr(p)))
+    """Lowest-rated healthy player first. Not needing waivers is worth a few points, but
+    it never puts a star on an entry-level deal ahead of a fourth-liner."""
+    return sorted(players, key=lambda p: (_injured(p), _ovr(p) + _waiver_loss(p)))
+
+
+def queue_waivers_for(league: Any, moves: Iterable[Dict[str, Any]]) -> None:
+    """Men sent down to make room still have to clear waivers, like the user's do."""
+    pending = [m for m in moves or [] if m.get("needs_waivers")]
+    if pending and league is not None:
+        queue = list(getattr(league, "_pending_trade_waivers", None) or [])
+        queue.extend({"team_id": m["team_id"], "player_id": m["player_id"]} for m in pending)
+        setattr(league, "_pending_trade_waivers", queue)
 
 
 def send_down_candidates(

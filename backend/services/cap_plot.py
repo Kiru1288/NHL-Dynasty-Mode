@@ -433,8 +433,10 @@ def resolve_plot_decision(session: Any, d: Dict[str, Any], cid: str) -> Dict[str
 #
 # State: ``session.cap_plot["docket"]`` (cases) and ``["disgraced"]`` (permanent).
 
-ARRESTS_PER_SEASON = 7.0
-USER_TEAM_WEIGHT = 2.0
+# 7 a year, with the user's club twice as likely, put someone in handcuffs nearly every
+# season. The whole league now sees one or two, and your club is no likelier than any other.
+ARRESTS_PER_SEASON = 1.5
+USER_TEAM_WEIGHT = 1.0
 SEASON_DAYS = 200.0
 
 # id: (label, severity, what happened)
@@ -582,7 +584,7 @@ def _rep(team: Any, delta: float) -> None:
             pass
 
 
-def _sit(session: Any, p: Any, games: int, status: str, reason: str) -> None:
+def _sit(session: Any, p: Any, games: int, status: str, reason: str, long_term: bool = False) -> None:
     """Really sit him: the conduct-games flags the lineup, roster and ticker read."""
     pid = str(_ce()._player_id(p))
     games = max(0, int(games))
@@ -596,8 +598,66 @@ def _sit(session: Any, p: Any, games: int, status: str, reason: str) -> None:
         cur = int(getattr(p, "_world_conduct_games_remaining", 0) or 0)
         p._world_conduct_games_remaining = max(cur, games)
         p._world_conduct_status = "league_suspended" if status != "investigative_leave" else "administrative_leave"
+        p._unavailable_reason = reason
+        # Gone for the year: the club gets his cap hit and his roster spot back until he
+        # is cleared (roster_compliance.is_active_nhl_roster_player reads this).
+        if long_term or status == "banned":
+            p._unavailable_long = True
+        _sync_cap_for(session, p)
     except Exception:
         pass
+
+
+def _sync_cap_for(session: Any, p: Any) -> None:
+    for t in _teams(session):
+        if any(x is p for x in list(getattr(t, "roster", None) or [])):
+            try:
+                _ce().sync_team_cap_fields(t, _league(session))
+            except Exception:
+                _log.debug("cap sync failed", exc_info=True)
+            return
+
+
+def watch_availability(session: Any) -> None:
+    """Tell the GM, once and plainly, when one of his players can't play and when he can again.
+
+    Suspensions and leaves come from several systems. Whichever one benched him, this
+    is the one place that makes sure the user hears about it.
+    """
+    from app.sim_engine.franchise.storyline_conduct import get_conduct_games_remaining, is_under_conduct_suspension
+
+    ce = _ce()
+    team = _user_team(session)
+    if team is None:
+        return
+    seen = dict(getattr(session, "_availability_seen", None) or {})
+    now: Dict[str, Any] = {}
+    big_club = {id(p) for p in getattr(team, "roster", None) or []}  # user_season_alerts tells these, with the line-up change
+    for p in list(getattr(team, "roster", None) or []) + list(getattr(team, "ahl_roster", None) or []):
+        pid = str(ce._player_id(p))
+        if not is_under_conduct_suspension(p):
+            if pid in seen:
+                p._unavailable_long = False
+                _sync_cap_for(session, p)
+                if id(p) in big_club:
+                    continue
+                _popup(session, f"avail_back:{pid}:{_cur(session)}", f"{ce._player_name(p)} can play again",
+                       f"His {seen[pid]} is over. Put him back in your lines when you're ready.", interrupt=False,
+                       player_id=pid, player_name=str(ce._player_name(p)))
+            continue
+        kind = "suspension" if str(getattr(p, "_world_conduct_status", "") or "") in ("", "league_suspended") else "leave"
+        now[pid] = kind
+        if pid in seen or id(p) in big_club or _open_case(session, pid):
+            continue
+        row = (getattr(session, "universe_player_availability", None) or {}).get(pid) or {}
+        why = str(getattr(p, "_unavailable_reason", "") or row.get("reason") or "").strip()
+        games = int(get_conduct_games_remaining(p) or 0)
+        name = str(ce._player_name(p))
+        out = f"He misses {games} {'game' if games == 1 else 'games'}." if games else "There is no return date yet."
+        cap = " His cap hit comes off your books until he's back." if getattr(p, "_unavailable_long", False) else " His cap hit still counts."
+        _popup(session, f"avail_out:{pid}:{_cur(session)}", f"{name} is {'suspended' if kind == 'suspension' else 'on leave'}",
+               f"{('Reason: ' + why + '. ') if why else ''}{out}{cap}", interrupt=True, player_id=pid, player_name=name)
+    session._availability_seen = now
 
 
 def _unsit(session: Any, p: Any) -> None:
@@ -605,6 +665,9 @@ def _unsit(session: Any, p: Any) -> None:
     try:
         p._world_conduct_games_remaining = 0
         p._world_conduct_status = ""
+        p._unavailable_long = False
+        p._unavailable_reason = ""
+        _sync_cap_for(session, p)
     except Exception:
         pass
     store = dict(getattr(session, "universe_player_availability", None) or {})
@@ -744,7 +807,7 @@ def open_case(session: Any, p: Any, team: Any, *, charge: str = "", evidence: st
     pid = str(ce._player_id(p))
     r = r or _rng("arrest", _sid(session), pid, cur)
     if not charge:
-        charge = r.choices(list(CHARGES), weights=[1.4, 1.0, 1.0, 1.3, 0.9, 0.7, 0.7, 0.45, 0.45, 0.3], k=1)[0]
+        charge = r.choices(list(CHARGES), weights=[1.8, 1.3, 1.3, 1.0, 0.6, 0.6, 0.4, 0.15, 0.15, 0.1], k=1)[0]
     label, sev, what = CHARGES[charge]
     if not evidence:
         evidence = r.choices(["weak", "moderate", "strong"], weights=[0.3, 0.4, 0.3], k=1)[0]
@@ -763,7 +826,7 @@ def open_case(session: Any, p: Any, team: Any, *, charge: str = "", evidence: st
     leave = SEV[sev]["leave"]
     if leave:
         days = max(1, case["trial"] - cur)
-        _sit(session, p, min(leave * 30, max(2, int(round(days / 2.2)))) if leave >= 99 else leave, "investigative_leave", f"Arrested: {label}")
+        _sit(session, p, min(leave * 30, max(2, int(round(days / 2.2)))) if leave >= 99 else leave, "investigative_leave", f"Arrested: {label}", long_term=leave >= 99)
     _player_morale(session, pid, -12 if sev != "minor" else -6)
     if team is not None:
         _team_morale(team, -SEV[sev]["morale"] * 0.5)
@@ -790,7 +853,7 @@ def _arrest_decision(session: Any, case: Dict[str, Any], p: Any) -> None:
     hit, yrs = float(case.get("cap_hit_m") or 0), int(case.get("years_left") or 0)
     sev = case["severity"]
     days = max(0, case["trial"] - _cur(session))
-    leave = "The league has put him on leave until the verdict." if SEV[sev]["leave"] else "The league is letting him play until the verdict."
+    leave = "The league has put him on leave until the verdict, and his cap hit is off your books until then." if SEV[sev]["leave"] >= 99 else "The league has put him on leave." if SEV[sev]["leave"] else "The league is letting him play until the verdict."
     money = f"${hit:.2f}M a year, {yrs} more {'year' if yrs == 1 else 'years'}" if hit > 0 else "no NHL contract"
     desc = (f"{case['name']} ({_ovr(p)} OVR) was {case['what']}. Charge: {case['charge_label']}. "
             f"Evidence: {EVIDENCE_TEXT[case['evidence']]} Verdict in about {days} days. {leave} Contract: {money}. "
@@ -1026,6 +1089,10 @@ def docket_tick(session: Any) -> None:
             _popup(session, f"frame_exposed:{watch.get('player_id')}", "THE FRAME-UP IS EXPOSED", " ".join(lines), interrupt=True, game_over=False)
             session._sim_hard_stop = {"reason": "cap_plot"}
     # New arrests.
+    try:
+        watch_availability(session)
+    except Exception:
+        _log.debug("availability watch failed", exc_info=True)
     r = _rng("docket_day", _sid(session), cur)
     if r.random() >= ARRESTS_PER_SEASON / SEASON_DAYS:
         return

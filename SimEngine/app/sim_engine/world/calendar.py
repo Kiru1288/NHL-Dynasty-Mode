@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import math
 from collections import defaultdict
 from typing import Any, Dict, List, Set, Tuple
 
@@ -52,8 +53,41 @@ def away_games_last_window(schedule: List[Any], team_id: str, day: int, window: 
     return n
 
 
+#: team id -> (latitude, longitude, time zone). Filled in by services.practice_plan.
+ARENAS: Dict[str, Tuple[float, float, int]] = {}
+_SLATE: List[Any] = [None, 0, {}]      # the schedule it was built from, its length, team -> [(day, arena team id)]
+
+
+def _flight_km(team_id: str, day: int, schedule: List[Any]) -> Tuple[float, int]:
+    """Distance and time zones crossed since the club's previous game (it flies home for a break of 3+ days)."""
+    if _SLATE[0] is not schedule or _SLATE[1] != len(schedule):
+        rows: Dict[str, List[Tuple[int, str]]] = defaultdict(list)
+        for g in schedule:
+            h = str(getattr(g, "home_id", ""))
+            for t in (h, str(getattr(g, "away_id", ""))):
+                rows[t].append((int(getattr(g, "day", 0)), h))
+        _SLATE[:] = [schedule, len(schedule), {t: sorted(r) for t, r in rows.items()}]
+    prev, here = None, None
+    for d, at in _SLATE[2].get(team_id, ()):
+        if d < day:
+            prev = (d, at)
+        elif d == day:
+            here = at
+            break
+    b = ARENAS.get(here or "")
+    a = ARENAS.get(prev[1]) if prev and day - prev[0] <= 3 else ARENAS.get(team_id)
+    if a is None or b is None:
+        return 0.0, 0
+    la, lb = math.radians(a[0]), math.radians(b[0])
+    h = math.sin((lb - la) / 2) ** 2 + math.cos(la) * math.cos(lb) * math.sin(math.radians(b[1] - a[1]) / 2) ** 2
+    return 12742 * math.asin(math.sqrt(h)), abs(a[2] - b[2])
+
+
 def travel_fatigue_bonus(team_id: str, day: int, schedule: List[Any]) -> float:
-    """0..~0.15 extra fatigue factor from recent road load."""
+    """0..0.12 extra fatigue: the flight to this game when arenas are known, else recent road games."""
+    if str(team_id) in ARENAS:
+        dist, zones = _flight_km(str(team_id), int(day), schedule)
+        return min(0.12, dist / 1000.0 * 0.018 + 0.008 * zones)
     away = away_games_last_window(schedule, team_id, day, 7)
     return min(0.12, 0.025 * max(0, away - 2))
 

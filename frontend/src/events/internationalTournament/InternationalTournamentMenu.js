@@ -8,7 +8,7 @@ import { OAR_FLAG_URL, flagApiUrl } from "../../utils/countryFlags";
  * Backend: services/international_tournaments.py (GET /api/franchise/international[/id]).
  */
 
-const KIND_ICON = { wjc: "U20", four_nations: "4N", olympics: "OLY", worlds: "IIHF", u15: "U15", u16: "U16", u17: "U17", u18: "U18" };
+const KIND_ICON = { wjc: "U20", four_nations: "4N", world_cup: "WC", olympics: "OLY", worlds: "IIHF", u15: "U15", u16: "U16", u17: "U17", u18: "U18" };
 const STAGE_ORDER = ["qualification", "quarterfinal", "semifinal", "bronze", "final"];
 
 function Flag({ nation, size = 28 }) {
@@ -107,7 +107,9 @@ export default function InternationalTournamentMenu({ onClose, initialId = "", y
     ["bracket", "Playoffs"],
     ["rosters", "Rosters"],
     ["leaders", "Leaders"],
-  ].filter(([k]) => !(data?.projected && ["bracket", "leaders"].includes(k)));
+  ].filter(([k]) => !(data?.projected && ["bracket", "leaders"].includes(k)) && (k === "overview" || !data?.wjc));
+  // The World Juniors are played on the calendar: this page only holds their overview.
+  const view = data?.wjc ? "overview" : tab;
 
   const knockout = STAGE_ORDER.map((st) => ({ st, games: games.filter((g) => g.stage === st) })).filter((x) => x.games.length);
   const team = byCode[nation];
@@ -163,33 +165,32 @@ export default function InternationalTournamentMenu({ onClose, initialId = "", y
       ) : (
         <div className="intl-body">
           <section className="intl-hero">
-            <Flag nation={data.host_nation} size={56} />
+            {data.host_nation ? <Flag nation={data.host_nation} size={56} /> : null}
             <div>
               <h2>{data.label}</h2>
               <p>
                 {data.host_label ? `${data.host_label} · ` : ""}
                 {fmtDate(data.start)} – {fmtDate(data.end)}, {String(data.end || "").slice(0, 4)}
-                {" · "}
-                {teams.length} nations
+                {teams.length ? ` · ${teams.length} nations` : data.wjc ? " · 10 nations" : ""}
               </p>
             </div>
             <div className="intl-hero__status">
               {statusChip(data.status)}
-              {data.projected ? <small>Projected rosters until the tournament opens</small> : null}
+              {data.projected && teams.length ? <small>Projected rosters until the tournament opens</small> : null}
               {data.status === "live" && data.upcoming?.length ? <small>{data.upcoming.length} games still to play</small> : null}
             </div>
           </section>
 
           <div className="intl-tabs" role="tablist">
             {tabs.map(([k, label]) => (
-              <button key={k} type="button" role="tab" aria-selected={tab === k} className={tab === k ? "is-on" : ""} onClick={() => setTab(k)}>
+              <button key={k} type="button" role="tab" aria-selected={view === k} className={view === k ? "is-on" : ""} onClick={() => setTab(k)}>
                 {label}
               </button>
             ))}
           </div>
 
           <div className="intl-panel">
-            {tab === "overview" ? (
+            {view === "overview" ? (
               <div className="intl-overview">
                 {data.placements?.length ? (
                   <div className="intl-podium">
@@ -198,13 +199,19 @@ export default function InternationalTournamentMenu({ onClose, initialId = "", y
                         <div key={i} className={`intl-step is-${["gold", "silver", "bronze"][i]}`}>
                           <Flag nation={data.placements[i]} size={64} />
                           <b>{data.placements[i].name}</b>
-                          <span>{data.kind === "four_nations" ? ["Champion", "Runner-up", "Third"][i] : ["Gold", "Silver", "Bronze"][i]}</span>
+                          <span>{["four_nations", "world_cup"].includes(data.kind) ? ["Champion", "Runner-up", "Third"][i] : ["Gold", "Silver", "Bronze"][i]}</span>
                         </div>
                       ) : null
                     )}
                   </div>
                 ) : (
                   <div className="intl-field">
+                    {data.wjc && !Object.keys(data.groups || {}).length ? (
+                      <div className="intl-card" style={{ gridColumn: "1 / -1" }}>
+                        <span className="intl-lab">Not started</span>
+                        <p>Ten nations of under-20s. Groups, rosters and scores show up on the calendar when it opens on {fmtDate(data.start)}.</p>
+                      </div>
+                    ) : null}
                     {Object.entries(data.groups || {}).map(([g, codes]) => (
                       <div key={g} className="intl-card">
                         <span className="intl-lab">{g === "RR" ? "Round robin" : `Group ${g}`}</span>
@@ -321,7 +328,7 @@ export default function InternationalTournamentMenu({ onClose, initialId = "", y
               </div>
             ) : null}
 
-            {tab === "schedule" ? (
+            {view === "schedule" ? (
               data.projected ? (
                 <p className="intl-empty">The schedule is set when the tournament opens. Check the Rosters tab for each nation's projected team.</p>
               ) : (
@@ -355,7 +362,7 @@ export default function InternationalTournamentMenu({ onClose, initialId = "", y
               )
             ) : null}
 
-            {tab === "standings" ? (
+            {view === "standings" ? (
               <div className="intl-tables">
                 {Object.entries(data.standings && Object.keys(data.standings).length ? data.standings : {}).map(([g, rows]) => (
                   <table key={g} className="intl-table">
@@ -381,7 +388,7 @@ export default function InternationalTournamentMenu({ onClose, initialId = "", y
               </div>
             ) : null}
 
-            {tab === "bracket" ? (
+            {view === "bracket" ? (
               <div className="intl-bracket">
                 {knockout.length ? (
                   knockout.map(({ st, games: gs }) => (
@@ -398,7 +405,7 @@ export default function InternationalTournamentMenu({ onClose, initialId = "", y
               </div>
             ) : null}
 
-            {tab === "rosters" ? (
+            {view === "rosters" ? (
               <div className="intl-rosters">
                 <div className="intl-nations">
                   {teams.map((t) => (
@@ -446,7 +453,7 @@ export default function InternationalTournamentMenu({ onClose, initialId = "", y
               </div>
             ) : null}
 
-            {tab === "leaders" ? (
+            {view === "leaders" ? (
               <table className="intl-table">
                 <caption>Scoring leaders</caption>
                 <thead>

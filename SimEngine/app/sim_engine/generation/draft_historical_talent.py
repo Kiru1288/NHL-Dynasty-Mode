@@ -121,10 +121,10 @@ def _center_potential(kind: str, pick: int) -> float:
         # third-round fringe player still has a real chance to play.
         # Trimmed 1.5 past the first round (fades in): once signed juniors actually
         # developed, too many fringe ceilings finished as NHL regulars.
-        return 89.0 + 4.2 / (1.0 + (x / 55.0) ** 0.90) - 1.5 * (1.0 - math.exp(-x / 40.0))
+        return 85.4 + 4.0 / (1.0 + (x / 55.0) ** 0.90) - 1.5 * (1.0 - math.exp(-x / 40.0))
     # Misses trimmed 3 past the first round. With development working, 52% of
     # late-rounders were finishing at NHL-depth level (75+); now about 40%.
-    return 75.0 + 8.0 / (1.0 + (x / 28.0) ** 0.95) - 3.0 * (1.0 - math.exp(-x / 40.0))
+    return 75.2 + 7.0 / (1.0 + (x / 28.0) ** 0.95) - 3.0 * (1.0 - math.exp(-x / 40.0))
 
 
 def _base_overall(pick: int) -> float:
@@ -158,15 +158,28 @@ def _scaled_targets(pick: int, strength: str, depth: str) -> Tuple[float, float]
     return career, nhl
 
 
-def _conditional(pot: float) -> Tuple[float, float]:
-    return p_reach(pot, CAREER_BAR), p_reach(pot, NHL_GAME_BAR)
+#: How far ceilings of one outcome type spread around their centre. Fringe and miss
+#: overlap on purpose: with narrow spreads a class had a pile of 76s, a pile of 91s
+#: and almost nobody in between.
+_KIND_SPREAD: Dict[str, float] = {"career": 0.0, "fringe": 12.0, "miss": 13.0}
+
+
+def _conditional(pot: float, spread: float = 0.0) -> Tuple[float, float]:
+    if spread <= 0.0:
+        return p_reach(pot, CAREER_BAR), p_reach(pot, NHL_GAME_BAR)
+    pts = [pot + spread * f for f in (-0.36, -0.22, -0.1, 0.0, 0.1, 0.22, 0.36)]
+    wts = (0.05, 0.14, 0.2, 0.22, 0.2, 0.14, 0.05)
+    return (
+        sum(w * p_reach(q, CAREER_BAR) for q, w in zip(pts, wts)),
+        sum(w * p_reach(q, NHL_GAME_BAR) for q, w in zip(pts, wts)),
+    )
 
 
 def _solve_mix(tc: float, tn: float, centers: Dict[str, float]) -> Tuple[float, float, float]:
     """Weights for career / fringe / miss that land nearest the two target rates."""
     cc, cn = _conditional(centers["career"])
-    fc, fn = _conditional(centers["fringe"])
-    mc, mn = _conditional(centers["miss"])
+    fc, fn = _conditional(centers["fringe"], _KIND_SPREAD["fringe"])
+    mc, mn = _conditional(centers["miss"], _KIND_SPREAD["miss"])
     ac, bc = cc - mc, fc - mc
     an, bn = cn - mn, fn - mn
     rhs_c, rhs_n = tc - mc, tn - mn
@@ -205,10 +218,10 @@ def _sample_potential(rng: random.Random, kind: str, pick: int) -> int:
         span = 6.5
     elif kind == "fringe":
         a, b = (2.1, 2.0)
-        span = 5.5
+        span = _KIND_SPREAD["fringe"]
     else:
-        a, b = (1.8, 2.4)
-        span = 4.8
+        a, b = (1.9, 2.3)
+        span = _KIND_SPREAD["miss"]
     mean = a / (a + b)
     tilt = rng.betavariate(a, b) - mean
     pot = center + tilt * span
@@ -218,7 +231,7 @@ def _sample_potential(rng: random.Random, kind: str, pick: int) -> int:
         pot += rng.uniform(1.5, 3.5)
     elif kind == "fringe" and rng.random() < 0.04:
         pot += rng.uniform(1.0, 2.2)
-    return int(max(68, min(99, round(pot))))
+    return int(max(68, min(114, round(pot))))
 
 
 def _sample_overall(rng: random.Random, kind: str, pick: int, potential: int, strength: str) -> float:
@@ -389,6 +402,10 @@ def build_draft_manifest(
         # One player at a time. A leader or a concern moves this card.
         # Nothing here lifts or drops the picks around him.
         potential = _sample_potential(rng, kind, r) + d_pot
+        if potential > 92.0:
+            # Every long-career type used to pile up on 98-99. Ease them into the
+            # nineties instead, so a 98+ ceiling is one or two kids a class.
+            potential = 92.0 + 7.4 * (1.0 - math.exp(-(potential - 92.0) / 17.0))
         potential_i = int(max(64, min(99, round(potential))))
         overall = _sample_overall(rng, kind, r, potential_i, strength) + d_ovr
         overall = max(46.0, min(88.0, overall))

@@ -187,6 +187,10 @@ def _pick_events(s: Any) -> List[Dict[str, Any]]:
                 continue
             if rule == "us_home" and ha in CANADIAN:
                 continue
+            # The design task is the host's stadium. The user's club is only picked
+            # when they are at home, so they never design another team's building.
+            if uid and uid in (h, a) and h != uid:
+                continue
             w = 1.0 + 2.0 * (abs(day - tday) == 0)
             w += 1.5 * (ha in BIG_MARKET) + 1.0 * (aa in BIG_MARKET)
             w += 3.0 * (frozenset((ha, aa)) in RIVALS)
@@ -252,10 +256,29 @@ def _retag_calendar(s: Any, events: List[Dict[str, Any]]) -> None:
                 d["tags"] = tags
 
 
+def _user_hosts(s: Any, ev: Dict[str, Any]) -> bool:
+    return bool(_uid(s)) and str(ev.get("home_id") or "") == _uid(s)
+
+
+def _scrub_away_design_popups(s: Any) -> None:
+    """Drop a jersey prompt for an outdoor night the user's club does not host."""
+    hosted = {str(ev.get("key") or "") for ev in (_state(s).get("events") or []) if _user_hosts(s, ev)}
+    pops = list(getattr(s, "pending_ui_popups", None) or [])
+    kept = []
+    for pop in pops:
+        if isinstance(pop, dict) and pop.get("kind") == "outdoor_selected":
+            if str(pop.get("design_slot") or "") not in hosted:
+                continue
+        kept.append(pop)
+    if len(kept) != len(pops):
+        s.pending_ui_popups = kept
+
+
 def ensure_season(s: Any) -> Dict[str, Any]:
     st = _state(s)
     sy = _season(s)
     if st.get("season") == sy and st.get("events"):
+        _scrub_away_design_popups(s)
         return st
     if not getattr(s, "schedule", None):
         return st
@@ -272,16 +295,27 @@ def ensure_season(s: Any) -> Dict[str, Any]:
     _notify(s, "Outdoor games announced", " · ".join(lines))
     _wire(s, "NHL unveils its outdoor slate", " · ".join(lines))
     for ev in events:
-        if not ev["user_involved"]:
+        if not _user_hosts(s, ev):
             continue
-        opp = ev["away"] if ev["home_id"] == _uid(s) else ev["home"]
+        opp = ev["away"]
         _popup(s, f"outdoor_pick:{ev['key']}:{sy}", {
             "kind": "outdoor_selected", "gm_alert": True, "theme": "success", "source_label": "League Office",
-            "headline": f"You're in the {ev['title']}!",
-            "summary": (f"Your club faces {opp['name']} at {ev['venue']} on {ev['iso']}. "
-                        f"About {ev['capacity']:,} fans expected. The league wants a one-off {ev['title']} jersey: "
-                        "design it in the Design Studio. Win and the room rides the high all season; lose and it stings."),
-            "actions": [{"id": "open_design_studio", "label": "Design the jersey", "primary": True, "slot": ev["key"]}],
+            "headline": f"You're hosting the {ev['title']}!",
+            "summary": (f"Your club hosts {opp['name']} at {ev['venue']} on {ev['iso']}. "
+                        f"That's your building. About {ev['capacity']:,} fans expected. "
+                        f"The league wants a one-off {ev['title']} jersey in your colours. "
+                        f"Press \"Design the {ev['title']} jersey\" below, or open Franchise Identity > Design Studio "
+                        f"and pick \"{ev['title']}\" under Jersey set. "
+                        "Win and the room rides the high all season; lose and it stings."),
+            "how_to": [
+                f"Press \"Design the {ev['title']} jersey\" below. It opens Franchise Identity on the Design Studio tab "
+                "(from the office: Franchise Identity > Design Studio).",
+                f"Under Jersey set, pick \"{ev['title']}\" (tagged \"You're in it\"). If it's empty, press \"Start this jersey\": "
+                "it starts from a throwback template in your colours.",
+                "Paint the panels, pick stripes, collar and numbers.",
+                f"Press \"Apply to the franchise\" to save it. Your club wears it on {ev['iso']}.",
+            ],
+            "actions": [{"id": "open_design_studio", "label": f"Design the {ev['title']} jersey", "primary": True, "slot": ev["key"]}],
             "design_slot": ev["key"],
         })
     return st
@@ -468,8 +502,13 @@ def _jersey_tick(s: Any, iso: str) -> None:
         "kind": "jersey_release", "gm_alert": True, "theme": "info", "source_label": "Marketing",
         "headline": "It's jersey release year",
         "summary": ("The league's apparel partner is rolling out new sets. Marketing wants a fresh home and away "
-                    "look for the unveil. Design it in the Design Studio. A strong design lifts merch and fan buzz, "
-                    "and a messy one gets roasted."),
+                    "look for the unveil. Design it in Franchise Identity > Design Studio. A strong design lifts merch "
+                    "and fan buzz, and a messy one gets roasted."),
+        "how_to": [
+            "Press \"Design the new set\" below. It opens Franchise Identity on the Design Studio tab.",
+            "Under Jersey set, pick Home, then Away, and paint each one.",
+            "Press \"Apply to the franchise\" to unveil the set.",
+        ],
         "actions": [{"id": "open_design_studio", "label": "Design the new set", "primary": True, "slot": "home"}],
         "design_slot": "home",
     })

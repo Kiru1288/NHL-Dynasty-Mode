@@ -1011,6 +1011,30 @@ def calculate_team_revenue(
             revenue *= club_gate
     except (TypeError, ValueError):
         club_gate = 1.0
+    # Jersey and merch book (services.legacy_hall.jersey_sales): the look, the letters and
+    # the stories. Revenue moves by what this club sells beyond an average club's merch.
+    jersey: Dict[str, Any] = {}
+    jersey_m = jersey_delta_m = 0.0
+    try:
+        from services.legacy_hall import jersey_sales  # noqa: WPS433
+
+        jersey = jersey_sales(session, str(team_id))
+        jersey_m = float(jersey.get("total_m") or 0.0)
+        jersey_delta_m = float(jersey.get("revenue_delta_m") or 0.0)
+        revenue += jersey_delta_m
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
+    # The building (services.legacy_hall.arena_report): sponsor boards, suites, plaza, events, upkeep.
+    arena_rep: Dict[str, Any] = {}
+    arena_delta_m = 0.0
+    try:
+        from services.legacy_hall import arena_report, current_identity  # noqa: WPS433
+
+        arena_rep = arena_report(session, str(team_id), current_identity(session, str(team_id)))
+        arena_delta_m = float(arena_rep.get("revenue_delta_m") or 0.0)
+        revenue += arena_delta_m
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
     transcendent_draw = False
     try:
         from app.sim_engine.progression.transcendent_gravity import GATE_MULT, roster_has_transcendent
@@ -1044,7 +1068,7 @@ def calculate_team_revenue(
     # A flat 36-40% of revenue on top of payroll meant every club, even a small market
     # with a cap-level payroll, turned a profit.
     ci = _cap_index(session)
-    variable_ratio = max(0.14, 0.24 + _gov(session, "opex") / 100.0)
+    variable_ratio = max(0.02, 0.24 + _gov(session, "opex") / 100.0)
     fixed_ops = _FIXED_OPS_M[tier_key] * ci
     share_out = max(0.0, revenue - 220.0 * ci) * 0.18
     share_in = max(0.0, 170.0 * ci - revenue) * 0.25
@@ -1066,6 +1090,10 @@ def calculate_team_revenue(
     except Exception:
         league_fines_m = 0.0
     expenses += league_fines_m
+    if is_user:  # ticket prices and special nights the GM chose (services/box_office.py)
+        _box = getattr(session, "box_office", None) or {}
+        if str(_box.get("for")) == str(team_id) and _box.get("season") == int(getattr(session, "season_calendar_year", 0) or 0):
+            revenue += float(_box.get("extra") or 0.0)
     profit = revenue - expenses
     attendance_rate = _clamp(
         0.55
@@ -1080,6 +1108,8 @@ def calculate_team_revenue(
         attendance_rate = _clamp(attendance_rate + (club_gate - 1.0) * 0.45, 0.35, 0.99)
     if transcendent_draw:
         attendance_rate = _clamp(attendance_rate + 0.06, 0.35, 0.99)
+    if jersey.get("attendance_bump"):
+        attendance_rate = _clamp(attendance_rate + float(jersey.get("attendance_bump") or 0.0), 0.35, 0.99)
 
     superstar_tags = list(star_boost.get("superstar_tags") or [])
     reason_tags: List[str] = list(global_draw.get("global_draw_tags") or []) + list(superstar_tags)
@@ -1099,9 +1129,9 @@ def calculate_team_revenue(
         reason_tags.append("Fan Freeze")
     if transcendent_draw:
         reason_tags.append("The league shows up")
-    if club_gate >= 1.02:
+    if club_gate >= 1.02 or jersey_delta_m >= 2.0:
         reason_tags.append("Jersey sales")
-    elif club_gate <= 0.97:
+    elif club_gate <= 0.97 or jersey_delta_m <= -1.5:
         reason_tags.append("Cold merch")
     if is_user and trade_heat >= 60:
         reason_tags.append("Boycott Risk")
@@ -1194,6 +1224,13 @@ def calculate_team_revenue(
         "expansion_fee_m": round(fee_m, 1),
         "win_pct": round(win_pct, 3),
         "arena_quality": round(arena, 3),
+        "jersey_sales_m": round(jersey_m, 1),
+        "jersey_brand_delta_m": round(jersey_delta_m, 2),
+        "jersey_grade": ((jersey.get("rating") or {}).get("grade") if jersey else None),
+        "jersey_score": ((jersey.get("rating") or {}).get("score") if jersey else None),
+        "jersey_top_seller": (((jersey.get("top_sellers") or [{}])[0] or {}).get("name") if jersey.get("top_sellers") else None),
+        "arena_business_delta_m": round(arena_delta_m, 2),
+        "arena_scores": (arena_rep.get("scores") if arena_rep else None),
     }
     row["market_pressure"] = _market_pressure_reason(row, team)
     return row

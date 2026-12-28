@@ -134,6 +134,16 @@ def _espionage_mults(session: Any) -> Dict[str, Any]:
         return {}
 
 
+def _user_habit_bump(ctx: Dict[str, Any], package: Any, team_id: str) -> tuple:
+    try:
+        from services.the_book import bump
+
+        return bump(ctx, package, team_id)
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
+        return 0.0, ""
+
+
 def _gm_rule_check(package: Any, league: Any, team_by_id: Dict[str, Any], ctx: Dict[str, Any]):
     """GM Office CBA rules (holiday freeze, offer-sheet ban, retention re-acquire, owner budget)."""
     from services.gm_powers import extra_rule_check
@@ -232,6 +242,7 @@ def _trade_context(session: Any) -> Dict[str, Any]:
         # but the desperate club has already agreed to the price.
         "espionage_mults": _espionage_mults(session),
         "session": session,
+        "user_habit_bump": _user_habit_bump,
         "extra_rule_check": _gm_rule_check,
         "desperate_offer_keys": {
             k for k, exp in (getattr(session, "_desperate_offers", None) or {}).items()
@@ -246,8 +257,9 @@ def request_ntc_waiver(
     player_id: str,
     source_team_id: str,
     destination_team_id: str,
+    preview: bool = False,
 ) -> Dict[str, Any]:
-    """Ask an NTC player to waive for a destination; caches the result on the session."""
+    """Check or request consent for this exact move. Previews never spend an ask."""
     ctx = _trade_context(session)
     team_by_id = ctx["team_by_id"] or {}
     src = team_by_id.get(str(source_team_id))
@@ -257,19 +269,156 @@ def request_ntc_waiver(
     if dest is None:
         raise ValueError(f"Unknown destination team: {destination_team_id}")
 
-    from app.sim_engine.trades.trade_asset import find_player_on_team_roster
+    from app.sim_engine.trades.trade_asset import find_player_in_organization
 
-    player, _ = find_player_on_team_roster(src, str(player_id))
+    player, _loc, _ = find_player_in_organization(src, str(player_id))
     if player is None:
-        raise ValueError(f"Player {player_id} not found on {source_team_id} NHL roster")
+        # He moved while the desk was open. Ask at the club that holds him now.
+        for tid, team in team_by_id.items():
+            player, _loc, _ = find_player_in_organization(team, str(player_id))
+            if player is not None:
+                src, source_team_id = team, str(tid)
+                break
+    if player is None:
+        raise ValueError("He is no longer with a club, so there is no clause to waive. Refresh the trade.")
 
-    from app.sim_engine.trades.clause_consent import request_clause_waiver
+    from app.sim_engine.trades.clause_consent import ask_status, clause_trade_permission, request_clause_waiver
+
+    if str(source_team_id) == str(destination_team_id) or str(session.user_team_id) not in (str(source_team_id), str(destination_team_id)):
+        raise ValueError("Choose a trade between your team and another club.")
+    if preview:
+        permission = clause_trade_permission(
+            player, source_team_id=source_team_id, destination_team_id=destination_team_id,
+            waivers=ctx["ntc_waivers"], window_key=ctx["clause_window_key"],
+        )
+        status = ask_status(session, str(player_id), destination_team_id, source_team_id=source_team_id)
+        return {
+            "accepted": permission["allowed"], "clause_label": permission["clause_label"],
+            "can_request": bool(not permission["allowed"] and status["can_ask"]),
+            "reason": status.get("reason") or permission["reason"],
+            "reask_after_label": status.get("reask_after_label"),
+            "expires_label": (permission.get("entry") or {}).get("expires_label"),
+            "waived": permission["waived"],
+        }
 
     decision = request_clause_waiver(
-        session, player, source_team=src, destination_team=dest, origin="trade_hub",
+        session, player, source_team=src, destination_team=dest, origin="trade_meeting",
         team_by_id=team_by_id, context=ctx,
     )
     return decision
+
+
+def clause_desk(session: Any, player_id: str = "") -> Dict[str, Any]:
+    """Your protected players, and for one of them every club's waiver status and odds."""
+    from app.sim_engine.trades.clause_consent import (
+        ask_status, clause_profile, consent_allows, consent_status_for_player, preview_waiver_chance, waiver_window,
+    )
+    from services.gm_powers import _prow, ntc_detail
+
+    uid = str(getattr(session, "user_team_id", "") or "")
+    team = (getattr(session, "team_by_id", None) or {}).get(uid)
+    if team is None:
+        raise ValueError("No user team.")
+    win = waiver_window(session)
+    players = []
+    for p in list(getattr(team, "roster", None) or []):
+        if str(clause_profile(p).get("label") or "None") == "None":
+            continue
+        row = _prow(session, p, team, "NHL")
+        row["consent"] = consent_status_for_player(session, p, source_team_id=uid)
+        players.append(row)
+    players.sort(key=lambda r: -float(r.get("cap") or 0))
+    pick = str(player_id or "") if any(r["id"] == str(player_id or "") for r in players) else (players[0]["id"] if players else "")
+    detail = None
+    if pick:
+        player = next(p for p in team.roster if str(getattr(p, "id", "")) == pick)
+        detail = ntc_detail(session, pick) or {}
+        status = consent_status_for_player(session, player, source_team_id=uid)
+        entry = None
+        try:
+            from app.sim_engine.trades.clause_consent import active_consent
+
+            entry = active_consent(session, pick, source_team_id=uid)
+        except Exception:
+            entry = None
+        general = ask_status(session, pick, None, source_team_id=uid)
+        preview = preview_waiver_chance(session, player, team, _trade_context(session))
+        for row in detail.get("grid") or []:
+            tid = str(row.get("team_id") or "")
+            if row.get("status") == "approved":
+                row["state"] = "approved"
+                continue
+            if entry is not None and consent_allows(entry, tid, window_key=win["key"], source_team_id=uid):
+                row["state"] = "waived"
+                continue
+            st = ask_status(session, pick, tid, source_team_id=uid)
+            row["state"] = "declined" if st["status"] == "declined" else "ask"
+            if st["status"] == "declined":
+                row["reask_after_label"] = st.get("reask_after_label")
+        detail.update({
+            "consent": status,
+            "general": {
+                "can_ask": bool(general["can_ask"]),
+                "status": general["status"],
+                "reason": general.get("reason") or "",
+                "chance": preview.get("chance"),
+                "notes": preview.get("notes") or [],
+                "factors": [{"text": f["text"], "good": f["delta"] > 0, "points": round(abs(f["delta"]) * 100)} for f in (preview.get("factors") or [])][:7],
+            },
+        })
+    return {
+        "ok": True,
+        "team_id": uid,
+        "players": players,
+        "player_id": pick,
+        "detail": detail,
+        "window": {"label": win["label"], "ends_label": win["ends_label"], "key": win["key"]},
+    }
+
+
+def ask_clause_waiver(session: Any, player_id: str, *, scope: str = "any", team_ids: Optional[List[str]] = None) -> Dict[str, Any]:
+    """Trade Hub ask: waive for any club, or for the clubs the GM picked."""
+    from app.sim_engine.trades.clause_consent import request_clause_waiver, request_clause_waiver_list
+
+    uid = str(getattr(session, "user_team_id", "") or "")
+    team = (getattr(session, "team_by_id", None) or {}).get(uid)
+    player = next((p for p in list(getattr(team, "roster", None) or []) if str(getattr(p, "id", "")) == str(player_id)), None)
+    if player is None:
+        raise ValueError("Player is not on your NHL roster.")
+    ctx = _trade_context(session)
+    team_by_id = ctx["team_by_id"] or {}
+    if scope == "teams":
+        decision = request_clause_waiver_list(
+            session, player, source_team=team, destination_team_ids=list(team_ids or []),
+            team_by_id=team_by_id, context=ctx,
+        )
+    else:
+        decision = request_clause_waiver(
+            session, player, source_team=team, destination_team=None, origin="trade_hub_general",
+            team_by_id=team_by_id, context=ctx,
+        )
+        name = decision.get("player_name") or "He"
+        label = decision.get("clause_label") or "clause"
+        if decision.get("cached") or decision.get("blocked"):
+            decision["message"] = str(decision.get("reason") or "")
+        elif decision.get("named_team_ids"):
+            pass  # he named his clubs; the message already says which
+        elif decision.get("accepted"):
+            allowed = list((decision.get("consent") or {}).get("allowed_team_ids") or [])
+            decision["message"] = (
+                f"{name} agreed to waive his {label}"
+                + (f" for {len(allowed)} clubs on his list" if allowed else " for any trade")
+                + f" until {decision.get('expires_label')}. {decision.get('reason')}."
+            )
+        else:
+            decision["message"] = (
+                f"{name} won't waive his {label}. {decision.get('reason')}."
+                + (f" Ask again after {decision.get('reask_after_label')}." if decision.get("reask_after_label") else "")
+            )
+    if decision.get("asked", True) and not decision.get("cached"):
+        session._cached_trade_assets_payload = None
+        session._cached_trade_assets_json = None
+    return {"decision": decision, **clause_desk(session, str(player_id))}
 
 
 def _ensure_trade_infrastructure(session: Any) -> Dict[str, Any]:
@@ -310,6 +459,7 @@ def _trade_state_signature(session: Any, assets_by_team: Dict[str, Any]) -> str:
         str(getattr(session, "phase", "") or ""),
         str(len(getattr(league, "trade_history", None) or [])),
         str(len(getattr(session, "ntc_waivers", None) or {})),
+        str(int(getattr(session, "_clause_consent_revision", 0) or 0)),
         str((getattr(session, "espionage", None) or {}).get("rev", 0) if isinstance(getattr(session, "espionage", None), dict) else 0),
     ]
     team_by_id = getattr(session, "team_by_id", None) or {}
@@ -335,12 +485,29 @@ PING_PONG_DAYS = 30
 GM_PREVIEW_PROBES_PER_STRIKE = 6  # distinct rejected previews to one GM in a day per patience strike
 
 
-def _partner_of(session: Any, assets_by_team: Dict[str, Any]) -> str:
+def _partners_of(session: Any, assets_by_team: Dict[str, Any]) -> List[str]:
     utid = str(getattr(session, "user_team_id", "") or "")
+    out: List[str] = []
+    seen = set()
     for tid in (assets_by_team or {}).keys():
-        if str(tid) != utid:
-            return str(tid)
-    return ""
+        sid = str(tid)
+        if sid and sid != utid and sid not in seen:
+            seen.add(sid)
+            out.append(sid)
+    for assets in (assets_by_team or {}).values():
+        for a in assets or []:
+            if not isinstance(a, dict):
+                continue
+            sid = str(a.get("team") or a.get("source_team_id") or "")
+            if sid and sid != utid and sid not in seen:
+                seen.add(sid)
+                out.append(sid)
+    return out
+
+
+def _partner_of(session: Any, assets_by_team: Dict[str, Any]) -> str:
+    partners = _partners_of(session, assets_by_team)
+    return partners[0] if partners else ""
 
 
 def _user_participation_block(session: Any, assets_by_team: Dict[str, Any]) -> Optional[str]:
@@ -354,14 +521,16 @@ def _user_participation_block(session: Any, assets_by_team: Dict[str, Any]) -> O
     }
     if utid and utid not in keys and utid not in sources:
         return "Your club has to be part of the trade."
-    return None
+    from services.challenges import block_trade
+
+    return block_trade(session, assets_by_team) or None
 
 
 def _ping_pong_block(session: Any, assets_by_team: Dict[str, Any]) -> Optional[str]:
     """U21: a GM won't hand back a player he just traded you (or take back one he just sent)."""
     utid = str(getattr(session, "user_team_id", "") or "")
-    partner = _partner_of(session, assets_by_team)
-    if not partner:
+    partners = set(_partners_of(session, assets_by_team))
+    if not partners:
         return None
     cur = int(getattr(session, "calendar_cursor", 0) or 0)
     league = getattr(getattr(session, "sim", None), "league", None)
@@ -378,7 +547,7 @@ def _ping_pong_block(session: Any, assets_by_team: Dict[str, Any]) -> Optional[s
         if day is None or cur - int(day or 0) > PING_PONG_DAYS:
             continue
         teams = {str(t) for t in (row.get("participating_teams") or [])}
-        if teams != {utid, partner}:
+        if utid not in teams or not (teams & partners):
             continue
         for m in list(row.get("moved_players") or []):
             pid = str((m or {}).get("asset_id") or "")
@@ -387,6 +556,18 @@ def _ping_pong_block(session: Any, assets_by_team: Dict[str, Any]) -> Optional[s
                 name = str(m.get("player_name") or "that player")
                 return f"They just made the trade for {name} — they aren't reversing it this soon."
     return None
+
+
+def _room_note(session: Any, assets_by_team: Any) -> str:
+    """Which of your players would lose a close friend."""
+    try:
+        from services.the_room import trade_note
+
+        me = str(getattr(session, "user_team_id", ""))
+        return trade_note(session, [str(a.get("id") or a.get("asset_id") or a.get("player_id") or "") for tid, rows in (assets_by_team or {}).items() if str(tid) != me for a in rows or []])
+    except Exception:
+        _swallowed_log.debug("room note failed", exc_info=True)
+        return ""
 
 
 def evaluate_franchise_trade(
@@ -407,59 +588,67 @@ def evaluate_franchise_trade(
     if _not_mine:
         return {"accepted": False, "can_execute": False, "verdict": "rejected",
                 "rejection_reasons": [_not_mine], "cap_impact": {}}
-    partner = _partner_of(session, assets_by_team)
+    partners = _partners_of(session, assets_by_team)
+    partner = partners[0] if partners else ""
     cur = int(getattr(session, "calendar_cursor", 0) or 0)
     patience = dict(getattr(session, "_gm_patience", None) or {})
-    pkey = f"{cur}|{partner}"
-    if record_rumor_fallout and partner and int(patience.get(pkey, 0) or 0) >= GM_PATIENCE_LIMIT:
-        return {
-            "accepted": False,
-            "can_execute": False,
-            "verdict": "rejected",
-            "rejection_reasons": ["Their GM has stopped taking your calls today. Try again tomorrow."],
-            "gm_patience": {"rejections_today": int(patience.get(pkey, 0)), "limit": GM_PATIENCE_LIMIT},
-            "cap_impact": {},
-        }
+    if record_rumor_fallout and partners:
+        for pid in partners:
+            pkey = f"{cur}|{pid}"
+            if int(patience.get(pkey, 0) or 0) >= GM_PATIENCE_LIMIT:
+                return {
+                    "accepted": False,
+                    "can_execute": False,
+                    "verdict": "rejected",
+                    "rejection_reasons": ["Their GM has stopped taking your calls today. Try again tomorrow."],
+                    "gm_patience": {"rejections_today": int(patience.get(pkey, 0)), "limit": GM_PATIENCE_LIMIT},
+                    "cap_impact": {},
+                }
     public = dict(_evaluate_franchise_trade_core(session, assets_by_team=assets_by_team))
+    public["room_note"] = _room_note(session, assets_by_team)
     block = _ping_pong_block(session, assets_by_team)
     if block:
         public["accepted"] = False
         public["verdict"] = "rejected"
         public["rejection_reasons"] = [block] + [r for r in list(public.get("rejection_reasons") or []) if r != block]
-    if not record_rumor_fallout and partner and not public.get("accepted"):
+    if not record_rumor_fallout and partners and not public.get("accepted"):
         # Tyre-kicking: every few distinct rejected previews to the same GM in a day
         # costs one patience strike, so a package can't be tuned against him forever.
         import hashlib
 
         sig = hashlib.sha256(repr(sorted((assets_by_team or {}).items())).encode()).hexdigest()[:12]
         probes = {k: v for k, v in dict(getattr(session, "_gm_probe_seen", None) or {}).items() if str(k).startswith(f"{cur}|")}
-        seen = set(probes.get(pkey) or ())
-        if sig not in seen:
-            seen.add(sig)
-            probes[pkey] = sorted(seen)
-            session._gm_probe_seen = probes
-            if len(seen) % GM_PREVIEW_PROBES_PER_STRIKE == 0:
-                patience = {k: v for k, v in patience.items() if str(k).startswith(f"{cur}|")}
-                patience[pkey] = int(patience.get(pkey, 0) or 0) + 1
-                session._gm_patience = patience
-        if int(patience.get(pkey, 0) or 0) >= GM_PATIENCE_WARN:
-            public["rejection_reasons"] = list(public.get("rejection_reasons") or []) + [
-                "Their GM is getting tired of the back-and-forth today."
-            ]
-    if record_rumor_fallout and partner:
+        for pid in partners:
+            pkey = f"{cur}|{pid}"
+            seen = set(probes.get(pkey) or ())
+            if sig not in seen:
+                seen.add(sig)
+                probes[pkey] = sorted(seen)
+                session._gm_probe_seen = probes
+                if len(seen) % GM_PREVIEW_PROBES_PER_STRIKE == 0:
+                    patience = {k: v for k, v in patience.items() if str(k).startswith(f"{cur}|")}
+                    patience[pkey] = int(patience.get(pkey, 0) or 0) + 1
+                    session._gm_patience = patience
+            if int(patience.get(pkey, 0) or 0) >= GM_PATIENCE_WARN:
+                public["rejection_reasons"] = list(public.get("rejection_reasons") or []) + [
+                    "Their GM is getting tired of the back-and-forth today."
+                ]
+    if record_rumor_fallout and partners:
         if not public.get("accepted"):
-            n = int(patience.get(pkey, 0) or 0) + 1
             patience = {k: v for k, v in patience.items() if str(k).startswith(f"{cur}|")}
-            patience[pkey] = n
+            for pid in partners:
+                pkey = f"{cur}|{pid}"
+                n = int(patience.get(pkey, 0) or 0) + 1
+                patience[pkey] = n
+                public["gm_patience"] = {"rejections_today": n, "limit": GM_PATIENCE_LIMIT}
+                if n >= GM_PATIENCE_WARN:
+                    left = GM_PATIENCE_LIMIT - n
+                    msg = (
+                        "Their GM is losing patience with these offers."
+                        + (f" {left} more and he stops taking your calls today." if left > 0 else " He's done for today.")
+                    )
+                    public["rejection_reasons"] = list(public.get("rejection_reasons") or []) + [msg]
             session._gm_patience = patience
-            public["gm_patience"] = {"rejections_today": n, "limit": GM_PATIENCE_LIMIT}
-            if n >= GM_PATIENCE_WARN:
-                left = GM_PATIENCE_LIMIT - n
-                msg = (
-                    "Their GM is losing patience with these offers."
-                    + (f" {left} more and he stops taking your calls today." if left > 0 else " He's done for today.")
-                )
-                public["rejection_reasons"] = list(public.get("rejection_reasons") or []) + [msg]
         try:
             from app.sim_engine.franchise.storyline_engine import record_trade_hub_evaluation  # noqa: WPS433
 
@@ -505,6 +694,7 @@ def quote_franchise_trade(session: Any, *, assets_by_team: Dict[str, List[Dict[s
     bal = dict((full.get("trade_review") or {}).get("trade_balance") or {})
     return {
         "quote": True,
+        "room_note": _room_note(session, assets_by_team),
         "value_breakdown": vb_out,
         "trade_review": {"trade_balance": {k: bal.get(k) for k in ("user_out", "user_in") if k in bal}},
     }
@@ -836,7 +1026,9 @@ def _user_roster_overflow(session: Any, ctx: Dict[str, Any]) -> Optional[Dict[st
     team = (ctx.get("team_by_id") or {}).get(tid)
     if team is None:
         return None
-    n = len(list(getattr(team, "roster", None) or []))
+    from services.roster_compliance import iter_active_nhl_roster
+
+    n = len(iter_active_nhl_roster(team))  # IR and buried players don't count
     if n <= 23:
         return None
     return {
@@ -1103,6 +1295,12 @@ def execute_franchise_trade(
         exec_result.get("moved_players") or exec_result.get("moved_assets") or exec_result.get("history_record")
     ):
         session._roster_revision = int(getattr(session, "_roster_revision", 0) or 0) + 1
+        try:
+            from services.franchise_offseason import scrub_traded_players_from_resign
+
+            scrub_traded_players_from_resign(session)
+        except Exception:
+            _swallowed_log.debug("suppressed exception", exc_info=True)
 
     # Live draft: refresh on-clock owner immediately after any pick trade.
     try:
@@ -1158,6 +1356,10 @@ def build_trade_assets_payload(session: Any) -> Dict[str, Any]:
     sim = ctx["sim"]
     needs_model = TeamNeeds()
     teams_out: Dict[str, Any] = {}
+    from services.franchise_entry_draft import live_draft_summary
+
+    live = live_draft_summary(session)
+    known_slots = (ctx.get("known_pick_slots") or {}) if live else {}
 
     def _repair_mislabeled_affiliate_spcs(tm: Any) -> None:
         """Fix affiliates that received NHL money/two-way flags but kept AHL/ECHL type labels."""
@@ -1171,8 +1373,15 @@ def build_trade_assets_payload(session: Any) -> Dict[str, Any]:
                     two_way = bool(c.get("two_way") or c.get("is_two_way"))
                     src = str(c.get("source") or "")
                     yrs = int(c.get("years_remaining") or c.get("years") or 0)
-                    aav = float(c.get("aav_m") or c.get("cap_hit_m") or 0)
-                    if ctype in ("AHL", "ECHL", "AHL_ECHL") and yrs > 0 and (two_way or src == "affiliate_nhl_spc" or aav >= 0.7):
+                    if src == "ahl_minimum_fill":
+                        # A farm-only deal. The pay test that used to be here ($0.7M or more) made these NHL
+                        # contracts whenever the trade screen opened, and clubs went over 50.
+                        if ctype == "STANDARD":
+                            c.update(type="AHL", contract_type="AHL", is_nhl_spc=False, nhl_spc=False, standard_player_contract=False, two_way=False)
+                        continue
+                    if c.get("is_nhl_spc") is False:
+                        continue
+                    if ctype in ("AHL", "ECHL", "AHL_ECHL") and yrs > 0 and (two_way or src == "affiliate_nhl_spc"):
                         c["type"] = "STANDARD"
                         c["contract_type"] = "STANDARD"
                         c["is_nhl_spc"] = True
@@ -1187,10 +1396,9 @@ def build_trade_assets_payload(session: Any) -> Dict[str, Any]:
                     src = str(getattr(c, "source", "") or "")
                     try:
                         yrs = int(getattr(c, "years_remaining", None) or getattr(c, "years", 0) or 0)
-                        aav = float(getattr(c, "aav_m", None) or getattr(c, "cap_hit_m", 0) or 0)
                     except (TypeError, ValueError):
                         continue
-                    if ctype in ("AHL", "ECHL", "AHL_ECHL") and yrs > 0 and (two_way or src == "affiliate_nhl_spc" or aav >= 0.7):
+                    if ctype in ("AHL", "ECHL", "AHL_ECHL") and yrs > 0 and getattr(c, "is_nhl_spc", None) is not False and (two_way or src == "affiliate_nhl_spc"):
                         try:
                             c.type = "STANDARD"
                             c.contract_type = "STANDARD"
@@ -1208,7 +1416,10 @@ def build_trade_assets_payload(session: Any) -> Dict[str, Any]:
         "regular_season_last_index": int(ctx["regular_season_last_index"]),
     }
 
+    from services.foreground import checkpoint
+
     for tid, team in (ctx["team_by_id"] or {}).items():
+        checkpoint()
         _repair_mislabeled_affiliate_spcs(team)
         cap_full: Dict[str, Any] = {}
         try:
@@ -1244,6 +1455,15 @@ def build_trade_assets_payload(session: Any) -> Dict[str, Any]:
         # NHL rule: only picks in the next three drafts can be traded.
         _first_draft = int(ctx.get("tradeable_draft_year") or ctx.get("draft_year") or ctx["season_year"])
         picks = [it for it in picks if int(it.get("year") or 0) <= _first_draft + 2]
+        if known_slots:
+            # Draft day: every pick still on the board has a number, and a used one is not an asset.
+            draft_y = int(live["draft_year"]) if live else 0
+            picks = [it for it in picks if int(it.get("year") or 0) != draft_y or str(it.get("pick_id")) in known_slots]
+            for it in picks:
+                n = known_slots.get(str(it.get("pick_id")))
+                if n:
+                    it["overall_pick"] = n
+                    it["display"] = it["label"] = f"{it.get('year')} #{n} overall (round {it.get('round')})"
         for item in picks:
             orig_tid = str(item.get("original_team_id") or tid)
             orig_team = (ctx["team_by_id"] or {}).get(orig_tid) or team
@@ -1412,6 +1632,7 @@ def build_trade_assets_payload(session: Any) -> Dict[str, Any]:
                 else cap_full.get("retained_salary_m"),
                 "retained_slots_used": snap.get("retainedSlotsUsed"),
                 "retained_slots_max": snap.get("retainedSlotsMax"),
+                "retention_max_pct": snap.get("retentionMaxPct"),
                 "projected_cap_space": snap.get("usableCapSpace")
                 if snap.get("usableCapSpace") is not None
                 else cap_full.get("usable_cap_space_m"),
@@ -1434,6 +1655,7 @@ def build_trade_assets_payload(session: Any) -> Dict[str, Any]:
         "season_year": int(ctx.get("season_year") or 0),
         "draft_year": int(ctx.get("draft_year") or 0),
         "tradeable_draft_year": int(ctx.get("tradeable_draft_year") or ctx.get("draft_year") or 0),
+        "live_draft": live,
         "draft_completed": bool(ctx.get("draft_completed")),
     }
 
@@ -1487,6 +1709,14 @@ def get_franchise_trade_history(
     if league is None:
         return {"history": []}
     hist = get_trade_history(league, team_id=team_id, limit=limit)
+    # Trades made before ratings were stored on the record show today's numbers.
+    from app.sim_engine.trades.trade_executor import _rating_stamp
+
+    book = getattr(league, "players_by_id", None) or {}
+    for t in hist:
+        for m in (t.get("moved_players") if isinstance(t, dict) else None) or []:
+            if m.get("ovr") is None and book.get(str(m.get("asset_id"))) is not None:
+                m.update(_rating_stamp(book[str(m["asset_id"])]))
     return {"history": hist}
 
 

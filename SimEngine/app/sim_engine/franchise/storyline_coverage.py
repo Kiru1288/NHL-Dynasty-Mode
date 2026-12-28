@@ -113,7 +113,12 @@ def _emit_public(
     reporter: Optional[Dict[str, Any]] = None,
     stable_key: str = "",
     extra: Optional[Dict[str, Any]] = None,
+    effects: Optional[Dict[str, float]] = None,
 ) -> Optional[Dict[str, Any]]:
+    """Publish one story. ``effects`` are applied for real; leave them out for plain news."""
+    from app.sim_engine.franchise.storyline_engine import _apply_storyline_effects, real_story_effects  # noqa: WPS433
+
+    effects = real_story_effects(effects, has_player=bool(player_id))
     writer = reporter or {}
     event = {
         "id": stable_key or f"cov_{cause_type}_{player_id}_{headline[:24]}",
@@ -122,7 +127,7 @@ def _emit_public(
         "player_id": player_id,
         "player_name": player_name,
         "participants": [pid for pid in (player_id,) if pid],
-        "effects": {},
+        "effects": effects,
         "stable_key": stable_key,
         "knowledge_type": knowledge_type,
         "public_knowledge_level": public_level,
@@ -133,7 +138,7 @@ def _emit_public(
     }
     if extra:
         event.update(extra)
-    return _u_record_storyline(
+    row = _u_record_storyline(
         session,
         event=event,
         headline=headline,
@@ -143,6 +148,9 @@ def _emit_public(
         heat=heat,
         public=True,
     )
+    if row and effects:
+        _apply_storyline_effects(session, team_id, player_id, effects)
+    return row
 
 
 _CONCERN_FOLLOW_UPS = {
@@ -166,6 +174,13 @@ _CONCERN_FOLLOW_UPS = {
 
 
 CONCERN_STORIES_PER_DAY = 3
+#: What going public does: he and the club both feel it.
+_CONCERN_EFFECTS: Dict[str, Dict[str, float]] = {
+    "role": {"coach_trust": -3, "player_morale": -1},
+    "contract": {"gm_trust": -2, "trade_market_heat": 5},
+    "team_belonging": {"player_morale": -2},
+    "winning": {"player_morale": -2, "trade_market_heat": 4},
+}
 
 
 def emit_concern_threshold_storylines(session: Any, rng: random.Random) -> int:
@@ -222,7 +237,7 @@ def emit_concern_threshold_storylines(session: Any, rng: random.Random) -> int:
                 "PLAYER_ROLE_FRUSTRATION",
                 "locker_room",
                 f"{name} wants a clearer read on his role",
-                f"{name}'s ice-time and role satisfaction have dropped. Teammates notice the body language.",
+                f"{name} is playing less than he believes he has earned, and it is hurting his trust in the coach.",
                 58,
             ),
             (
@@ -230,7 +245,7 @@ def emit_concern_threshold_storylines(session: Any, rng: random.Random) -> int:
                 "CONTRACT_YEAR_HEAT",
                 "business",
                 f"{name}'s camp is restless about the next contract",
-                f"With security slipping, {name}'s agent is expected to test the market temperature.",
+                f"{name} has no clear answer on his next deal. Other clubs are paying attention.",
                 62,
             ),
             (
@@ -238,7 +253,7 @@ def emit_concern_threshold_storylines(session: Any, rng: random.Random) -> int:
                 "ROOM_BELONGING",
                 "locker_room",
                 f"{name} is drifting from the room",
-                f"Belonging inside the {tname} locker room has thinned. Quiet players feel it first.",
+                f"{name} does not feel part of the {tname} room, and his mood is slipping.",
                 52,
             ),
             (
@@ -276,7 +291,7 @@ def emit_concern_threshold_storylines(session: Any, rng: random.Random) -> int:
                     pass
             last_key = f"{key}|{player_id}"
             last_day = last_by.get(last_key)
-            if last_day is not None and day - int(last_day) < 21:
+            if last_day is not None and 0 <= day - int(last_day) < 21:
                 continue
             ok, _rep = _can_fire(session, stable, day, "minor")
             if not ok:
@@ -309,6 +324,7 @@ def emit_concern_threshold_storylines(session: Any, rng: random.Random) -> int:
                 public_level="rumour" if key == "contract" else "reported",
                 reporter=writer,
                 stable_key=stable,
+                effects=_CONCERN_EFFECTS.get(key),
             )
             _mark_fired(session, stable, day, "minor", 0)
             emitted += 1
@@ -609,7 +625,7 @@ def emit_rolling_form_storylines(session: Any) -> int:
                 _emit_public(
                     session,
                     headline=f"{name}'s last {gp} have gone cold",
-                    summary=f"{pts} points in {gp} games. This is a form slump, not a season-long indictment.",
+                    summary=f"{pts} point{'' if int(pts) == 1 else 's'} in {gp} games. This is a form slump, not a season-long indictment.",
                     cause_type="ROLLING_COLD",
                     category="performance",
                     heat=50,
@@ -682,62 +698,8 @@ def publish_cpu_interaction_rumors(session: Any, rng: random.Random) -> int:
     return emitted
 
 
-def emit_league_social(session: Any, rng: random.Random) -> int:
-    """Agents leak on a schedule; beat writers file ambient notes."""
-    entities = getattr(session, "universe_players", None) or {}
-    created = 0
-    rel = dict(getattr(session, "agent_relationships", None) or {})
-    if rel and rng.random() < 0.42:
-        pid = rng.choice(list(rel.keys()))
-        agent_id = str((rel.get(pid) or {}).get("agent_id") or "")
-        agent = _AGENT_BY_ID.get(agent_id) or rng.choice(PLAYER_AGENTS)
-        if float(agent.get("leak_tendency") or 0) >= 0.35:
-            entity = entities.get(pid) or {}
-            _u_add_social_post(
-                session,
-                {
-                    "author_type": "agent",
-                    "author_id": agent.get("id"),
-                    "author_name": agent.get("name"),
-                    "agency": agent.get("agency"),
-                    "handle": f"@{(agent.get('name') or 'Agent').replace(' ', '')}HQ",
-                    "verified": True,
-                    "text": f"Just know {entity.get('player_name') or 'my client'} is focused on winning. The rest will take care of itself.",
-                    "sentiment": "leak",
-                    "likes": rng.randint(400, 9000),
-                    "knowledge_type": "claim",
-                },
-            )
-            created += 1
-    if rng.random() < 0.55:
-        writer = rng.choice(BEAT_WRITERS)
-        pool = [row for row in entities.values() if bool(row.get("active_roster", True))]
-        entity = rng.choice(pool) if pool else {}
-        _u_add_social_post(
-            session,
-            {
-                "author_type": "reporter",
-                "author_id": writer.get("id"),
-                "author_name": writer.get("name"),
-                "handle": f"@{(writer.get('name') or 'Desk').replace(' ', '')}",
-                "verified": True,
-                "outlet": writer.get("outlet"),
-                "text": f"Checking in on {entity.get('player_name') or 'the room'} — {writer.get('specialty') or 'league'} desk is watching this one.",
-                "sentiment": "desk",
-                "likes": rng.randint(80, 4000),
-                "knowledge_type": "report",
-            },
-        )
-        created += 1
-    return created
-
-
-CAPTAINCY_PULSE_DAILY_CHANCE = 0.025
-CAPTAINCY_PULSE_WINDOW_DAYS = 30
-
-
 def emit_org_desk_storylines(session: Any, rng: random.Random) -> int:
-    """Coaches, GMs, captains, AHL shuttle, DOPS-flavored league notes."""
+    """Coach and GM pressure from the standings, plus plain AHL shuttle news."""
     day, _iso, season = _u_current_meta(session)
     emitted = 0
     user_tid = str(getattr(session, "user_team_id", "") or "")
@@ -770,6 +732,7 @@ def emit_org_desk_storylines(session: Any, rng: random.Random) -> int:
                     public_level="rumour",
                     reporter={"name": "Mark Ellison", "outlet": "NorthStar Hockey", "specialty": "trades"},
                     stable_key=stable,
+                    effects={"coach_security": -4, "team_morale": -1},
                 )
                 _mark_fired(session, stable, day, "minor", 0)
                 emitted += 1
@@ -780,7 +743,7 @@ def emit_org_desk_storylines(session: Any, rng: random.Random) -> int:
                 _emit_public(
                     session,
                     headline=f"Ownership patience with {tname}'s front office is a live question",
-                    summary=f"League sources say {gm_name} is absorbing the same standings pressure as the bench.",
+                    summary=f"{tname} sit No. {rank} in the league after {gp} games. {gm_name[:1].upper() + gm_name[1:]} will have to answer for it.",
                     cause_type="GM_JOB_SECURITY",
                     category="league",
                     heat=60,
@@ -789,34 +752,7 @@ def emit_org_desk_storylines(session: Any, rng: random.Random) -> int:
                     knowledge_type="speculation",
                     public_level="chatter",
                     stable_key=stable,
-                )
-                _mark_fired(session, stable, day, "minor", 0)
-                emitted += 1
-
-        captains = []
-        for p in getattr(tm, "roster", None) or []:
-            if getattr(p, "is_captain", False) or getattr(p, "captain", False):
-                captains.append(p)
-            elif str(getattr(tm, "captain_id", "") or "") == str(getattr(p, "id", "") or ""):
-                captains.append(p)
-        # Target ≈ 3 captaincy pulses per team per season: 2.5%/day inside a 30-day
-        # window fires ~53% of windows (was 8%/day in 12-day windows ≈ 10 a season).
-        if captains and rng.random() < CAPTAINCY_PULSE_DAILY_CHANCE:
-            cap = captains[0]
-            cname = _u_name(cap)
-            stable = f"captain|{getattr(cap, 'id', '')}|{season}|{day // CAPTAINCY_PULSE_WINDOW_DAYS}"
-            if _can_fire(session, stable, day, "minor")[0]:
-                _emit_public(
-                    session,
-                    headline=f"{cname} is still the room's clearest voice",
-                    summary=f"The {tname} captaincy remains the public face of a group that needs one.",
-                    cause_type="CAPTAINCY_PULSE",
-                    category="locker_room",
-                    heat=36,
-                    team_id=tid,
-                    player_id=str(getattr(cap, "id", "") or ""),
-                    player_name=cname,
-                    stable_key=stable,
+                    effects={"owner_patience": -4},
                 )
                 _mark_fired(session, stable, day, "minor", 0)
                 emitted += 1
@@ -836,7 +772,7 @@ def emit_org_desk_storylines(session: Any, rng: random.Random) -> int:
                     _emit_public(
                         session,
                         headline=f"{pname} recalled from the AHL",
-                        summary=f"{tname} pulled {pname} onto the NHL roster. The shuttle is moving.",
+                        summary=f"{pname} joins {tname} from their AHL club.",
                         cause_type="AHL_CALLUP",
                         category="league",
                         heat=44,
@@ -847,17 +783,20 @@ def emit_org_desk_storylines(session: Any, rng: random.Random) -> int:
                     )
                     _mark_fired(session, stable, day, "minor", 0)
                     emitted += 1
-            if sent:
+            sent_name = _u_name(next((p for p in (getattr(tm, "ahl_roster", None) or []) if str(getattr(p, "id", "")) == sent[0]), None)) if sent else ""
+            if sent_name:
                 stable = f"senddown|{sent[0]}|{day}"
                 if _can_fire(session, stable, day, "minor")[0]:
                     _emit_public(
                         session,
-                        headline=f"{tname} assigns a body to the AHL",
-                        summary="A roster crunch turned into a send-down. Waivers may still be in play.",
+                        headline=f"{tname} send {sent_name} to the AHL",
+                        summary=f"{sent_name} was assigned to the {tname} AHL club.",
                         cause_type="AHL_SENDDOWN",
                         category="league",
                         heat=40,
                         team_id=tid,
+                        player_id=sent[0],
+                        player_name=sent_name,
                         stable_key=stable,
                     )
                     _mark_fired(session, stable, day, "minor", 0)
@@ -970,13 +909,14 @@ def _gossip_candidates(session: Any, rng: random.Random) -> List[Dict[str, Any]]
         return rng.choice(opts)
 
     def add(kind: str, group: str, e: Dict[str, Any], weight: float, headline: str, summary: str, cred: int,
-            tone: str = "neutral", others: Optional[List[str]] = None, evidence: Optional[Dict[str, Any]] = None) -> None:
+            tone: str = "neutral", others: Optional[List[str]] = None, evidence: Optional[Dict[str, Any]] = None,
+            effects: Optional[Dict[str, float]] = None) -> None:
         tid = str(e.get("team_id") or "")
         star = float(e.get("overall") or 0)
         w = weight * (1.0 + max(0.0, star - 78.0) / 8.0) * (2.6 if tid == user_tid else 1.0)
         cands.append({
             "kind": kind, "group": group, "entity": e, "weight": w, "headline": headline, "summary": summary,
-            "credibility": cred, "tone": tone, "others": list(others or []), "evidence": dict(evidence or {}),
+            "credibility": cred, "tone": tone, "others": list(others or []), "evidence": dict(evidence or {}), "effects": dict(effects or {}),
         })
 
     for e in entities.values():
@@ -1008,111 +948,50 @@ def _gossip_candidates(session: Any, rng: random.Random) -> List[Dict[str, Any]]
 
         if not notable:
             continue
-        # Contract-year star who isn't rooted in the city: the classic listing rumour.
-        if years_left <= 1 and ovr >= 80 and float(life.get("city_attachment", 60) or 60) < 58:
-            what = "his place in " + city + " quietly hit the market" if life.get("home_owned") else "he hasn't renewed the lease on his " + city + " condo"
-            add("house_listing", "trade", e, 1.4,
-                v(f"Is {name} packing? Word is {what}",
-                  f"{name} isn't putting down roots in {city}, and people are noticing",
-                  f"Real-estate chatter follows {name}: {what}"),
-                f"With {int(max(0, years_left))} year{'s' if years_left != 1 else ''} left on his deal, {name} isn't putting down roots. "
-                f"People close to him say {city} never fully felt like home. It proves nothing, but agents notice this stuff.",
-                45, evidence={"years_left": years_left, "city_attachment": life.get("city_attachment")})
-        # Underpaid star near the end of his deal: agent seen with another club.
-        if years_left <= 1 and ovr >= 82 and market_gap >= 0.12:
-            rival_tid = rng.choice([t for t in team_ids if t != tid] or [tid])
-            rival = _team_display(session, rival_tid)
-            add("agent_dinner", "trade", e, 1.3,
-                f"{name}'s agent spotted at dinner with {rival} brass",
-                f"It could be about another client. It probably isn't only that. {name} is outplaying his contract by a wide margin "
-                f"and his camp knows exactly what the open market would pay a {pos_word} like him.",
-                40, evidence={"market_gap": round(market_gap, 2), "rival": rival})
         # Doesn't rate the coach.
         if float(st.get("coach_trust", 60) or 60) < 30 and ovr >= 78:
             add("coach_tuned_out", "room", e, 1.2,
                 v(f"Has {name} tuned out the {team} coaching staff?",
-                  f"Frosty: {name} and the {team} bench aren't on the same page",
-                  f"{name} skipped the optional skate again, and the coaches noticed"),
-                v(f"Two people around the team describe the relationship as 'polite at best'. {first} has stopped staying after practice "
-                  f"for the extra video sessions he used to ask for.",
-                  f"Nobody is saying it on the record, but {first} and the staff disagree about how he's being used, and the body language "
-                  f"at practice says the rest."),
-                55, tone="negative", evidence={"coach_trust": st.get("coach_trust")})
+                  f"{name} and the {team} bench aren't on the same page"),
+                f"{first} has lost faith in the coaches and how they use him. Until that changes, the rest of the room feels it too.",
+                55, tone="negative", evidence={"coach_trust": st.get("coach_trust")},
+                effects={"coach_trust": -2, "team_morale": -1})
         # Unhappy with management.
         if float(st.get("gm_trust", 60) or 60) < 33 and ovr >= 80:
             add("front_office_rift", "room", e, 1.1,
-                f"{name} privately frustrated with the front office",
-                f"Nothing public yet, but {first} has told people he feels out of the loop on where this is going. "
-                f"His camp has started asking pointed questions about the plan.",
-                50, tone="negative", evidence={"gm_trust": st.get("gm_trust")})
+                f"{name} is frustrated with the front office",
+                f"{first} no longer trusts where management is taking the club. Rival teams have noticed.",
+                50, tone="negative", evidence={"gm_trust": st.get("gm_trust")},
+                effects={"gm_trust": -2, "trade_market_heat": 6})
         # Family not settled.
         if partner and float(partner.get("city_satisfaction", 60) or 60) < 45:
             add("family_city", "local", e, 0.9,
-                f"Family not sold on {city}? Questions about {name}'s long-term fit",
-                f"Friends of the family say the move has been hard at home. It's the kind of thing that never shows up "
-                f"in a box score and decides where a player signs next.",
-                50, evidence={"partner_city_satisfaction": partner.get("city_satisfaction")})
-        # Out late after a loss.
-        last5 = _gossip_recent_results(session, tid, 3)
-        if (last5 and not last5[0] and float(pers.get("professionalism", 50) or 50) < 35
-                and float(pers.get("sociability", 50) or 50) >= 65 and age <= 29):
-            add("late_night", "conduct", e, 0.9,
-                f"{name} spotted out late after the loss",
-                f"Photos from a downtown spot are making the rounds. Nothing illegal, nothing crazy, just a bad look for a team "
-                f"that is supposed to be grinding. Expect the coach to be asked about it.",
-                35, tone="negative", evidence={"professionalism": pers.get("professionalism")})
-        # Hit "like" on the wrong post.
-        if (str(social.get("style") or "") in ("online", "playful") and float(st.get("morale", 60) or 60) < 45
-                and float(pers.get("ego", 50) or 50) >= 60):
-            add("social_like", "local", e, 1.0,
-                f"{name} 'liked' a fan post ripping the team, then unliked it",
-                f"Screenshots live forever. The post went after the coaching and the lineup choices, and {first}'s like sat there "
-                f"for about twenty minutes. His account says it was an accident.",
-                70, evidence={"morale": st.get("morale"), "handle": social.get("handle")})
+                f"Family not settled in {city}? Questions about {name}'s long-term fit",
+                f"Life in {city} has been hard on {first}'s family. It weighs on him now, and it will matter when he next picks a team.",
+                50, evidence={"partner_city_satisfaction": partner.get("city_satisfaction")},
+                effects={"player_morale": -2})
         # Freezing out the media.
         if float(st.get("media_stress", 40) or 40) >= 76 and float(pers.get("media_savvy", 50) or 50) < 35:
             add("media_freeze", "local", e, 0.8,
-                v(f"{name} is freezing out the local media",
-                  f"Six words in four days: {name}'s cold war with the press",
-                  f"{name} walked out of another scrum after one question"),
-                v(f"Three straight days of 'no comment' and one very short scrum. Reporters who cover the team say the relationship "
-                  f"has gone cold since a story he didn't like.",
-                  f"The team's media staff have started steering reporters elsewhere. {first} feels the coverage has been unfair, "
-                  f"and he's done pretending otherwise."),
-                65, tone="negative", evidence={"media_stress": st.get("media_stress")})
+                v(f"{name} is freezing out the local media", f"{name} has stopped talking to reporters"),
+                f"The attention has worn {first} down and he has little patience for questions. The coverage is turning on him.",
+                65, tone="negative", evidence={"media_stress": st.get("media_stress")},
+                effects={"media_pressure": 2, "fan_confidence": -1})
         # Contract-year money talk.
         if years_left <= 1 and float(pers.get("money_focus", 50) or 50) >= 70 and ovr >= 80:
             add("big_number", "money", e, 1.1,
-                v(f"{name}'s camp is floating a big number",
-                  f"Sticker shock: what {name}'s side wants on his next deal",
+                v(f"{name} wants top dollar on his next deal",
                   f"{name} isn't giving anyone a discount, his camp signals"),
-                f"League sources say the ask would put {first} among the highest-paid {pos_word}s in the league. "
-                f"Opening asks are always high, but this one is meant to send a message.",
-                45, evidence={"money_focus": pers.get("money_focus"), "years_left": years_left})
+                f"{first}'s contract is nearly up and money comes first for him. Expect one of the bigger asks among {pos_word}s, and calls from other clubs.",
+                45, evidence={"money_focus": pers.get("money_focus"), "years_left": years_left, "market_gap": round(market_gap, 2)},
+                effects={"trade_market_heat": 5})
         # Young star everyone is talking about (positive gossip).
         if age <= 22 and ovr >= 76 and float(pers.get("sociability", 50) or 50) >= 55:
             add("it_kid", "local", e, 0.7,
-                v(f"{city}'s newest celebrity: {name} can't buy his own coffee anymore",
-                  f"{name} is the hottest ticket in {city}, on and off the ice",
-                  f"Billboards, endorsements and a fan club: {name}'s life just changed"),
-                v(f"Billboards, a local commercial and a line of fans at every morning skate. Teammates have started calling him "
-                  f"'the mayor'. So far it hasn't gone to his head.",
-                  f"A local restaurant named a burger after him and his jersey is the top seller in the team shop. The veterans are "
-                  f"making sure he still carries the pucks."),
-                70, tone="positive", evidence={"age": age})
-        # Life news (positive).
-        rs = str(life.get("relationship_status") or "")
-        if rs == "partnered" and age >= 24 and rng.random() < 0.04:
-            add("engaged", "local", e, 0.5,
-                f"{name} is engaged, according to people close to him",
-                f"He hasn't said anything publicly, but a ring was spotted at the team's family skate. Congratulations are "
-                f"apparently in order.",
-                60, tone="positive")
-        elif rs == "family_household" and int(life.get("dependents") or 0) <= 1 and 25 <= age <= 34 and rng.random() < 0.03:
-            add("baby_news", "local", e, 0.5,
-                f"{name} and his partner are expecting, per friends of the family",
-                f"Teammates have already started the baby-gift group chat. {first} may miss a game or two around the due date.",
-                60, tone="positive")
+                v(f"{city} has fallen for {name}", f"{name} is the hottest ticket in {city}"),
+                f"At {int(age)}, {first} is already a crowd favourite. The attention has helped his confidence, and brings more of the spotlight with it.",
+                70, tone="positive", evidence={"age": age},
+                effects={"fan_confidence": 2, "player_confidence": 1, "media_pressure": 1})
 
     # Room relationships: feuds and odd couples.
     rooms = getattr(session, "universe_locker_rooms", None) or {}
@@ -1144,21 +1023,18 @@ def _gossip_candidates(session: Any, rng: random.Random) -> List[Dict[str, Any]]
                 add("not_speaking", "room", lead, 1.5,
                     v(f"{an} and {bn} aren't on speaking terms, sources say",
                       f"Cold war in the {team} room: {an} vs. {bn}",
-                      f"{an} and {bn} had words at practice, and it hasn't blown over"),
-                    f"Something happened between the two {team} teammates, and nobody in the room wants to say what. "
-                    f"They've stopped sitting together on the plane and the coaches have quietly split them up in drills.",
+                      f"{an} and {bn} still can't get along"),
+                    f"The two {team} teammates do not get along, and the tension is spreading to the rest of the room.",
                     50, tone="negative", others=[str(b.get("player_id") if lead is a else a.get("player_id"))],
-                    evidence={"tension": round(tension, 1)})
+                    evidence={"tension": round(tension, 1)}, effects={"player_morale": -2, "team_morale": -2})
             elif rel is best and chem >= 74:
                 lead = a if float(a.get("overall") or 0) >= float(b.get("overall") or 0) else b
                 add("odd_couple", "room", lead, 0.6,
-                    v(f"Inseparable: {an} and {bn} are the {team}' odd couple",
-                      f"The {team}' best friendship: {an} and {bn}",
-                      f"{an} and {bn} are running the {team} room's group chat"),
-                    f"Same car to the rink, same pre-game meal, same terrible playlist. Teammates say the friendship is a big "
-                    f"part of why the room feels loose this year.",
+                    v(f"The {team}' best friendship: {an} and {bn}",
+                      f"{an} and {bn} are holding the {team} room together"),
+                    f"The two have become close, and teammates say it keeps the mood in the room up.",
                     75, tone="positive", others=[str(b.get("player_id") if lead is a else a.get("player_id"))],
-                    evidence={"chemistry": round(chem, 1)})
+                    evidence={"chemistry": round(chem, 1)}, effects={"player_morale": 1, "team_morale": 1})
 
     # A skid triggers a players-only meeting.
     for tid in team_ids:
@@ -1173,9 +1049,8 @@ def _gossip_candidates(session: Any, rng: random.Random) -> List[Dict[str, Any]]
             team = _team_display(session, tid)
             add("players_only", "room", lead, 1.3,
                 f"Players-only meeting called after the {team} skid",
-                f"The coaches were asked to leave the room. {lead.get('player_name')} did most of the talking, and the door "
-                f"stayed shut for a while. One player called it 'overdue'.",
-                65, evidence={"last5": "".join("W" if r else "L" for r in res)})
+                f"{sum(1 for r in res if not r)} losses in {len(res)} games. {lead.get('player_name')} led the talk without the coaches in the room, and the group came out steadier.",
+                65, evidence={"last5": "".join("W" if r else "L" for r in res)}, effects={"team_morale": 3})
     return cands
 
 
@@ -1235,6 +1110,7 @@ def emit_gossip_storylines(session: Any, rng: random.Random) -> int:
             public_level="rumour",
             reporter=writer,
             stable_key=stable,
+            effects=pick["effects"],
             extra={
                 "tone": pick["tone"],
                 "credibility": cred,
@@ -1280,7 +1156,6 @@ def run_coverage_daily_pass(session: Any, rng: Optional[random.Random] = None) -
         "concerns": emit_concern_threshold_storylines(session, r),
         "form": emit_rolling_form_storylines(session),
         "cpu_rumors": publish_cpu_interaction_rumors(session, r),
-        "social": emit_league_social(session, r),
         "org_desk": emit_org_desk_storylines(session, r),
         "gossip": emit_gossip_storylines(session, r),
         "issues": _daily_issue_pass(session, r),

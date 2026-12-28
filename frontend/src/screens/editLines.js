@@ -1,17 +1,20 @@
 import { gameConfirm } from "../components/common/gameConfirm";
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { UnitReadout } from "../components/dossier/PlayerRecord";
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useGameUI } from "../game/GameUIContext";
 import { SCREENS, teamNameToNhlAbbr } from "../game/constants";
 import { resolveFranchiseTeamLogo } from "../utils/teamLogos";
 import { CHEMISTRY_HIGH, CHEMISTRY_MID, chemistryLabel } from "../utils/chemistryScale";
-import { DEFAULT_SHARES, MAX_SHARE, MIN_SHARE, PLANNING_MINUTES, editShares, projectWorkloads, shownShare, validShares } from "../utils/lineDeployment";
+import { DEFAULT_SHARES, PLANNING_MINUTES, SHARE_LIMITS, editShares, projectWorkloads, shareLimits, shownShare, validShares, COACH_CONTROL, LINE_ROLES, PAIR_ROLES, lineRoleOf, pairRoleOf, chemGrade, gradeTone } from "../utils/lineDeployment";
+import AhlDevelopment from "./ahl/AhlDevelopment";
 import { getAhlLines, getFranchiseChemistry, getLinesHub, previewFranchiseChemistry, saveAhlLines, saveFranchiseLines } from "../services/franchiseService";
 import { getFranchiseSessionId, readSessionLineupCache, writeSessionLineupCache } from "../services/api";
 import TeamLinesViewer from "../components/franchise/lines/TeamLinesViewer";
 import StrategyBoard from "../components/franchise/lines/StrategyBoard";
 import PlayerHeadshot from "../components/PlayerHeadshot";
 import { ensurePlayerHeadshotFields } from "../utils/playerHeadshots";
+import { overallTierClass } from "../utils/ratingTier";
 import { getBaseOverall, getOverallDrop, getOverallTooltip, getUniversalOverall } from "../utils/playerOverall";
 
 const LINEUP_KIND = "even_strength";
@@ -912,7 +915,7 @@ function PlayerPool({ players, assignedSet, lockedSet, selectedPlayerId, search,
             <div className="lb-player-meta"><b className="lb-player-pos">{player.position}</b>{meta ? <span>{meta}</span> : null}{stats !== null && st ? <span>{seasonChip(player, st)}</span> : null}</div>
             <div className="lb-player-where"><span className={`lb-where is-${tagTone}`}>{tagText}</span>{stats !== null ? <EnergyPips player={player} compact /> : null}</div>
           </div>
-          <div className="lb-player-ovr">{player.overall}</div>
+          <div className={`lb-player-ovr ${overallTierClass(player.overall)}`}>{player.overall}</div>
         </div>;
       }) : <div className="lb-empty">No matching players</div>}</div>
     </div>
@@ -971,7 +974,7 @@ function FormationCard({ descriptor, geo, player, tier, pips, locked, selected, 
     {flag ? <span className="fm-card-flag">{flag}</span> : null}
     {player ? <>
       <span className="fm-card-face"><PlayerHeadshot player={player} size="md" /></span>
-      <span className={`fm-card-ovr ovr-${Number(player.overall) >= 88 ? "elite" : Number(player.overall) >= 84 ? "high" : Number(player.overall) >= 79 ? "mid" : "low"}`}>{player.overall}</span>
+      <span className={`fm-card-ovr ${overallTierClass(player.overall)} ovr-${Number(player.overall) >= 88 ? "elite" : Number(player.overall) >= 84 ? "high" : Number(player.overall) >= 79 ? "mid" : "low"}`}>{player.overall}</span>
       <span className="fm-card-name" title={player.name}>{lastName(player.name)}</span>
       <span className="fm-card-meta">{slotMeta(player)}{fresh ? <em className="fm-card-new">New</em> : null}</span>
       {player.overall_drop > 0 ? <span className="fm-card-drop">-{player.overall_drop}</span> : null}
@@ -1551,44 +1554,6 @@ function LineBuilderToast({ toast, onDismiss, onDetails }) {
    kart player cards and a player / line drawer. Same handlers as the old
    board, so drag-and-drop, locks, swaps, undo and save are unchanged.
 =========================================================================== */
-const LINE_ROLES = [
-  { id: "scoring", label: "Scoring", zone: "offensive", usage: "attack", hint: "Offensive-zone starts, plays to score" },
-  { id: "twoway", label: "Two-way", zone: "defensive", usage: "attack", hint: "Starts in its own end, still pushes play" },
-  { id: "checking", label: "Checking", zone: "defensive", usage: "checking", hint: "Shuts down the other team's best" },
-  { id: "energy", label: "Energy", zone: "offensive", usage: "checking", hint: "Forechecks hard and wins pucks" },
-];
-const PAIR_ROLES = [
-  { id: "shutdown", label: "Shutdown", hint: "Faces their top line" },
-  { id: "neutral", label: "Two-way", hint: "Regular minutes" },
-  { id: "offensive", label: "Offensive", hint: "Pinches and joins the rush" },
-  { id: "sheltered", label: "Sheltered", hint: "Easy minutes, kept away from top lines" },
-];
-function lineRoleOf(line, index) {
-  const zone = line?.zone || (index < 2 ? "offensive" : "defensive");
-  const usage = line?.usage || (index < 2 ? "attack" : "checking");
-  return LINE_ROLES.find((r) => r.zone === zone && r.usage === usage) || LINE_ROLES[0];
-}
-function pairRoleOf(line, index) {
-  const id = line?.pair_role || (index === 0 ? "shutdown" : index === 1 ? "neutral" : "sheltered");
-  return PAIR_ROLES.find((r) => r.id === id) || PAIR_ROLES[1];
-}
-function chemGrade(score) {
-  const n = Number(score);
-  if (!Number.isFinite(n) || n <= 0) return "—";
-  if (n >= 88) return "A+";
-  if (n >= 80) return "A";
-  if (n >= 72) return "B";
-  if (n >= 62) return "C";
-  if (n >= 50) return "D";
-  return "F";
-}
-function gradeTone(g) {
-  if (g === "A+" || g === "A") return "a";
-  if (g === "B") return "b";
-  if (g === "C") return "c";
-  if (g === "—") return "none";
-  return "f";
-}
 function unitBookKey(group, players) {
   const ids = players.filter(Boolean).map((p) => String(p.id)).sort();
   if (group === "defense") return ids.length === 2 ? `D|${ids.join("|")}` : "";
@@ -1638,8 +1603,11 @@ function useLinesHub(enabled, refreshKey) {
   return enabled && hub?.sid === sid ? hub.data : null;
 }
 
-function KartLinesTop({ team, tab, setScreen, onGoalies, onEvenStrength, onStrategy, strategyTab = "", title, subtitle, history, actions }) {
+const OtherClubs = createContext(null);
+
+function KartLinesTop({ team, tab, setScreen, onGoalies, onEvenStrength, onStrategy, strategyTab = "", title, subtitle, history, actions, ahlTabs = null }) {
   const [more, setMore] = useState(false);
+  const otherClubs = useContext(OtherClubs);
   const [moreBox, setMoreBox] = useState(null);
   const moreRef = useRef(null);
   const openMore = () => {
@@ -1647,7 +1615,7 @@ function KartLinesTop({ team, tab, setScreen, onGoalies, onEvenStrength, onStrat
     if (rect) setMoreBox({ top: rect.bottom + 6, right: Math.max(8, window.innerWidth - rect.right) });
     setMore((open) => !open);
   };
-  const tabs = [
+  const tabs = ahlTabs || [
     ["even", "Even strength", () => (onEvenStrength ? onEvenStrength() : setScreen(SCREENS.EDIT_LINES))],
     ["pp", "Power play", () => setScreen(SCREENS.POWER_PLAY)],
     ["pk", "Penalty kill", () => setScreen(SCREENS.PENALTY_KILL)],
@@ -1659,7 +1627,7 @@ function KartLinesTop({ team, tab, setScreen, onGoalies, onEvenStrength, onStrat
     try { sessionStorage.setItem("sbd.openTab", id); } catch { /* storage off */ }
     setScreen(SCREENS.EDIT_LINES);
   };
-  const stratTabs = [["systems", "Systems"], ["deploy", "Deployment"], ["perf", "Performance"]];
+  const stratTabs = ahlTabs ? [] : [["systems", "Systems"], ["deploy", "Deployment"], ["perf", "Performance"]];
   return <header className="kl-top">
     <button type="button" className="kl-back" onClick={() => setScreen(SCREENS.HUB)}>◀ Hub</button>
     <div className="kl-plate">
@@ -1679,6 +1647,14 @@ function KartLinesTop({ team, tab, setScreen, onGoalies, onEvenStrength, onStrat
             style={{ position: "fixed", top: moreBox.top, right: moreBox.right, left: "auto", zIndex: 4000 }}
             onMouseLeave={() => setMore(false)}
           >
+            <button type="button" role="menuitem" onClick={() => { setMore(false); actions.reset(); }}>Undo all unsaved changes</button>
+            <button type="button" role="menuitem" onClick={() => { setMore(false); actions.clear(); }}>Empty every spot</button>
+            {otherClubs?.teams?.length ? <label className="kl-more-club">See another club's lines
+              <select value="" onChange={(e) => otherClubs.view(e.target.value)} aria-label="See another club's lines">
+                <option value="">Pick a club</option>
+                {otherClubs.teams.map((t) => <option key={t.team_id} value={t.team_id}>{t.name}</option>)}
+              </select>
+            </label> : null}
             <button type="button" role="menuitem" onClick={() => setScreen(SCREENS.ROSTER)}>Roster</button>
             <button type="button" role="menuitem" onClick={() => setScreen(SCREENS.CHEMISTRY)}>Chemistry</button>
             <button type="button" role="menuitem" onClick={() => setScreen(SCREENS.AHL_CENTER)}>AHL roster</button>
@@ -1687,19 +1663,17 @@ function KartLinesTop({ team, tab, setScreen, onGoalies, onEvenStrength, onStrat
         ) : null}
       </span>
     </nav>
-    <div className="kl-actions">
+    {actions.hidden ? null : <div className="kl-actions">
       {history ? <>
         <button type="button" className="kl-ico" onClick={history.undo} disabled={!history.canUndo} title="Undo (Ctrl+Z)" aria-label="Undo">↶</button>
         <button type="button" className="kl-ico" onClick={history.redo} disabled={!history.canRedo} title="Redo (Ctrl+Y)" aria-label="Redo">↷</button>
       </> : null}
-      <button type="button" className="kl-btn" onClick={actions.clear}>Clear</button>
-      <button type="button" className="kl-btn" onClick={actions.reset}>Reset</button>
       <button type="button" className="kl-btn is-blue" onClick={actions.auto} disabled={actions.disabled}>Auto build</button>
       {actions.saveError ? <span className="kl-err">Save failed</span> : null}
       <button type="button" className={`kl-save${actions.unsaved ? " is-dirty" : ""}`} onClick={actions.save} disabled={actions.saving || actions.disabled}>
         {actions.saving ? "Saving…" : actions.unsaved ? (actions.saveLabel || "Save") : "Saved ✓"}
       </button>
-    </div>
+    </div>}
   </header>;
 }
 
@@ -1707,7 +1681,7 @@ function KartFace({ player, size = "md" }) {
   return <span className={`kl-face kl-face--${size}`}>{player ? <PlayerHeadshot player={player} size={size === "lg" ? "lg" : "md"} /> : null}</span>;
 }
 
-function LinesHero({ lineState, playerMap, hub, issues, onFix, assignedPlayers, ahl, affiliateGame, unsaved, advisories = 0 }) {
+function LinesHero({ lineState, playerMap, hub, issues, onFix, assignedPlayers, ahl, affiliateGame, unsaved, touched, advisories = [] }) {
   const [issueIdx, setIssueIdx] = useState(0);
   useEffect(() => { setIssueIdx(0); }, [issues.length]);
   const skaters = new Set();
@@ -1728,8 +1702,8 @@ function LinesHero({ lineState, playerMap, hub, issues, onFix, assignedPlayers, 
     </article>
     <article className={`kl-tile kl-tile--fix${issue ? ` sev-${issue.severity || "warn"}` : " is-clear"}`}>
       <em>{issue ? `Fix this${issues.length > 1 ? ` · ${issueIdx + 1}/${issues.length}` : ""}` : "Lineup check"}</em>
-      <strong>{issue ? issue.text : `Legal lineup${unsaved ? " · unsaved changes" : ""}`}</strong>
-      {issue?.detail ? <p>{issue.detail}</p> : !issue && advisories ? <p>{advisories} advisor{advisories === 1 ? "y" : "ies"} marked ⚠ on the lines (hover for why). They don't block saving.</p> : null}
+      <strong>{issue ? issue.text : `Legal lineup${!unsaved ? "" : touched ? " · unsaved changes" : " · gaps filled for you, press Save to keep it"}`}</strong>
+      {issue?.detail ? <p>{issue.detail}</p> : !issue && advisories.length ? <details className="kl-advice"><summary>{advisories.length} small warning{advisories.length === 1 ? "" : "s"}. See why</summary><ul>{advisories.map((text) => <li key={text}>{text}</li>)}</ul></details> : null}
       <div className="kl-fix-row">
         {issue?.fixLabel ? <button type="button" className="kl-btn is-go" onClick={() => onFix(issue)}>{issue.fixLabel}</button> : null}
         {issues.length > 1 ? <>
@@ -1770,7 +1744,7 @@ function RailCard({ descriptor, player, stat, workload, tier, locked, selected, 
     {player ? <>
       <KartFace player={player} />
       <span className="kl-card-body">
-        <span className="fm-card-name kl-card-name">{lastOf(player.name)}</span>
+        <span className="fm-card-name kl-card-name">{lastOf(player.name)}{player.letter ? ` ${player.letter}` : ""}</span>
         <span className="kl-card-role">{roleName(player) || player.position}{/^[LR]/.test(player.handedness) ? ` · ${player.handedness[0]}` : ""}
           {["LW", "C", "RW"].includes(descriptor.slot) && ["LW", "C", "RW"].includes(player.position) && player.position !== descriptor.slot
             ? <i className="kl-offpos" title={`Natural ${player.position}, playing ${descriptor.slot}. Any forward can play any forward slot; off his natural spot he loses a little.`}>{player.position}→{descriptor.slot}</i> : null}
@@ -1778,7 +1752,7 @@ function RailCard({ descriptor, player, stat, workload, tier, locked, selected, 
         {selected ? <span className="kl-card-stats"><EnergyPips player={player} /></span> : null}
       </span>
       <span className="kl-card-right">
-        <span className="fm-card-ovr kl-ovr">{player.overall}</span>
+        <span className={`fm-card-ovr kl-ovr ${overallTierClass(player.overall)}`}>{player.overall}</span>
         {(() => {
           // Overall is the headline badge; this season's points (wins for goalies) sit under it.
           const played = stat && Number(stat.gp) > 0;
@@ -1810,8 +1784,9 @@ function RailUnit({
   menuOpen, onMenuToggle, actions, clipboard, slots, goalieSlot = false, ahl, fixedMinutes, workloads, unitIssue, onFix,
 }) {
   const selected = selectedUnit?.group === group && selectedUnit?.lineId === line.id;
-  const grade = goalieSlot || ahl ? null : chemGrade(chemistry?.score);
+  const grade = goalieSlot ? null : chemGrade(chemistry?.score);
   const players = slots.map((s) => playerMap[String(line.slots?.[s] || "")] || null);
+  const ahlLeader = ahl && players.some((p) => p && (p.letter === "C" || p.letter === "A"));
   const together = goalieSlot ? null : hub?.units?.[unitBookKey(group, players)];
   const share = goalieSlot ? null : shownShare(line, index, group);
   const minutes = ahl ? fixedMinutes?.[group]?.[index] : share == null ? null : (share / 100 * PLANNING_MINUTES.EV).toFixed(1);
@@ -1820,8 +1795,8 @@ function RailUnit({
   return <div className={`kl-rail kl-rail--${group}${selected ? " is-sel" : ""}`} onClick={() => onSelectUnit(group, line.id)}>
     <div className={`kl-badge tone-${gradeTone(grade || "—")}`}>
       <small>{group === "defense" ? "Pair" : group === "goalies" ? "Net" : "Line"} {index + 1}</small>
-      {grade ? <><b title={together?.gp ? `Chemistry grade from ${together.gp} games together (score ${chemistry?.score ?? "—"}).` : `Projected chemistry: these players have no games together yet, so this is read from their profiles (score ${chemistry?.score ?? "—"}).`}>{grade}</b><small>{together?.gp ? `${together.gp} GP together` : "Projected"}</small></> : goalieSlot ? <b className="kl-badge-g">G</b> : null}
-      {role && !ahl ? <em>{role.label}</em> : null}
+      {grade ? <><b title={ahl ? `Fit ${chemistry?.label || grade} · chemistry ${chemistry?.score ?? "—"}. A leader on this line helps the prospects here grow.` : (together?.gp ? `Chemistry grade from ${together.gp} games together (score ${chemistry?.score ?? "—"}).` : `Projected chemistry: these players have no games together yet, so this is read from their profiles (score ${chemistry?.score ?? "—"}).`)}>{grade}</b>{ahl ? <small>{chemistry?.label || "Fit"}</small> : null}</> : goalieSlot ? <b className="kl-badge-g">G</b> : null}
+      {ahlLeader ? <em>Leader</em> : null}
       {warnings?.length ? (() => {
         const errs = warnings.filter((w) => w.level !== "advisory");
         const tip = warnings.map((w) => `${w.level === "advisory" ? "Advisory" : "Must fix"}: ${w.text}`).join("\n");
@@ -1868,7 +1843,7 @@ function RailUnit({
     {!goalieSlot && ahl ? <div className="kl-ctrl" title="AHL ice time comes from the line slot, not a slider: each player on this unit plays about this much per game, all situations included."><b>{minutes ?? "—"} min</b><small>about this per player, per game · set by slot</small></div> : null}
     {!goalieSlot && !ahl ? <div className="kl-ctrl" onClick={(e) => e.stopPropagation()}>
       <label className="kl-role" title={role?.hint}>
-        <span>Role</span>
+        <span>Job</span>
         <select value={role?.id} onChange={(e) => {
           if (group === "defense") onDeploy(group, line.id, { pair_role: e.target.value });
           else {
@@ -1882,8 +1857,8 @@ function RailUnit({
       <div className="kl-min">
         <b>{minutes}</b><span>EV MIN</span>
         <input
-          type="range" min={MIN_SHARE} max={MAX_SHARE} step={1}
-          value={Math.max(MIN_SHARE, Math.min(MAX_SHARE, Math.round(share)))}
+          type="range" min={shareLimits(group)[0]} max={shareLimits(group)[1]} step={1}
+          value={Math.max(shareLimits(group)[0], Math.min(shareLimits(group)[1], Math.round(share)))}
           onChange={(e) => onShare(group, line.id, e.target.value)}
           onPointerDown={(e) => e.stopPropagation()}
           aria-label={`${group === "defense" ? "Pair" : "Line"} ${index + 1} even-strength share`}
@@ -1897,43 +1872,6 @@ function RailUnit({
   </div>;
 }
 
-function SpecialTeamsHero({ kind, lines, chemistryByLine, strategy, hub, playerMap }) {
-  const isPP = kind === "power_play";
-  const u1 = lines?.[0];
-  const sc = Number(chemistryByLine?.[u1?.id]?.score);
-  const grade = chemGrade(sc);
-  const unit1 = Object.values(u1?.slots || {}).map((id) => playerMap[String(id || "")]).filter(Boolean);
-  const grades = fitGrades(isPP ? ppSetupFits(unit1) : pkSystemFits(unit1));
-  const opts = isPP ? PP_SETUPS : PK_SYSTEMS;
-  const bestId = Object.entries(grades).sort((a, b) => b[1].edge - a[1].edge)[0]?.[0];
-  const best = opts.find((o) => o.id === bestId);
-  const chosen = opts.find((o) => o.id === (isPP ? strategy?.setup : strategy?.system));
-  const pct = isPP ? hub?.team?.pp_pct : hub?.team?.pk_pct;
-  const nF = unit1.filter((p) => isForward(p.position)).length;
-  return <section className="kl-hero kl-hero--st">
-    <article className={`kl-tile kl-tile--grade tone-${gradeTone(grade)}`}>
-      <em>{isPP ? "PP1" : "PK1"}</em>
-      <div className="kl-grade-row">
-        <b className="kl-grade">{grade}</b>
-        <div>
-          <strong>{unit1.map((p) => lastOf(p.name)).slice(0, 3).join(" · ") || "Empty"}</strong>
-          <span className="ok">{isPP ? `${nF}F – ${unit1.length - nF}D` : `${nF} forwards · ${unit1.length - nF} D`}</span>
-        </div>
-      </div>
-    </article>
-    <article className="kl-tile">
-      <em>This season</em>
-      <strong className="kl-big">{pct != null ? `${Math.round(pct * 1000) / 10}%` : "—"}</strong>
-      <p>{isPP ? "Power-play %" : "Penalty-kill %"}{hub?.team?.record ? ` · ${hub.team.record}` : ""}</p>
-    </article>
-    <article className="kl-tile">
-      <em>{isPP ? "Setup" : "System"}</em>
-      <strong>{chosen ? chosen.name : "Not set"}</strong>
-      <p>{best ? `Highest estimated personnel fit: ${best.name}` : "Fill the unit to see personnel fit"}</p>
-    </article>
-  </section>;
-}
-
 function KartBoard({
   lineState, playerMap, chemistryByUnit, warningsByUnit, linksByUnit, hub, mode, setMode, showThird, shareTotals, onCoach,
   goaliePanel, rosterEmpty, unitIssues = {}, ahl, ...rest
@@ -1944,12 +1882,12 @@ function KartBoard({
   const coach = lineState.coach_adjustments || "light";
   const total = (t) => (t == null ? null : <span className={`kl-total${Math.round(t) === 100 ? " ok" : " bad"}`}>Ice time {Math.round(t)}%{Math.round(t) === 100 ? " ✓" : " · must be 100"}</span>);
   const common = { playerMap, hub, ahl, ...rest };
-  return <section className="lb-region lb-board-region kl-board">
+  return <section className={`lb-region lb-board-region kl-board mode-${mode}`}>
     <div className="kl-filter">
       {[[LINEUP_MODES.ALL, "All"], [LINEUP_MODES.FORWARDS, "Forwards"], [LINEUP_MODES.DEFENSE, "Defence"], [LINEUP_MODES.GOALIES, "Goalies"]].map(([id, label]) => (
         <button type="button" key={id} className={mode === id ? "is-on" : ""} onClick={() => setMode(id)}>{label}</button>
       ))}
-      {!ahl && mode !== LINEUP_MODES.GOALIES ? <span className="kl-legend" title="Special-teams minutes use saved units and shares. Actual game time varies.">Planning · {PLANNING_MINUTES.EV} EV / {PLANNING_MINUTES.PP} PP / {PLANNING_MINUTES.PK} PK min</span> : null}
+      {!ahl && mode !== LINEUP_MODES.GOALIES ? <span className="kl-legend" title="Special-teams minutes use saved units and shares. Actual game time varies.">Minutes assume {PLANNING_MINUTES.EV} at even strength</span> : null}
       <div className="lb-mobile-tools">
         <button type="button" className="lb-icon" onClick={rest.onTogglePool} aria-label="Open player pool">☰</button>
       </div>
@@ -1960,8 +1898,8 @@ function KartBoard({
           <h3>Forwards</h3>
           {total(shareTotals?.forwards)}
           {!ahl ? <span className="kl-coach" title="What the coach changes during a game">
-            Coach changes
-            {["off", "light", "full"].map((m) => <button type="button" key={m} className={coach === m ? "is-on" : ""} onClick={() => onCoach?.(m)}>{m === "off" ? "Off" : m === "full" ? "Full" : "Light"}</button>)}
+            Coach during games
+            {COACH_CONTROL.map(([m, label, hint]) => <button type="button" key={m} title={hint} className={coach === m ? "is-on" : ""} onClick={() => onCoach?.(m)}>{label}</button>)}
           </span> : null}
         </div>
         {lineState.forwards.map((line, i) => <RailUnit key={line.id} {...common} group="forwards" line={line} index={i} slots={["LW", "C", "RW"]}
@@ -1981,7 +1919,7 @@ function KartBoard({
         {lineState.goalies.map((line, i) => <RailUnit key={line.id} {...common} group="goalies" goalieSlot line={line} index={i}
           slots={["Starter", "Backup", ...(showThird ? ["Third"] : [])]} links={[]} chemistry={null} warnings={warningsByUnit[`goalies:${line.id}`] || []}
           menuOpen={rest.menuKey === `goalies:${line.id}`} />)}
-        {ahl ? null : mode === LINEUP_MODES.GOALIES ? goaliePanel : <p className="kl-goalie-hint">Goalie plan and workload live on the <button type="button" onClick={() => setMode(LINEUP_MODES.GOALIES)}>Goalies</button> view.</p>}
+        {ahl ? null : mode === LINEUP_MODES.GOALIES ? goaliePanel : <p className="kl-goalie-hint"><button type="button" onClick={() => setMode(LINEUP_MODES.GOALIES)}>Choose who starts when</button></p>}
       </div> : null}
     </div>}
   </section>;
@@ -2100,6 +2038,8 @@ export function EvenStrengthLines(props) {
   // AHL mode: same Edit Lines screen for the affiliate (no chemistry layer).
   const ahl = Boolean(props.ahl);
   const [ahlData, setAhlData] = useState(null);
+  const [ahlView, setAhlView] = useState("growth");
+  const ahlGrowth = ahl && ahlView === "growth";
   const sessionId = ahl ? `ahl:${getFranchiseSessionId()}` : getFranchiseSessionId();
   useEffect(() => {
     if (!ahl) return undefined;
@@ -2140,6 +2080,7 @@ export function EvenStrengthLines(props) {
     return cached?.forwards && cached?.defense && cached?.goalies ? cloneLines(cached) : emptyLines(false);
   });
   const [savedSnapshot, setSavedSnapshot] = useState(() => snapshot(lineState, {}));
+  const openedKey = useRef("");
   const hydratedSession = useRef("");
   const rosterKeyRef = useRef("");
   const navWarnedAt = useRef(0);
@@ -2216,6 +2157,7 @@ export function EvenStrengthLines(props) {
     const next = chosen.lineState;
     next.coach_adjustments = String(backendRaw?.coach_adjustments || cacheRaw?.coach_adjustments || "light");
     setLineState(next);
+    openedKey.current = snapshotKey(snapshot(next, {}));
     setLocks({});
     setHistory([]);
     setFuture([]);
@@ -2266,6 +2208,8 @@ export function EvenStrengthLines(props) {
   useEffect(() => { if (toast?.type !== "success") return undefined; const timer = window.setTimeout(() => setToast(null), 2600); return () => window.clearTimeout(timer); }, [toast]);
 
   const unsaved = useMemo(() => snapshotKey(snapshot(lineState, locks)) !== snapshotKey(savedSnapshot), [lineState, locks, savedSnapshot]);
+  // Lines the screen filled in by itself are "unsaved", but leaving loses nothing the GM did.
+  const touched = useMemo(() => snapshotKey(snapshot(lineState, locks)) !== openedKey.current, [lineState, locks]);
   const assignedSet = useMemo(() => new Set(descriptors(lineState, showThird).map((row) => row.playerId).filter(Boolean)), [lineState, showThird]);
   const assignedWhere = useMemo(() => {
     const out = {};
@@ -2417,7 +2361,7 @@ export function EvenStrengthLines(props) {
     const units = lineState[group] || [];
     const index = units.findIndex((line) => line.id === lineId);
     if (index < 0) return;
-    const shares = editShares(units.map((line, i) => shownShare(line, i, group)), index, Number(raw));
+    const shares = editShares(units.map((line, i) => shownShare(line, i, group)), index, Number(raw), group);
     commit(
       { ...lineState, [group]: units.map((line, i) => ({ ...line, toi_share: shares[i] })) },
       locks,
@@ -2429,9 +2373,9 @@ export function EvenStrengthLines(props) {
     const sum = (group) => (lineState[group] || []).reduce((acc, line, i) => acc + (Number(shownShare(line, i, group)) || 0), 0);
     return { forwards: sum("forwards"), defense: sum("defense") };
   }, [lineState, ahl]);
-  const sharesValid = ahl || ["forwards", "defense"].every((group) => validShares(lineState[group].map((line, i) => shownShare(line, i, group))));
+  const sharesValid = ahl || ["forwards", "defense"].every((group) => validShares(lineState[group].map((line, i) => shownShare(line, i, group)), group));
   const shareMessage = shareTotals && !sharesValid
-    ? `Ice time must add up to 100% per group, with ${MIN_SHARE}–${MAX_SHARE}% per unit.`
+    ? `Ice time must add up to 100% per group, with ${SHARE_LIMITS.forwards[0]}–${SHARE_LIMITS.forwards[1]}% per forward line and ${SHARE_LIMITS.defense[0]}–${SHARE_LIMITS.defense[1]}% per pair. Past that, players tire and lose their edge.`
     : "";
   const guardedSetScreen = useCallback((next) => {
     if (!sharesValid) {
@@ -2774,7 +2718,7 @@ export function EvenStrengthLines(props) {
       // seconds always goes through (the first one just warns).
       const now = Date.now();
       if (navWarnedAt.current && now - navWarnedAt.current < 6000) { navWarnedAt.current = 0; return true; }
-      if ((lineupHoles && holesFillable) || (unsaved && !lineupHoles)) navWarnedAt.current = now;
+      if ((lineupHoles && holesFillable) || (unsaved && touched && !lineupHoles)) navWarnedAt.current = now;
       if (lineupHoles && holesFillable) {
         setToast({
           type: "error",
@@ -2784,14 +2728,14 @@ export function EvenStrengthLines(props) {
         });
         return false;
       }
-      if (unsaved && !lineupHoles) {
+      if (unsaved && touched && !lineupHoles) {
         setToast({ type: "warning", message: "Unsaved lines — save, or leave again to discard.", actionLabel: "Save", onClick: () => saveLines() });
         return false;
       }
       return true;
     });
     return () => setNavGuard(null);
-  }, [setNavGuard, players.length, lineupHoles, holesFillable, autoFillHoles, unsaved, saveLines, ahl]);
+  }, [setNavGuard, players.length, lineupHoles, holesFillable, autoFillHoles, unsaved, touched, saveLines, ahl]);
   const replaceSelected = useCallback((playerId) => { if (selectedSlot && placePlayer(playerId, selectedSlot)) setComparing(false); }, [selectedSlot, placePlayer]);
   const hub = useLinesHub(!ahl && Boolean(franchiseState?.session_id || sessionId), `${franchiseState?.lines_revision || 0}:${franchiseState?.calendar_cursor || 0}`);
   const savedPlans = franchiseState?.lines;
@@ -2814,18 +2758,18 @@ export function EvenStrengthLines(props) {
     if (empty) out.push({ id: "empty", severity: "bad", text: `${empty} empty spot${empty > 1 ? "s" : ""} in the lineup`, fixLabel: holesFillable ? "Fill them" : "", run: "fill" });
     if (ahl) return out;
     for (const group of ["forwards", "defense"]) {
-      if (!validShares(lineState[group].map((line, i) => shownShare(line, i, group)))) out.push({ id: `share-${group}`, severity: "bad", text: `Invalid ${group === "defense" ? "defence" : "forward"} ice time`, detail: shareMessage, fixLabel: "Reset ice time", run: { resetShares: group } });
+      if (!validShares(lineState[group].map((line, i) => shownShare(line, i, group)), group)) out.push({ id: `share-${group}`, severity: "bad", text: `Invalid ${group === "defense" ? "defence" : "forward"} ice time`, detail: shareMessage, fixLabel: "Reset ice time", run: { resetShares: group } });
     }
     (lineState.forwards || []).forEach((line, i) => {
       const role = lineRoleOf(line, i);
       const grinders = ["LW", "C", "RW"].map((sl) => playerMap[String(line.slots?.[sl] || "")]).filter((pl) => pl && /grind|check|enforc/i.test(String(roleName(pl) || pl.role || ""))).length;
-      if (role.id === "scoring" && grinders >= 2) out.push({ id: `role-${line.id}`, unitId: line.id, severity: "warn", text: `Line ${i + 1} is set to Scoring with ${grinders} grinders`, fixLabel: "Make it Checking", run: { deploy: ["forwards", line.id, { zone: "defensive", usage: "checking" }] } });
+      if (role.id === "scoring" && grinders >= 2) out.push({ id: `role-${line.id}`, unitId: line.id, severity: "warn", text: `Told to score with ${grinders} grinders`, fixLabel: "Make it Checking", run: { deploy: ["forwards", line.id, { zone: "defensive", usage: "checking" }] } });
       const sc = Number(chemistryByUnit[`forwards:${line.id}`]?.score);
-      if (Number.isFinite(sc) && sc > 0 && sc < 50) out.push({ id: `chem-${line.id}`, unitId: line.id, severity: "warn", text: `Low modeled fit on Line ${i + 1} (${chemGrade(sc)})`, fixLabel: "Auto build it", run: { auto: ["forwards", line.id] } });
+      if (Number.isFinite(sc) && sc > 0 && sc < 50) out.push({ id: `chem-${line.id}`, unitId: line.id, severity: "warn", text: `These three don't click. Chemistry grade: ${chemGrade(sc)}.`, fixLabel: "Rebuild this line", run: { auto: ["forwards", line.id] } });
     });
     (lineState.defense || []).forEach((line, i) => {
       const sc = Number(chemistryByUnit[`defense:${line.id}`]?.score);
-      if (Number.isFinite(sc) && sc > 0 && sc < 50) out.push({ id: `chemd-${line.id}`, unitId: line.id, severity: "warn", text: `Low modeled fit on Pair ${i + 1} (${chemGrade(sc)})`, fixLabel: "Auto build it", run: { auto: ["defense", line.id] } });
+      if (Number.isFinite(sc) && sc > 0 && sc < 50) out.push({ id: `chemd-${line.id}`, unitId: line.id, severity: "warn", text: `These two don't click. Chemistry grade: ${chemGrade(sc)}.`, fixLabel: "Rebuild this pair", run: { auto: ["defense", line.id] } });
     });
     return out;
   }, [lineState, playerMap, showThird, holesFillable, shareMessage, chemistryByUnit, validation, ahl]);
@@ -2868,16 +2812,18 @@ export function EvenStrengthLines(props) {
     <main className="lb-shell kl-shell">
       <KartLinesTop
         team={team}
-        tab={ahl ? "" : mode === LINEUP_MODES.GOALIES ? "goalies" : "even"}
+        ahlTabs={ahl ? [["growth", "Player growth", () => setAhlView("growth")], ["lines", "AHL lines", () => setAhlView("lines")], ["nhl", "NHL lines", () => guardedSetScreen(SCREENS.EDIT_LINES)]] : null}
+        tab={ahl ? ahlView : mode === LINEUP_MODES.GOALIES ? "goalies" : "even"}
         setScreen={guardedSetScreen}
         onGoalies={() => { setStrategyTab(""); setMode(LINEUP_MODES.GOALIES); }}
         onEvenStrength={() => { setStrategyTab(""); setMode(LINEUP_MODES.ALL); }}
         onStrategy={ahl ? undefined : (id) => setStrategyTab((cur) => (cur === id ? "" : id))}
         strategyTab={strategyTab}
-        title={ahl ? `AHL Lines${ahlData?.team_name ? ` · ${ahlData.team_name}` : ""}` : "Lines"}
-        subtitle={ahl ? (unsaved ? "Unsaved changes · line slots set AHL ice time" : "Line slots set AHL ice time") : live ? "Live" : unsaved ? "Unsaved changes" : "Projected"}
+        title={ahl ? `AHL team${ahlData?.team_name ? ` · ${ahlData.team_name}` : ""}` : "Lines"}
+        subtitle={ahl ? (unsaved ? "Unsaved line changes" : ahlGrowth ? "Decide who develops and how" : "Higher lines play more minutes") : live ? "Live" : unsaved ? "Unsaved changes" : "Projected"}
         history={{ undo, redo, canUndo: history.length > 0, canRedo: future.length > 0 }}
         actions={{
+          hidden: ahlGrowth && !unsaved,
           clear: clearAll,
           reset: resetSaved,
           auto: ahl ? ahlCoachLines : () => setAutoBuild((current) => ({ ...current, open: !current.open, scope: null })),
@@ -2889,23 +2835,24 @@ export function EvenStrengthLines(props) {
           saveLabel: "Save lines",
         }}
       />
-      {players.length ? <LinesHero
-        advisories={Object.values(warningsByUnit).flat().filter((w) => w.level === "advisory").length}
+      {ahlGrowth ? (ahlData ? <AhlDevelopment data={ahlData} onSaved={(d) => d && setAhlData((prev) => ({ ...d, lines: prev?.lines || d.lines }))} onLines={() => setAhlView("lines")} /> : <div className="lb-loading"><div className="lb-skeleton" /></div>) : null}
+      {players.length && !strategyTab && !ahlGrowth ? <LinesHero
+        advisories={[...new Set(Object.values(warningsByUnit).flat().filter((w) => w.level === "advisory").map((w) => w.text))]}
         lineState={lineState}
         playerMap={playerMap}
         ahl={ahl}
         affiliateGame={ahlData?.next_game}
         unsaved={unsaved}
+        touched={touched}
         hub={hub}
-        issues={lineIssues}
+        issues={lineIssues.filter((issue) => !issue.unitId)}
         onFix={runFix}
         assignedPlayers={assignedPlayers}
       /> : null}
-      {!ahl && players.length ? (
+      {!ahl && players.length && strategyTab ? (
         <StrategyBoard
-          openTab={strategyTab}
-          onOpenTab={setStrategyTab}
-          onJump={(where) => { setStrategyTab(""); if (where === "goalies") setMode(LINEUP_MODES.GOALIES); else if (where === "pp") guardedSetScreen(SCREENS.POWER_PLAY); else if (where === "pk") guardedSetScreen(SCREENS.PENALTY_KILL); else setMode(LINEUP_MODES.ALL); }}
+          tab={strategyTab}
+          onJump={(where) => guardedSetScreen(where === "pp" ? SCREENS.POWER_PLAY : SCREENS.PENALTY_KILL)}
           franchiseState={franchiseState}
           lineState={lineState}
           playerMap={playerMap}
@@ -2921,7 +2868,7 @@ export function EvenStrengthLines(props) {
           hubTeam={hub?.team}
         />
       ) : null}
-      <div className="lb-workspace">
+      {ahlGrowth || (strategyTab && !ahl && players.length) ? null : <div className="lb-workspace">
         {rosterLoading
           ? <section className="lb-region lb-pool-region"><div className="lb-region-head"><h2 className="lb-region-title">Player pool</h2></div><div className="lb-loading"><div className="lb-skeleton" /></div></section>
           : <PlayerPool players={filteredPool} assignedSet={assignedSet} lockedSet={lockedSet} selectedPlayerId={selectedPlayerId} search={search} setSearch={setSearch} focusSlot={focusSlot} onPlayerSelect={onPlayerSelect} onDragStart={onDragStart} open={poolOpen} onClose={() => setPoolOpen(false)} stats={ahl ? null : (hub?.players || {})} assignedWhere={assignedWhere} />}
@@ -2981,7 +2928,7 @@ export function EvenStrengthLines(props) {
           onRemove={() => selectedSlot && removeSlot(selectedSlot)}
           onFixUnit={() => selectedLine && actions.autoBuild(selectedUnit.group, selectedLine.id)}
         />
-      </div>
+      </div>}
       <AutoBuildPopover state={autoBuild} setState={setAutoBuild} changes={autoChanges} onApply={applyAutoBuild} />
     </main>
     <LineBuilderToast toast={toast} onDismiss={() => setToast(null)} onDetails={() => { setTab("warnings"); setInspectorOpen(true); setToast(null); }} />
@@ -3019,7 +2966,7 @@ function calculatePowerPlayChemistry(players) {
   if (selected.length >= 4 && !hasShooter) tips.push("Nobody here is a shooter by type. A sniper gives the unit a trigger.");
   if (selected.length >= 4 && !hasPlaymaker) tips.push("No playmaker or puck-moving D on this unit.");
   if (selected.length >= 4 && !hasNetFront) tips.push("No one built for the net front: screens and rebounds will be thin.");
-  if (!hasDefense && selected.length >= 4) tips.push("All forwards: a 5F unit attacks more but gives up more shorthanded chances.");
+  if (!hasDefense && selected.length >= 4) tips.push("Five forwards: more skill on the ice, but more shorthanded goals against.");
   if (selected.length >= 4 && movement < 70) { const w = weakestBy("puck_movement"); tips.push(`Puck movement is the weak spot (${Math.round(movement)}): ${w ? lastName(w.name) : "one player"} moves it least.`); }
   if (score >= 82) tips.push("Strong mix of movement, finishing, and role fit.");
   return { score, label, creativity: clamp(creativity), movement: clamp(movement), finishing: clamp(finishing), balance: clamp(balance), tips };
@@ -3221,31 +3168,19 @@ const GOALIE_SPLITS = { workhorse: [65, 17], starter: [58, 24], balanced: [50, 3
 function GoaliePlanPanel({ plan, onChange, starter, backup, starts = null, stats = null }) {
   const usage = plan?.usage || "auto";
   const b2b = plan?.b2b || "auto";
-  const name = (p) => (p?.name ? String(p.name) : "—");
+  const split = GOALIE_SPLITS[usage] || GOALIE_SPLITS.auto;
   const last = (p) => (p?.name ? String(p.name).split(" ").slice(-1)[0] : "—");
   const line = (p) => {
     const st = p ? stats?.[p.id] : null;
-    if (!st || !st.gp) return "No starts yet this season";
+    if (!st || !st.gp) return "no starts yet";
     const sv = st.sv_pct != null ? `.${String(Math.round(st.sv_pct * 1000)).padStart(3, "0")}` : "—";
     return `${st.gp} GP · ${st.w ?? 0} W · ${sv} SV% · ${st.gaa ?? "—"} GAA`;
   };
-  const [a, b] = GOALIE_SPLITS[usage] || GOALIE_SPLITS.auto;
-  const goalieCard = (p, role, target) => <article className={`kg-card is-${role.toLowerCase()}`}>
-    <span className="kg-role">{role}</span>
-    {p ? <KartFace player={p} size="lg" /> : <span className="kg-empty">Drag a goalie into the {role.toLowerCase()} slot above</span>}
-    {p ? <div className="kg-who">
-      <strong>{name(p)}</strong>
-      <span>{p.overall} OVR · {line(p)}</span>
-      <span className="kg-target">Plan: ~{target} of 82 starts{starts ? ` · ${starts[p.id]?.gp ?? 0} so far` : ""}</span>
-    </div> : null}
-  </article>;
   return <div className="kg-plan">
-    <div className="kg-duo">
-      {goalieCard(starter, "Starter", a)}
-      {goalieCard(backup, "Backup", b)}
-    </div>
     <section className="kg-policy">
-      <header><strong>How the coach splits the net</strong><span>Season planning targets. Injuries, fatigue and form still move starts around.</span></header>
+      <header><strong>How the coach splits the net</strong><span>Starts out of 84. Injuries, fatigue and form still move them around.</span>
+        {[starter, backup].filter(Boolean).map((p) => <span key={p.id} className="kg-now"><b>{last(p)}</b> {line(p)}{starts?.[p.id]?.gp ? ` · started ${starts[p.id].gp}` : ""}</span>)}
+      </header>
       <table className="kg-table">
         <thead><tr><th>Plan</th><th>{last(starter)}</th><th>{last(backup)}</th><th className="kg-split-h">Split</th><th>What the coach does</th></tr></thead>
         <tbody>
@@ -3262,12 +3197,19 @@ function GoaliePlanPanel({ plan, onChange, starter, backup, starts = null, stats
         </tbody>
       </table>
     </section>
+    <section className="kg-season">
+      <header><strong>What 84 games look like</strong><span>About {split[0]} starts for {last(starter)} and {split[1]} for {last(backup)}. The order is only an example.</span></header>
+      <div className="kg-pucks" role="img" aria-label={`About ${split[0]} starts for ${last(starter)} and ${split[1]} for ${last(backup)}`}>
+        {Array.from({ length: 84 }, (_, i) => <i key={i} className={Math.floor(((i + 1) * split[1]) / 84) > Math.floor((i * split[1]) / 84) ? "is-backup" : ""} />)}
+      </div>
+      <p><i /> {last(starter)} <i className="is-backup" /> {last(backup)}</p>
+    </section>
     <section className="kg-b2b">
       <strong>Back-to-backs</strong>
       <div className="st-seg">
         {[["auto", "Coach decides"], ["backup", "Backup starts"], ["starter", "Starter plays both"]].map(([id, label]) => <button type="button" key={id} className={b2b === id ? "is-on" : ""} onClick={() => onChange({ ...plan, b2b: id })}>{label}</button>)}
       </div>
-      <span>{b2b === "backup" ? "The backup starts the second night of every back-to-back." : b2b === "starter" ? "The starter plays both nights; expect a tired second game." : "The coach looks at fatigue and the opponent each time."} The starter has playoff priority when healthy.</span>
+      <span>{b2b === "backup" ? "The backup starts the second night." : b2b === "starter" ? "The starter plays both nights. Expect a tired second game." : "The coach looks at fatigue and the opponent each time."}</span>
     </section>
   </div>;
 }
@@ -3363,7 +3305,7 @@ function useBoardPointerDrag(onDropKey) {
   }, []);
 }
 
-function StrategyPanel({ kind, strategy, onChange, unitPlayers }) {
+function StrategyPanel({ kind, strategy, onChange, unitPlayers, team }) {
   const isPP = kind === "power_play";
   const options = isPP ? PP_SETUPS : PK_SYSTEMS;
   const key = isPP ? "setup" : "system";
@@ -3373,24 +3315,25 @@ function StrategyPanel({ kind, strategy, onChange, unitPlayers }) {
   const shownId = chosen || (isPP ? "umbrella" : "box");
   const shownName = options.find((o) => o.id === shownId)?.name || "";
   const share = Math.round((Number(strategy?.unit1_share) || (isPP ? 0.65 : 0.6)) * 100);
+  const seasonPct = isPP ? team?.pp_pct : team?.pk_pct;
   const pk2Part = Math.max(0.4, Math.min(1, Number(strategy?.unit2_share) || 0.65));
   const seg = isPP
-    ? { field: "mindset", label: "Mindset", opts: [["shoot", "Shoot first", "+PP goals, more shorthanded chances against"], ["balanced", "Balanced", ""], ["possession", "Possession", "Fewer turnovers, safer"]] }
-    : { field: "pressure", label: "Pressure", opts: [["passive", "Passive", "Protect the slot, fewer SH goals"], ["balanced", "Balanced", ""], ["aggressive", "Aggressive", "Force turnovers, more SH goals"]] };
+    ? { field: "mindset", label: "How to attack", opts: [["shoot", "Shoot first", "+PP goals, more shorthanded chances against"], ["balanced", "Balanced", ""], ["possession", "Possession", "Fewer turnovers, safer"]] }
+    : { field: "pressure", label: "How hard to chase", opts: [["passive", "Passive", "Protect the slot, fewer SH goals"], ["balanced", "Balanced", ""], ["aggressive", "Aggressive", "Force turnovers, more SH goals"]] };
   return <div className="st-plan">
     <div className="st-plan-head">
-      <strong>{isPP ? "Power-play setup" : "Penalty-kill system"}</strong>
-      <span>{chosen ? <>Running <b>{shownName}</b>. The rink shows its formation.</> : <>Nothing picked yet, so no {isPP ? "setup" : "system"} effect applies. The rink previews <b>{shownName}</b>.</>} {isPP ? "Setup is the shape; mindset is how hard it attacks." : "System is the shape; pressure is how hard the forwards chase."}</span>
+      <strong>{isPP ? "Power-play formation" : "Penalty-kill formation"}</strong>
+      <span>{chosen ? <>Running <b>{shownName}</b>.</> : <>Pick one. Nothing is set yet, so the rink shows <b>{shownName}</b>.</>}{seasonPct != null ? <> This season: <b>{Math.round(seasonPct * 1000) / 10}%</b>.</> : null}</span>
     </div>
     <div className="st-plan-cards">
       {options.map((o) => {
         const g = grades[o.id];
         const on = chosen === o.id;
         return <button type="button" key={o.id} className={`st-plan-card${on ? " is-on" : ""}${best === o.id ? " is-best" : ""}`} onClick={() => onChange({ ...strategy, [key]: on ? "" : o.id })}>
+          <MiniRink kind={kind} option={o.id} />
           <span className="st-plan-card__top"><b>{o.name}</b>{best === o.id ? <em>Best fit</em> : null}</span>
-          <small>{o.tag}</small>
-          {g ? <span className={`st-plan-edge ${g.edge >= 0 ? "up" : "down"}`}>{g.edge > 0 ? "Good personnel fit" : g.edge < 0 ? "Personnel trade-off" : "Neutral fit"}</span> : <span className="st-plan-edge">Fill the unit</span>}
           <p>{o.note}</p>
+          {g ? <span className={`st-plan-edge ${g.edge >= 0 ? "up" : "down"}`}>{g.edge > 0 ? "Suits your players" : g.edge < 0 ? "Doesn't suit your players" : "Okay for your players"}</span> : null}
         </button>;
       })}
     </div>
@@ -3446,9 +3389,45 @@ function specialTeamsSlotAllowed(player, slot, kind) {
     if (String(slot).startsWith("F")) return isForward(player.position);
     return false;
   }
-  // Power play: the points take any skater, so a coach can run 4F/1D (or even 5F).
-  if (slot === "LD" || slot === "RD") return isDefense(player.position) || isForward(player.position);
-  return isForward(player.position);
+  // Power play: any skater can take any spot, so 3F/2D, 4F/1D and 5F units all work,
+  // and swapping a forward with a defenceman between units is never refused.
+  return isDefense(player.position) || isForward(player.position);
+}
+
+const PP_SLOTS = ["LW", "C", "RW", "LD", "RD"];
+/**
+ * Rebuild one power-play unit to run `target` forwards (3, 4 or 5). Only players who are not on
+ * either unit come in, best first, and the weakest at the job goes out. Defencemen end up on the
+ * point spots. Returns null when there is nobody left to bring in.
+ */
+export function setPowerPlayForwards(lines, lineId, target, players, dressedIds) {
+  const line = (lines || []).find((row) => row.id === lineId);
+  if (!line) return null;
+  const byId = new Map((players || []).map((p) => [String(p.id), p]));
+  const used = new Set(lines.flatMap((row) => Object.values(row.slots || {})).filter(Boolean).map(String));
+  const bench = specialTeamsPool(players, dressedIds).filter((p) => !used.has(String(p.id)));
+  const benchF = bench.filter((p) => isForward(p.position)).sort((a, b) => ppOffense(b) - ppOffense(a));
+  const benchD = bench.filter((p) => isDefense(p.position)).sort((a, b) => ppPoint(b) - ppPoint(a));
+  const slots = { ...line.slots };
+  const at = (slot) => byId.get(String(slots[slot] || "")) || null;
+  const where = (test) => PP_SLOTS.filter((slot) => at(slot) && test(at(slot).position));
+  const empty = () => PP_SLOTS.filter((slot) => !at(slot));
+  while (where(isForward).length < target) {
+    const incoming = benchF.shift();
+    const spot = empty()[0] || where(isDefense).sort((a, b) => ppPoint(at(a)) - ppPoint(at(b)))[0];
+    if (!incoming || !spot) return null;
+    slots[spot] = incoming.id;
+  }
+  while (where(isForward).length > target || where(isDefense).length < 5 - target) {
+    const incoming = benchD.shift();
+    const out = empty()[0] || where(isForward).sort((a, b) => ppOffense(at(a)) - ppOffense(at(b)))[0];
+    if (!incoming || !out) return null;
+    // The defenceman takes a point spot; a better forward standing there moves into the hole.
+    const point = ["LD", "RD"].includes(out) ? out : ["LD", "RD"].find((slot) => !at(slot) || isForward(at(slot).position)) || out;
+    if (point !== out) slots[out] = slots[point] || "";
+    slots[point] = incoming.id;
+  }
+  return lines.map((row) => row.id === lineId ? { ...row, slots } : row);
 }
 
 function findSpecialTeamsAssignment(lines, playerId) {
@@ -3476,6 +3455,40 @@ function specialTeamsShape(kind, strategy) {
     aggressive: [[24, 75, "Puck pressure"], [67, 64, "Outlet pressure"], [32, 29, "Low left"], [66, 27, "Low right"]],
     wedge: [[22, 68, "Rover"], [52, 62, "High slot"], [37, 26, "Low left"], [67, 26, "Low right"]],
   }[strategy?.system || "box"] || null;
+}
+
+/** The formation drawn small: where the players stand, net at the top. */
+function MiniRink({ kind, option }) {
+  const shape = specialTeamsShape(kind, kind === "power_play" ? { setup: option } : { system: option }) || [];
+  return <svg className="st-mini" viewBox="0 0 100 100" preserveAspectRatio="none" shapeRendering="crispEdges" aria-hidden="true">
+    <rect width="100" height="100" fill="#eaf6ff" />
+    <rect y="9" width="100" height="3" fill="#e2402f" /><rect x="40" y="12" width="20" height="9" fill="#7cc4ff" />
+    <rect y="92" width="100" height="4" fill="#1f6bff" />
+    {shape.map(([x, y, label]) => <g key={label}><rect x={x - 6} y={y - 7} width="12" height="14" fill="#15112b" /><rect x={x - 4} y={y - 5} width="8" height="10" fill={kind === "power_play" ? "#ffcf1f" : "#6df35c"} /></g>)}
+  </svg>;
+}
+
+/** Everyone on the unit, his job in this formation and the two skills that job leans on. */
+function UnitJobs({ kind, line, strategy, playerMap }) {
+  const isPP = kind === "power_play";
+  const slots = isPP ? PP_SLOTS : ["F1", "F2", "D1", "D2"];
+  const shape = specialTeamsShape(kind, strategy) || [];
+  const skills = isPP ? [["Shot", "Offense"], ["Pass", "Playmaking"]] : [["Defence", "Defense"], ["Skating", "Skating"]];
+  return <section className="st-jobs">
+    <header><strong>{line?.name} jobs</strong><span>What each player does in this formation.</span></header>
+    <ul>{slots.map((slot, i) => {
+      const player = playerMap[String(line?.slots?.[slot] || "")];
+      const rated = Array.isArray(player?.rating_groups) && player.rating_groups.length > 0;
+      return <li key={slot}>
+        <span className="st-jobs__face">{player ? <PlayerHeadshot player={player} size="md" /> : null}</span>
+        <span className="st-jobs__who"><b>{shape[i]?.[2] || slot}</b><small>{player ? `${player.name} · ${player.position}` : "Open spot"}</small></span>
+        {player && rated ? skills.map(([label, group]) => {
+          const value = Math.round(ratingGroup(player, group) * 99);
+          return <span className="st-jobs__skill" key={label}><small>{label}</small><b className={overallTierClass(value)}>{value}</b></span>;
+        }) : null}
+      </li>;
+    })}</ul>
+  </section>;
 }
 
 function RinkMarkings() {
@@ -3573,7 +3586,7 @@ function SpecialTeamsLines({ kind, ...props }) {
   const [selectedSlotKey, setSelectedSlotKey] = useState("");
   const [selectedPlayerId, setSelectedPlayerId] = useState("");
   const [poolOpen, setPoolOpen] = useState(false);
-  const [inspectorOpen, setInspectorOpen] = useState(true);
+  const [inspectorOpen, setInspectorOpen] = useState(() => window.innerWidth > 1150);
   const [lines, setLines] = useState(() => {
     try {
       const backend = franchiseState?.lines?.[kind]?.lines;
@@ -3865,6 +3878,24 @@ function SpecialTeamsLines({ kind, ...props }) {
     setSaveError(false);
   }, [rememberLines]);
 
+  const ppForwards = unitPlayers.filter((player) => isForward(player.position)).length;
+  const changePpForwards = (target) => {
+    if (!selectedLine || (ppForwards === target && unitPlayers.length === 5)) return;
+    const next = setPowerPlayForwards(lines, selectedLine.id, target, players, dressedIds);
+    if (!next) {
+      setToast({ type: "error", message: `Not enough ${target > ppForwards ? "forwards" : "defencemen"} left who aren't already on a power-play unit.` });
+      return;
+    }
+    rememberLines();
+    setLines(next);
+    setUnsaved(true);
+    setSaveError(false);
+    setInvalidMsg("");
+    setSelectedSlot("");
+    setSelectedSlotKey("");
+    setSelectedPlayerId("");
+  };
+
   const resetLines = useCallback(() => {
     const fresh = makeInitial(players, dressedIds);
     rememberLines();
@@ -3955,7 +3986,6 @@ function SpecialTeamsLines({ kind, ...props }) {
         history={{ undo: undoLines, redo: redoLines, canUndo: stHistory.length > 0, canRedo: stFuture.length > 0 }}
         actions={{ clear: clearAll, reset: revertToSaved, auto: resetLines, save: saveLines, saving, unsaved, saveError, disabled: !players.length, saveLabel: "Save units" }}
       />
-      {players.length ? <SpecialTeamsHero kind={kind} lines={lines} chemistryByLine={chemistryByLine} strategy={strategy} hub={stHub} playerMap={playerMap} /> : null}
       <div className="lb-workspace">
         {rosterLoading
           ? <section className="lb-region lb-pool-region"><div className="lb-region-head"><h2 className="lb-region-title">Player pool</h2></div><div className="lb-loading"><div className="lb-skeleton" /></div></section>
@@ -3986,6 +4016,12 @@ function SpecialTeamsLines({ kind, ...props }) {
             </div>
             <div className="st-stage">
             <div className="st-stage__rink">
+            {isPP ? <div className="st-mix" role="group" aria-label={`Forwards on ${selectedLine?.name || "this unit"}`}>
+              <strong>Who's on the ice</strong>
+              {[[3, "3 forwards, 2 D", "Safest at the points"], [4, "4 forwards, 1 D", "What most teams run"], [5, "5 forwards", "All skill, more shorthanded goals against"]].map(([count, label, hint]) => (
+                <button type="button" key={count} title={hint} aria-pressed={ppForwards === count && unitPlayers.length === 5} className={ppForwards === count && unitPlayers.length === 5 ? "is-on" : ""} onClick={() => changePpForwards(count)}>{label}</button>
+              ))}
+            </div> : null}
             {lines.filter((line) => line.id === (selectedLine?.id || lines[0]?.id)).map((line) => { const index = lines.indexOf(line); return <SpecialTeamsUnit
               key={line.id}
               kind={kind}
@@ -4004,9 +4040,12 @@ function SpecialTeamsLines({ kind, ...props }) {
               onDragStart={onDragStart}
               onRemove={removeAssignment}
             />; })}
-            <p className="st-stage__note">{isPP ? "Drag a skater onto a spot. The two point spots take forwards or defencemen." : "Two forwards and two defencemen per unit. Drag a player onto a spot; the spots move with the system you pick."}</p>
+            <p className="st-stage__note">{isPP ? "Drag any skater onto any spot. Forwards can play the points." : "Two forwards and two defencemen per unit. Drag a player onto a spot; the spots move with the system you pick."}</p>
             </div>
-            <StrategyPanel kind={kind} strategy={strategy} onChange={changeStrategy} unitPlayers={Object.values(lines[0]?.slots || {}).map((id) => playerMap[String(id || "")]).filter(Boolean)} />
+            <div className="st-side">
+              <StrategyPanel kind={kind} team={stHub?.team} strategy={strategy} onChange={changeStrategy} unitPlayers={Object.values(lines[0]?.slots || {}).map((id) => playerMap[String(id || "")]).filter(Boolean)} />
+              <UnitJobs kind={kind} line={selectedLine} strategy={strategy} playerMap={playerMap} />
+            </div>
             </div>
           </div>}
         </section>
@@ -4058,6 +4097,9 @@ function SpecialTeamsLines({ kind, ...props }) {
                   <div className="lb-inspector-player-name">{selectedPlayer.name}</div>
                   <div className="lb-inspector-player-meta">{selectedPlayer.position} · {selectedPlayer.overall} OVR</div>
                   <div className="lb-inspector-player-meta">{shortRole(selectedPlayer.role) || "—"} · {selectedPlayer.handedness}</div>
+                  <UnitReadout role={(stHub?.special_teams_roles?.[selectedPlayer.id] || stHub?.special_teams_roles?.[String(selectedPlayer.id).replace(/^NHL_(?=\d+$)/, "")])?.[isPP ? "pp" : "pk"]}
+                    kind={isPP ? "pp" : "pk"}
+                    draft={lines.findIndex(line => Object.values(line.slots || {}).some(id => String(id) === String(selectedPlayer.id))) + 1} />
                 </div>
               </div> : null}
             </div>
@@ -4097,16 +4139,7 @@ export function LinesScope({ level = "nhl", children }) {
   }
   return (
     <div className="lines-scope">
-      {children}
-      <label className="tlv-peek" title="See how another club dresses its lineup (read only)">
-        <span>View lines</span>
-        <select value="" onChange={(e) => setViewTeamId(e.target.value)} aria-label="View another team's lines">
-          <option value="">Pick a team…</option>
-          {teams.filter((t) => !t.is_user).map((t) => (
-            <option key={t.team_id} value={t.team_id}>{t.name}</option>
-          ))}
-        </select>
-      </label>
+      <OtherClubs.Provider value={{ teams: teams.filter((t) => !t.is_user), view: setViewTeamId }}>{children}</OtherClubs.Provider>
     </div>
   );
 }

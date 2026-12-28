@@ -115,9 +115,9 @@ class TradeDemandEightPlayerSimulation(unittest.TestCase):
         agent_name = keller_demand["agent"]["name"]
         self.assertIn(
             agent_name,
-            {"Jordan Blake", "Allan Carter", "Daniel Kim", "Marco Rossi", "Patricia Walsh"},
+            {"Jordan Blake", "Allan Carter", "Daniel Kim", "Marco Bellini", "Patricia Walsh"},
         )
-        self.assertIn(agent_name, {"Jordan Blake", "Allan Carter", "Daniel Kim", "Marco Rossi"})
+        self.assertIn(agent_name, {"Jordan Blake", "Allan Carter", "Daniel Kim", "Marco Bellini"})
 
 
 if __name__ == "__main__":

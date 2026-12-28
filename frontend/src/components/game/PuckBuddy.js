@@ -18,7 +18,7 @@ export function Pucky({ size = "", talking = false, bobbing = false, className =
 const TIPS = {
   [SCREENS.HUB]: "Welcome back, boss! Advance the day from the Calendar, or poke around the office.",
   [SCREENS.OFFICE]: "Your office. Every desk is a door — click one to jump in.",
-  [SCREENS.CALENDAR]: "Big logos are your games. Click a day to preview it, then hit Advance Day.",
+  [SCREENS.CALENDAR]: "Big logos are your games. Click a day to preview it, then hit Advance day. Your next game is always up top.",
   [SCREENS.ROSTER]: "Your whole organization lives here. Click a player for his full file.",
   [SCREENS.EDIT_LINES]: "Drag players onto the ice. Ice time has to add up to 100% before you can leave!",
   [SCREENS.POWER_PLAY]: "Power play units: shooters on the flanks, a big body at the net.",
@@ -35,6 +35,7 @@ const TIPS = {
   [SCREENS.FREE_AGENCY]: "Free agency! Fit matters: city, role and a contender all sway players.",
   [SCREENS.LEAGUE_OPERATIONS]: "League ops: rules, waivers and what the other GMs are up to.",
   [SCREENS.GM_WORLD]: "League ops: rules, waivers and what the other GMs are up to.",
+  [SCREENS.NEGOTIATIONS]: "Counter an offer, squeeze a broadcaster with a rival bid, but don't push too often. They walk.",
   [SCREENS.FRANCHISE_IDENTITY]: "Your franchise's identity: colors, history and what you stand for.",
   [SCREENS.LEGACY_HALL]: "The Legacy Hall. Banners, legends and your best seasons.",
   [SCREENS.FRANCHISE_COMMAND]: "Franchise Command. Fifty sliders. Bend the league to your will.",
@@ -53,7 +54,7 @@ const QUICK = [
   { id: SCREENS.TRADE, label: "Trades" },
 ];
 
-const HIDE_ON = new Set([SCREENS.SETUP, SCREENS.PUCKGPT]);
+const HIDE_ON = new Set([SCREENS.SIM_TRACKER, SCREENS.SETUP, SCREENS.PUCKGPT]);
 const STORE_KEY = "puckbuddy:collapsed";
 
 /** Pucky, the on-screen guide: a tip for the screen you're on and quick jumps. */

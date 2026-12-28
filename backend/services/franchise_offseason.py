@@ -62,7 +62,7 @@ STAGE_NEXT_EVENT: Dict[str, str] = {
 STAGE_PAYLOAD_VERSION: Dict[str, int] = {
     "draft_review": 4,
     "prospect_rights": 7,  # 7: every rights-held prospect, not only the newest class (6: real POT)
-    "re_sign": 7,
+    "re_sign": 8,
     "free_agency": 4,
 }
 
@@ -102,7 +102,16 @@ def _release_expired_prospect_rights(session: Any) -> None:
             expiry = int(getattr(player, "rights_expiry_year", 0) or 0)
         except (TypeError, ValueError):
             return False
-        return expiry > 0 and expiry < season_year
+        return expiry > 0 and expiry < season_year and not _under_contract(player)
+
+    def _under_contract(player: Any) -> bool:
+        """Draft rights end when he signs. A signed man used to lose his club here and land nowhere."""
+        c = getattr(player, "contract", None)
+        try:
+            years = c.get("years_remaining") if isinstance(c, dict) else getattr(c, "years_remaining", 0)
+            return int(years or 0) > 0
+        except (TypeError, ValueError):
+            return False
 
     def _release(player: Any) -> None:
         try:
@@ -112,8 +121,6 @@ def _release_expired_prospect_rights(session: Any) -> None:
         except Exception:
             return
         if bool(getattr(player, "retired", False)):
-            return
-        if str(getattr(player, "signed_status", "") or "").lower() == "signed":
             return
         pid = str(getattr(player, "id", "") or getattr(player, "player_id", "") or "")
         if pid and pid not in fa_ids:
@@ -232,7 +239,7 @@ def signing_bonus_max_pct_for_revenue(revenue_m: float, league: Any = None) -> f
         pct = 0.14
     else:
         pct = 0.08
-    return round(max(0.0, min(0.6, pct + _bonus_gov(league, "bonus_pct"))), 3)
+    return round(max(0.0, min(0.9, pct + _bonus_gov(league, "bonus_pct"))), 3)
 
 
 
@@ -722,7 +729,16 @@ def _serialize_award(award: Any) -> Dict[str, Any]:
     }
 
 
+def _drop_lineup_decisions(session: Any) -> None:
+    """"Give him a bigger role within 6 games": after the Cup there are no more games to do it in."""
+    lineup = {str(e.get("id")) for e in list(getattr(session, "storyline_events", None) or []) if isinstance(e, dict) and e.get("category") == "lineup"}
+    session.pending_decisions = [d for d in list(getattr(session, "pending_decisions", None) or [])
+                                 if not (isinstance(d, dict) and (str(d.get("storyline_id") or "") in lineup or str(d.get("kind") or "") in ("injury_decision", "callup_decision")))]
+
+
 def _enqueue_offseason_popup(session: FranchiseSession, kind: str, title: str, headline: str) -> None:
+    if kind == "awards":
+        _drop_lineup_decisions(session)
     from services.franchise_sim import _append_unique_dict_event
 
     popup = {
@@ -798,6 +814,7 @@ def _build_playoff_payload(session: FranchiseSession) -> Dict[str, Any]:
     except Exception:
         _swallowed_log.debug("suppressed exception", exc_info=True)
     return {
+        "season_year": int(getattr(session, "season_calendar_year", 0) or 0),
         "first_round": matchups,
         "first_round_matchups": matchups,
         "matchups": matchups,
@@ -810,7 +827,27 @@ def _build_playoff_payload(session: FranchiseSession) -> Dict[str, Any]:
 def run_year_end_progression_once(session: FranchiseSession) -> Dict[str, Any]:
     """Season-end aging + development, once per season, after the playoffs."""
     if getattr(session, "_year_end_progression_done", False):
-        return {"skipped": True}
+        # Old saves: a latch from a stray pre-season pass, still set at this spring's
+        # Cup. Year-end for this season has not run (no stamp), so it is stale.
+        _stale = str(getattr(session, "phase", "") or "") in ("post_cup", "playoffs", "playoff_ready") and int(
+            getattr(session, "_year_end_progression_season", 0) or 0
+        ) != int(getattr(session, "season_calendar_year", 0) or 0)
+        if not _stale:
+            return {"skipped": True}
+        session._year_end_progression_done = False
+    # continue_offseason calls this on every offseason step. Once generate_next_season
+    # has rolled the year (and cleared the flag) a step such as next_season_reveal ran
+    # a second, stat-less year-end for the NEW season: everyone aged a year early, the
+    # new season's ledger was spent before a game, and the real year-end that spring
+    # was skipped (flag already set). Year 1 got two passes, every later year none.
+    if bool(getattr(session, "next_season_generated", False)):
+        return {"skipped": True, "reason": "next season already generated"}
+    try:
+        _sy = int(getattr(session, "season_calendar_year", 0) or 0)
+    except (TypeError, ValueError):
+        _sy = 0
+    if _sy and int(getattr(session, "_year_end_progression_season", 0) or 0) == _sy:
+        return {"skipped": True, "reason": "year-end already ran for this season"}
     from services.franchise_sim import _run_franchise_season_end_progression
 
     prog = _run_franchise_season_end_progression(session)
@@ -823,6 +860,8 @@ def run_year_end_progression_once(session: FranchiseSession) -> Dict[str, Any]:
             f"{prog['retired_removed']} player(s) left active NHL rosters (retirement)."
         )
     setattr(session, "_year_end_progression_done", True)
+    if _sy:
+        setattr(session, "_year_end_progression_season", _sy)
     try:
         from services.franchise_sim import _snapshot_rating_history_mark
 
@@ -862,6 +901,12 @@ def _transition_to_playoff_ready(session: FranchiseSession) -> Dict[str, Any]:
         from services.franchise_sim import _nhl_in_season_development_tick
 
         _nhl_in_season_development_tick(session)
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
+    try:
+        from services.cpu_roster_moves import end_emergency_recalls
+
+        end_emergency_recalls(session)
     except Exception:
         _swallowed_log.debug("suppressed exception", exc_info=True)
     session.regular_season_complete = True
@@ -1089,7 +1134,7 @@ def complete_playoffs_from_live_result(session: FranchiseSession, live: Dict[str
         playoff_player_stats=playoff_rows,
         season_seed=season_seed,
         season_year=season_year,
-        season_length=int(getattr(session, "games_per_team_schedule", 82) or 82),
+        season_length=int(getattr(session, "games_per_team_schedule", 84) or 84),
         history_by_player=history_by_player,
     )
 
@@ -1106,7 +1151,7 @@ def complete_playoffs_from_live_result(session: FranchiseSession, live: Dict[str
         awards,
         season=season_year,
         season_seed=season_seed,
-        season_length=int(getattr(session, "games_per_team_schedule", 82) or 82),
+        season_length=int(getattr(session, "games_per_team_schedule", 84) or 84),
     )
     payload["metadata"] = dict(payload.get("metadata") or {})
     payload["metadata"]["season_year"] = season_year
@@ -1234,7 +1279,7 @@ def complete_playoffs(session: FranchiseSession) -> Dict[str, Any]:
         playoff_player_stats=playoff_rows,
         season_seed=season_seed,
         season_year=season_year,
-        season_length=int(getattr(session, "games_per_team_schedule", 82) or 82),
+        season_length=int(getattr(session, "games_per_team_schedule", 84) or 84),
         history_by_player=history_by_player,
     )
 
@@ -1246,7 +1291,7 @@ def complete_playoffs(session: FranchiseSession) -> Dict[str, Any]:
     session.stanley_cup_winner = session.champion_id
 
     result_id = f"awards:{season_year}:{season_seed}"
-    payload = build_awards_payload(awards, season=season_year, season_seed=season_seed, season_length=int(getattr(session, "games_per_team_schedule", 82) or 82))
+    payload = build_awards_payload(awards, season=season_year, season_seed=season_seed, season_length=int(getattr(session, "games_per_team_schedule", 84) or 84))
     payload["metadata"] = dict(payload.get("metadata") or {})
     payload["metadata"]["season_year"] = season_year
     payload["metadata"]["result_id"] = result_id
@@ -1319,8 +1364,17 @@ def complete_playoffs(session: FranchiseSession) -> Dict[str, Any]:
     }
 
 
-def advance_season_phase(session: FranchiseSession, target: Optional[str] = None) -> Dict[str, Any]:
-    """Single source-of-truth season phase controller."""
+def advance_season_phase(
+    session: FranchiseSession,
+    target: Optional[str] = None,
+    *,
+    instant_playoffs: bool = False,
+) -> Dict[str, Any]:
+    """Single source-of-truth season phase controller.
+
+    ``instant_playoffs`` (headless soak scripts only) simulates the postseason in
+    one call. The game UI never passes it: the bracket is played out live.
+    """
     from services.franchise_sim import _regular_season_is_truly_complete
 
     _sync_phase_fields(session)
@@ -1341,16 +1395,35 @@ def advance_season_phase(session: FranchiseSession, target: Optional[str] = None
         return {"status": "regular", "season_phase": "regular", "message": "Regular season in progress."}
 
     if phase == "playoff_ready":
-        if tgt == "playoffs":
+        if tgt == "playoffs" and instant_playoffs:
             return complete_playoffs(session)
+        if tgt == "playoffs":
+            # Enter the interactive bracket (seeding + sim-speed menu); the Cup is
+            # played out there, not simulated in one call.
+            from services.franchise_playoffs import start_live_playoffs
+
+            start_live_playoffs(session)
+            return {"status": "playoffs", "season_phase": "playoffs", "next_important_event": "playoffs"}
         return {
             "status": "playoff_ready",
             "season_phase": "playoff_ready",
             "next_important_event": "enter_playoffs",
         }
 
-    if phase == "playoffs":
+    if phase == "playoffs" and instant_playoffs:
         return complete_playoffs(session)
+    if phase == "playoffs":
+        from services.franchise_playoffs import current_season_playoff_live, finish_live_playoffs
+
+        live = current_season_playoff_live(session)
+        if isinstance(live, dict) and (live.get("completed") or live.get("champion_id")):
+            return finish_live_playoffs(session)
+        return {
+            "status": "playoffs",
+            "season_phase": "playoffs",
+            "blocked": True,
+            "reason": "Playoffs in progress. Play or sim them from the playoff bracket.",
+        }
 
     if phase == "post_cup":
         run_year_end_progression_once(session)
@@ -1359,6 +1432,18 @@ def advance_season_phase(session: FranchiseSession, target: Optional[str] = None
         session.offseason_stage = "awards"
         session.next_important_event = "awards"
         _enqueue_offseason_popup(session, "awards", "Awards Night", "Season hardware awaits")
+        try:
+            from services.gm_career import on_offseason_stage as _job_stage
+
+            _job_stage(session, "awards")
+        except Exception:
+            _swallowed_log.exception("GM job review failed")
+        try:
+            from services.exit_meetings import on_stage as _exit_stage
+
+            _exit_stage(session, "awards")
+        except Exception:
+            _swallowed_log.exception("exit meetings failed")
         return {"status": "offseason", "season_phase": "offseason", "offseason_stage": "awards"}
 
     if phase == "offseason":
@@ -1492,7 +1577,7 @@ def _ensure_franchise_awards_computed(session: FranchiseSession) -> bool:
         playoff_player_stats=playoff_rows,
         season_seed=season_seed,
         season_year=season_year,
-        season_length=int(getattr(session, "games_per_team_schedule", 82) or 82),
+        season_length=int(getattr(session, "games_per_team_schedule", 84) or 84),
         history_by_player=history_by_player,
     )
 
@@ -1501,7 +1586,7 @@ def _ensure_franchise_awards_computed(session: FranchiseSession) -> bool:
         awards,
         season=season_year,
         season_seed=season_seed,
-        season_length=int(getattr(session, "games_per_team_schedule", 82) or 82),
+        season_length=int(getattr(session, "games_per_team_schedule", 84) or 84),
     )
     payload["metadata"] = dict(payload.get("metadata") or {})
     payload["metadata"]["season_year"] = season_year
@@ -1672,6 +1757,109 @@ def continue_offseason(
     the client may still be on awards — we re-deliver retirements instead of
     skipping ahead to salary_cap.
     """
+    _drop_lineup_decisions(session)
+    try:
+        from services.front_office import tick as people_tick
+
+        people_tick(session)
+    except Exception:
+        _swallowed_log.exception("front office tick failed")
+    try:
+        from services.college_race import tick as race_tick
+
+        race_tick(session)
+    except Exception:
+        _swallowed_log.exception("college race tick failed")
+    try:
+        from services.hindsight import tick as hindsight_tick
+
+        hindsight_tick(session)
+    except Exception:
+        _swallowed_log.exception("hindsight tick failed")
+    try:
+        from services.medical_room import tick as medical_tick
+
+        medical_tick(session)
+    except Exception:
+        _swallowed_log.exception("medical tick failed")
+    try:
+        from services.families import tick as family_tick
+
+        family_tick(session)
+    except Exception:
+        _swallowed_log.exception("family tick failed")
+    try:
+        from services.the_room import tick as room_tick
+
+        room_tick(session)
+    except Exception:
+        _swallowed_log.exception("room tick failed")
+    try:
+        from services.emergency_goalie import tick as ebug_tick
+
+        ebug_tick(session)
+    except Exception:
+        _swallowed_log.exception("emergency goalie tick failed")
+    try:
+        from services.sweater_numbers import tick as number_tick
+
+        number_tick(session)
+    except Exception:
+        _swallowed_log.exception("sweater number tick failed")
+    try:
+        from services.the_book import tick as book_tick
+
+        book_tick(session)
+    except Exception:
+        _swallowed_log.exception("book on you tick failed")
+    try:
+        from services.rookie_tournament import tick as rookie_tick
+
+        rookie_tick(session)
+    except Exception:
+        _swallowed_log.exception("rookie tournament tick failed")
+    try:
+        from services.club_sale import tick as sale_tick
+
+        sale_tick(session)
+    except Exception:
+        _swallowed_log.exception("club sale tick failed")
+    try:
+        from services.naming_rights import tick as naming_tick
+
+        naming_tick(session)
+    except Exception:
+        _swallowed_log.exception("naming tick failed")
+    try:
+        from services.allstar import tick as star_tick
+
+        star_tick(session)
+    except Exception:
+        _swallowed_log.exception("all-star tick failed")
+    try:
+        from services.tv_panel import tick as panel_tick
+
+        panel_tick(session)
+    except Exception:
+        _swallowed_log.exception("tv panel tick failed")
+    try:
+        from services.draft_rumours import tick as rumour_tick
+
+        rumour_tick(session)
+    except Exception:
+        _swallowed_log.exception("rumour tick failed")
+    try:
+        from services.rival_gm import tick as rival_tick
+
+        rival_tick(session)
+    except Exception:
+        _swallowed_log.exception("rival tick failed")
+    try:
+        from services.roster_compliance import watch_user_org
+
+        watch_user_org(session, "offseason")
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
     try:
         from services.team_identity_service import refresh_team_identities as _rti
 
@@ -1679,10 +1867,13 @@ def continue_offseason(
     except Exception:
         _swallowed_log.debug("suppressed exception", exc_info=True)
     from services.franchise_sim import invalidate_session_payload_caches
-    try:
-        run_year_end_progression_once(session)
-    except Exception:
-        _swallowed_log.debug("suppressed exception", exc_info=True)
+    if str(getattr(session, "phase", "") or "") not in ("regular", "preseason", "playoff_ready", "playoffs"):
+        # Year-end aging belongs after the Cup; a continue fired during the
+        # playoffs used to age every roster before round one.
+        try:
+            run_year_end_progression_once(session)
+        except Exception:
+            _swallowed_log.debug("suppressed exception", exc_info=True)
 
     _sync_phase_fields(session)
     _refresh_cap_books(session)
@@ -1690,21 +1881,30 @@ def continue_offseason(
 
     # Playoff hub "Continue to Awards" used to call this while phase was still
     # "playoffs" (Cup decided in live state, finish/awards not yet committed).
+    # Awards only come after the Cup is decided in the live bracket. Continue used
+    # to instant-sim the whole postseason (no seeding, no sim-speed menu) whenever
+    # it fired before the Final (e.g. a stale "Cup complete" screen in year two).
     if str(session.phase) in ("playoffs", "playoff_ready"):
-        live = getattr(session, "playoff_live", None)
-        try:
-            from services.franchise_playoffs import handle_playoff_action, finish_live_playoffs
+        from services.franchise_playoffs import current_season_playoff_live, finish_live_playoffs
 
-            if isinstance(live, dict) and live.get("started"):
-                if live.get("completed") or live.get("champion_id"):
-                    finish_live_playoffs(session)
-                else:
-                    handle_playoff_action(session, "sim_rest")
-            else:
-                complete_playoffs(session)
-        except Exception:
-            complete_playoffs(session)
+        live = current_season_playoff_live(session)
+        cup_decided = isinstance(live, dict) and live.get("started") and (
+            live.get("completed") or live.get("champion_id")
+        )
+        if not cup_decided:
+            return {
+                "status": str(session.phase),
+                "season_phase": str(getattr(session, "season_phase", session.phase) or session.phase),
+                "blocked": True,
+                "reason": "The Stanley Cup playoffs aren't finished. Play them out from the playoff bracket first.",
+                "next_important_event": str(getattr(session, "next_important_event", "") or ""),
+            }
+        finish_live_playoffs(session)
         _sync_phase_fields(session)
+        try:
+            run_year_end_progression_once(session)
+        except Exception:
+            _swallowed_log.debug("suppressed exception", exc_info=True)
 
     # First continue after the Cup must always land on Awards Night — even when
     # awards were computed at Cup finish. A separate continue (from_stage awards)
@@ -1810,6 +2010,10 @@ def continue_offseason(
         raise ValueError("Complete the Draft Combine before continuing offseason")
 
     if current == "awards":
+        from services.gm_career import must_choose
+
+        if must_choose(session):
+            raise ValueError(must_choose(session))
         _legacy_stage(session, "awards")
         try:
             session.awards_published_through = int(
@@ -1862,8 +2066,52 @@ def continue_offseason(
             next_stage = "prospect_rights"
         _mark_stage_completed(session, current)
         session.offseason_stage = next_stage
+        from services.contract_economy import set_transaction_clock
+
+        set_transaction_clock(session)
         _mark_stage_entered(session, next_stage)
         result = _stage_handler(session, next_stage)
+        try:
+            from services.coaching_staff import on_offseason_stage as _coach_stage
+
+            _coach_stage(session, next_stage)
+        except Exception:
+            _swallowed_log.exception("coaching offseason step failed")
+        try:
+            from services.gm_career import on_offseason_stage as _job_stage
+
+            _job_stage(session, next_stage)
+        except Exception:
+            _swallowed_log.exception("GM job review failed")
+        try:
+            from services.exit_meetings import on_stage as _exit_stage
+
+            _exit_stage(session, next_stage)
+        except Exception:
+            _swallowed_log.exception("exit meetings failed")
+        try:
+            from services.season_film import on_offseason_stage as _film_stage
+
+            _film_stage(session, next_stage)
+        except Exception:
+            _swallowed_log.exception("season film step failed")
+        try:
+            from services.agent_desk import _popup as _agent_popup
+            from services.contract_economy import set_market_heat
+
+            _heat = set_market_heat(session)
+            if _heat > 1.0:
+                _agent_popup(session, f"heat:{getattr(session, 'season_calendar_year', 0)}", f"Players ask {round((_heat - 1) * 100)}% more this summer",
+                             "Clubs have far more cap room than usual, and every agent knows it. Good players cost more until next summer.")
+        except Exception:
+            _swallowed_log.exception("market heat failed")
+        if next_stage == "free_agency":
+            try:
+                from services.agent_desk import on_free_agency
+
+                on_free_agency(session)
+            except Exception:
+                _swallowed_log.exception("agent pairs failed")
     else:
         _mark_stage_completed(session, current)
         session.phase = "preseason"
@@ -1890,59 +2138,137 @@ def continue_offseason(
     }
 
 
+def _fa_desk_cache_key(session: FranchiseSession) -> tuple:
+    return (
+        int(getattr(session, "fa_market_day", 0) or 0),
+        bool(getattr(session, "free_agency_open", False)),
+        int(getattr(session, "_stats_revision", 0) or 0),
+        str(getattr(session, "offseason_stage", "") or ""),
+        str(getattr(session, "phase", "") or ""),
+        int(getattr(session, "calendar_cursor", 0) or 0),
+    )
+
+
+def _get_fa_desk_cache(session: FranchiseSession) -> Optional[Dict[str, Any]]:
+    cached = getattr(session, "_cached_fa_desk", None)
+    if not isinstance(cached, dict):
+        return None
+    if cached.get("key") != _fa_desk_cache_key(session):
+        return None
+    payload = cached.get("payload")
+    return dict(payload) if isinstance(payload, dict) else None
+
+
+def _set_fa_desk_cache(session: FranchiseSession, payload: Dict[str, Any]) -> None:
+    try:
+        session._cached_fa_desk = {
+            "key": _fa_desk_cache_key(session),
+            "payload": dict(payload) if isinstance(payload, dict) else payload,
+        }
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
+
+
 def build_free_agency_desk(session: FranchiseSession, *, open_market: bool = False) -> Dict[str, Any]:
     """Free Agency Wire payload (see ``_build_free_agency_desk_impl``). Rosters and team books
     don't change while the desk is assembled, so both are computed once per club."""
     from services.contract_economy import active_roster_scope
 
+    # Refresh thin in-season pools before serving a cached desk.
+    try:
+        phase = str(getattr(session, "phase", "") or "").lower()
+        stage = str(getattr(session, "offseason_stage", "") or "")
+        awaiting_july1 = (
+            not bool(getattr(session, "free_agency_open", False))
+            and phase == "offseason"
+            and stage in ("re_sign", "salary_cap", "draft", "draft_combine", "awards", "retirements", "board_of_governors")
+        )
+        if not awaiting_july1:
+            league = getattr(getattr(session, "sim", None), "league", None)
+            rng = getattr(getattr(session, "sim", None), "rng", None)
+            if league is not None and rng is not None:
+                from app.sim_engine.league_hierarchy_bootstrap import ensure_domestic_fa_pool
+
+                if int(ensure_domestic_fa_pool(league, rng) or 0) > 0:
+                    session._cached_fa_desk = None
+                    session._cached_contract_office_payload = None
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
+
+    if not open_market:
+        hit = _get_fa_desk_cache(session)
+        if hit is not None:
+            return hit
+
     with active_roster_scope():
-        return _build_free_agency_desk_impl(session, open_market=open_market)
+        result = _build_free_agency_desk_impl(session, open_market=open_market)
+    if isinstance(result, dict) and result.get("ok") is not False:
+        _set_fa_desk_cache(session, result)
+    return result
 
 
-def _build_free_agency_desk_impl(session: FranchiseSession, *, open_market: bool = False) -> Dict[str, Any]:
-    """Build the Free Agency Wire payload for any season phase.
-
-    Does not change ``offseason_stage``. Used by the Hub / standalone Free Agency
-    screen so regular-season and playoff access share the offseason Wire UI.
-    """
-    from services.contract_economy import build_contract_office, sync_all_team_cap_fields
+def _assemble_fa_wire_payload(
+    session: FranchiseSession,
+    *,
+    light: bool = True,
+    refresh_pricing: bool = False,
+    sync_caps: bool = False,
+) -> Dict[str, Any]:
+    """Build Wire rows from the contract office + market book without re-opening FA."""
+    from services.contract_economy import get_cached_contract_office, sync_all_team_cap_fields
     from services.fa_market_engine import (
         annotate_fa_rows_with_decisions,
         ensure_fa_market_book,
     )
 
-    phase = str(getattr(session, "phase", "") or "").lower()
-    stage = str(getattr(session, "offseason_stage", "") or "")
-    should_open = (
-        bool(open_market)
-        or bool(getattr(session, "free_agency_open", False))
-        or (phase == "offseason" and stage == "free_agency")
-    )
-    if should_open and phase == "offseason":
-        # When already in the July FA window / Free Agency stage, keep the full
-        # open-market path so the Wire is never stuck on exclusive-only emptiness.
-        return _open_free_agency(session, force=bool(open_market) or stage == "free_agency")
+    if sync_caps:
+        try:
+            league = getattr(getattr(session, "sim", None), "league", None)
+            sy = int(getattr(session, "season_calendar_year", 2025) or 2025)
+            if league is not None:
+                sync_all_team_cap_fields(league, getattr(session, "sim", None), season_year=sy)
+        except Exception:
+            _swallowed_log.debug("suppressed exception", exc_info=True)
 
+    # Top up domestic depth (juniors / AHL / ECHL) before the Wire reads the office cache.
     try:
-        league = getattr(getattr(session, "sim", None), "league", None)
-        sy = int(getattr(session, "season_calendar_year", 2025) or 2025)
-        if league is not None:
-            from app.sim_engine.league_hierarchy_bootstrap import ensure_overseas_fa_pool
-
+        phase = str(getattr(session, "phase", "") or "").lower()
+        stage = str(getattr(session, "offseason_stage", "") or "")
+        awaiting_july1 = (
+            not bool(getattr(session, "free_agency_open", False))
+            and phase == "offseason"
+            and stage in ("re_sign", "salary_cap", "draft", "draft_combine", "awards", "retirements", "board_of_governors")
+        )
+        if not awaiting_july1:
+            league = getattr(getattr(session, "sim", None), "league", None)
             rng = getattr(getattr(session, "sim", None), "rng", None)
-            if rng is not None:
-                ensure_overseas_fa_pool(league, rng, min_count=120)
-            sync_all_team_cap_fields(league, getattr(session, "sim", None), season_year=sy)
+            if league is not None and rng is not None:
+                from app.sim_engine.league_hierarchy_bootstrap import ensure_domestic_fa_pool
+
+                added = int(ensure_domestic_fa_pool(league, rng) or 0)
+                if added > 0:
+                    try:
+                        session._cached_contract_office_payload = None
+                    except Exception:
+                        pass
+                    try:
+                        session._cached_fa_desk = None
+                    except Exception:
+                        pass
     except Exception:
         _swallowed_log.debug("suppressed exception", exc_info=True)
 
-    ensure_fa_market_book(session)
-    office = build_contract_office(session)
+    ensure_fa_market_book(session, refresh_pricing=bool(refresh_pricing))
+    office = get_cached_contract_office(session)
     fa_list = annotate_fa_rows_with_decisions(
-        session, list(office.get("free_agents") or office.get("freeAgents") or [])
+        session,
+        list(office.get("free_agents") or office.get("freeAgents") or []),
+        light=light,
     )
     overseas_list = annotate_fa_rows_with_decisions(
-        session, list(office.get("overseas_free_agents") or [])
+        session,
+        list(office.get("overseas_free_agents") or []),
+        light=light,
     )
     session.free_agents_payload = fa_list
     bonus = team_signing_bonus_eligibility(session)
@@ -1972,26 +2298,60 @@ def _build_free_agency_desk_impl(session: FranchiseSession, *, open_market: bool
             news.append({"kind": "market", "text": entry})
 
     day = int(getattr(session, "fa_market_day", 0) or book.get("day") or 0)
+    phase = str(getattr(session, "phase", "") or "").lower()
+    stage = str(getattr(session, "offseason_stage", "") or "")
     awaiting_july1 = (
         not bool(session.free_agency_open)
         and phase == "offseason"
         and stage in ("re_sign", "salary_cap", "draft", "draft_combine", "awards", "retirements", "board_of_governors")
     )
+    if session.free_agency_open:
+        if day <= 1:
+            mphase = "opening_day"
+        elif day <= 3:
+            mphase = "initial_rush"
+        elif day <= 7:
+            mphase = "first_week"
+        elif day <= 14:
+            mphase = "secondary_market"
+        elif day <= 30:
+            mphase = "late_summer"
+        else:
+            mphase = "camp_tryout_market"
+        phase_label = {
+            "opening_day": "Opening Day",
+            "initial_rush": "Initial Rush",
+            "first_week": "First Week",
+            "secondary_market": "Secondary Market",
+            "late_summer": "Late Summer",
+            "camp_tryout_market": "Camp / Tryout Market",
+        }.get(mphase, mphase)
+        market_status = "open"
+    elif awaiting_july1:
+        mphase = "awaiting_open"
+        phase_label = "Open Free Agency from Re-Sign to populate the July 1 board"
+        market_status = "awaiting_open"
+    else:
+        mphase = "in_season"
+        phase_label = "Free Agency Board"
+        market_status = "in_season"
+
+    decisions = (getattr(session, "_last_fa_market_tick", None) or {}).get("decision_snapshot")
+    if not decisions and session.free_agency_open:
+        try:
+            from services.fa_market_engine import _decision_snapshot
+
+            decisions = _decision_snapshot(book)
+        except Exception:
+            decisions = None
+
     market = {
         "version": STAGE_PAYLOAD_VERSION["free_agency"],
-        "market_status": "awaiting_open" if awaiting_july1 else ("open" if session.free_agency_open else "in_season"),
+        "market_status": market_status,
         "wave": int(getattr(session, "cpu_fa_wave", 0) or 0),
         "fa_market_day": day,
-        "market_phase": "awaiting_open" if awaiting_july1 else ("in_season" if not session.free_agency_open else "open_market"),
-        "market_phase_label": (
-            "Open Free Agency from Re-Sign to populate the July 1 board"
-            if awaiting_july1
-            else (
-                "Opening Day"
-                if session.free_agency_open and day <= 1
-                else ("Open market" if session.free_agency_open else "Free Agency Board")
-            )
-        ),
+        "market_phase": mphase,
+        "market_phase_label": phase_label,
         "empty_reason": (
             "July 1 free agents are still under exclusive negotiating / pending expiry. "
             "Use Open Free Agency on the Re-Sign desk to open the market."
@@ -2011,6 +2371,9 @@ def _build_free_agency_desk_impl(session: FranchiseSession, *, open_market: bool
         "signing_bonus": bonus,
         "recent_league_signings": recent,
         "cpu_signings_count": len(list(cpu.get("signings") or [])),
+        "decision_snapshot": decisions,
+        "offer_sheets": _offer_sheet_payload(session) if session.free_agency_open else {},
+        "own_rfas": _own_rfa_rows(session) if session.free_agency_open else [],
         "stage_status": "ready",
         "can_continue": True,
         "standalone": True,
@@ -2025,7 +2388,38 @@ def _build_free_agency_desk_impl(session: FranchiseSession, *, open_market: bool
         "ok": True,
         "free_agents": fa_list,
         "free_agency_market": market,
+        "office": office,
     }
+
+
+def _build_free_agency_desk_impl(session: FranchiseSession, *, open_market: bool = False) -> Dict[str, Any]:
+    """Build the Free Agency Wire payload for any season phase.
+
+    Does not change ``offseason_stage``. Used by the Hub / standalone Free Agency
+    screen so regular-season and playoff access share the offseason Wire UI.
+    """
+    phase = str(getattr(session, "phase", "") or "").lower()
+    stage = str(getattr(session, "offseason_stage", "") or "")
+    already_open = bool(getattr(session, "free_agency_open", False))
+    should_open = (
+        bool(open_market)
+        or already_open
+        or (phase == "offseason" and stage == "free_agency")
+    )
+    if should_open and phase == "offseason":
+        # First open / forced open runs the full July 1 path. Repeat Wire GETs use the
+        # light assembler (cached office + light annotate) so the screen is not a
+        # multi-second rebuild every click.
+        if already_open and not open_market:
+            return _assemble_fa_wire_payload(session, light=True, refresh_pricing=False, sync_caps=False)
+        return _open_free_agency(session, force=bool(open_market) or stage == "free_agency")
+
+    return _assemble_fa_wire_payload(
+        session,
+        light=True,
+        refresh_pricing=False,
+        sync_caps=False,
+    )
 
 
 def _restore_user_resign_exclusivity(session: FranchiseSession) -> int:
@@ -2068,7 +2462,7 @@ def reopen_offseason_stage(session: FranchiseSession, stage: str) -> Dict[str, A
 
     _sync_phase_fields(session)
     if str(session.phase) != "offseason":
-        raise ValueError(f"Cannot reopen offseason stage from phase {session.phase!r}")
+        raise ValueError("That step is only open in the offseason.")
 
     target = str(stage or "").strip().lower()
     current = str(getattr(session, "offseason_stage", "") or "")
@@ -2080,9 +2474,9 @@ def reopen_offseason_stage(session: FranchiseSession, stage: str) -> Dict[str, A
         ("next_season_reveal", "re_sign"),
         ("free_agency", "re_sign"),
     }
-    # Also allow reopening free_agency while already there (idempotent refresh).
-    if (current, target) not in allowed and not (current == target == "free_agency"):
-        raise ValueError(f"Cannot reopen {target!r} from {current!r}")
+    # Reopening the desk you're already at (a double click) is just a refresh.
+    if (current, target) not in allowed and not (current == target and target in ("free_agency", "re_sign")):
+        raise ValueError("You can't go back to that step from here.")
 
     completed = [
         s
@@ -2619,9 +3013,9 @@ def _build_cap_report_details(
                     hit = float(_pos_cap_hit(pl) or 0.0)
                 except Exception:
                     hit = 0.0
-                pos = str(getattr(pl, "position", "") or "").upper()
-                grp = "G" if pos == "G" else "D" if pos in ("D", "LD", "RD") else "F"
-                row[grp] += hit
+                # position is an enum: str() gives "Position.D", which filed everyone under F.
+                pos = getattr(pl, "position", "")
+                row[_cap_pos_group(getattr(pos, "value", pos))] += hit
             spend[str(tid)] = row
         uid = str(session.user_team_id or "")
         pos_league = []
@@ -3581,6 +3975,12 @@ def _dev_parse_counting_line(row: Dict[str, Any], league: str, source: str) -> O
 
     xgf = _num("xgf")
     xga = _num("xga")
+    save_pct = row.get("sv_pct", row.get("save_pct"))
+    if save_pct is None:
+        # The NHL stat line keeps saves and shots only, so goalies had no save percentage.
+        shots = _num("shots_against", "goalie_shots_against")
+        if shots > 0:
+            save_pct = round(_num("saves") / shots, 4)
     return {
         "league": str(league or "NHL"),
         "source": source,
@@ -3590,7 +3990,7 @@ def _dev_parse_counting_line(row: Dict[str, Any], league: str, source: str) -> O
         "points": points,
         "toi_sec": toi,
         "pp_toi_sec": pp_toi,
-        "save_pct": row.get("sv_pct", row.get("save_pct")),
+        "save_pct": save_pct,
         "gaa": row.get("gaa", row.get("goals_against_avg")),
         "starts": int(row.get("starts", row.get("gs", 0)) or 0),
         "plus_minus": _num("plus_minus"),
@@ -3630,8 +4030,16 @@ def _dev_collect_season_lines(session: FranchiseSession, player: Any) -> List[Di
 
     prospect = getattr(player, "_prospect_season_stats", None)
     if isinstance(prospect, dict):
+        # The AHL/ECHL sim copies its line onto the prospect stat object with no
+        # "league" key (only stat_source / league_scoring_profile). It used to be
+        # tagged JUNIOR and counted again next to the AHL ledger: 73 AHL + 73 "junior"
+        # = 146 GP on the development screen.
+        _src = str(prospect.get("stat_source") or "").lower()
+        _prof = str(prospect.get("league_scoring_profile") or "").upper()
+        _minor = "ECHL" if ("echl" in _src or _prof == "ECHL") else ("AHL" if ("ahl" in _src or _prof == "AHL") else "")
         pleague = str(
             prospect.get("league")
+            or _minor
             or getattr(player, "current_league_id", "")
             or getattr(player, "development_path", "")
             or ""
@@ -3640,11 +4048,27 @@ def _dev_collect_season_lines(session: FranchiseSession, player: Any) -> List[Di
         if parsed is not None:
             # The AHL sim copies its line onto the prospect stat object. Count it once.
             duplicate = False
-            if "AHL" in str(parsed["league"]).upper():
-                duplicate = any(str(existing["league"]).upper() == "AHL" for existing in lines)
+            up = str(parsed["league"]).upper()
+            if "AHL" in up or "ECHL" in up:
+                # Same games as the AHL ledger line; with no ledger line but an NHL
+                # line it is a copy left from before his call-up (last season).
+                duplicate = any(
+                    "AHL" in str(existing["league"]).upper() or existing.get("source") == "nhl"
+                    for existing in lines
+                )
             if not duplicate:
                 lines.append(parsed)
-    return lines
+    # One season cannot hold more games than a full NHL year plus a junior tryout.
+    # Keep the NHL line first, then the pro line, then the junior line.
+    total = 0
+    kept: List[Dict[str, Any]] = []
+    for line in lines:
+        g = int(line.get("gp") or 0)
+        if kept and total + g > 92:
+            continue
+        kept.append(line)
+        total += g
+    return kept
 
 
 def _dev_season_stats(session: FranchiseSession, player: Any) -> Dict[str, Any]:
@@ -4326,7 +4750,24 @@ def _dev_reset_season_production(player: Any) -> None:
 
 def _dev_stamp_season_production(session: FranchiseSession, player: Any) -> None:
     """Feed this year's merged season line into growth. Always writes, including a reset."""
+    line = getattr(player, "_prospect_season_stats", None)
+    stamp = (
+        getattr(session, "season_calendar_year", 0), getattr(session, "calendar_cursor", 0),
+        getattr(session, "_stats_revision", 0), getattr(session, "phase", ""),
+        getattr(session, "_prospect_stats_synced_iso", ""), line.get("gp") if isinstance(line, dict) else None,
+        getattr(player, "gp", None),
+    )
+    # The growth passes run back to back on the same day: nothing to stamp the second time.
+    if stamp == getattr(player, "_dev_stamped", None):
+        return
     stats = _dev_season_stats(session, player)
+    try:
+        _dev_stamp_season_line(session, player, stats)
+    finally:
+        player._dev_stamped = stamp[:-1] + (getattr(player, "gp", None),)
+
+
+def _dev_stamp_season_line(session: FranchiseSession, player: Any, stats: Dict[str, Any]) -> None:
     gp = int(stats.get("gp", 0) or 0)
     if gp <= 0:
         _dev_reset_season_production(player)
@@ -4452,7 +4893,7 @@ def _dev_stamp_season_production(session: FranchiseSession, player: Any) -> None
             )
 
             exp_pts = expected_season_points_for_player(player, gp)
-            surplus = season_points_surplus_vs_expectation(player, int(round(eq_pts)), gp)
+            surplus = season_points_surplus_vs_expectation(player, int(round(eq_pts)), gp, expected=exp_pts)
             setattr(player, "_dev_season_points", int(round(eq_pts)))
             setattr(player, "_dev_expected_season_points", round(exp_pts, 2))
             setattr(player, "_dev_season_points_surplus", round(surplus, 2))
@@ -4855,10 +5296,10 @@ def _dev_growth_drivers(rec: Dict[str, Any], player: Any) -> Tuple[List[Dict[str
     label = str(getattr(player, "_world_injury_label", "") or "")
     last = getattr(player, "_world_injury_last_log", None)
     if games_left > 0:
-        add("injury", "Injury", f"{label or 'Injured'} · {games_left} games remaining",
+        add("injury", "Injury", f"{label or 'Injured'} · {games_left} game{'' if str(games_left) == '1' else 's'} remaining",
             "Time out of the lineup costs games and growth.", "bad")
     elif isinstance(last, dict) and last.get("games"):
-        add("injury", "Injury", f"Last: {last.get('tier_label') or last.get('tier') or 'injury'} ({int(last.get('games') or 0)} games) · healthy now",
+        add("injury", "Injury", f"Last: {last.get('tier_label') or last.get('tier') or 'injury'} ({int(last.get('games') or 0)} game{'' if int(last.get('games') or 0) == 1 else 's'}) · healthy now",
             "Recovered; missed games reduce the production that feeds growth.", "neutral")
     else:
         add("injury", "Injury", "Healthy", "No injury on record holding him back.", "good")
@@ -5115,6 +5556,14 @@ def _run_offseason_development(session: FranchiseSession) -> Dict[str, Any]:
     except Exception:
         _swallowed_log.debug("suppressed exception", exc_info=True)
 
+    try:
+        # Growth is done: bring the league's talent curve back to where it opened.
+        from app.sim_engine.progression.league_level import settle_league_level
+
+        settle_league_level(league, season_id, extra=list(getattr(league, "free_agents", None) or []))
+    except Exception:
+        _swallowed_log.debug("league level settle failed", exc_info=True)
+
     unsigned_dev: Dict[str, Any] = {}
     try:
         from services.unsigned_prospect_development import run_unsigned_prospect_development_pass
@@ -5190,7 +5639,7 @@ def _run_offseason_development(session: FranchiseSession) -> Dict[str, Any]:
                     "current_league_id": "NHL",
                     "org_group": "NHL / AHL",
                     "league_id": "NHL",
-                    "potential": int(round(_dev_player_potential_display(p) or 0)),
+                    "potential": max(int(round(after)), int(round(_dev_player_potential_display(p) or 0))),
                 }
                 if isinstance(ledger, dict):
                     row["attribute_deltas"] = {
@@ -7365,11 +7814,101 @@ def _warn_expiring_goalies(session: FranchiseSession, user_team: Any, expiring: 
     })
 
 
+def _org_holds_player(team: Any, pid: str) -> bool:
+    """True when this club still has the player on a roster or as RFA rights."""
+    if team is None or not pid:
+        return False
+    for attr in ("roster", "ahl_roster", "echl_roster", "prospect_pool", "prospects", "injured_reserve"):
+        for player in list(getattr(team, attr, None) or []):
+            if isinstance(player, dict):
+                found = str(player.get("player_id") or player.get("id") or "")
+            else:
+                found = str(getattr(player, "id", "") or getattr(player, "player_id", "") or "")
+            if found == pid:
+                return True
+    for entry in list(getattr(team, "rfa_rights", None) or []):
+        if isinstance(entry, dict):
+            found = str(entry.get("player_id") or entry.get("id") or "")
+        else:
+            found = str(getattr(entry, "id", "") or getattr(entry, "player_id", "") or "")
+        if found == pid:
+            return True
+    return False
+
+
+def scrub_traded_players_from_resign(session: FranchiseSession) -> None:
+    """Drop re-sign rows for players who now belong to another club.
+
+    The desk is cached for the whole exclusive window. A trade moves the player
+    but used to leave his countered offer sitting in that cache.
+    """
+    payload = getattr(session, "resign_payload", None)
+    if not isinstance(payload, dict):
+        return
+    teams = getattr(session, "team_by_id", None) or {}
+    user_tid = str(getattr(session, "user_team_id", "") or "")
+    user = teams.get(user_tid) or teams.get(getattr(session, "user_team_id", None))
+    if user is None or not teams:
+        return
+
+    def _left(pid: str) -> bool:
+        if not pid or _org_holds_player(user, pid):
+            return False
+        for tid, team in teams.items():
+            if str(tid) == user_tid:
+                continue
+            if _org_holds_player(team, pid):
+                return True
+        league = getattr(getattr(session, "sim", None), "league", None)
+        for pool in ("free_agents", "overseas_free_agents"):
+            for player in list(getattr(league, pool, None) or []):
+                found = str(getattr(player, "id", "") or getattr(player, "player_id", "") or "")
+                if found != pid:
+                    continue
+                frm = str(
+                    getattr(player, "ufa_from_team_id", "")
+                    or getattr(player, "previous_nhl_team_id", "")
+                    or ""
+                )
+                if frm == user_tid or bool(getattr(player, "ufa_exclusive", False)):
+                    return False
+                if frm and frm != user_tid:
+                    return True
+                return False
+        return False
+
+    def _keep(row: Any) -> bool:
+        if not isinstance(row, dict):
+            return False
+        return not _left(str(row.get("player_id") or row.get("id") or ""))
+
+    for key in ("contracts", "expiring_contracts", "rfa_rights", "pending_decisions", "open_rfa_rights"):
+        rows = payload.get(key)
+        if isinstance(rows, list):
+            payload[key] = [row for row in rows if _keep(row)]
+    grouped = payload.get("grouped")
+    if isinstance(grouped, dict):
+        for key, rows in list(grouped.items()):
+            if isinstance(rows, list):
+                grouped[key] = [row for row in rows if _keep(row)]
+    for store_name in ("resign_negotiations", "resign_phase_outcomes"):
+        store = getattr(session, store_name, None)
+        if isinstance(store, dict):
+            for pid in list(store.keys()):
+                if _left(str(pid)):
+                    store.pop(pid, None)
+    summary = payload.get("summary")
+    if isinstance(summary, dict):
+        summary["pendingDecisions"] = len(payload.get("pending_decisions") or [])
+        summary["tableRows"] = len(payload.get("contracts") or [])
+        summary["openRfaRights"] = len(payload.get("open_rfa_rights") or [])
+
+
 def _prepare_resign_payload(session: FranchiseSession, *, force: bool = False) -> Dict[str, Any]:
     from services.contract_economy import (
-        build_contract_office,
         compute_player_demand,
         contract_row_available_actions,
+        get_cached_contract_office,
     )
 
     existing = getattr(session, "resign_payload", None)
@@ -7385,6 +7924,8 @@ def _prepare_resign_payload(session: FranchiseSession, *, force: bool = False) -
         except Exception:
             _swallowed_log.debug("cpu rfa re-sign pass failed", exc_info=True)
     if not force and isinstance(existing, dict) and existing.get("version") == STAGE_PAYLOAD_VERSION["re_sign"]:
+        # A trade can move a player off the club while this cache still lists him.
+        scrub_traded_players_from_resign(session)
         # The cached desk can predate the contract-year burn / new cap year (or a
         # reload), so its cap card showed last year's space until the first Sim
         # Day rebuilt it. Re-read the one user snapshot from the session books.
@@ -7410,7 +7951,7 @@ def _prepare_resign_payload(session: FranchiseSession, *, force: bool = False) -
             _swallowed_log.debug("suppressed exception", exc_info=True)
         return {"contracts": existing, "re_sign": existing}
 
-    office = build_contract_office(session)
+    office = get_cached_contract_office(session)
     expiring = list(office.get("expiring") or [])
     rfa_rows = list(office.get("rfa_rights") or [])
     contracts = list(office.get("contracts") or [])
@@ -7432,7 +7973,12 @@ def _prepare_resign_payload(session: FranchiseSession, *, force: bool = False) -
         except Exception:
             player = None
         if player is None and user_team is not None:
-            for p in list(getattr(user_team, "roster", None) or []):
+            for p in (
+                list(getattr(user_team, "roster", None) or [])
+                + list(getattr(user_team, "ahl_roster", None) or [])
+                + list(getattr(user_team, "echl_roster", None) or [])
+                + list(getattr(user_team, "prospect_pool", None) or [])
+            ):
                 if str(getattr(p, "id", "")) == pid:
                     player = p
                     break
@@ -7503,9 +8049,18 @@ def _prepare_resign_payload(session: FranchiseSession, *, force: bool = False) -
             row["interest_label"] = interest
             row["interest_level"] = interest
             row["stay_interest"] = round(stay_interest, 1)
-            row["clause_ask"] = "NMC" if years >= 5 and _safe_attr_float(player, "overall", "ovr") >= 88 else (
-                "NTC" if years >= 4 and _safe_attr_float(player, "overall", "ovr") >= 84 else "None"
-            )
+            # Same clause rule the offer evaluator judges by (term, overall AND his
+            # security preference). The desk used its own overall/term cut-offs, so it
+            # could say "NTC" while the room wanted none, or the other way round.
+            try:
+                from services.contract_economy import _player_ovr as _ce_ovr, fa_preferred_clause
+
+                row["clause_ask"] = fa_preferred_clause(
+                    _ce_ovr(player), years,
+                    float((demand.get("profile") or {}).get("security_pref") or 0.5),
+                )
+            except Exception:
+                row["clause_ask"] = "None"
             row["negotiation_state"] = "open" if row.get("can_negotiate") or row.get("can_qualify") else "closed"
             # Persist negotiation baseline on session so reopening does not invent new demands.
             neg_map = getattr(session, "resign_negotiations", None)
@@ -7524,7 +8079,6 @@ def _prepare_resign_payload(session: FranchiseSession, *, force: bool = False) -
                     "baseline_demand": {
                         "minimum_acceptance": demand.get("min_acceptable_aav_m"),
                         "target_aav": ask,
-                        "opening_request": round(float(ask or 0) * 1.06, 3) if ask else None,
                         "target_term": years,
                         "preferred_clause": row.get("clause_ask"),
                     },
@@ -7549,12 +8103,17 @@ def _prepare_resign_payload(session: FranchiseSession, *, force: bool = False) -
                         ),
                     }
                     row["negotiation_state"] = "pending"
-                base = neg_map[pid].get("baseline_demand") or {}
-                if base.get("target_aav") is not None:
-                    row["player_ask_aav_m"] = base.get("target_aav")
-                    row["requested_cap_hit"] = base.get("target_aav")
-                if base.get("target_term") is not None:
-                    row["requested_term"] = base.get("target_term")
+                # The desk shows his live ask: the number the negotiation room and every
+                # offer are judged against. It used to show the ask frozen the day the desk
+                # opened, so after a morale swing, a signing or a cap change "They want" on
+                # the desk and in the room were two different numbers.
+                base = neg_map[pid].setdefault("baseline_demand", {})
+                if isinstance(base, dict):
+                    base["target_aav"] = ask
+                    base["minimum_acceptance"] = demand.get("min_acceptable_aav_m")
+                    base["target_term"] = years
+                    base["preferred_clause"] = row.get("clause_ask")
+                    base.pop("opening_request", None)
                 counters = neg_map[pid].get("player_counters") or []
                 if counters:
                     last = counters[-1]
@@ -7562,6 +8121,13 @@ def _prepare_resign_payload(session: FranchiseSession, *, force: bool = False) -
             row["legal_contract_types"] = _resign_legal_contract_types(row, player)
         except Exception:
             _swallowed_log.debug("suppressed exception", exc_info=True)
+        if not row.get("legal_contract_types") and player is not None:
+            # ECHL players with no contract on file used to fall out of the try above
+            # with no options at all, so they couldn't be offered an AHL deal.
+            try:
+                row["legal_contract_types"] = _resign_legal_contract_types(row, player)
+            except Exception:
+                _swallowed_log.debug("suppressed exception", exc_info=True)
         row["expiry_type"] = row.get("expiry_status") or row.get("rights_status") or row.get("expiry_type")
         row["current_cap_hit"] = row.get("aav_m") or row.get("cap_hit_m")
         row["current_salary"] = row.get("aav_m") or row.get("cap_hit_m")
@@ -7570,8 +8136,14 @@ def _prepare_resign_payload(session: FranchiseSession, *, force: bool = False) -
 
     def _resign_legal_contract_types(row: Dict[str, Any], player: Any) -> List[Dict[str, Any]]:
         types = []
-        ovr = _safe_attr_float(player, "overall", "ovr")
-        age = int(getattr(player, "age", 25) or 25)
+        try:
+            from services.contract_economy import _player_age as _ce_age, _player_ovr as _ce_ovr2
+
+            ovr = float(_ce_ovr2(player))
+            age = int(_ce_age(player))
+        except Exception:
+            ovr = _safe_attr_float(player, "overall", "ovr")
+            age = int(getattr(player, "age", 25) or 25)
         types.append({"id": "nhl_one_way", "label": "NHL one-way", "enabled": True})
         types.append({
             "id": "nhl_two_way",
@@ -7580,10 +8152,17 @@ def _prepare_resign_payload(session: FranchiseSession, *, force: bool = False) -
             "blocked_reason": None if (ovr < 82 or age <= 24) else "Player expects one-way security",
         })
         level = str(row.get("roster_level") or row.get("league") or "").upper()
+        try:
+            if user_team is not None and any(player is q for q in (getattr(user_team, "echl_roster", None) or [])):
+                level = "ECHL"
+            elif user_team is not None and any(player is q for q in (getattr(user_team, "ahl_roster", None) or [])):
+                level = level or "AHL"
+        except Exception:
+            pass
         if ovr < 72 or level in ("AHL", "ECHL"):
-            types.append({"id": "ahl", "label": "AHL contract", "enabled": True})
+            types.append({"id": "ahl", "label": "AHL only", "enabled": True})
             types.append({"id": "ahl_echl_two_way", "label": "AHL/ECHL two-way", "enabled": True})
-        if ovr < 65:
+        if ovr < 65 or level == "ECHL":
             types.append({"id": "echl", "label": "ECHL contract", "enabled": True})
         if age >= 30 and ovr < 74:
             types.append({"id": "pto", "label": "Professional tryout", "enabled": True})
@@ -7772,6 +8351,13 @@ def _prepare_resign_payload(session: FranchiseSession, *, force: bool = False) -
     resolved_count = max(0, int(summary.get("rfaCount") or 0) - remaining_count)
     window = ensure_own_fa_window(session)
     bonus = team_signing_bonus_eligibility(session)
+    try:
+        from services.farm_desk import farm_payload
+
+        farm = farm_payload(session)
+    except Exception:
+        _swallowed_log.exception("farm desk failed")
+        farm = {"players": [], "counts": {}}
     can_continue = bool(window.get("complete"))
     if not can_continue:
         warnings.append(
@@ -7811,6 +8397,7 @@ def _prepare_resign_payload(session: FranchiseSession, *, force: bool = False) -
         "resolved_count": resolved_count,
         "remaining_count": remaining_count,
         "own_fa_window": window,
+        "farm": farm,
         "signing_bonus": bonus,
         "instant_accept_interest": INSTANT_ACCEPT_INTEREST,
         "available_actions": ["sim_negotiation_day", "open_cap_ledger", "continue_to_free_agency", "back_to_hub"],
@@ -7888,18 +8475,13 @@ def _offer_sheet_payload(session: FranchiseSession) -> Dict[str, Any]:
 
 def _open_free_agency(session: FranchiseSession, *, force: bool = False) -> Dict[str, Any]:
     from services.contract_economy import (
-        build_contract_office,
         expire_pending_july1_contracts,
         release_unresigned_free_agents,
         run_cpu_own_ufa_resign,
         run_cpu_rfa_decisions,
         sync_all_team_cap_fields,
     )
-    from services.fa_market_engine import (
-        annotate_fa_rows_with_decisions,
-        ensure_fa_market_book,
-        tick_free_agency_market,
-    )
+    from services.fa_market_engine import ensure_fa_market_book, tick_free_agency_market
 
     _refresh_cap_books(session)
     window = own_fa_window_status(session)
@@ -7920,6 +8502,19 @@ def _open_free_agency(session: FranchiseSession, *, force: bool = False) -> Dict
 
     existing_market = getattr(session, "free_agency_market_payload", None)
     already_open = bool(session.free_agency_open)
+    _sy_open = int(getattr(session, "season_calendar_year", 2025) or 2025)
+    if not already_open and getattr(session, "_fa_book_summer", None) != _sy_open:
+        # A new summer starts a new market. Saves from before the rollover reset
+        # carried last July's book (day 39) into year 2+, so "Sim to season start"
+        # (which runs the market only up to day 21) skipped free agency entirely:
+        # 90+ UFAs went unsigned and clubs opened the season $25M+ under the cap.
+        session.fa_market_book = {}
+        session.fa_market_day = 0
+        from services.contract_economy import set_transaction_clock as _new_clock
+
+        _new_clock(session)
+        session.cpu_fa_wave = 0  # last summer's counter skipped this summer's opening-day offers
+        session._fa_book_summer = _sy_open
     wave = int(getattr(session, "cpu_fa_wave", 0) or 0)
 
     # Anyone not re-signed leaves the roster even if July 1 already ran and only
@@ -7984,12 +8579,12 @@ def _open_free_agency(session: FranchiseSession, *, force: bool = False) -> Dict
         except Exception:
             _swallowed_log.debug("suppressed exception", exc_info=True)
         if wave < 1:
-            # Opening day: offers circulate; only a couple fringe deals may close.
+            # Offers circulate, but nobody signs before the live event starts.
             tick = tick_free_agency_market(
                 session,
                 days=1,
                 opening_day=True,
-                max_signings_per_day=2,
+                max_signings_per_day=0,
                 max_offers_per_day=2000,
             )
             session.cpu_fa_wave = 1
@@ -8010,129 +8605,65 @@ def _open_free_agency(session: FranchiseSession, *, force: bool = False) -> Dict
         except Exception:
             _swallowed_log.debug("suppressed exception", exc_info=True)
 
-    try:
-        league = getattr(session.sim, "league", None)
-        sy = int(getattr(session, "season_calendar_year", 2025) or 2025)
-        if league is not None:
-            from app.sim_engine.league_hierarchy_bootstrap import ensure_overseas_fa_pool
-            from services.franchise_sim import resync_league_ages_to_session
+    # After the one-time open work, assemble the Wire through the shared path.
+    # Fresh open refreshes pricing once; repeat opens are routed to light assemble
+    # by build_free_agency_desk before we get here.
+    if not already_open or force:
+        try:
+            league = getattr(session.sim, "league", None)
+            sy = int(getattr(session, "season_calendar_year", 2025) or 2025)
+            if league is not None:
+                from app.sim_engine.league_hierarchy_bootstrap import ensure_overseas_fa_pool
+                from services.franchise_sim import resync_league_ages_to_session
 
-            ensure_overseas_fa_pool(league, session.sim.rng, min_count=120)
-            sync_all_team_cap_fields(league, session.sim, season_year=sy)
-            resync_league_ages_to_session(session)
-    except Exception:
-        _swallowed_log.debug("suppressed exception", exc_info=True)
+                ensure_overseas_fa_pool(league, session.sim.rng, min_count=120)
+                sync_all_team_cap_fields(league, session.sim, season_year=sy)
+                resync_league_ages_to_session(session)
+        except Exception:
+            _swallowed_log.debug("suppressed exception", exc_info=True)
+        try:
+            session._cached_contract_office_payload = None
+            session._cached_fa_desk = None
+        except Exception:
+            _swallowed_log.debug("suppressed exception", exc_info=True)
 
-    ensure_fa_market_book(session)
-    office = build_contract_office(session)
-    fa_list = annotate_fa_rows_with_decisions(
-        session, list(office.get("free_agents") or office.get("freeAgents") or [])
+    assembled = _assemble_fa_wire_payload(
+        session,
+        light=True,
+        refresh_pricing=bool(not already_open or force),
+        sync_caps=False,
     )
-    overseas_list = annotate_fa_rows_with_decisions(
-        session, list(office.get("overseas_free_agents") or [])
-    )
-    session.free_agents_payload = fa_list
-    bonus = team_signing_bonus_eligibility(session)
-    cap = office.get("cap_snapshot") or {}
-    needs = (office.get("team") or {}).get("needs") or {}
+    market = dict(assembled.get("free_agency_market") or {})
+    office = assembled.get("office") if isinstance(assembled.get("office"), dict) else {}
     summary = office.get("summary") or {}
-    # Keep a short "headline board" of stars, but the full pool is free_agents.
-    top = sorted(fa_list, key=lambda r: -float(r.get("ovr") or r.get("overall") or 0))[:24]
-    cpu = getattr(session, "cpu_fa_signings", None) or {}
-    recent = list(cpu.get("signings") or [])[-12:]
-    book = getattr(session, "fa_market_book", None) or {}
-    book_log = list(book.get("log") or [])[-20:]
-    news = []
-    for s in recent[-8:]:
-        news.append({
-            "kind": "signing",
-            "text": (
-                f"{s.get('team_name') or s.get('team_id') or 'A club'} signs "
-                f"{s.get('name') or s.get('player_id') or 'a free agent'} · "
-                f"{s.get('aav_m')}M × {s.get('years')}y"
-            ),
-        })
-    for entry in book_log[-8:]:
-        if isinstance(entry, dict) and entry.get("text"):
-            news.append({"kind": entry.get("kind") or "market", "text": entry.get("text")})
-        elif isinstance(entry, str):
-            news.append({"kind": "market", "text": entry})
-    decisions = (getattr(session, "_last_fa_market_tick", None) or {}).get("decision_snapshot")
-    if not decisions:
-        from services.fa_market_engine import _decision_snapshot
-        decisions = _decision_snapshot(book)
-
-    day = int(getattr(session, "fa_market_day", 0) or book.get("day") or 0)
-    if day <= 1:
-        phase = "opening_day"
-    elif day <= 3:
-        phase = "initial_rush"
-    elif day <= 7:
-        phase = "first_week"
-    elif day <= 14:
-        phase = "secondary_market"
-    elif day <= 30:
-        phase = "late_summer"
-    else:
-        phase = "camp_tryout_market"
-
-    market = {
-        "version": STAGE_PAYLOAD_VERSION["free_agency"],
-        "market_status": "open" if session.free_agency_open else "closed",
-        "wave": int(getattr(session, "cpu_fa_wave", 0) or 0),
-        "fa_market_day": day,
-        "market_phase": phase,
-        "market_phase_label": {
-            "opening_day": "Opening Day",
-            "initial_rush": "Initial Rush",
-            "first_week": "First Week",
-            "secondary_market": "Secondary Market",
-            "late_summer": "Late Summer",
-            "camp_tryout_market": "Camp / Tryout Market",
-        }.get(phase, phase),
-        "available_count": len(fa_list),
-        "major_available": top,
-        "free_agents": fa_list,
-        "overseas_free_agents": overseas_list,
-        "market_news": _dedupe_news(news)[-16:],
-        "cap_space_m": (
-            float(cap["usable_cap_space_m"])
-            if cap.get("usable_cap_space_m") is not None
-            else (float(cap["cap_space_m"]) if cap.get("cap_space_m") is not None else 0.0)
-        ),
-        "cap_snapshot": cap,
-        "contract_slots": office.get("contract_slots") or {},
-        "needs": needs,
-        "pending_rfa_count": summary.get("rfaCount") or 0,
-        "signing_bonus": bonus,
-        "recent_league_signings": recent,
-        "cpu_signings_count": len(list(cpu.get("signings") or [])),
-        "decision_snapshot": decisions,
-        "offer_sheets": _offer_sheet_payload(session),
-        "own_rfas": _own_rfa_rows(session),
-        "cap_release": dict(getattr(session, "fa_cap_release_note", None) or {}),
-        "stage_status": "ready",
-        "can_continue": True,
-        "blocking_reasons": [],
-        "warning_reasons": (
-            ["Pending RFAs still unresolved"] if (summary.get("rfaCount") or 0) > 0 else []
-        ),
-        "available_actions": [
-            "advance_fa_day",
-            "advance_fa_week",
-            "advance_fa_month",
-            "open_cap_ledger_fa",
-            "continue_to_roster_check",
-            "back_to_hub",
-        ],
-    }
+    market["offer_sheets"] = _offer_sheet_payload(session)
+    market["own_rfas"] = _own_rfa_rows(session)
+    market["market_status"] = "open" if session.free_agency_open else "closed"
+    market["cap_release"] = dict(getattr(session, "fa_cap_release_note", None) or {})
+    market["stage_status"] = "ready"
+    market["can_continue"] = True
+    market["blocking_reasons"] = []
+    market["warning_reasons"] = (
+        ["Pending RFAs still unresolved"] if (summary.get("rfaCount") or 0) > 0 else []
+    )
+    market["available_actions"] = [
+        "advance_fa_day",
+        "advance_fa_week",
+        "advance_fa_month",
+        "open_cap_ledger_fa",
+        "continue_to_roster_check",
+        "back_to_hub",
+    ]
     if isinstance(existing_market, dict) and already_open and not force:
-        market["wave"] = existing_market.get("wave", market["wave"])
-        market["fa_market_day"] = existing_market.get("fa_market_day", market["fa_market_day"])
+        market["wave"] = existing_market.get("wave", market.get("wave"))
+        market["fa_market_day"] = existing_market.get("fa_market_day", market.get("fa_market_day"))
     session.free_agency_market_payload = market
+    session.free_agents_payload = list(assembled.get("free_agents") or market.get("free_agents") or [])
     return {
+        "ok": True,
         "free_agents": session.free_agents_payload,
         "free_agency_market": market,
+        "office": office,
         "cpu_signings": session.cpu_fa_signings,
         "cpu_rfa_decisions": session.cpu_rfa_decisions,
     }
@@ -8615,17 +9146,29 @@ def resolve_user_fa_pending_offers(session: FranchiseSession, *, days: int = 1) 
     return {"signed": signed, "still_pending": still_pending, "rejected": rejected}
 
 
-def advance_free_agency_day(session: FranchiseSession, *, days: int = 1) -> Dict[str, Any]:
+def advance_free_agency_day(session: FranchiseSession, *, days: int = 1, assemble: bool = True) -> Dict[str, Any]:
     """
     Advance free-agency market time by N days (default 1).
     CPU teams extend offers; players evaluate / wait / sign on staggered schedules.
     User pending FA offers also age and resolve on the same clock.
+    ``assemble=False`` skips rebuilding the Wire payload (the live event has its own view).
     """
     from services.fa_market_engine import tick_free_agency_market
 
     days = max(1, min(45, int(days or 1)))
+    try:
+        from services.roster_compliance import watch_user_org
+
+        watch_user_org(session, "free agency")
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
     if not getattr(session, "free_agency_open", False):
-        opened = _open_free_agency(session, force=False)
+        # At the free agency stage the market opens, period. Without force the unused re-sign
+        # window blocked it, the block was swallowed, and "Sim to season start" skipped the
+        # whole market: 90-rated players sat unsigned on opening night with clubs $30M under.
+        opened = _open_free_agency(session, force=str(getattr(session, "offseason_stage", "") or "") == "free_agency")
+        if not getattr(session, "free_agency_open", False):
+            return {**opened, "ok": False, "day": int(getattr(session, "fa_market_day", 0) or 0)}
         # Opening already ticked day 1; for multi-day requests continue remaining days
         remaining = days - 1
         if remaining <= 0:
@@ -8667,7 +9210,30 @@ def advance_free_agency_day(session: FranchiseSession, *, days: int = 1) -> Dict
     except Exception:
         _swallowed_log.debug("suppressed exception", exc_info=True)
     session._last_fa_market_tick = tick
-    refreshed = _open_free_agency(session, force=False)
+    # Tick already mutated the book — rebuild Wire lightly (no July-1 open path,
+    # no full destination-fit annotate). Bust desk/office caches so the next GET
+    # matches the day that just simmed.
+    try:
+        session._cached_fa_desk = None
+        session._cached_contract_office_payload = None
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
+    if not assemble:
+        try:
+            from services.international_tournaments import youth_tick
+
+            youth_tick(session)
+        except Exception:
+            _swallowed_log.debug("suppressed exception", exc_info=True)
+        return {
+            "ok": True,
+            "day": int(tick.get("day") or getattr(session, "fa_market_day", 0) or 0),
+            "tick": tick,
+            "user_resolve": user_resolve,
+        }
+    refreshed = _assemble_fa_wire_payload(
+        session, light=True, refresh_pricing=False, sync_caps=False
+    )
     market = dict(refreshed.get("free_agency_market") or {})
     market["version"] = STAGE_PAYLOAD_VERSION["free_agency"]
     market["fa_market_day"] = int(tick.get("day") or getattr(session, "fa_market_day", 0) or 0)
@@ -9198,7 +9764,7 @@ def _roll_development_league_draft_class(session: FranchiseSession, season_year:
             tm["players"] = kept
 
     try:
-        league.players = league_players
+        league.players = list({id(p): p for p in league_players}.values())      # the spawner files him too: once is enough
     except Exception:
         _swallowed_log.debug("suppressed exception", exc_info=True)
 
@@ -9345,7 +9911,7 @@ def _ensure_undrafted_draft_depth(session: FranchiseSession, season_year: int) -
         except Exception:
             continue
     try:
-        league.players = league_players
+        league.players = list({id(p): p for p in league_players}.values())      # the spawner files him too: once is enough
     except Exception:
         _swallowed_log.debug("suppressed exception", exc_info=True)
     try:
@@ -9499,6 +10065,7 @@ def _clear_prior_season_stories(session: FranchiseSession, ended_season: Optiona
         for d in list(getattr(session, "pending_decisions", None) or [])
         if isinstance(d, dict) and str(d.get("kind") or d.get("type") or "").lower() not in (
             "storyline",
+            "data_storyline_decision",
             "story",
             "press",
             "press_conference",
@@ -9541,6 +10108,30 @@ def _drop_stories_before_season(session: FranchiseSession, season_year: int) -> 
     ]
 
 
+FA_MARKET_FULL_DAYS = 21
+
+
+def _finish_free_agency_market(session: FranchiseSession) -> None:
+    """Play out whatever is left of the signing window, whichever button ends the summer.
+
+    "Generate next season" went straight to camp: an 89 and a dozen other 85+ players had
+    no club on opening night, there for the user to sign once every rival was done.
+    """
+    if str(getattr(session, "offseason_stage", "") or "") != "free_agency":
+        return
+    day = int(getattr(session, "fa_market_day", 0) or 0)
+    if getattr(session, "_fa_book_summer", None) != int(getattr(session, "season_calendar_year", 2025) or 2025):
+        day = 0  # the counter is last summer's
+    if day < FA_MARKET_FULL_DAYS:
+        advance_free_agency_day(session, days=max(1, FA_MARKET_FULL_DAYS - day))
+    try:
+        from services.arbitration_room import close_open_cases
+
+        close_open_cases(session)
+    except Exception:
+        _swallowed_log.exception("open arbitration cases failed")
+
+
 def sim_free_agency_to_season_start(session: FranchiseSession, *, stop_at_camp: bool = True) -> Dict[str, Any]:
     """Finish the free-agency market and open the next regular season.
 
@@ -9555,9 +10146,10 @@ def sim_free_agency_to_season_start(session: FranchiseSession, *, stop_at_camp: 
         raise ValueError("Sim to season start is available from free agency.")
 
     if stage == "free_agency":
-        day = int(getattr(session, "fa_market_day", 0) or 0)
-        if day < 21:
-            advance_free_agency_day(session, days=max(1, min(45, 21 - day)))
+        from services.fa_live_event import finish_if_running
+
+        finish_if_running(session)
+        _finish_free_agency_market(session)
         try:
             from services.roster_compliance import fill_league_roster_minimums
 
@@ -9605,6 +10197,39 @@ def sim_free_agency_to_season_start(session: FranchiseSession, *, stop_at_camp: 
     }
 
 
+#: April to October is most of a season's worth of recovery.
+SUMMER_HEALING_GAMES = 65
+
+
+def heal_over_summer(session: FranchiseSession) -> int:
+    """Injuries only count down when a club plays, so nobody healed between seasons: a man two
+    games from returning in April was still on injured reserve on opening night."""
+    from app.sim_engine.world import injuries as world_injuries
+    from services.roster_transactions import activate_healthy_from_ir
+
+    league = getattr(getattr(session, "sim", None), "league", None)
+    if league is None:
+        return 0
+    teams = list(getattr(league, "teams", None) or [])
+    seen: Dict[int, Any] = {id(p): p for p in list(getattr(league, "free_agents", None) or [])}
+    for t in teams:
+        for attr in ("roster", "ahl_roster", "echl_roster", "prospect_pool", "injured_reserve"):
+            seen.update({id(p): p for p in list(getattr(t, attr, None) or [])})
+    healed = 0
+    for p in seen.values():
+        left = int(getattr(p, world_injuries.GAMES_KEY, 0) or 0)
+        if left <= 0:
+            continue
+        if left > SUMMER_HEALING_GAMES:
+            setattr(p, world_injuries.GAMES_KEY, left - SUMMER_HEALING_GAMES)
+        else:
+            world_injuries.clear_injury(p)
+            healed += 1
+    for t in teams:
+        activate_healthy_from_ir(t, league)
+    return healed
+
+
 def generate_next_season(session: FranchiseSession) -> Dict[str, Any]:
     """Build new schedule/calendar — only increments year when data exists."""
     from services.contract_economy import release_unresigned_free_agents, run_cap_compliance_before_season
@@ -9620,8 +10245,23 @@ def generate_next_season(session: FranchiseSession) -> Dict[str, Any]:
     if session.next_season_generated and session.next_season_payload:
         return {"next_season": session.next_season_payload, "already_generated": True}
 
+    from services.fa_live_event import finish_if_running
+
+    finish_if_running(session)  # a Frenzy left on pause is played out, never dropped
     try:
-        # New season, new rosters: CPU coaches re-pick their systems.
+        _finish_free_agency_market(session)
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
+
+    try:
+        # A new season behind every bench; then CPU coaches re-pick their systems.
+        from services.coaching_staff import new_season as _new_bench_season
+
+        _new_bench_season(session)
+    except Exception:
+        _swallowed_log.exception("coaching new season failed")
+
+    try:
         from app.sim_engine.systems.tactics import refresh_cpu_systems
 
         for _tm in list((getattr(session, "team_by_id", None) or {}).values()):
@@ -9646,6 +10286,11 @@ def generate_next_season(session: FranchiseSession) -> Dict[str, Any]:
         _swallowed_log.debug("suppressed exception", exc_info=True)
 
     try:
+        heal_over_summer(session)
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
+
+    try:
         release_unresigned_free_agents(session)
         _scrub_lines_of_departed_players(session)
     except Exception:
@@ -9658,6 +10303,9 @@ def generate_next_season(session: FranchiseSession) -> Dict[str, Any]:
 
         session.offer_sheet_resolutions = resolve_offer_sheets(session)
         run_cpu_rfa_decisions(session, final=True)
+        from services.contract_economy import clear_stale_rfa_rows
+
+        clear_stale_rfa_rows(getattr(session.sim, "league", None))
         from services.contract_economy import run_prospect_promotion_pass
 
         run_prospect_promotion_pass(session)
@@ -9683,7 +10331,12 @@ def generate_next_season(session: FranchiseSession) -> Dict[str, Any]:
 
         logging.getLogger(__name__).warning("expansion failed: %s", _exp_err)
     teams = list(getattr(sim, "league", None).teams or [])
-    gp = int(getattr(session, "games_per_team_schedule", 82) or 82)
+    from services.nhl_season_calendar import NHL_SEASON_GAMES
+
+    gp = int(getattr(session, "games_per_team_schedule", NHL_SEASON_GAMES) or NHL_SEASON_GAMES)
+    if gp == 82:  # franchises started before the 84-game schedule move over at the next season
+        gp = NHL_SEASON_GAMES
+        session.games_per_team_schedule = gp
     next_sy = int(session.season_calendar_year) + 1
     source_sy = int(session.season_calendar_year)
     source_phase = str(getattr(session, "phase", "") or "")
@@ -9717,6 +10370,12 @@ def generate_next_season(session: FranchiseSession) -> Dict[str, Any]:
 
         logging.getLogger(__name__).warning("season archive failed: %s", _arch_err)
     session.season_history.append(history_entry)
+    try:
+        from services.housekeeping import clean_after_season
+
+        clean_after_season(session)
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
 
     schedule_raw = generate_regular_season_schedule(sim.rng, teams, gp)
     by_abs: Dict[int, List[Any]] = defaultdict(list)
@@ -9773,7 +10432,7 @@ def generate_next_season(session: FranchiseSession) -> Dict[str, Any]:
     except Exception:
         _swallowed_log.debug("suppressed exception", exc_info=True)
     session.nhl_regular_season_last_index = last_reg_idx
-    session.standings = StandingsTable(teams)
+    session.standings = StandingsTable(teams, season_games=gp)
     try:
         from services.franchise_sim import _franchise_refresh_strength_map
         from app.sim_engine.league.awards import assign_team_season_expectations
@@ -9785,7 +10444,7 @@ def generate_next_season(session: FranchiseSession) -> Dict[str, Any]:
         assign_team_season_expectations(
             teams,
             getattr(session, "strength_map", None) or {},
-            games=int(getattr(session, "games_per_team_schedule", 82) or 82),
+            games=int(getattr(session, "games_per_team_schedule", 84) or 84),
         )
     except Exception:
         _swallowed_log.debug("suppressed exception", exc_info=True)
@@ -9995,6 +10654,16 @@ def generate_next_season(session: FranchiseSession) -> Dict[str, Any]:
         except Exception:
             session.playoff_live = None
     _clear_trade_acquisition_cooldowns(session, teams)
+    try:
+        from services.contract_economy import file_sent_down_players
+
+        file_sent_down_players(getattr(session.sim, "league", None))
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
+    # A "once a season" talk is allowed again, and last season's waiting days are over.
+    for entity in (getattr(session, "universe_players", None) or {}).values():
+        if isinstance(entity, dict) and entity.get("meeting_cooldowns"):
+            entity["meeting_cooldowns"] = {}
     try:
         from services.league_operations import invalidate_league_ops_cache
         invalidate_league_ops_cache(session)
@@ -10206,9 +10875,20 @@ def _finalize_next_season_reveal(session: FranchiseSession) -> Dict[str, Any]:
     session.next_important_event = "preseason_start"
     # Season has begun — clear the generation latch so the next offseason can regenerate.
     session.next_season_generated = False
+    session._year_end_progression_done = False
     # generate_next_season still reads last year's cap row to label the reveal, so
     # the salary-cap desk is only cleared once the reveal is behind us.
     session.salary_cap_payload = {}
+    # The compliance check in generate_next_season ran on last year's books. The new year has a higher floor and
+    # fewer contracts, so clubs opened $15M under it.
+    try:
+        from services.contract_economy import open_contract_slots, reach_cap_floor
+
+        _refresh_cap_books(session)
+        open_contract_slots(session)
+        reach_cap_floor(session)
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
     _scrub_lines_of_departed_players(session)
     try:
         from services.legacy_hall import run_cpu_design_season
@@ -10340,6 +11020,7 @@ def slim_awards_payload_for_client(payload: Optional[Dict[str, Any]]) -> Dict[st
 def build_offseason_state_extras(session: FranchiseSession, *, lean: bool = False, hydrate_stages: bool = False) -> Dict[str, Any]:
     """Extra payload fields for build_state_payload."""
     _sync_phase_fields(session)
+    scrub_traded_players_from_resign(session)
     if hydrate_stages or str(getattr(session, "offseason_stage", "") or "") == "draft_review":
         _ensure_offseason_stage_hydrated(session)
     phase = str(session.phase)
@@ -10610,6 +11291,10 @@ def _own_rfa_rows(session: Any) -> List[Dict[str, Any]]:
             row = build_rfa_rights_row(entry, sy, league)
             row["qualified"] = bool(entry.get("qualified"))
             row["own_rfa"] = True
+            if entry.get("player_ref") is not None:
+                from services.contract_economy import _last_season_line_fields
+
+                row.update(_last_season_line_fields(session, entry.get("player_ref")))
             rows.append(row)
         rows.sort(key=lambda r: -float(r.get("overall") or 0))
         return rows

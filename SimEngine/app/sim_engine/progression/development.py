@@ -157,8 +157,14 @@ def _get_player_role(player: Any) -> str:
 def _get_player_morale(player: Any) -> float:
     psych = getattr(player, "psych", None)
     if psych is not None and hasattr(psych, "morale"):
-        return _clamp(_safe_float(psych.morale, 0.5), 0.0, 1.0)
-    return _clamp(_safe_float(getattr(player, "morale", 0.5), 0.5), 0.0, 1.0)
+        m = _safe_float(psych.morale, 0.80)
+        if m > 1.5:
+            m = m / 100.0
+        return _clamp(m, 0.0, 1.0)
+    m = _safe_float(getattr(player, "morale", 0.80), 0.80)
+    if m > 1.5:
+        m = m / 100.0
+    return _clamp(m, 0.0, 1.0)
 
 
 def _get_games_played(player: Any) -> int:
@@ -379,8 +385,9 @@ def _checkpoint_form_weight(checkpoint_gp: int, marks: Tuple[int, ...]) -> float
 def _goalie_form_perf_z(player: Any) -> Optional[float]:
     """SV% or GSAx already stored on the player. None when neither is present.
 
-    No per-overall save-percentage table exists. Expected SV% is the engine's
-    .905 league anchor, shifted 0.0012 per overall point from 82.
+    Expected SV% is the engine's .905 league anchor. Real seasons barely move with the
+    rating (three simmed years: under 0.0002 a point), so a big per-overall shift read
+    every star goalie as slumping.
     """
     gsax = getattr(player, "_dev_gsax", None)
     if gsax is None:
@@ -406,7 +413,7 @@ def _goalie_form_perf_z(player: Any) -> Optional[float]:
     if sv_f > 1.5:
         sv_f = sv_f / 100.0
     ovr = _get_player_ovr_0_100(player)
-    expected = 0.905 + (float(ovr) - 82.0) * 0.0012
+    expected = 0.905 + (float(ovr) - 82.0) * 0.0002
     expected = _clamp(expected, 0.880, 0.935)
     return (sv_f - expected) / 0.010
 
@@ -598,6 +605,21 @@ def apply_nhl_in_season_checkpoint(
             apply_in_season_performance_checkpoints(player, rng, perf_checkpoint_gp=perf_ck) or 0.0
         )
 
+    if delta > 0.0:
+        try:
+            from app.sim_engine.progression.league_level import shift_overall, star_gain_keep
+
+            _keep = star_gain_keep(player)
+            if _keep < 1.0:
+                _back = float(shift_overall(player, -delta * (1.0 - _keep), seed=f"ck{checkpoint_gp}"))
+                delta += _back
+                setattr(
+                    player,
+                    "_in_season_ovr_delta_accum",
+                    float(getattr(player, "_in_season_ovr_delta_accum", 0.0) or 0.0) + _back,
+                )
+        except Exception:
+            _swallowed_log.debug("suppressed exception", exc_info=True)
     done.add(int(checkpoint_gp))
     try:
         setattr(player, "_nhl_checkpoint_done", sorted(done))
@@ -681,7 +703,7 @@ def perf_display_ovr_from_production(
 
     if _is_defense(player):
         ppg = ppg / max(0.55, float(_DEFENSE_PPG_PERF_SCALE))
-    ppg = ppg / max(0.6, _scoring_env_for(player))
+    ppg = ppg / max(0.15, _scoring_env_for(player))
     return float(invert_ppg_to_display_ovr(ppg))
 
 
@@ -1063,6 +1085,45 @@ def _goalie_save_fraction(player: Any) -> Optional[float]:
     return None
 
 
+_CHL_STAR_PPG_MID = 1.21
+
+
+def _junior_league_code(player: Any) -> str:
+    for key in ("current_league_id", "development_path", "post_draft_league"):
+        raw = str(getattr(player, key, "") or "").strip()
+        if raw:
+            return raw
+    assignment = getattr(player, "_franchise_assignment", None)
+    if isinstance(assignment, dict):
+        return str(assignment.get("league_code") or "")
+    return ""
+
+
+def _junior_ppg_equivalent(player: Any, ppg: float) -> Tuple[float, float]:
+    """(CHL-equivalent points per game, league difficulty 0-1) for a non-NHL season line.
+
+    Each league's own scoring profile (star production band) sets the exchange rate,
+    so SHL / Liiga juniors playing men, NCAA and USHL lines are graded on the same
+    ladder as a CHL line. CHL leagues are unchanged.
+    """
+    try:
+        from app.sim_engine.generation.prospect_league_scoring import get_league_scoring_profile
+
+        prof = get_league_scoring_profile(_junior_league_code(player))
+    except Exception:
+        return float(ppg), 0.62
+    try:
+        difficulty = float(prof.get("difficulty") or 0.62)
+        lo, hi = prof.get("star_ppg_target") or (1.0, 1.4)
+        mid = (float(lo) + float(hi)) / 2.0
+    except (TypeError, ValueError):
+        return float(ppg), 0.62
+    if difficulty <= 0.66 or mid <= 0.05:
+        return float(ppg), difficulty
+    scale = max(1.0, min(2.4, _CHL_STAR_PPG_MID / mid))
+    return float(ppg) * scale, difficulty
+
+
 def _development_level(player: Any, bucket: str = "") -> str:
     """Where this season is being played: the NHL, the AHL, or a rights-held league."""
     name = str(bucket or "").lower()
@@ -1123,7 +1184,7 @@ def _season_counting_line(player: Any) -> Tuple[int, Optional[float], Optional[f
     ppg = (float(pts) / float(gp)) if gp > 0 and pts is not None else None
     if ppg is not None and not isinstance(stats, dict):
         # NHL line: judge it against the scoring level the sliders set.
-        ppg = ppg / max(0.6, _scoring_env_for(player))
+        ppg = ppg / max(0.15, _scoring_env_for(player))
     return gp, ppg, sv
 
 
@@ -1316,12 +1377,28 @@ def _runway_development_floor(player: Any, age: int, gap: float, gp: int, level:
     return float(min(cap, gap * per_gap) * age_w * share * usage)
 
 
-# Season grade ladder (overall points). Booms stay rare and big, just not +15 big.
-BOOM_BASE, BOOM_EXTRA = 6.5, 2.5  # boom season: +6.5 to +9
-GOOD_BASE, GOOD_EXTRA = 3.5, 1.5  # good season: +3.5 to +5
-PROSPECT_SEASON_CAP = 10.0  # was 15
-GOALIE_SEASON_CAP_MINORS = 8.5
-GOALIE_SEASON_CAP_NHL = 4.0
+# Season grade ladder (overall points a whole year is worth). A player needs four to six
+# good years to become what he will be, not two: 17-year-olds were gaining ten points by
+# November and a teenager on an NHL roster averaged almost three in the first twenty games.
+BOOM_BASE, BOOM_EXTRA = 4.0, 1.5  # boom season: +4 to +5.5
+GOOD_BASE, GOOD_EXTRA = 2.0, 1.0  # good season: +2 to +3
+FAIR_BASE, FAIR_EXTRA = 0.6, 0.6  # alright season: about +1
+PROSPECT_SEASON_CAP = 6.0
+GOALIE_SEASON_CAP_MINORS = 5.0
+GOALIE_SEASON_CAP_NHL = 2.5
+NHL_SEASON_CAP = 4.5
+NHL_BREAKOUT_CAP = 6.5  # 22 and under only
+
+
+def _season_share(player: Any, gp: int, level: str, difficulty: float = 0.62) -> float:
+    """How much of the year this many games is. A ten-game heater is not a season."""
+    if level in ("ahl", "echl"):
+        full = 60.0
+    elif level == "rights":
+        full = 30.0 if difficulty > 0.70 else 55.0  # college and Europe play about half as often
+    else:
+        full = 70.0
+    return max(0.0, min(1.0, float(gp or 0) / full))
 
 
 def season_growth_context(player: Any, *, bucket: str = "") -> Dict[str, Any]:
@@ -1371,12 +1448,18 @@ def season_growth_context(player: Any, *, bucket: str = "") -> Dict[str, Any]:
                 reason = "save percentage is ordinary once it is read as an NHL number"
             else:
                 # Junior/European save percentages swing a lot on small samples: a full
-                # season counts in full, half a season half. Boom years still pay ~+5.
-                gain = max(0.2, min(5.0, (sv - 0.910) / 0.018)) * min(1.0, gp / 30.0)
+                # season counts in full, half a season half. Boom years still pay ~+3.
+                gain = max(0.2, min(3.2, (sv - 0.910) / 0.026)) * min(1.0, gp / 30.0)
                 reason = f"rights-held goalie, {sv:.3f} save percentage"
         else:
+            # The ladder below is a CHL scoresheet. A 17-year-old on 0.45 points a game
+            # in a men's league (or 0.9 in college) is having the same year as a 1.2
+            # CHL kid: read every line as its CHL equivalent first, then let the
+            # tougher league count a little extra.
+            raw_ppg = ppg
+            ppg, _difficulty = _junior_ppg_equivalent(player, ppg)
             # Affiliated prospects need real season grades or a 65 never climbs to
-            # potential: boom +6.5–9, good +3.5–5, alright +1–2, meh 0. (Booms were
+            # potential: boom +4–5.5, good +2–3, alright about +1, meh 0. (Booms were
             # +10–15 a year: a prospect could go 65 -> 90 in two seasons.)
             if ppg >= 1.55:
                 gain = BOOM_BASE + min(BOOM_EXTRA, (ppg - 1.55) * 5.0)
@@ -1385,14 +1468,24 @@ def season_growth_context(player: Any, *, bucket: str = "") -> Dict[str, Any]:
                 gain = GOOD_BASE + min(GOOD_EXTRA, (ppg - 1.15) * 4.0)
                 reason = f"rights-held good season, {ppg:.2f} points per game"
             elif ppg >= 0.75:
-                gain = 1.0 + min(1.0, (ppg - 0.75) * 2.5)
+                gain = FAIR_BASE + min(FAIR_EXTRA, (ppg - 0.75) * 1.5)
                 reason = f"rights-held alright season, {ppg:.2f} points per game"
             else:
                 gain = 0.0
                 reason = f"meh junior year, {ppg:.2f} points per game"
             if gap < 4:
                 gain = min(gain, 1.5)
-            gain *= _junior_age_ppg_factor(age)
+            gain *= _junior_age_ppg_factor(age) * _season_share(player, gp, level, _difficulty)
+            if _difficulty > 0.70 and age <= 21:
+                # Men's leagues and college: harder minutes are development of their own.
+                # A full season there is worth up to ~+1 more than the same CHL line, and
+                # a teenager who simply holds his place against adults still improves.
+                share = min(1.0, gp / 30.0)
+                gain *= 1.0 + 0.6 * (_difficulty - 0.62)
+                if gap >= 4 and ppg >= 0.70:
+                    gain = max(gain, (0.4 + 1.5 * (_difficulty - 0.70)) * share)
+                if gain > 0.0:
+                    reason += f" ({raw_ppg:.2f} raw in a {'pro' if _difficulty >= 0.84 else 'tougher'} league)"
         gain = max(-1.0, min(PROSPECT_SEASON_CAP, gain))
     elif level in ("ahl", "echl"):
         # Same boom / good / alright / meh ladder for NHL-affiliated minor-league kids.
@@ -1409,26 +1502,27 @@ def season_growth_context(player: Any, *, bucket: str = "") -> Dict[str, Any]:
             reason = "AHL season still early"
         else:
             beat = ppg - expected
-            # Affiliated AHL ladder: boom +6.5–9, good +3.5–5, alright +1–2, meh 0.
+            # Affiliated AHL ladder: boom +4–5.5, good +2–3, alright about +1, meh 0.
             if ppg >= 1.05 or beat >= 0.58:
                 gain = BOOM_BASE + min(BOOM_EXTRA, max(0.0, beat) * 3.5 + max(0.0, ppg - 1.05) * 3.0)
                 if journeyman and gap < 4.0:
-                    gain = min(gain, 4.0)
+                    gain = min(gain, 2.5)
                 reason = f"AHL boom season, {ppg:.2f} points per game against a {expected:.2f} pace"
             elif ppg >= 0.78 or beat >= 0.28:
                 gain = GOOD_BASE + min(GOOD_EXTRA, max(0.0, beat) * 3.0)
                 if journeyman and gap < 4.0:
-                    gain = min(gain, 3.0)
+                    gain = min(gain, 1.5)
                 reason = f"AHL good season, {ppg:.2f} points per game"
             elif ppg >= 0.55 or beat >= 0.08:
-                gain = 1.0 + min(1.0, max(0.0, beat) * 2.0 + max(0.0, ppg - 0.55) * 2.0)
+                gain = FAIR_BASE + min(FAIR_EXTRA, max(0.0, beat) * 1.2 + max(0.0, ppg - 0.55) * 1.2)
                 reason = f"AHL alright season, {ppg:.2f} points per game"
             elif developing and ppg >= 0.48:
-                gain = 1.5 if gap >= 10.0 else 1.0
+                gain = 0.9 if gap >= 10.0 else 0.6
                 reason = f"AHL alright development year, {ppg:.2f} points per game"
             else:
                 gain = 0.0
                 reason = f"meh AHL year, {ppg:.2f} points per game"
+            gain *= _season_share(player, gp, level)
         # Runway floor only softens an already-alright year — never invents growth on meh.
         if gain > 0.0:
             _floor = _runway_development_floor(player, age, gap, gp, level)
@@ -1456,21 +1550,21 @@ def season_growth_context(player: Any, *, bucket: str = "") -> Dict[str, Any]:
         if _is_goalie(player) and sv is not None and gp >= 8:
             if getattr(player, "_dev_goalie_modest", False):
                 # Ordinary NHL-eq SV% is an alright development year, not a boom and not zero.
-                gain = 1.0 if developing else min(max(gain, 0.8), 1.4)
+                gain = (0.8 if developing else 0.4) * min(1.0, gp / 30.0)
                 reason = "AHL save percentage is ordinary once it is read as an NHL number"
             else:
-                # Goalie boom years still pay (+6–8.5), but an AHL .930 over 10 games is
+                # Goalie boom years still pay (+3.5–5), but an AHL .930 over 10 games is
                 # not a +15 season. The sample counts: 30+ games in full, fewer in part.
-                sv_gain = (sv - 0.905) / 0.012
+                sv_gain = (sv - 0.905) / 0.020
                 if sv >= 0.930:
-                    sv_gain = max(sv_gain, 6.0 + min(2.5, (sv - 0.930) / 0.004 * 2.5))
+                    sv_gain = max(sv_gain, 3.5 + min(1.5, (sv - 0.930) / 0.004 * 1.5))
                 elif sv >= 0.920:
-                    sv_gain = max(sv_gain, 3.0 + min(1.5, (sv - 0.920) / 0.005 * 1.5))
+                    sv_gain = max(sv_gain, 1.8 + min(1.0, (sv - 0.920) / 0.005))
                 elif sv >= 0.910:
-                    sv_gain = max(sv_gain, 1.0)
+                    sv_gain = max(sv_gain, 0.6)
                 else:
                     sv_gain = 0.0
-                sv_gain = min(GOALIE_SEASON_CAP_MINORS, sv_gain) * min(1.0, 0.35 + gp / 40.0)
+                sv_gain = min(GOALIE_SEASON_CAP_MINORS, sv_gain) * min(1.0, 0.10 + gp / 40.0)
                 gain = max(gain * 0.7, sv_gain)
                 reason = f"AHL goalie, {sv:.3f} save percentage"
     else:
@@ -1492,9 +1586,9 @@ def season_growth_context(player: Any, *, bucket: str = "") -> Dict[str, Any]:
                 # the season counts in full at 25+ games. Young goalies with a big year
                 # still boom (up to ~+4); veterans don't climb on one hot stretch.
                 weight = min(1.0, max(0.25, gp / 25.0))
-                gain = (save - 0.905) / 0.016
+                gain = (save - 0.905) / 0.022
                 if age <= 26 and save >= 0.925 and gp >= 15:
-                    gain = max(gain, 1.6 + (save - 0.925) / 0.010)
+                    gain = max(gain, 1.2 + (save - 0.925) / 0.012)
                 gain *= weight
                 if age >= 34:
                     gain = min(gain, 0.5 if save < 0.925 else 1.0)
@@ -1518,10 +1612,13 @@ def season_growth_context(player: Any, *, bucket: str = "") -> Dict[str, Any]:
                     reason = "NHL season has no line to judge yet"
             else:
                 judged = _flexible_surplus(player, surplus_f)
-                gain = judged / 11.0
+                gain = judged / 16.0
+                if age <= 22 and judged > 16.0:
+                    # A kid who runs far past his role has a true breakout; few seasons get here.
+                    gain += (judged - 16.0) / 8.0
                 reason = f"NHL season, {surplus_f:+.0f} points versus a line that fits the role"
             if age <= 25 and sheltered_positive_season(player) and ovr < 86 and surplus_f >= -4:
-                gain = max(gain, 1.6 if age <= 21 else 1.0)
+                gain = max(gain, (1.2 if age <= 21 else 0.7) * _season_share(player, gp, "nhl"))
                 reason = "positive year in a depth role"
             if not no_line and surplus_f > -20.0:
                 _floor = _runway_development_floor(player, age, gap, gp, "nhl")
@@ -1529,7 +1626,8 @@ def season_growth_context(player: Any, *, bucket: str = "") -> Dict[str, Any]:
                     gain = _floor
                     reason = "young player with room, developing through NHL games"
             if (not no_line) and surplus_f > -1.0 and surplus_f < 8.0 and _player_is_happy(player) and gain < 0.8:
-                gain = max(gain, 0.8)
+                # Being content does not make a 30-year-old better every year.
+                gain = max(gain, 0.6 if age <= 25 else 0.2)
                 reason = "flat year, morale is high"
             form, form_n = rolling_form_score(player)
             really_bad = (not no_line) and surplus_f <= -28.0
@@ -1540,7 +1638,7 @@ def season_growth_context(player: Any, *, bucket: str = "") -> Dict[str, Any]:
             elif continuous_bad:
                 gain = min(gain, -1.0)
                 reason = "another bad season in a row"
-            great_year = (not no_line) and (surplus_f >= 12.0 or gain >= 1.5)
+            great_year = (not no_line) and (surplus_f >= 12.0 or gain >= 1.0)
             if age >= 36 and great_year:
                 gain = max(gain, 0.0)
                 reason = "great year cancels the age drop, " + reason
@@ -1549,7 +1647,7 @@ def season_growth_context(player: Any, *, bucket: str = "") -> Dict[str, Any]:
                 reason = "age raises the drop, the season did not buy it off"
             elif age >= 34 and surplus_f < 12 and not great_year:
                 gain = min(gain, 0.6)
-            gain = max(-6.0, min(6.0, gain))
+            gain = max(-6.0, min(NHL_BREAKOUT_CAP if age <= 22 else NHL_SEASON_CAP, gain))
 
     if _is_goalie(player) and gain < 0.0:
         gain = 0.0
@@ -1575,7 +1673,7 @@ def season_growth_context(player: Any, *, bucket: str = "") -> Dict[str, Any]:
         _aura = linemate_growth(player, games=_beside)
     except Exception:
         _aura = 0.0
-    if _aura and gain < 6.0:
+    if _aura and gain < 4.0:
         gain += _aura
         reason = f"{reason}; the year beside him counted"
     # Prospects can still boom; NHL roster stays tighter.
@@ -1583,6 +1681,16 @@ def season_growth_context(player: Any, *, bucket: str = "") -> Dict[str, Any]:
         gain = max(-2.0, min(PROSPECT_SEASON_CAP, gain))
     else:
         gain = max(-8.0, min(8.0, gain))
+
+    if gain > 0.0:
+        from app.sim_engine.progression.league_level import soften_gain
+
+        # From where he began the season, so the target does not move as he climbs.
+        _mark = _season_start_display(player)
+        _worth = soften_gain(_mark if _mark is not None else float(ovr), float(gain), age)
+        if _worth < gain - 0.5:
+            reason = f"{reason}; growth slows this high at {age}"
+        gain = _worth
 
     try:
         setattr(player, "_season_growth_context", {
@@ -1614,11 +1722,11 @@ def offseason_growth_points(player: Any) -> float:
     if gain >= BOOM_BASE:
         # Boom seasons already paid the boom; summer does not stack another raise.
         extra = 0.0
-    elif gain >= 0.5:
+    elif gain >= 0.5 and age <= 28:
         # Good / alright years still get a summer bump, capped so the year stays honest.
-        extra = max(1.0, min(2.0, gain * 0.4))
-    elif gain >= 0.0 and gp >= 25 and age <= 26:
-        extra = 1.0
+        extra = max(0.5, min(1.0, gain * 0.35))
+    elif gain >= 0.0 and gp >= 25 and age <= 23:
+        extra = 0.5
     if _is_goalie(player):
         extra *= 0.5  # goalie years are noisier; the summer doesn't double down on one
     return float(extra) * max(0.0, _cmd_knob("offseason_growth", 1.0))
@@ -1627,6 +1735,18 @@ def offseason_growth_points(player: Any) -> float:
 def season_gain_cap_points(player: Any) -> float:
     """Overall this season has earned. Kept as the number the other systems share."""
     return max(0.0, float(season_growth_context(player).get("gain") or 0.0))
+
+
+def _season_start_display(player: Any) -> Optional[float]:
+    """The overall he carried into this season, or None when it was not marked."""
+    for name in ("season_start_ovr", "_season_start_ovr"):
+        raw = getattr(player, name, None)
+        if raw is not None:
+            try:
+                return float(raw) if float(raw) > 1.5 else float(raw) * 99.0
+            except (TypeError, ValueError):
+                continue
+    return None
 
 
 def _season_ovr_gained(player: Any) -> float:
@@ -1731,8 +1851,13 @@ def prime_age_great_season(player: Any) -> bool:
     return False
 
 
-def season_points_surplus_vs_expectation(player: Any, actual_pts: int, gp: int) -> float:
-    raw = float(actual_pts) - expected_season_points_for_player(player, gp)
+def season_points_surplus_vs_expectation(
+    player: Any, actual_pts: int, gp: int, *, expected: Optional[float] = None
+) -> float:
+    """``expected`` is ``expected_season_points_for_player`` when the caller already has it."""
+    if expected is None:
+        expected = expected_season_points_for_player(player, gp)
+    raw = float(actual_pts) - expected
     if _is_goalie(player):
         return raw
     if _is_defense(player):
@@ -3260,6 +3385,7 @@ def _elite_growth_scale(ovr99: float) -> float:
     # players with real headroom stalled in the mid-80s. Stars still slow near the top.
     if ovr <= 86.0:
         return 1.0
+    # (progression/league_level.py keeps the league-wide count of stars level.)
     return float(math.exp(-0.11 * (ovr - 86.0)))
 
 
@@ -3389,7 +3515,7 @@ def card_potential99(player: Any) -> Optional[float]:
 # The card reads a little higher than the talent behind it, so a first-rounder never
 # shows a discouraging 83. Half of the bump is real (it feeds the hidden ceiling roll),
 # half is the optimism every draft card carries.
-CARD_BUMP = 1.5
+CARD_BUMP = 0.0
 CARD_FLOOR_BY_PICK = ((15, 86.0), (32, 83.0), (96, 78.0))
 CARD_BUMP_VERSION = 2  # v1 was +3 with 88/85/80 floors: read a little too high
 CARD_BUMP_REAL_SHARE = 0.5
@@ -3995,6 +4121,20 @@ def nudge_prospect_realization(player: Any, season: Any = None) -> float:
     return moved
 
 
+#: A goalie's form never reaches this floor. Older saves hold exactly this value for
+#: goalies whose save percentage went missing; those rows are not real bad seasons.
+_GOALIE_FORM_MISSING = -0.25
+
+
+def goalie_season_form(player: Any) -> float:
+    """Season form from save percentage. .887 two years running is a trend; .905 is neutral."""
+    sv = _goalie_save_fraction(player)
+    if sv is None:
+        return 0.0
+    weight = min(1.0, max(0.0, _get_games_played(player) / 25.0))
+    return _clamp((float(sv) - 0.905) * 10.0 * weight, _GOALIE_FORM_MISSING + 0.01, 0.45)
+
+
 def record_season_form(player: Any, overperf: float, ovr99: float) -> None:
     """Store one offseason's form (production vs. what his rating and minutes should
     produce) once per development season. Keeps the last four."""
@@ -4029,7 +4169,10 @@ def rolling_form_score(player: Any, current: Optional[float] = None) -> Tuple[fl
             if current is not None and season and str(row.get("season")) == season:
                 continue
             try:
-                vals.append(float(row.get("form", 0.0)))
+                past = float(row.get("form", 0.0))
+                if past <= _GOALIE_FORM_MISSING and _is_goalie(player):
+                    past = 0.0
+                vals.append(past)
             except (TypeError, ValueError, AttributeError):
                 continue
     if current is not None:
@@ -4288,6 +4431,10 @@ def calculate_season_growth_budget(
     ovr100 = current * 99.0 if current <= 1.5 else current
     expected_prod = _expected_production_score_for_deployment(player, ovr100)
     overperf = _clamp((production - expected_prod) * 1.35, -0.25, 0.45)
+    if _is_goalie(player):
+        # The production score is points. A goalie's year is his save percentage, and a
+        # missing one is a neutral year: reading it as points marked every goalie down.
+        overperf = goalie_season_form(player)
     # A harder chair that still produces is a development rep: wrong position,
     # bottom six putting up real offense, or a defenseman holding a top pair.
     hard_chair = str(getattr(player, "_dev_off_position_note", "") or "")
@@ -4350,7 +4497,8 @@ def calculate_season_growth_budget(
     if phase == "REGRESSION" and (age < 28 or (age < 33 and not _bad_year)):
         phase = "STALL"
     if phase == "SPIKE":
-        close *= 1.35
+        # A dice roll shades a season. What he did with it decides the season.
+        close *= 1.15
     elif phase == "REGRESSION":
         close = 0.0
 
@@ -4382,7 +4530,7 @@ def calculate_season_growth_budget(
         budget = 0.0 if age < 28 else -0.006 * max(0.0, 0.85 - coeff) * (0.0 if _form > 0.02 else 1.0)
     else:
         # STALL slows a rise. It does not shrink a decline budget.
-        used_close = close * (0.45 if phase == "STALL" else 1.0)
+        used_close = close * (0.72 if phase == "STALL" else 1.0)
         budget = gap_exp * used_close * coeff
         # One season closes a slice of the gap. The ceiling itself is potential, not an age wall.
         step_cap = 0.068 if age <= 25 else 0.038
@@ -5182,7 +5330,7 @@ def apply_player_development(player: Any, rng: Any) -> None:
             budget -= 0.001
     elif surplus_final < 0.0 and gp_final >= 20:
         under = abs(surplus_final)
-        threshold_end = 6.0 * min(82, gp_final) / 82.0
+        threshold_end = 6.0 * min(84, gp_final) / 84.0
         if under > threshold_end and age < 32:
             budget += -min(0.035, (under - threshold_end) * 0.06 / 99.0)
     # Soft stall when already at expected — still allow a small real step unless
@@ -5692,7 +5840,7 @@ _PROSPECT_POT_MIN_GP = 12
 def prospect_year_cap(player: Any, phase: str = "NORMAL") -> float:
     """One season of prospect OVR growth, on the 0–1 scale, scaled by the gap to potential.
 
-    Boom seasons can pay up to ~+15 overall when the stats grade that high
+    Boom seasons pay up to PROSPECT_SEASON_CAP when the stats grade that high
     (via prospect_year_payment). The gap-scaled baseline here covers ordinary
     runway years so a 65 with a 90 ceiling can still climb without a boxcar.
     """
@@ -5793,7 +5941,7 @@ def prospect_year_payment(player: Any, phase: str = "NORMAL") -> float:
     """Gap-scaled prospect year, after the age weight or the modest-goalie cut.
 
     Once an AHL/junior counting line exists, the season grade is the year:
-    boom +10–15, good +5–7, alright +1–2, meh 0. Gap runway only fills in
+    boom +4–5.5, good +2–3, alright about +1, meh 0. Gap runway only fills in
     before enough games have been played.
     """
     paid = float(prospect_year_cap(player, phase)) * _prospect_payment_multiplier(player)
@@ -6209,7 +6357,7 @@ def apply_live_overall_step(player: Any, *, season_id: Any, bucket: str, day: in
     if gained <= -6.0 and target < 0:
         return 0
     # Prospects can bank boom seasons up to the prospect cap; NHL live ticks stay near +6.
-    live_cap = PROSPECT_SEASON_CAP if str(ctx.get("level") or "") in ("rights", "ahl", "echl") else 6.0
+    live_cap = PROSPECT_SEASON_CAP if str(ctx.get("level") or "") in ("rights", "ahl", "echl") else (NHL_BREAKOUT_CAP if _get_player_age(player) <= 22 else NHL_SEASON_CAP)
     if gained >= live_cap and target > 0:
         return 0
     # Only a graded season moves the card. Before, a player below his October mark
@@ -6220,6 +6368,9 @@ def apply_live_overall_step(player: Any, *, season_id: Any, bucket: str, day: in
     if gained > target + 1.5 and (has_line or target < 0.0) and not _is_goalie(player):
         direction = -1
     elif gained < target - 0.5 and target >= 1.0:
+        # An established star does not climb a point because he scored like one.
+        if before >= 87 and _get_player_age(player) >= 25 and gained >= target * 0.25:
+            return 0
         direction = 1
     else:
         return 0

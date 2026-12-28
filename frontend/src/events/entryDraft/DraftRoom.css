@@ -1,0 +1,248 @@
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr { position: fixed !important; inset: 0 !important; z-index: 60 !important; display: flex !important; flex-direction: column !important; gap: 12px !important; padding: 12px 16px 16px !important; overflow: hidden !important; background: linear-gradient(#2350ad, #14295f) !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-pad { padding: 24px 18px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-logo { width: 40px; height: 40px; flex: 0 0 auto !important; object-fit: contain !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-top { flex: 0 0 auto !important; display: grid !important; grid-template-columns: auto minmax(0, 1fr) auto !important; align-items: center !important; gap: 18px !important; padding: 10px 16px !important; color: #15112b !important; background: #fbf5e4 !important; border: 4px solid #15112b !important; box-shadow: 6px 6px 0 #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr.is-yours .dr-top { background: #ffcf1f !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-clock { display: flex !important; align-items: center !important; gap: 14px !important; min-width: 0 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-clock .dr-logo { width: 58px; height: 58px; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-clock h1 { color: #15112b !important; font-size: 30px !important; line-height: 1 !important; padding-top: 4px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-clock h1 small { display: block !important; color: #57507a !important; margin-top: 5px !important; font-size: 17px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr.is-yours .dr-top small { color: #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-clock time { min-width: 92px !important; padding: 12px 12px 6px !important; font-size: 32px !important; line-height: 1 !important; text-align: center !important; color: #ffcf1f !important; background: #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-clock time.is-low { color: #fff !important; background: #c4271b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-go { display: flex !important; align-items: center !important; gap: 12px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-go p b { display: block !important; font-size: 24px !important; line-height: 1 !important; padding-top: 4px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-go p { max-width: 300px !important; margin-right: 6px !important; text-align: right !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-error { flex: 0 0 auto !important; padding: 12px 16px 8px !important; color: #fff !important; background: #c4271b !important; border: 4px solid #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-last { flex: 0 0 auto !important; display: grid !important; grid-template-columns: repeat(5, minmax(0, 1fr)) !important; background: #15112b !important; border: 4px solid #15112b !important; gap: 3px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-last li { min-width: 0 !important; color: #fff !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-last button { display: grid !important; grid-template-columns: auto 32px minmax(0, 1fr) !important; align-items: center !important; gap: 9px !important; width: 100%; padding: 8px 10px 6px !important; text-align: left !important; color: #fff !important; background: #2a2350 !important; border: 0 !important; box-shadow: none !important; cursor: pointer !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-last button:hover { background: #3a3170 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-last .dr-logo { width: 32px; height: 32px; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-last b { font-size: 22px !important; color: #ffcf1f !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-last strong { display: block !important; font-size: 16px !important; line-height: 1.05 !important; white-space: nowrap !important; overflow: hidden !important; text-overflow: ellipsis !important; color: #fff !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-last small { display: block !important; font-size: 13px !important; color: #d9d2f5 !important; white-space: nowrap !important; overflow: hidden !important; text-overflow: ellipsis !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-body { flex: 1 1 auto !important; min-height: 0 !important; display: grid !important; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr) !important; gap: 16px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-body.is-compare { grid-template-columns: minmax(0, 6fr) minmax(0, 6fr) !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr :is(.dr-left, .dr-right) { min-width: 0 !important; min-height: 0 !important; display: flex !important; flex-direction: column !important; color: #15112b !important; background: #fbf5e4 !important; border: 4px solid #15112b !important; box-shadow: 6px 6px 0 #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr :is(.dr-left, .dr-right) > .dk-tabs { flex: 0 0 auto !important; flex-wrap: nowrap !important; gap: 0 !important; overflow-x: auto !important; scrollbar-width: none !important; background: #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .is-compare .dr-left > .dk-tabs button { padding-left: 10px !important; padding-right: 10px !important; font-size: 16px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr :is(.dr-left, .dr-right) > .dk-tabs button { flex: 0 0 auto !important; min-height: 44px !important; padding: 12px 14px 8px !important; font-size: 17px !important; white-space: nowrap !important; color: #fff !important; background: #15112b !important; border: 0 !important; box-shadow: none !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr :is(.dr-left, .dr-right) > .dk-tabs button.is-on { color: #15112b !important; background: #fbf5e4 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-find { flex: 0 0 auto !important; display: flex !important; align-items: center !important; gap: 12px !important; padding: 10px 12px !important; border-bottom: 3px solid #d6cfba !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-find input { flex: 1 1 120px !important; min-width: 0 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-find > div { display: flex !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-find > div button { min-width: 42px !important; min-height: 46px !important; padding: 12px 10px 7px !important; font-size: 18px !important; line-height: 1 !important; color: #15112b !important; background: #fff !important; border: 3px solid #15112b !important; border-left-width: 0 !important; box-shadow: none !important; cursor: pointer !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-find > div button:first-child { border-left-width: 3px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-find > div button.is-on { color: #ffcf1f !important; background: #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-find label { display: flex !important; align-items: center !important; gap: 8px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-find label span { white-space: nowrap !important; font-size: 16px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr :is(.dr-list, .dr-picks, .dr-offers) { flex: 1 1 auto !important; min-height: 0 !important; overflow-y: auto !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-row { position: relative !important; display: grid !important; grid-template-columns: 50px 58px minmax(0, 1fr) 72px 72px 66px 92px 88px !important; align-items: center !important; gap: 6px !important; min-height: 58px !important; padding: 6px 12px 5px !important; border-bottom: 2px solid #d6cfba !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-row:not(.is-head):hover { background: #fff3bf !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-row.is-on { background: #ffe88a !important; box-shadow: inset 7px 0 0 #6b34dc !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-row.is-head { position: sticky !important; top: 0; z-index: 3 !important; min-height: 38px !important; background: #fbf5e4 !important; border-bottom: 4px solid #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-row.is-head :is(button, span) { padding: 6px 0 2px !important; font-size: 15px !important; line-height: 1 !important; color: #57507a !important; background: none !important; border: 0 !important; box-shadow: none !important; cursor: pointer !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-row.is-head button { text-align: inherit !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-row.is-head button.is-on { color: #6b34dc !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-row.is-head button.is-on.c-name { color: #6b34dc !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-hit { position: absolute !important; inset: 0 !important; z-index: 1 !important; width: 100%; background: transparent !important; border: 0 !important; box-shadow: none !important; cursor: pointer !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-row .c-rank { font-size: 24px !important; text-align: center !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-row .c-mine { font-size: 19px !important; text-align: center !important; color: #57507a !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-row .c-name { min-width: 0 !important; text-align: left !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-row .c-name strong { display: block !important; font-size: 20px !important; line-height: 1.05 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-row .c-name small { font-size: 15px !important; text-transform: capitalize !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-row .c-name small b { color: #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-row .c-name em { display: inline-block !important; margin-left: 7px !important; padding: 3px 6px 0 !important; font-size: 13px !important; line-height: 1.1 !important; font-style: normal !important; text-transform: none !important; color: #fff !important; background: #157a33 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-row .c-name em.is-fall { background: #c4271b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-row :is(.c-ovr, .c-pot) { font-size: 20px !important; line-height: 1 !important; text-align: center !important; white-space: nowrap !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-row b.c-pot { color: #6b34dc !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-row :is(.c-size, .c-prod) { font-size: 16px !important; line-height: 1.05 !important; text-align: center !important; white-space: nowrap !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-row :is(.c-size, .c-prod) small { display: block !important; font-size: 14px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-row .c-act { position: relative !important; z-index: 2 !important; display: flex !important; justify-content: center !important; gap: 6px !important; text-align: center !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-row .c-act button { width: 40px; height: 40px; padding: 4px 0 0 !important; font-size: 16px !important; line-height: 1 !important; color: #57507a !important; background: #fff !important; border: 3px solid #15112b !important; box-shadow: none !important; cursor: pointer !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-row .c-act button.dr-star { font-size: 21px !important; color: #b9b19a !important; padding: 0 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-row .c-act button.dr-star.is-on { color: #15112b !important; background: #ffcf1f !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-row .c-act button.dr-vs.is-on { color: #fff !important; background: #6b34dc !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .is-compare .dr-get .dr-link { display: none !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-more { flex: 0 0 auto !important; display: block !important; width: 100%; min-height: 50px !important; padding: 14px 16px 9px !important; font-size: 17px !important; text-align: center !important; color: #15112b !important; background: #fff !important; border: 0 !important; border-top: 3px solid #15112b !important; box-shadow: none !important; cursor: pointer !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-more.is-stop { color: #c4271b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-picks li { border-bottom: 2px solid #d6cfba !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-picks li.is-mine { background: #ffe88a !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-picks li.is-on { box-shadow: inset 7px 0 0 #6b34dc !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-picks li > :is(button:not(.dr-more), div) { display: grid !important; grid-template-columns: 48px 40px minmax(0, 1fr) auto auto !important; align-items: center !important; gap: 12px !important; width: 100%; min-height: 60px !important; padding: 8px 14px 6px !important; text-align: left !important; color: #15112b !important; background: none !important; border: 0 !important; box-shadow: none !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-picks li > button { cursor: pointer !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-picks li > button:hover { background: #fff3bf !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-no { font-size: 25px !important; text-align: center !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-who { min-width: 0 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-who strong { display: block !important; font-size: 20px !important; line-height: 1.05 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-picks em { padding: 6px 8px 2px !important; font-size: 15px !important; line-height: 1 !important; font-style: normal !important; color: #15112b !important; background: #ffcf1f !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-picks em:is(.is-steal, .is-value) { color: #fff !important; background: #157a33 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-picks em:is(.is-reach, .is-early, .is-offboard) { color: #fff !important; background: #c4271b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-get { display: flex !important; align-items: center !important; gap: 14px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-link { padding: 4px 0 !important; font-size: 16px !important; color: #6b34dc !important; text-decoration: underline !important; background: none !important; border: 0 !important; box-shadow: none !important; cursor: pointer !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-offers li { display: grid !important; grid-template-columns: 58px minmax(0, 1fr) auto !important; align-items: center !important; gap: 16px !important; padding: 16px !important; border-bottom: 3px solid #d6cfba !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-offers .dr-logo { width: 58px; height: 58px; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-offers h3 { font-size: 24px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-offers p { padding-top: 5px !important; font-size: 18px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-offers small { display: block !important; padding-top: 5px !important; color: #157a33 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-nums { display: inline-flex !important; gap: 14px !important; white-space: nowrap !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-nums > span { display: inline-flex !important; align-items: baseline !important; gap: 5px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-nums b { font-size: 23px !important; line-height: 1 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-nums small { font-size: 14px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-nums .is-pot b { color: #6b34dc !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-nums.is-big { gap: 10px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-nums.is-big > span { flex-direction: column !important; align-items: center !important; min-width: 104px !important; padding: 12px 8px 6px !important; background: #fff !important; border: 4px solid #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-nums.is-big b { font-size: 34px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-nums.is-big small { font-size: 16px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-file { flex: 1 1 auto !important; min-height: 0 !important; overflow-y: auto !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-back { display: none !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-file > header { display: flex !important; align-items: center !important; justify-content: space-between !important; gap: 14px !important; padding: 16px !important; background: #fff !important; border-bottom: 4px solid #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-id { min-width: 0 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-id h2 { display: inline !important; font-size: 29px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-flag { display: inline-block !important; width: 30px; height: 20px; margin-right: 9px !important; border: 2px solid #15112b !important; vertical-align: 1px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-id p { padding-top: 7px !important; font-size: 17px !important; line-height: 1.15 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-id p::first-letter { text-transform: capitalize !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-do { display: flex !important; flex-wrap: wrap !important; gap: 12px !important; padding: 14px 16px 16px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-do .is-go { flex: 1 1 100% !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-do button:not(.is-go) { flex: 1 1 0 !important; font-size: 17px !important; padding-left: 8px !important; padding-right: 8px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-taken { display: flex !important; align-items: center !important; gap: 12px !important; padding: 12px 16px !important; font-size: 19px !important; color: #15112b !important; background: #ffe88a !important; border-bottom: 3px solid #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-taken em { padding: 6px 8px 2px !important; font-style: normal !important; line-height: 1 !important; color: #fff !important; background: #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-facts { display: grid !important; grid-template-columns: repeat(4, auto) !important; border-top: 3px solid #d6cfba !important; border-bottom: 3px solid #d6cfba !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-facts li { padding: 10px 12px 8px !important; border-right: 3px solid #d6cfba !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-facts li:last-child { border-right: 0 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-facts small { display: block !important; font-size: 14px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-facts b { font-size: 19px !important; line-height: 1.1 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-fit { padding: 12px 16px 8px !important; font-size: 17px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-fit.is-yes { color: #fff !important; background: #157a33 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-block { padding: 14px 16px !important; border-top: 3px solid #d6cfba !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-block h3 { font-size: 21px !important; padding-bottom: 8px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-skills li { display: grid !important; grid-template-columns: 128px minmax(0, 1fr) 72px !important; align-items: center !important; gap: 12px !important; padding: 4px 0 !important; font-size: 17px !important; line-height: 1.05 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-skills li > span::first-letter { text-transform: capitalize !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-skills i { height: 18px; background: #fff !important; border: 3px solid #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-skills s { display: block !important; height: 100%; background: #ffcf1f !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-skills s.is-top { background: #35c04a !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-skills s.is-low { background: #ff9d5c !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-skills b { font-size: 19px !important; text-align: right !important; white-space: nowrap !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-line { display: flex !important; gap: 8px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-line li { flex: 1 1 0 !important; padding: 9px 4px 5px !important; text-align: center !important; background: #fff !important; border: 3px solid #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-line b { display: block !important; font-size: 24px !important; line-height: 1 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-line small { font-size: 13px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-note { padding-top: 9px !important; font-size: 16px !important; color: #57507a !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-unknown { padding: 14px 16px !important; font-size: 17px !important; color: #57507a !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-ends { display: flex !important; height: 26px; border: 3px solid #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-ends span { min-width: 5px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-ends .is-bust, html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-ends-key .is-bust i { background: #c4271b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-ends .is-ahl, html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-ends-key .is-ahl i { background: #ff9d5c !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-ends .is-mid, html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-ends-key .is-mid i { background: #ffcf1f !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-ends .is-top, html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-ends-key .is-top i { background: #6fc3ff !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-ends .is-star, html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-ends-key .is-star i { background: #35c04a !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-ends-key { display: flex !important; flex-wrap: wrap !important; gap: 6px 14px !important; padding-top: 9px !important; font-size: 16px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-ends-key i { display: inline-block !important; width: 15px; height: 15px; margin-right: 6px !important; border: 2px solid #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-says { display: grid !important; grid-template-columns: 1fr 1fr !important; gap: 18px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-says h3 { color: #157a33 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-says .is-bad h3 { color: #c4271b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-says li { padding-bottom: 9px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-says li b { display: block !important; font-size: 17px !important; line-height: 1.1 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-says li small { display: block !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-compare table { width: 100%; border-collapse: collapse !important; table-layout: fixed !important; background: none !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-compare :is(th, td) { padding: 9px 8px 5px !important; font-size: 18px !important; line-height: 1.1 !important; text-align: center !important; color: #15112b !important; background: none !important; border: 0 !important; border-bottom: 2px solid #d6cfba !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-compare tr > th:first-child { width: 130px; padding-left: 14px !important; font-size: 16px !important; text-align: left !important; color: #57507a !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-compare thead th { position: relative !important; padding: 14px 26px 10px 10px !important; vertical-align: top !important; background: #fff !important; border-bottom: 4px solid #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-compare thead h2 { font-size: 24px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-compare thead .dr-link { font-size: 20px !important; line-height: 1.05 !important; color: #15112b !important; text-decoration: none !important; white-space: normal !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-compare thead small { display: block !important; text-transform: capitalize !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-compare thead em { display: inline-block !important; margin-top: 8px !important; padding: 6px 9px 2px !important; font-size: 16px !important; line-height: 1 !important; font-style: normal !important; color: #15112b !important; border: 3px solid #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-compare thead em.is-best { color: #fff !important; background: #157a33 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-compare .dr-x { position: absolute !important; top: 6px; right: 4px; width: 30px; height: 30px; padding: 0 !important; font-size: 24px !important; line-height: 1 !important; color: #c4271b !important; background: none !important; border: 0 !important; box-shadow: none !important; cursor: pointer !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-compare .is-main td { font-size: 27px !important; padding-top: 12px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-compare td.is-win { color: #0f5c26 !important; background: #c9f2cf !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-compare tfoot td { padding: 14px 8px !important; border: 0 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr-ask > div { width: min(560px, 100%); padding: 24px 26px 26px !important; color: #15112b !important; background: #fbf5e4 !important; border: 5px solid #15112b !important; box-shadow: 9px 9px 0 #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr-ask h2 { font-size: 34px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr-ask h3 { padding-top: 16px !important; font-size: 21px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr-ask p { padding-top: 10px !important; font-size: 19px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr-ask p.is-bad { color: #c4271b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr-ask footer { display: flex !important; justify-content: flex-end !important; flex-wrap: wrap !important; gap: 14px !important; margin-top: 22px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr-ask .dr-options { display: grid !important; gap: 9px !important; margin-top: 10px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr-ask .dr-options button { padding: 13px 14px 9px !important; text-align: left !important; color: #15112b !important; background: #fff !important; border: 3px solid #15112b !important; box-shadow: none !important; cursor: pointer !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr-ask .dr-options button.is-on { background: #ffcf1f !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr-ask .dr-options button b { display: block !important; font-size: 19px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr-toasts { position: fixed !important; right: 20px; bottom: 20px; z-index: 100001 !important; display: grid !important; gap: 9px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr-toasts button { padding: 14px 16px 10px !important; font-size: 18px !important; text-align: left !important; color: #fff !important; background: #c4271b !important; border: 4px solid #15112b !important; box-shadow: 5px 5px 0 #15112b !important; cursor: pointer !important; }
+@media (min-width: 901px) and (max-width: 1699px) {
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .is-compare .dr-row { grid-template-columns: 44px minmax(0, 1fr) 72px 72px 88px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .is-compare .dr-row :is(.c-mine, .c-size, .c-prod) { display: none !important; }
+}
+@media (min-width: 1700px) {
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr { padding: 18px 26px 24px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-row { grid-template-columns: 60px 90px minmax(0, 1fr) 96px 96px 84px 112px 100px !important; min-height: 64px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-row .c-name strong { font-size: 23px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-row :is(.c-ovr, .c-pot) { font-size: 24px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-id h2 { font-size: 36px !important; }
+}
+@media (max-width: 1250px) {
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-row { grid-template-columns: 44px minmax(0, 1fr) 68px 68px 88px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-row :is(.c-mine, .c-size, .c-prod) { display: none !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-find { flex-wrap: wrap !important; }
+}
+@media (max-width: 900px) {
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr { padding: 0 !important; gap: 0 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-top { grid-template-columns: auto minmax(0, 1fr) !important; gap: 8px 10px !important; padding: 8px 10px !important; border-width: 0 0 4px !important; box-shadow: none !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-top > .dk-btn { min-height: 44px !important; padding: 10px 10px 6px !important; font-size: 16px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-clock { gap: 9px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-clock .dr-logo { width: 38px; height: 38px; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-clock h1 { flex: 1 1 auto !important; font-size: 18px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-clock h1 small { font-size: 14px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-clock time { min-width: 66px !important; padding: 9px 6px 4px !important; font-size: 22px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-go { grid-column: 1 / -1 !important; gap: 8px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-go p { flex: 1 1 auto !important; margin: 0 !important; text-align: left !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-go p b { font-size: 18px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-go p small { font-size: 14px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-go .dk-btn { min-height: 44px !important; padding: 10px 10px 6px !important; font-size: 15px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-last { grid-template-columns: minmax(0, 1fr) !important; border: 0 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-last li:nth-child(n+2) { display: none !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-body, html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-body.is-compare { grid-template-columns: minmax(0, 1fr) !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr :is(.dr-left, .dr-right) { border: 0 !important; box-shadow: none !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr:not(.is-open) .dr-right { display: none !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr.is-open :is(.dr-left, .dr-last) { display: none !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-back { display: block !important; width: 100%; min-height: 44px !important; padding: 12px 16px 8px !important; font-size: 18px !important; text-align: left !important; color: #ffcf1f !important; background: #15112b !important; border: 0 !important; box-shadow: none !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-find { gap: 8px !important; padding: 8px 10px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-find input { flex: 1 1 100% !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-find > div button { min-width: 36px !important; padding-left: 7px !important; padding-right: 7px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-find label { flex: 1 1 0 !important; min-width: 0 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-find label span { display: none !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-find select { width: 100%; min-width: 0 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-row { grid-template-columns: 30px minmax(0, 1fr) 52px 52px 40px !important; gap: 5px !important; padding: 7px 8px 6px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-row .c-rank { font-size: 19px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-row .c-name strong { font-size: 17px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-row .c-name small { font-size: 14px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-row :is(.c-ovr, .c-pot) { font-size: 16px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-row .c-act { flex-direction: column !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-row .c-act button { height: 34px; width: 38px; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-row.is-head { min-height: 32px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-row.is-head .c-act { font-size: 0 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-file > header { flex-wrap: wrap !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-nums.is-big { width: 100%; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-nums.is-big > span { flex: 1 1 0 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-facts { grid-template-columns: 1fr 1fr !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-facts li:nth-child(2) { border-right: 0 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-facts li:nth-child(-n+2) { border-bottom: 3px solid #d6cfba !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-skills li { grid-template-columns: 104px minmax(0, 1fr) 62px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-picks li > :is(button:not(.dr-more), div) { grid-template-columns: 34px 32px minmax(0, 1fr) auto !important; gap: 8px !important; padding: 9px 10px 6px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-picks .dr-logo { width: 32px; height: 32px; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-picks li em { grid-column: 3 !important; justify-self: start !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-picks li > button > span:empty { display: none !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-picks .dr-nums { grid-column: 4 !important; grid-row: 1 !important; flex-direction: column !important; gap: 3px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-get { grid-column: 3 / -1 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-offers li { grid-template-columns: 44px minmax(0, 1fr) !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-offers .dr-logo { width: 44px; height: 44px; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-offers li > button { grid-column: 1 / -1 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-compare tr > th:first-child { width: 88px; padding-left: 8px !important; font-size: 14px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-compare :is(th, td) { padding: 8px 4px 5px !important; font-size: 16px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-compare thead th { padding: 32px 4px 8px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-compare thead .dr-link { font-size: 16px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-compare thead h2 { font-size: 16px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-compare .is-main td { font-size: 20px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr-ask { place-items: center !important; padding: 12px !important; }
+}

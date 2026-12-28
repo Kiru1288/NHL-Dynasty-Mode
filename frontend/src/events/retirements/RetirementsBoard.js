@@ -1,12 +1,12 @@
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import PlayerHeadshot from "../../components/PlayerHeadshot";
 import TeamLogoBadge from "../../components/ui/TeamLogoBadge";
 import { ensurePlayerHeadshotFields } from "../../utils/playerHeadshots";
 import { resolveFranchiseTeamLogo } from "../../utils/teamLogos";
+import { NHL_TEAM_NAME_BY_ABBR } from "../../game/constants";
 import { useGameUI } from "../../game/GameUIContext";
 import RetirementTalk, { isRetirementDecision } from "./RetirementTalk";
 import {
-  fmtGaa,
   fmtInt,
   fmtMillions,
   fmtSvPct,
@@ -21,7 +21,6 @@ import {
   isUserTeamRetiree,
   normalizeRetireesPayload,
   retireeToHeadshotPlayer,
-  sortRetirees,
   tributeScore,
   trophySummary,
 } from "./retirementHelpers";
@@ -44,52 +43,45 @@ function headshotPlayer(row) {
   return ensurePlayerHeadshotFields(retireeToHeadshotPlayer(row));
 }
 
-function metaLine(row) {
-  const c = getCareerTotals(row);
-  const age = getRetireeAge(row);
-  const seasons = c.seasons || null;
-  return [
-    getRetireePosition(row),
-    age != null ? `age ${age}` : null,
-    seasons ? `${seasons} NHL season${seasons === 1 ? "" : "s"}` : null,
-    c.first && c.last ? `${c.first.slice(0, 4)}–${c.last.slice(0, 4)}` : null,
-    row?.captaincy_status === "captain" ? "captain" : row?.captaincy_status === "alternate" ? "alternate captain" : null,
-  ]
-    .filter(Boolean)
-    .join(" · ");
+const POS_NAME = { C: "Centre", LW: "Left wing", RW: "Right wing", W: "Wing", F: "Forward", D: "Defence", LD: "Defence", RD: "Defence", G: "Goaltender" };
+
+function posName(row) {
+  const pos = getRetireePosition(row);
+  return POS_NAME[pos] || pos;
 }
 
-function careerFigures(row) {
-  const c = getCareerTotals(row);
-  if (isGoalieRetiree(row)) {
-    return [
-      { k: "GP", v: fmtInt(c.gp) },
-      { k: "W", v: fmtInt(c.w) },
-      { k: "SV%", v: fmtSvPct(c.sv_pct) },
-      { k: "GAA", v: fmtGaa(c.gaa) },
-      { k: "SO", v: fmtInt(c.so) },
-    ];
-  }
-  return [
-    { k: "GP", v: fmtInt(c.gp) },
-    { k: "G", v: fmtInt(c.g) },
-    { k: "A", v: fmtInt(c.a) },
-    { k: "PTS", v: fmtInt(c.pts) },
-  ];
-}
+// Only reasons that say something. "Calls it a career at 36" next to "age 36" does not.
+const WHY = {
+  injury_retirement: "Injuries",
+  decline_retirement: "Slowing down",
+  cup_win_walkaway: "Going out a champion",
+  no_contract_retirement: "No contract offers",
+  free_agent_walkaway: "Turned down contract offers",
+  role_frustration_retirement: "Lost his spot in the lineup",
+  morale_retirement: "Lost his love of the grind",
+  family_retirement: "Family",
+};
 
-function careerLabel(row) {
-  return getCareerTotals(row).source === "nhl" ? "NHL career" : "Recorded in this save";
-}
+const TROPHY_NAME = [
+  [/richard/i, "Rocket Richard"],
+  [/hart/i, "Hart"],
+  [/lindsay/i, "Ted Lindsay"],
+  [/art ross/i, "Art Ross"],
+  [/calder memorial/i, "Calder"],
+  [/conn smythe/i, "Conn Smythe"],
+  [/messier/i, "Messier Leadership"],
+  [/norris/i, "Norris"],
+  [/vezina/i, "Vezina"],
+  [/selke/i, "Selke"],
+  [/lady byng/i, "Lady Byng"],
+  [/masterton/i, "Masterton"],
+  [/clancy/i, "King Clancy"],
+  [/jennings/i, "Jennings"],
+];
 
-function bestSeasonLine(row, goalie) {
-  const b = row?.best_season;
-  if (!b || typeof b !== "object") return null;
-  const where = b.team ? ` with ${b.team}` : "";
-  if (goalie) {
-    return `${b.season}${where}: ${fmtInt(b.w)} wins${b.sv_pct ? `, ${fmtSvPct(b.sv_pct)}` : ""}`;
-  }
-  return `${b.season}${where}: ${fmtInt(b.g)} G, ${fmtInt(b.a)} A, ${fmtInt(b.pts)} PTS`;
+function trophyName(name) {
+  const hit = TROPHY_NAME.find(([re]) => re.test(name));
+  return hit ? hit[1] : name;
 }
 
 function cupsAndTrophies(row) {
@@ -100,204 +92,341 @@ function cupsAndTrophies(row) {
   return { cups, rest };
 }
 
-function Fact({ label, children }) {
-  if (children == null || children === "" || children === false) return null;
+const isUndecided = (row) => row?.confirmed === false;
+const rowKey = (row) => String(row?.player_id || row?.id || getRetireeName(row));
+const leagueOf = (row) => (/^(AHL|ECHL)$/i.test(row?.level || "") ? String(row.level).toUpperCase() : null);
+
+/** "Nashville Predators", "Senators (AHL)", "Free agent". */
+function teamName(row) {
+  const team = String(getRetireeTeam(row) || "");
+  return /^(UFA|FA)$/i.test(team) ? "Free agent" : team;
+}
+
+/** Clubs in order. The save mixes full names and codes ("Nashville Predators → NSH"), so codes become names. */
+function clubPath(row) {
+  const out = [];
+  getCareerTotals(row).teams.forEach((raw) => {
+    const code = String(raw).toUpperCase();
+    const own = String(row?.team_abbrev || "").toUpperCase();
+    const name = NHL_TEAM_NAME_BY_ABBR[code] || (code === own && !row?.level ? teamName(row) : raw);
+    if (out[out.length - 1] !== name) out.push(name);
+  });
+  return out;
+}
+
+function careerFigures(row) {
+  const c = getCareerTotals(row);
+  if (isGoalieRetiree(row)) {
+    return [
+      { k: "Games", v: fmtInt(c.gp) },
+      { k: "Wins", v: fmtInt(c.w) },
+      { k: "Save %", v: fmtSvPct(c.sv_pct) },
+      { k: "Shutouts", v: fmtInt(c.so) },
+    ];
+  }
+  return [
+    { k: "Games", v: fmtInt(c.gp) },
+    { k: "Goals", v: fmtInt(c.g) },
+    { k: "Assists", v: fmtInt(c.a) },
+    { k: "Points", v: fmtInt(c.pts) },
+  ];
+}
+
+function bestSeason(row) {
+  const b = row?.best_season;
+  if (!b || typeof b !== "object") return null;
+  const team = NHL_TEAM_NAME_BY_ABBR[String(b.team || "").toUpperCase()] || b.team;
+  return {
+    line: isGoalieRetiree(row)
+      ? `${fmtInt(b.w)} wins${b.sv_pct ? `, ${fmtSvPct(b.sv_pct)} save %` : ""}`
+      : `${fmtInt(b.pts)} points (${fmtInt(b.g)} G, ${fmtInt(b.a)} A)`,
+    where: [b.season, team].filter(Boolean).join(", "),
+  };
+}
+
+function Face({ row }) {
   return (
-    <div className="ret2-fact">
-      <dt>{label}</dt>
-      <dd>{children}</dd>
-    </div>
+    <span className="rtb-face">
+      <PlayerHeadshot player={headshotPlayer(row)} size="lg" preferPhoto showFlag={false} />
+    </span>
   );
 }
 
-function HeroTribute({ row, rank, isMine }) {
-  const name = getRetireeName(row);
-  const team = getRetireeTeam(row);
+function TeamLogo({ row, size = 30 }) {
+  const logo = teamLogoFor(row);
+  if (!logo) return null;
+  return <TeamLogoBadge teamLogo={logo} teamName={teamName(row)} size={size} variant="watermark" className="rtb-logo" />;
+}
+
+/** What losing this player means for your club, in one line. */
+function lossLine(row) {
+  if (isUndecided(row)) return "Still deciding";
+  const league = leagueOf(row);
+  if (league) return `He was in the ${league}. Your NHL roster is not affected.`;
+  const cap = fmtMillions(row?.cap_hit_removed);
+  return cap ? `Frees ${cap} in cap space.` : "Leaves your NHL roster.";
+}
+
+function YourClub({ rows, talks, capFreed, onPick, onTalk, pickedKey }) {
+  const lost = rows.filter((r) => !isUndecided(r));
+  const talkIds = new Set(talks.map((d) => String(d.meta?.player_id || d.player_id || "")));
+  const cards = [...rows.filter((r) => isUndecided(r) && !talkIds.has(rowKey(r))), ...lost];
+  if (!cards.length && !talks.length) {
+    return (
+      <section className="rtb-club is-none" aria-label="Your club">
+        <h2>Nobody from your club is retiring</h2>
+      </section>
+    );
+  }
+  return (
+    <section className={`rtb-club${cards.length + talks.length > 2 ? " is-many" : ""}`} aria-label="Your club">
+      <div className="rtb-club-head">
+        <h2>
+          {lost.length
+            ? `Your club loses ${lost.length} player${lost.length === 1 ? "" : "s"}`
+            : talks.length === 1
+              ? "One of your players is deciding"
+              : "Your players are still deciding"}
+        </h2>
+        {capFreed ? <p>{capFreed} in cap space opens up</p> : null}
+      </div>
+      <div className="rtb-club-list">
+        {talks.map((d) => {
+          const name = d.meta?.player_name || d.player_name || "Your veteran";
+          return (
+            <button key={d.id} type="button" className="rtb-loss is-talk" onClick={() => onTalk(d.id)}>
+              <span className="rtb-loss-id">
+                <b>{name}</b>
+                <span>Might retire. You can change his mind.</span>
+              </span>
+              <span className="rtb-talk">Talk now</span>
+            </button>
+          );
+        })}
+        {cards.map((row) => (
+          <button
+            key={rowKey(row)}
+            type="button"
+            className={`rtb-loss${pickedKey === rowKey(row) ? " is-picked" : ""}`}
+            aria-pressed={pickedKey === rowKey(row)}
+            onClick={() => onPick(row)}
+          >
+            <Face row={row} />
+            <span className="rtb-loss-id">
+              <b>{getRetireeName(row)}</b>
+              <span>{[posName(row), getRetireeAge(row) != null ? `age ${getRetireeAge(row)}` : null, `${getRetireeOverall(row) ?? "—"} overall`].filter(Boolean).join(", ")}</span>
+              <span>{lossLine(row)}</span>
+            </span>
+          </button>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+function BigName({ row, picked, onPick }) {
+  const c = getCareerTotals(row);
   const goalie = isGoalieRetiree(row);
-  const overall = getRetireeOverall(row);
-  const c = getCareerTotals(row);
-  const { cups, rest } = cupsAndTrophies(row);
-  const logo = teamLogoFor(row);
-  const peak = Number(row?.peak_overall);
-  const showPeak = Number.isFinite(peak) && overall != null && peak > overall;
-
-  return (
-    <article className={`ret2-hero${isMine ? " is-mine" : ""}${rank === 0 ? " is-lead" : ""}`} aria-label={`${name} tribute`}>
-      <div className="ret2-hero-logo-bg" aria-hidden="true">
-        {logo ? <img src={logo} alt="" draggable={false} /> : null}
-      </div>
-      <div className="ret2-hero-face">
-        <PlayerHeadshot
-          player={headshotPlayer(row)}
-          size="lg"
-          preferPhoto
-          showFlag={false}
-          style={{ "--size": rank === 0 ? "236px" : "176px" }}
-        />
-      </div>
-      <div className="ret2-hero-body">
-        <div className="ret2-hero-top">
-          <TeamLogoBadge teamLogo={logo} teamName={team} size={rank === 0 ? 84 : 64} variant="watermark" className="ret2-logo" />
-          <div className="ret2-hero-id">
-            <div className="ret2-hero-name" role="heading" aria-level={2}>
-              {name}
-            </div>
-            <div className="ret2-hero-meta">
-              <span className="ret2-team-name">{team}</span> · {metaLine(row)}
-            </div>
-          </div>
-          <div className="ret2-hero-ovr" aria-label={`Final overall ${overall ?? "unknown"}`}>
-            <strong>{overall ?? "—"}</strong>
-            <span>{showPeak ? `final OVR · peak ${peak}` : "final OVR"}</span>
-          </div>
-        </div>
-
-        <p className="ret2-hero-reason">
-          {row?.confirmed === false ? "Considering retirement — your decision is pending. " : ""}
-          {row?.retirement_reason || "Retired"}
-        </p>
-
-        <div className="ret2-hero-stats">
-          <span className="ret2-stats-label">{careerLabel(row)}</span>
-          <div className="ret2-hero-figs">
-            {careerFigures(row).map((f) => (
-              <div key={f.k} className="ret2-fig">
-                <strong>{f.v}</strong>
-                <span>{f.k}</span>
-              </div>
-            ))}
-            {cups ? (
-              <div className="ret2-fig is-cup">
-                <strong>{cups}</strong>
-                <span>{cups === 1 ? "Stanley Cup" : "Stanley Cups"}</span>
-              </div>
-            ) : null}
-          </div>
-        </div>
-
-        {rank === 0 ? (
-          <dl className="ret2-facts">
-            <Fact label="Best season">{bestSeasonLine(row, goalie)}</Fact>
-            <Fact label="Clubs">{c.teams.length ? c.teams.join(" → ") : null}</Fact>
-            <Fact label="Trophies">{rest.length ? rest.map((t) => (t.n > 1 ? `${t.name} ×${t.n}` : t.name)).join(", ") : null}</Fact>
-          </dl>
-        ) : null}
-      </div>
-    </article>
-  );
-}
-
-function ListRow({ row, isMine }) {
-  const name = getRetireeName(row);
-  const team = getRetireeTeam(row);
-  const overall = getRetireeOverall(row);
-  const logo = teamLogoFor(row);
   const { cups } = cupsAndTrophies(row);
-
   return (
-    <article className={`ret2-row${isMine ? " is-mine" : ""}`}>
-      <div className="ret2-row-face">
-        <PlayerHeadshot player={headshotPlayer(row)} size="lg" preferPhoto showFlag={false} style={{ "--size": "92px" }} />
-      </div>
-      <TeamLogoBadge teamLogo={logo} teamName={team} size={58} variant="watermark" className="ret2-logo" />
-      <div className="ret2-row-id">
-        <div className="ret2-row-name">{name}</div>
-        <div className="ret2-row-meta">
-          <span className="ret2-team-name">{team}</span> · {metaLine(row)}
-        </div>
-        <div className="ret2-row-reason">
-          {row?.confirmed === false ? <span className="ret2-pending">Decision pending · </span> : null}
-          {row?.retirement_reason || "Retired"}
-        </div>
-      </div>
-      <div className="ret2-row-ovr">
-        <strong>{overall ?? "—"}</strong>
-        <span>OVR</span>
-      </div>
-      <div className="ret2-row-career">
-        <span className="ret2-stats-label">
-          {careerLabel(row)}
-          {cups ? <span className="ret2-cup-note"> · {cups}× Cup</span> : null}
+    <button type="button" className={`rtb-big${picked ? " is-picked" : ""}`} aria-pressed={picked} onClick={() => onPick(row)}>
+      <Face row={row} />
+      <span className="rtb-big-id">
+        <b>{getRetireeName(row)}</b>
+        <span className="rtb-team">
+          <TeamLogo row={row} />
+          {teamName(row)}
         </span>
-        <div className="ret2-row-figs">
-          {careerFigures(row).map((f) => (
-            <div key={f.k} className="ret2-fig">
-              <strong>{f.v}</strong>
-              <span>{f.k}</span>
-            </div>
-          ))}
-        </div>
-      </div>
-    </article>
-  );
-}
-
-function MinorRow({ row, isMine, big = false }) {
-  const team = getRetireeTeam(row);
-  const age = getRetireeAge(row);
-  const c = getCareerTotals(row);
-  return (
-    <li className={`ret2-minor${isMine ? " is-mine" : ""}`}>
-      <TeamLogoBadge teamLogo={teamLogoFor(row)} teamName={team} size={big ? 56 : 34} variant="watermark" className="ret2-logo" />
-      <span className="ret2-minor-name">{getRetireeName(row)}</span>
-      <span className="ret2-minor-meta">
-        {[getRetireePosition(row), age != null ? `age ${age}` : null, team, c.source === "nhl" && c.gp ? `${fmtInt(c.gp)} NHL GP` : null]
-          .filter(Boolean)
-          .join(" · ")}
+        <span className="rtb-big-nums">
+          <strong>{goalie ? `${fmtInt(c.w)} wins` : `${fmtInt(c.pts)} points`}</strong>
+          {cups ? <em>{cups === 1 ? "1 Stanley Cup" : `${cups} Stanley Cups`}</em> : null}
+        </span>
       </span>
-      <span className="ret2-minor-ovr">{getRetireeOverall(row) ?? "—"}</span>
-    </li>
+    </button>
   );
 }
 
-const SORTS = [
-  { id: "ovr", label: "Overall" },
-  { id: "career", label: "Career" },
-  { id: "games", label: "Games" },
-  { id: "age", label: "Age" },
+const COLUMNS = [
+  { id: "name", label: "Player", get: (r) => getRetireeName(r), text: true },
+  { id: "pos", label: "Pos", get: (r) => getRetireePosition(r), text: true, minor: true },
+  { id: "age", label: "Age", get: (r) => getRetireeAge(r), minor: true },
+  { id: "gp", label: "Games", get: (r) => getCareerTotals(r).gp },
+  { id: "g", label: "Goals", get: (r) => (isGoalieRetiree(r) ? null : getCareerTotals(r).g), minor: true },
+  { id: "a", label: "Assists", get: (r) => (isGoalieRetiree(r) ? null : getCareerTotals(r).a), minor: true },
+  { id: "pts", label: "Points", get: (r) => (isGoalieRetiree(r) ? null : getCareerTotals(r).pts) },
+  { id: "cups", label: "Cups", get: (r) => cupsAndTrophies(r).cups, minor: true, cls: "is-cups" },
+  { id: "ovr", label: "Overall", get: (r) => getRetireeOverall(r) },
 ];
 
-function sortRows(rows, sortId) {
-  if (sortId === "ovr") return sortRetirees(rows);
-  const key = {
-    career: (r) => tributeScore(r),
-    games: (r) => getCareerTotals(r).gp || 0,
-    age: (r) => getRetireeAge(r) || 0,
-  }[sortId];
-  return [...rows].sort((a, b) => key(b) - key(a) || getRetireeName(a).localeCompare(getRetireeName(b)));
+function sortRows(rows, { id, up }) {
+  const col = COLUMNS.find((c) => c.id === id) || COLUMNS[0];
+  return [...rows].sort((a, b) => {
+    const x = col.get(a);
+    const y = col.get(b);
+    // Blanks always go last, whichever way the column is sorted.
+    const gap = (x == null ? 1 : 0) - (y == null ? 1 : 0);
+    if (gap) return gap;
+    const diff = x == null ? 0 : col.text ? String(x).localeCompare(String(y)) : Number(x) - Number(y);
+    return (up ? diff : -diff) || getRetireeName(a).localeCompare(getRetireeName(b));
+  });
 }
 
-
-/** How many fixed-height rows fit in a box, re-measured on resize (no scrolling anywhere). */
-function useFitCount(rowPx, cols = 1) {
-  const ref = useRef(null);
-  const [n, setN] = useState(6 * cols);
-  useLayoutEffect(() => {
-    const el = ref.current;
-    if (!el || typeof ResizeObserver === "undefined") return undefined;
-    const measure = () => setN(Math.max(1, Math.floor(el.clientHeight / rowPx)) * cols);
-    measure();
-    const ro = new ResizeObserver(measure);
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, [rowPx, cols]);
-  return [ref, n];
-}
-
-function Pager({ page, pages, onPage }) {
-  if (pages <= 1) return null;
+function RetireeTable({ rows, sort, onSort, onPick, pickedKey }) {
   return (
-    <div className="ret2-pager" role="group" aria-label="Pages">
-      <button type="button" className="ret2-pager-step" disabled={page <= 0} onClick={() => onPage(page - 1)} aria-label="Previous page">
-        ‹
-      </button>
-      <span>
-        Page <b>{page + 1}</b> of {pages}
-      </span>
-      <button type="button" className="ret2-pager-step" disabled={page >= pages - 1} onClick={() => onPage(page + 1)} aria-label="Next page">
-        ›
-      </button>
+    <div className="rtb-table-wrap">
+      <table className="rtb-table">
+        <thead>
+          <tr>
+            {COLUMNS.map((c) => (
+              <th
+                key={c.id}
+                scope="col"
+                className={`${c.text ? "is-text" : ""}${c.minor ? " is-extra" : ""}${c.cls ? ` ${c.cls}` : ""}`}
+                aria-sort={sort.id === c.id ? (sort.up ? "ascending" : "descending") : "none"}
+              >
+                <button type="button" className={sort.id === c.id ? "is-on" : ""} onClick={() => onSort(c)}>
+                  {c.label}
+                  {sort.id === c.id ? <i aria-hidden="true">{sort.up ? "▲" : "▼"}</i> : null}
+                </button>
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((row) => {
+            const key = rowKey(row);
+            const c = getCareerTotals(row);
+            const goalie = isGoalieRetiree(row);
+            const noCareer = !c.gp;
+            const cups = cupsAndTrophies(row).cups;
+            return (
+              <tr key={key} className={pickedKey === key ? "is-picked" : ""} onClick={() => onPick(row)}>
+                <td className="is-text">
+                  <button type="button" className="rtb-row-name" aria-pressed={pickedKey === key}>
+                    <Face row={row} />
+                    <span>
+                      <b>{getRetireeName(row)}</b>
+                      <span>{teamName(row)}</span>
+                    </span>
+                  </button>
+                </td>
+                <td className="is-text is-extra">{getRetireePosition(row)}</td>
+                <td className="is-extra">{getRetireeAge(row) ?? "—"}</td>
+                <td>{noCareer ? "0" : fmtInt(c.gp)}</td>
+                {goalie && !noCareer ? (
+                  <>
+                    <td className="is-goalie is-extra" colSpan={2}>
+                      {fmtSvPct(c.sv_pct)} save %
+                    </td>
+                    <td className="is-goalie">{fmtInt(c.w)} wins</td>
+                  </>
+                ) : (
+                  <>
+                    <td className="is-extra">{noCareer ? "—" : fmtInt(c.g)}</td>
+                    <td className="is-extra">{noCareer ? "—" : fmtInt(c.a)}</td>
+                    <td>{noCareer ? "—" : fmtInt(c.pts)}</td>
+                  </>
+                )}
+                <td className="is-extra is-cups">{cups || "—"}</td>
+                <td>
+                  <span className="rtb-ovr">{getRetireeOverall(row) ?? "—"}</span>
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
     </div>
+  );
+}
+
+function Career({ row, isMine }) {
+  const c = getCareerTotals(row);
+  const { cups, rest } = cupsAndTrophies(row);
+  const best = bestSeason(row);
+  const clubs = clubPath(row);
+  const overall = getRetireeOverall(row);
+  const peak = Math.round(Number(row?.peak_overall));
+  const why = WHY[row?.retirement_type];
+  const years = c.first && c.last ? `${c.first.slice(0, 4)} to ${c.last.slice(0, 4)}` : null;
+  const cap = isMine && !leagueOf(row) ? fmtMillions(row?.cap_hit_removed) : null;
+  const seasons = c.seasons ? `${c.seasons} season${c.seasons === 1 ? "" : "s"}` : null;
+  const captain = row?.captaincy_status === "captain" && !leagueOf(row);
+  return (
+    <>
+      <header>
+        <h2>{getRetireeName(row)}</h2>
+        <p>{[isUndecided(row) ? "Still deciding" : null, posName(row), getRetireeAge(row) != null ? `age ${getRetireeAge(row)}` : null, captain ? "captain" : null].filter(Boolean).join(", ")}</p>
+      </header>
+      <div className="rtb-career-who">
+        <Face row={row} />
+        <div>
+          <span className="rtb-team">
+            <TeamLogo row={row} size={40} />
+            {teamName(row)}
+          </span>
+          <span className="rtb-final">
+            <strong>{overall ?? "—"}</strong> overall
+          </span>
+          {Number.isFinite(peak) && overall != null && peak > overall ? <span className="rtb-peak">Was {peak} at his best</span> : null}
+        </div>
+      </div>
+      {cups || rest.length ? (
+        <ul className="rtb-honours" aria-label="Honours">
+          {cups ? <li className="is-cup">{cups === 1 ? "1 Stanley Cup" : `${cups} Stanley Cups`}</li> : null}
+          {rest.map((t) => (
+            <li key={t.name} title={t.name}>
+              {trophyName(t.name)}
+              {t.n > 1 ? ` ×${t.n}` : ""}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {c.gp ? (
+        <section>
+          <h3>{c.source === "nhl" ? "NHL career" : "Recorded in this save"}</h3>
+          {seasons || years ? <p>{[seasons, years].filter(Boolean).join(", ")}</p> : null}
+          <dl className="rtb-figs">
+            {careerFigures(row).map((f) => (
+              <div key={f.k}>
+                <dd>{f.v}</dd>
+                <dt>{f.k}</dt>
+              </div>
+            ))}
+          </dl>
+        </section>
+      ) : (
+        <section>
+          <h3>NHL career</h3>
+          <p>No NHL games on record.</p>
+        </section>
+      )}
+      {best ? (
+        <section>
+          <h3>Best season</h3>
+          <p>{best.line}</p>
+          {best.where ? <p className="is-soft">{best.where}</p> : null}
+        </section>
+      ) : null}
+      {clubs.length ? (
+        <section>
+          <h3>{clubs.length === 1 ? "Club" : "Clubs"}</h3>
+          <p>{clubs.join(" → ")}</p>
+        </section>
+      ) : null}
+      {why ? (
+        <section>
+          <h3>Why he is retiring</h3>
+          <p>{why}</p>
+        </section>
+      ) : null}
+      {cap ? (
+        <section>
+          <h3>What it does for you</h3>
+          <p>Frees {cap} in cap space.</p>
+        </section>
+      ) : null}
+    </>
   );
 }
 
@@ -325,235 +454,124 @@ export default function RetirementsBoard({ franchiseState = {}, retirees = [], o
   useEffect(() => {
     if (activeTalk) setLastTalk(activeTalk);
   }, [activeTalk]);
-  const [filter, setFilter] = useState("all");
-  const [sortId, setSortId] = useState("ovr");
+  const openTalk = (id) => {
+    setTalkId(id);
+    setTalkOpen(true);
+  };
 
-  const nhl = useMemo(() => all.filter((r) => !isMinorLeagueRetiree(r)), [all]);
-  const minors = useMemo(() => sortRetirees(all.filter((r) => isMinorLeagueRetiree(r))), [all]);
-  const mine = useMemo(() => all.filter((r) => isUserTeamRetiree(r, userTeamId)), [all, userTeamId]);
+  // Every retiree appears once: your club, then the biggest names, then the table.
+  const { mine, big, nhl, minors } = useMemo(() => {
+    const own = all.filter((r) => isUserTeamRetiree(r, userTeamId)).sort((a, b) => tributeScore(b) - tributeScore(a));
+    const others = all.filter((r) => !own.includes(r));
+    const league = others.filter((r) => !isMinorLeagueRetiree(r)).sort((a, b) => tributeScore(b) - tributeScore(a));
+    return {
+      mine: own.sort((a, b) => Number(isMinorLeagueRetiree(a)) - Number(isMinorLeagueRetiree(b))),
+      big: league.slice(0, 3),
+      nhl: league.slice(3),
+      minors: others.filter((r) => isMinorLeagueRetiree(r)),
+    };
+  }, [all, userTeamId]);
 
-  const pool = filter === "mine" ? mine.filter((r) => !isMinorLeagueRetiree(r)) : filter === "minors" ? [] : nhl;
-  const minorPool = filter === "mine" ? minors.filter((r) => isUserTeamRetiree(r, userTeamId)) : filter === "nhl" ? [] : minors;
+  const groups = [
+    { id: "nhl", label: big.length ? "Other NHL players" : "NHL players", rows: nhl },
+    { id: "minors", label: "Minors and free agents", rows: minors },
+  ].filter((g) => g.rows.length);
+  const [groupId, setGroupId] = useState("nhl");
+  const group = groups.find((g) => g.id === groupId) || groups[0] || null;
+  const [sort, setSort] = useState({ id: "gp", up: false });
+  const onSort = (col) => setSort((s) => (s.id === col.id ? { id: col.id, up: !s.up } : { id: col.id, up: Boolean(col.text) }));
 
-  // Hero tributes: the biggest careers in the current view (stars only, max 3).
-  const heroes = useMemo(() => {
-    const ranked = [...pool].sort((a, b) => tributeScore(b) - tributeScore(a));
-    const strong = ranked.filter((r) => (getRetireeOverall(r) ?? 0) >= 80 || (getCareerTotals(r).gp || 0) >= 600);
-    return (strong.length ? strong : ranked).slice(0, filter === "mine" ? Math.min(3, ranked.length) : 3);
-  }, [pool, filter]);
-  const heroSet = new Set(heroes);
-  const rest = sortRows(pool.filter((r) => !heroSet.has(r)), sortId);
+  const [pickKey, setPickKey] = useState(null);
+  const firstNhlLoss = mine.find((r) => !isMinorLeagueRetiree(r));
+  const picked = all.find((r) => rowKey(r) === pickKey) || firstNhlLoss || big[0] || mine[0] || group?.rows[0] || null;
+  const pickedKey = picked ? rowKey(picked) : null;
+  const careerRef = useRef(null);
+  const onPick = useCallback((row) => {
+    setPickKey(rowKey(row));
+    const panel = careerRef.current;
+    if (!panel) return;
+    panel.scrollTop = 0;
+    // On phones the career panel sits above the list, so bring it into view.
+    if (window.matchMedia?.("(max-width: 1180px)").matches) panel.scrollIntoView({ block: "start" });
+  }, []);
 
-  const totalGp = nhl.reduce((s, r) => s + (getCareerTotals(r).gp || 0), 0);
-  const careerKnown = nhl.some((r) => getCareerTotals(r).source === "nhl");
-  const totalCups = nhl.reduce((s, r) => s + cupsAndTrophies(r).cups, 0);
   const capFreed = fmtMillions(retirees && !Array.isArray(retirees) ? retirees?.summary?.cap_freed_user : null);
-
-  const [listModeRaw, setListMode] = useState("nhl");
-  const listMode = listModeRaw === "nhl" && !rest.length ? "minors" : listModeRaw === "minors" && !minorPool.length ? "nhl" : listModeRaw;
-  // With no tribute heroes above (the Minors tab), the minors list owns the whole stage: bigger two-column cards.
-  const roomyMinors = listMode === "minors" && !heroes.length;
-  const [boardRef, perPage] = useFitCount(listMode === "nhl" ? 82 : roomyMinors ? 96 : 46, listMode === "nhl" ? 1 : roomyMinors ? 2 : 3);
-  const [page, setPage] = useState(0);
-  const listRows = listMode === "nhl" ? rest : minorPool;
-  const pageCount = Math.max(1, Math.ceil(listRows.length / perPage));
-  const safePage = Math.min(page, pageCount - 1);
-  const pageRows = listRows.slice(safePage * perPage, safePage * perPage + perPage);
-  // On the last NHL page, the room left under the rows shows minor-league retirees instead of empty space.
-  const leftoverRows = listMode === "nhl" ? perPage - pageRows.length : 0;
-  const fillMinors =
-    listMode === "nhl" && leftoverRows >= 2 && minorPool.length
-      ? minorPool.slice(0, Math.max(0, Math.floor((leftoverRows * 82 - 40) / 46)) * 3)
-      : [];
-
-  const tabs = [
-    { id: "all", label: "All", n: all.length },
-    { id: "mine", label: "Your club", n: mine.length },
-    { id: "nhl", label: "NHL", n: nhl.length },
-    { id: "minors", label: "Minors & free agents", n: minors.length },
-  ];
+  const lastName = (d) => String(d.player_name || d.meta?.player_name || "your veteran").split(" ").slice(-1)[0];
 
   return (
-    <section className="ret2-root">
+    <section className="ret2-root rtb-root">
       <header className="ret2-head">
         <button type="button" className="ret2-back" onClick={onBack}>
           ← Back
         </button>
-        <div className="ret2-headline">
-          <div className="ret2-heading" role="heading" aria-level={1}>
-            Retirements
-          </div>
-          <div className="ret2-sub">
-            Career archive{seasonLabel(franchiseState) ? ` · ${seasonLabel(franchiseState)} offseason` : ""} · saying goodbye to the
-            players who called it a career
-          </div>
-        </div>
-        <div className="ret2-summary">
-          <div>
-            <strong>{all.length}</strong>
-            <span>retiring</span>
-          </div>
-          <div className={mine.length ? "is-mine" : ""}>
-            <strong>{mine.length}</strong>
-            <span>from your club</span>
-          </div>
-          {careerKnown ? (
-            <div>
-              <strong>{fmtInt(totalGp)}</strong>
-              <span>NHL games between them</span>
-            </div>
-          ) : null}
-          {totalCups ? (
-            <div>
-              <strong>{totalCups}</strong>
-              <span>Stanley Cups</span>
-            </div>
-          ) : null}
-          {capFreed ? (
-            <div className="is-mine">
-              <strong>{capFreed}</strong>
-              <span>cap freed for you</span>
-            </div>
-          ) : null}
-        </div>
+        <h1 className="ret2-heading">Retirements</h1>
+        {seasonLabel(franchiseState) ? <span className="ret2-sub">{seasonLabel(franchiseState)} offseason</span> : null}
       </header>
 
-      <nav className="ret2-tools" aria-label="Filter and sort retirees">
-        <div className="ret2-tabs" role="tablist">
-          {tabs.map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              role="tab"
-              aria-selected={filter === t.id}
-              className={`ret2-tab${filter === t.id ? " is-on" : ""}`}
-              onClick={() => {
-                setFilter(t.id);
-                setPage(0);
-              }}
-              disabled={!t.n && t.id !== "all"}
-            >
-              {t.label} <span className="ret2-tab-n">{t.n}</span>
-            </button>
-          ))}
-        </div>
-        <div className="ret2-sorts">
-          <span className="ret2-sort-label">Sort by</span>
-          {SORTS.map((s) => (
-            <button
-              key={s.id}
-              type="button"
-              className={`ret2-tab${sortId === s.id ? " is-on" : ""}`}
-              aria-pressed={sortId === s.id}
-              onClick={() => {
-                setSortId(s.id);
-                setPage(0);
-              }}
-            >
-              {s.label}
-            </button>
-          ))}
-        </div>
-      </nav>
+      {!all.length && !talks.length ? (
+        <p className="rtb-empty">Nobody retired this year.</p>
+      ) : (
+        <main className={`rtb-main${picked ? "" : " is-single"}`}>
+          <div className="rtb-left">
+            <YourClub
+              rows={mine}
+              talks={talks}
+              capFreed={capFreed}
+              onPick={onPick}
+              onTalk={openTalk}
+              pickedKey={pickedKey}
+            />
 
-      <main className={`ret2-stage${heroes.length ? "" : " no-heroes"}`} aria-label="Retired players">
-        {!all.length ? <p className="ret2-empty">No retirements this year.</p> : null}
+            {big.length ? (
+              <section className="rtb-bigs" aria-label="Biggest names retiring">
+                <h2>{big.length === 1 ? "Biggest name retiring" : "Biggest names retiring"}</h2>
+                <div>
+                  {big.map((row) => (
+                    <BigName key={rowKey(row)} row={row} picked={pickedKey === rowKey(row)} onPick={onPick} />
+                  ))}
+                </div>
+              </section>
+            ) : null}
 
-        {heroes.length ? (
-          <section className={`ret2-heroes n${heroes.length}`} aria-label="Featured retirees">
-            {heroes.map((row, i) => (
-              <HeroTribute key={`${row.player_id || row.name}-hero`} row={row} rank={i} isMine={isUserTeamRetiree(row, userTeamId)} />
-            ))}
-          </section>
-        ) : null}
-
-        {rest.length || minorPool.length ? (
-          <section className="ret2-board" aria-label="All retirees">
-            <div className="ret2-board-head">
-              <div className="ret2-board-tabs" role="tablist">
-                {rest.length ? (
-                  <button type="button" role="tab" aria-selected={listMode === "nhl"} className={`ret2-tab${listMode === "nhl" ? " is-on" : ""}`} onClick={() => {
-                      setListMode("nhl");
-                      setPage(0);
-                    }}>
-                    Also retiring <span className="ret2-tab-n">{rest.length}</span>
-                  </button>
-                ) : null}
-                {minorPool.length ? (
-                  <button type="button" role="tab" aria-selected={listMode === "minors"} className={`ret2-tab${listMode === "minors" ? " is-on" : ""}`} onClick={() => {
-                      setListMode("minors");
-                      setPage(0);
-                    }}>
-                    From the minors and free agency <span className="ret2-tab-n">{minorPool.length}</span>
-                  </button>
-                ) : null}
-              </div>
-              <Pager page={safePage} pages={pageCount} onPage={setPage} />
-            </div>
-            <div className={`ret2-board-body is-${listMode}`} ref={boardRef}>
-              {listMode === "nhl"
-                ? [
-                    ...pageRows.map((row, index) => (
-                      <ListRow key={`${row.player_id || row.name}-${index}`} row={row} isMine={isUserTeamRetiree(row, userTeamId)} />
-                    )),
-                    fillMinors.length ? (
-                      <div key="fill-head" className="ret2-fill-head">
-                        From the minors and free agency
-                        <button type="button" className="ret2-fill-more" onClick={() => setListMode("minors")}>
-                          See all {minorPool.length}
-                        </button>
-                      </div>
-                    ) : null,
-                    fillMinors.length ? (
-                      <ul key="fill" className="ret2-minor-grid">
-                        {fillMinors.map((row, index) => (
-                          <MinorRow key={`${row.player_id || row.name}-f${index}`} row={row} isMine={isUserTeamRetiree(row, userTeamId)} />
-                        ))}
-                      </ul>
-                    ) : null,
-                  ]
-                : (
-                  <ul className={`ret2-minor-grid${roomyMinors ? " is-roomy" : ""}`}>
-                    {pageRows.map((row, index) => (
-                      <MinorRow key={`${row.player_id || row.name}-m${index}`} row={row} big={roomyMinors} isMine={isUserTeamRetiree(row, userTeamId)} />
-                    ))}
-                  </ul>
-                )}
-            </div>
-          </section>
-        ) : null}
-
-        {all.length && !heroes.length && !rest.length && !minorPool.length ? (
-          <p className="ret2-empty">Nobody in this view.</p>
-        ) : null}
-      </main>
-
-      <footer className="ret2-foot">
-        {talks.length ? (
-          <div className="rtk-queue">
-            <span className="rtk-queue-sup">Waiting on your answer</span>
-            {talks.map((d) => (
-              <button
-                key={d.id}
-                type="button"
-                className="rtk-queue-item"
-                onClick={() => {
-                  setTalkId(d.id);
-                  setTalkOpen(true);
-                }}
-              >
-                Talk to {d.player_name || d.meta?.player_name || "him"}
-              </button>
-            ))}
+            {group ? (
+              <section className="rtb-list" aria-label={group.label}>
+                <div className="rtb-tabs" role="tablist" aria-label="Which players to list">
+                  {groups.map((g) => (
+                    <button
+                      key={g.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={g.id === group.id}
+                      className={g.id === group.id ? "is-on" : ""}
+                      onClick={() => setGroupId(g.id)}
+                    >
+                      {g.label} <span>{g.rows.length}</span>
+                    </button>
+                  ))}
+                </div>
+                <RetireeTable key={group.id} rows={sortRows(group.rows, sort)} sort={sort} onSort={onSort} onPick={onPick} pickedKey={pickedKey} />
+              </section>
+            ) : null}
           </div>
+
+          {picked ? (
+            <aside className="rtb-career" ref={careerRef} aria-label={`${getRetireeName(picked)}, career`} aria-live="polite">
+              <Career row={picked} isMine={isUserTeamRetiree(picked, userTeamId)} />
+            </aside>
+          ) : null}
+        </main>
+      )}
+
+      <footer className="rtb-foot">
+        {talks.length ? (
+          <button type="button" className="ret2-go" onClick={() => openTalk(talks[0].id)}>
+            Talk to {lastName(talks[0])} to continue
+          </button>
         ) : (
-          <span className="ret2-foot-note">Next: Board of Governors</span>
+          <button type="button" className="ret2-go" onClick={onContinue}>
+            Continue to Board of Governors
+          </button>
         )}
-        <button type="button" className="ret2-go" onClick={onContinue} disabled={talks.length > 0}>
-          {talks.length
-            ? `Talk to ${(talks[0].player_name || talks[0].meta?.player_name || "your veteran").split(" ").slice(-1)[0]} first`
-            : "Continue to Board of Governors"}
-        </button>
       </footer>
       {talkOpen && (activeTalk || lastTalk) ? (
         <RetirementTalk

@@ -13,7 +13,7 @@ API_INSTANCE_ID: str = uuid.uuid4().hex
 _SESSIONS: Dict[str, FranchiseSession] = {}
 
 # Disk/code fingerprint currently served by /api/health. When it changes, old in-memory
-# saves are obsolete (backend edits while uvicorn stayed up) and must not survive refresh.
+# caches are obsolete (backend edits while uvicorn stayed up) and get rebuilt. The franchise stays.
 _LIVE_CODE_REVISION: str = ""
 
 
@@ -27,9 +27,10 @@ def live_code_revision() -> str:
 
 def set_live_code_revision(revision: Optional[str]) -> int:
     """
-    Publish the current code fingerprint. If it changed from a previous non-empty value,
-    wipe every in-memory franchise save so refresh cannot resurrect stale state.
-    Returns number of sessions cleared.
+    Publish the current code fingerprint. Franchises in memory are carried over to
+    the new revision with their derived payloads dropped. They used to be deleted here,
+    which threw away an unsaved franchise whenever a file on disk changed.
+    Returns number of sessions carried over.
     """
     global _LIVE_CODE_REVISION
     rev = str(revision or "").strip()
@@ -40,9 +41,16 @@ def set_live_code_revision(revision: Optional[str]) -> int:
         return 0
     if rev == _LIVE_CODE_REVISION:
         return 0
-    cleared = clear_all_sessions()
     _LIVE_CODE_REVISION = rev
-    return cleared
+    for session in list(_SESSIONS.values()):
+        _refresh_for_revision(session, rev)
+    return len(_SESSIONS)
+
+
+def _refresh_for_revision(session: FranchiseSession, rev: str) -> None:
+    session.code_revision = rev
+    for key in [k for k in vars(session) if k.startswith("_cached_") or k in ("_stats_central_json", "_trends_cache")]:
+        setattr(session, key, None)
 
 
 def active_session_count() -> int:
@@ -61,10 +69,8 @@ def get_session(session_id: str) -> FranchiseSession | None:
         return None
     stamped = str(getattr(session, "code_revision", "") or "").strip()
     live = _LIVE_CODE_REVISION
-    # Unstampped sessions (pre-fix) and mismatched stamps are treated as expired.
     if live and stamped != live:
-        _SESSIONS.pop(session_id, None)
-        return None
+        _refresh_for_revision(session, live)
     return session
 
 

@@ -284,6 +284,17 @@ def master(x: np.ndarray, sr: int, target_lufs: float = -16.0, presence_db: floa
 _OPUS_OK: Optional[bool] = None
 
 
+def hall(x: np.ndarray, sr: int) -> np.ndarray:
+    """A public-address system in a big building: a few late echoes under the voice."""
+    n = len(x)
+    y = np.zeros(n + int(0.62 * sr), dtype=np.float32)
+    y[:n] += x
+    for ms, g in ((83, 0.30), (141, 0.24), (227, 0.18), (331, 0.12), (463, 0.08), (590, 0.05)):
+        d = int(ms * sr / 1000)
+        y[d:d + n] += g * x[: len(y) - d]
+    return y
+
+
 def opus_available() -> bool:
     """True when soundfile/libsndfile can write *and read back* OGG/Opus."""
     global _OPUS_OK

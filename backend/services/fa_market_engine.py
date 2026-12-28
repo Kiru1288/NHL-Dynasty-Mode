@@ -12,7 +12,7 @@ import hashlib
 import math
 from typing import Any, Dict, List, Optional
 
-from services.contract_economy import LEAGUE_MINIMUM_AAV_M, _cpu_negotiate_offer, _player_age, _player_id, _player_name, _player_ovr, _position_bucket, compute_fair_aav, cpu_signing_blocked, evaluate_team_position_needs, generate_contract_terms, score_free_agent_fit, sign_player_to_team, sync_all_team_cap_fields
+from services.contract_economy import LEAGUE_MINIMUM_AAV_M, active_roster_scope, _cpu_negotiate_offer, _player_age, _player_id, _player_name, _player_ovr, _position_bucket, compute_fair_aav, cpu_signing_blocked, evaluate_team_position_needs, generate_contract_terms, score_free_agent_fit, sign_player_to_team, sync_all_team_cap_fields
 import logging as _logging_swallow
 _swallowed_log = _logging_swallow.getLogger(__name__)
 
@@ -84,15 +84,15 @@ def _worst_regular_at(team: Any, pos: str) -> Optional[float]:
 def _is_value_buy(team: Any, player: Any, *, days_on_market: int, ask_m: float, fair_m: float) -> bool:
     """A clearly better player than the club's weakest regular, sitting unsigned and
     asking below fair value — real GMs scoop these up and send the depth guy down."""
-    if days_on_market < 6:
+    if days_on_market < 2:
         return False
     pos = _position_bucket(player)
     ovr = float(_player_ovr(player))
-    if ovr < 76:
+    if ovr < 74:
         return False
     worst = _worst_regular_at(team, pos)
     # Goalies: only a clear upgrade on the current backup (he'd be swapped, not stacked).
-    margin = 6.0 if pos == "G" else 4.0
+    margin = 4.0 if pos == "G" else 2.5
     if worst is None or ovr < worst + margin:
         return False
     return float(ask_m or 0) <= float(fair_m or 0) * 1.02 + 0.05
@@ -148,7 +148,7 @@ def _ask_for_player(player: Any, league: Any, *, days_on_market: int = 0, offer_
     Must stay coherent with ``compute_player_demand`` / ``compute_fair_aav`` so the UI
     ask and backend acceptance floor do not diverge.
     """
-    from services.contract_economy import compute_player_demand
+    from services.contract_economy import compute_player_demand, top_salary_m
 
     fair = float(compute_fair_aav(player, None, league) or LEAGUE_MINIMUM_AAV_M)
     ovr = float(_player_ovr(player))
@@ -207,7 +207,7 @@ def _ask_for_player(player: Any, league: Any, *, days_on_market: int = 0, offer_
     if demand.get("market_steal"):
         # An overlooked player's bargain ask survives the stored-ask and decay floors.
         ask = min(ask, float(demand.get("want_aav_m") or ask))
-    ask = round(max(LEAGUE_MINIMUM_AAV_M, float(ask)), 3)
+    ask = round(max(LEAGUE_MINIMUM_AAV_M, min(float(ask), top_salary_m(player, league))), 3)
     try:
         setattr(player, "asking_aav_m", ask)
     except Exception:
@@ -272,8 +272,12 @@ def _iter_fa_market_pool(league: Any, session: Any = None, *, include_overseas: 
     return domestic + _iter_overseas_fa_pool(league)
 
 
-def ensure_fa_market_book(session: Any) -> Dict[str, Any]:
-    """Create / refresh the per-player FA decision book without signing anyone."""
+def ensure_fa_market_book(session: Any, *, refresh_pricing: bool = True) -> Dict[str, Any]:
+    """Create / refresh the per-player FA decision book without signing anyone.
+
+    Desk GETs pass ``refresh_pricing=False`` so opening the Wire does not recompute
+    fair AAV / ask for every unsigned player (that cost belonged on market ticks).
+    """
     book = getattr(session, "fa_market_book", None)
     if not isinstance(book, dict):
         book = {"version": 1, "entries": {}, "peer_signings": [], "day": 0, "log": []}
@@ -292,14 +296,15 @@ def ensure_fa_market_book(session: Any) -> Dict[str, Any]:
             continue
         live_ids.add(pid)
         if pid in entries and entries[pid].get("state") != STATE_SIGNED:
-            days_live = int(entries[pid].get("days_on_market") or 0)
-            offers_live = int(entries[pid].get("offer_count") or 0)
-            entries[pid]["ask_aav_m"] = _ask_for_player(
-                player, league, days_on_market=days_live, offer_count=offers_live
-            )
-            entries[pid]["fair_aav_m"] = round(compute_fair_aav(player, None, league), 3)
-            entries[pid]["overall"] = round(_player_ovr(player))
             entries[pid]["player_ref"] = player
+            entries[pid]["overall"] = round(_player_ovr(player))
+            if refresh_pricing:
+                days_live = int(entries[pid].get("days_on_market") or 0)
+                offers_live = int(entries[pid].get("offer_count") or 0)
+                entries[pid]["ask_aav_m"] = _ask_for_player(
+                    player, league, days_on_market=days_live, offer_count=offers_live
+                )
+                entries[pid]["fair_aav_m"] = round(compute_fair_aav(player, None, league), 3)
             continue
         ovr = float(_player_ovr(player))
         age = int(_player_age(player))
@@ -340,6 +345,22 @@ def ensure_fa_market_book(session: Any) -> Dict[str, Any]:
 
 
 def _is_exclusive_home_ufa(player: Any, session: Any = None) -> bool:
+    """True only for home-club exclusivity ahead of July 1.
+
+    During the regular season / playoffs the open Wire includes domestic UFAs
+    with a previous team — exclusivity is an offseason-window concept.
+    """
+    if session is not None and bool(getattr(session, "free_agency_open", False)):
+        return False
+    phase = str(getattr(session, "phase", "") or "").lower() if session is not None else ""
+    stage = str(getattr(session, "offseason_stage", "") or "") if session is not None else ""
+    awaiting_july1 = (
+        session is not None
+        and phase == "offseason"
+        and stage in ("re_sign", "salary_cap", "draft", "draft_combine", "awards", "retirements", "board_of_governors")
+    )
+    if not awaiting_july1:
+        return False
     if bool(getattr(player, "ufa_exclusive", False)):
         return True
     meta = getattr(player, "_franchise_assignment", None) or {}
@@ -350,11 +371,7 @@ def _is_exclusive_home_ufa(player: Any, session: Any = None) -> bool:
         or getattr(player, "previous_nhl_team_id", None)
         or ""
     )
-    if not from_tid:
-        return False
-    if session is not None and bool(getattr(session, "free_agency_open", False)):
-        return False
-    return True
+    return bool(from_tid)
 
 
 def _serious_cpu_offer_aav(
@@ -510,10 +527,14 @@ def fa_offer_value(
         league = getattr(getattr(session, "sim", None), "league", None)
     tid = str(team_id or "")
     team = None
-    for t in list(_get(league, "teams", None) or []) if league is not None else []:
-        if str(_get(t, "team_id", "") or _get(t, "id", "")) == tid:
-            team = t
-            break
+    team_by_id = getattr(session, "team_by_id", None) or {}
+    if tid and tid in team_by_id:
+        team = team_by_id.get(tid)
+    if team is None and league is not None:
+        for t in list(_get(league, "teams", None) or []):
+            if str(_get(t, "team_id", "") or _get(t, "id", "")) == tid:
+                team = t
+                break
     pts = 0.0
     dest: Dict[str, Any] = {}
     if team is not None:
@@ -648,6 +669,11 @@ def _team_bonus_room(session: Any, team: Any, tid: str, league: Any) -> float:
         return 0.0
 
 
+def live_event_hold(session: Any) -> set:
+    """Players in (or waiting for) a live Frenzy fight. The daily market leaves them alone."""
+    return getattr(session, "_fa_live_hold", None) or set()
+
+
 def _collect_cpu_offers(
     session: Any,
     *,
@@ -675,6 +701,9 @@ def _collect_cpu_offers(
         p for p in _iter_fa_market_pool(league, session)
         if not _is_exclusive_home_ufa(p, session)
     ]
+    held = live_event_hold(session)
+    if held:
+        fa_pool = [p for p in fa_pool if _player_id(p) not in held]
     if not fa_pool:
         return []
 
@@ -722,7 +751,7 @@ def _collect_cpu_offers(
     team_fringe_counts: Dict[str, int] = {}
     # Open offers are promises: a club can't have more AAV (or more contracts) out on
     # the table than it can actually fit if every player says yes.
-    committed_m: Dict[str, float] = {}
+    committed_m: Dict[str, float] = dict(getattr(session, "_fa_live_promised", None) or {})
     committed_n: Dict[str, int] = {}
     for _pid, _e in entries.items():
         if not isinstance(_e, dict) or _e.get("state") == STATE_SIGNED:
@@ -821,6 +850,10 @@ def _collect_cpu_offers(
                 continue
 
             need = float(ctx["need_score"].get(pos, 0))
+            # A full position is still a need when he is better than a man who plays every night.
+            _repl = float((ctx.get("repl_ovr") or {}).get("G" if pos == "G" else "D" if pos in ("LD", "RD") else "F") or 0)
+            if _repl and ovr >= _repl + 2.0:
+                need = max(need, min(0.6, 0.18 + 0.045 * (ovr - _repl)))
             spoiler = bool(
                 user_target
                 and (is_user_rival(league, tid) or need >= 0.25 or rng.random() < heat * 0.5)
@@ -831,7 +864,7 @@ def _collect_cpu_offers(
                 continue
             # Same early exits as _is_value_buy, without re-reading the player per club.
             _dom = int(entry.get("days_on_market") or day)
-            value_buy = (_dom >= 6 and ovr >= 76) and _is_value_buy(
+            value_buy = (_dom >= 2 and ovr >= 74) and _is_value_buy(
                 team,
                 player,
                 days_on_market=_dom,
@@ -890,6 +923,8 @@ def _collect_cpu_offers(
             if spoiler:
                 # A rival that knows he's in play bids a bit more firmly, off its own value.
                 offer_aav = round(min(float(offer_aav) * (1.0 + 0.04 * heat), spendable * 0.95), 3)
+            from services.contract_economy import top_salary_m
+            offer_aav = min(float(offer_aav), top_salary_m(player, league))
             blocked = cpu_signing_blocked(team, player, ctx, offer_aav)
             if blocked and not (
                 value_buy
@@ -1222,6 +1257,7 @@ def _try_sign_leaning_players(
     leaning = [
         e for e in entries.values()
         if e.get("state") == STATE_LEANING and e.get("offers")
+        and str(e.get("player_id") or "") not in live_event_hold(session)
     ]
     # Stars first on day 1–2 feel wrong — sort by urgency * inverse patience so depth clears,
     # but allow stars when urgency catches up.
@@ -1287,6 +1323,8 @@ def _try_sign_leaning_players(
             # Stars may spend full usable room; reserve is for *other* extensions.
             space = float(ctx.get("cap_space_m", 0) or 0)
             spendable = float(ctx.get("spendable_cap_space_m", space) or 0)
+            _held_m = float((getattr(session, "_fa_live_promised", None) or {}).get(tid) or 0.0)
+            space, spendable = space - _held_m, spendable - _held_m
             if _live_entry_ovr(entry) >= 86:
                 spendable = max(spendable, space)
             # Was "half the AAV in room" -> CPU clubs signed past the cap.
@@ -1399,7 +1437,7 @@ def _try_sign_leaning_players(
             if entry.get("state") == STATE_SIGNED:
                 continue
             ovr = _live_entry_ovr(entry)
-            if ovr < 88:
+            if ovr < 88 or str(entry.get("player_id") or "") in live_event_hold(session):
                 continue
             days_m = int(entry.get("days_on_market") or 0)
             if days_m < 22:
@@ -1591,6 +1629,13 @@ def tick_free_agency_market(
     for _ in range(days):
         book["day"] = int(book.get("day") or 0) + 1
         day = int(book["day"])
+        session.fa_market_day = day
+        try:
+            from services.contract_economy import set_transaction_clock
+
+            set_transaction_clock(session)  # signings carry the day they happen
+        except Exception:
+            _swallowed_log.debug("suppressed exception", exc_info=True)
         if day == 1:
             try:
                 _maybe_seed_mystery_box_fa(session, book)
@@ -1626,7 +1671,9 @@ def tick_free_agency_market(
             offers_cap = max_offers_per_day if max_offers_per_day is not None else 50
             signs_cap = max_signings_per_day if max_signings_per_day is not None else 10
 
-        new_offers = _collect_cpu_offers(session, max_new_offers=offers_cap)
+        # Offers don't move players, so each club's active roster is read once here.
+        with active_roster_scope():
+            new_offers = _collect_cpu_offers(session, max_new_offers=offers_cap)
         all_offers.extend(new_offers)
 
         _lg = getattr(getattr(session, "sim", None), "league", None)
@@ -1827,6 +1874,8 @@ def sign_with_best_cpu_rival(
     session: Any,
     player: Any,
     rivals: List[Dict[str, Any]],
+    *,
+    path: str = "outbid",
 ) -> Optional[Dict[str, Any]]:
     """He took a better CPU offer over the user's: close it with that club.
 
@@ -1899,9 +1948,9 @@ def sign_with_best_cpu_rival(
             "position": _position_bucket(player),
             "overall": round(_player_ovr(player)),
             "day": day,
-            "decision_path": "Took a better offer than yours",
+            "decision_path": "Took a better offer than yours" if path == "outbid" else "Won the live bidding",
             "why": fa_signing_why(session, player, team, final_aav=float(aav or 0),
-                                  offers=(entry.get("offers") if isinstance(entry, dict) else None), path="outbid"),
+                                  offers=(entry.get("offers") if isinstance(entry, dict) else None), path=path),
             "text": f"{team_name} signs {_player_name(player)} · {aav}M × {years}y",
         }
         peers = list(book.get("peer_signings") or [])
@@ -1914,7 +1963,7 @@ def sign_with_best_cpu_rival(
         if not isinstance(cpu, dict):
             cpu = {"signings": []}
             session.cpu_fa_signings = cpu
-        cpu.setdefault("signings", []).append({**row, "source": "outbid_user"})
+        cpu.setdefault("signings", []).append({**row, "source": "outbid_user" if path == "outbid" else "live_event"})
         session.fa_market_book = book
         _mystery_box_reveal_check(session, book)
         return row
@@ -2054,8 +2103,18 @@ def _mystery_box_reveal_check(session: Any, book: Dict[str, Any]) -> None:
     _mystery_box_story(session, f"reveal:{pid}", head, body, pid, team_id)
 
 
-def annotate_fa_rows_with_decisions(session: Any, rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """Stamp decision state onto FA board rows for the UI."""
+def annotate_fa_rows_with_decisions(
+    session: Any,
+    rows: List[Dict[str, Any]],
+    *,
+    light: bool = False,
+) -> List[Dict[str, Any]]:
+    """Stamp decision state onto FA board rows for the UI.
+
+    ``light=True`` (Wire list): book asks, offers, decision chips — no per-row
+    ``fa_board_terms`` / destination-fit / offer-value ranking. Detail GET still
+    builds the full interest breakdown.
+    """
     book = getattr(session, "fa_market_book", None) or {}
     entries = book.get("entries") or {}
     user_tid = str(getattr(session, "user_team_id", "") or "")
@@ -2117,7 +2176,9 @@ def annotate_fa_rows_with_decisions(session: Any, rows: List[Dict[str, Any]]) ->
             user_ctx = None
     out = []
     pot_by_id: Dict[str, Any] = {}
-    if any(r.get("potential") in (None, "") for r in rows):
+    # Full pool potential backfill is O(FA). Skip on the light Wire list — potential
+    # is already on most rows from _build_free_agent_row.
+    if (not light) and any(r.get("potential") in (None, "") for r in rows):
         try:
             from app.sim_engine.economy.player_value import player_ovr_display, player_potential_display
 
@@ -2172,8 +2233,8 @@ def annotate_fa_rows_with_decisions(session: Any, rows: List[Dict[str, Any]]) ->
                 by_team.values(),
                 key=lambda x: -float(x.get("aav_m") or 0),
             )
-            # Rank the board the way HE ranks it: money, term and fit, not the biggest AAV.
-            if e.get("player_ref") is not None and competing:
+            # Rank by player value only on the full annotate path (detail / ticks).
+            if (not light) and e.get("player_ref") is not None and competing:
                 try:
                     for c in competing:
                         c["value"] = round(fa_offer_value(
@@ -2191,6 +2252,12 @@ def annotate_fa_rows_with_decisions(session: Any, rows: List[Dict[str, Any]]) ->
                     }
                 except Exception:
                     _swallowed_log.debug("suppressed exception", exc_info=True)
+            elif competing:
+                r["offer_leader"] = {
+                    "team_id": competing[0]["team_id"], "team_abbrev": competing[0]["team_abbrev"],
+                    "team_name": competing[0]["team_name"], "is_user": bool(competing[0].get("is_user")),
+                    "aav_m": competing[0].get("aav_m"), "years": competing[0].get("years"),
+                }
             # Decision meter: how close his urgency is to his patience (1.0 = ready to sign).
             _urg = float(e.get("urgency") or 0.0)
             _pat = float(e.get("patience") or 0.5)
@@ -2212,17 +2279,15 @@ def annotate_fa_rows_with_decisions(session: Any, rows: List[Dict[str, Any]]) ->
             r["market_offers"] = int(e.get("offer_count") or 0)
             r["best_offer_m"] = e.get("best_offer_m")
             r["ask_aav_m"] = e.get("ask_aav_m") or r.get("ask_aav_m") or r.get("asking_aav") or r.get("askingAav")
-            # Show the ask the player actually negotiates from (book ask, demand term,
-            # expected clause). The list used to show a different projected number.
             _pl_terms = e.get("player_ref")
-            if _pl_terms is not None and "attr" not in r:
+            if (not light) and _pl_terms is not None and "attr" not in r:
                 try:
                     from services.franchise_sim import player_attr_summary
 
                     r["attr"] = player_attr_summary(_pl_terms)
                 except Exception:
                     _swallowed_log.debug("suppressed exception", exc_info=True)
-            if _pl_terms is not None:
+            if (not light) and _pl_terms is not None:
                 try:
                     from services.contract_economy import fa_board_terms
 
@@ -2239,6 +2304,8 @@ def annotate_fa_rows_with_decisions(session: Any, rows: List[Dict[str, Any]]) ->
                     r["wants_clause"] = terms["wants_clause"]
                 except Exception:
                     _swallowed_log.debug("suppressed exception", exc_info=True)
+            elif e.get("ask_aav_m") is not None:
+                r["askingAav"] = r["asking_aav"] = e.get("ask_aav_m")
             r["asking_aav_m"] = r.get("ask_aav_m")
             r["min_acceptable_aav_m"] = e.get("fair_aav_m")
             r["ideal_aav_m"] = e.get("ask_aav_m")
@@ -2258,7 +2325,6 @@ def annotate_fa_rows_with_decisions(session: Any, rows: List[Dict[str, Any]]) ->
             ask = float(r.get("ask_aav_m") or r.get("askingAav") or 1)
             ovr = float(r.get("overall") or r.get("ovr") or 70)
             age = int(r.get("age") or 28)
-            # Depth / fringe players jump at any NHL deal; stars hold the leverage.
             if ovr < 74:
                 user_interest = 72.0 + min(20.0, (74.0 - ovr) * 1.2)
             else:
@@ -2269,8 +2335,7 @@ def annotate_fa_rows_with_decisions(session: Any, rows: List[Dict[str, Any]]) ->
             if user_ctx and pref:
                 need = float((user_ctx.get("need_score") or {}).get(pref, 0) or 0)
                 user_interest += need * 18.0
-            # City, market, Canada, roster and role for YOUR club.
-            if _pl_terms is not None and user_team is not None:
+            if (not light) and _pl_terms is not None and user_team is not None:
                 try:
                     from services.contract_economy import player_destination_factors
 
@@ -2289,7 +2354,7 @@ def annotate_fa_rows_with_decisions(session: Any, rows: List[Dict[str, Any]]) ->
                 r["your_offer_rank"] = next(
                     (i + 1 for i, c in enumerate(competing) if c.get("is_user")), None
                 )
-                if _pl_terms is not None:
+                if (not light) and _pl_terms is not None:
                     try:
                         st = user_fa_offer_standing(
                             session,
@@ -2340,17 +2405,18 @@ def annotate_fa_rows_with_decisions(session: Any, rows: List[Dict[str, Any]]) ->
                     r["previous_team_id"] = str(
                         getattr(matched, "team_id", None) or getattr(matched, "id", "") or ""
                     )
-        try:
-            _pl = _fa_player_by_id(session, pid)
-            if _pl is not None:
-                from services.league_governance import fa_bonus_demand_pct
+        if not light:
+            try:
+                _pl = _fa_player_by_id(session, pid)
+                if _pl is not None:
+                    from services.league_governance import fa_bonus_demand_pct
 
-                _want = float(fa_bonus_demand_pct(_pl, getattr(getattr(session, "sim", None), "league", None)) or 0.0)
-                if _want > 0:
-                    r["bonus_demand_pct"] = round(_want, 3)
-                    r["bonus_demand_label"] = f"Wants {_want:.0%} as signing bonus"
-        except Exception:
-            _swallowed_log.debug("suppressed exception", exc_info=True)
+                    _want = float(fa_bonus_demand_pct(_pl, getattr(getattr(session, "sim", None), "league", None)) or 0.0)
+                    if _want > 0:
+                        r["bonus_demand_pct"] = round(_want, 3)
+                        r["bonus_demand_label"] = f"Wants {_want:.0%} as signing bonus"
+            except Exception:
+                _swallowed_log.debug("suppressed exception", exc_info=True)
         # Goofy mystery box: the board shows the listed (pre-roll) OVR, not the truth.
         _mb = book.get("mystery_box") if isinstance(book, dict) else None
         if isinstance(_mb, dict) and not _mb.get("revealed") and str(_mb.get("player_id") or "") == pid:

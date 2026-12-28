@@ -2,7 +2,7 @@
 
 The live sim's commentary is spoken by a local, offline, free neural TTS instead of
 the browser's robotic `speechSynthesis`. It runs as a separate process
-(`tts_worker/worker.py`, `http://127.0.0.1:8765`). That keeps the GPL espeak-ng and
+(`tts_worker/worker.py`, `http://127.0.0.1:8766`). That keeps the GPL espeak-ng and
 phonemizer code out of the FastAPI process. The backend talks to it through
 `services/live_tts.py`. No cloud, no paid APIs, no voice cloning.
 
@@ -21,7 +21,7 @@ cd backend
 - Python: the worker needs **Python 3.10–3.13** (kokoro-onnx doesn't support 3.14 yet). The script prefers `py -3.12`, then 3.11, 3.13, 3.10. If none is installed it tells you to run `winget install -e --id Python.Python.3.12`. The game API can stay on 3.14.
 - If PowerShell blocks scripts: `powershell -ExecutionPolicy Bypass -File .\start_tts.ps1`
 - Disk: ~310 MB Kokoro model + 27 MB voices + ~250 MB Piper voices in `backend/data/tts/`. Clip cache: `backend/data/tts_cache/`. Both are git-ignored.
-- Logs: `backend/logs/tts_worker.log`. Status: `http://127.0.0.1:8765/health`.
+- Logs: `backend/logs/tts_worker.log`. Status: `http://127.0.0.1:8766/health`.
 
 ## Voices
 

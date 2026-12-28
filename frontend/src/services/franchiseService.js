@@ -73,12 +73,62 @@ export async function getFranchiseAdvanceProgress() {
     const { data } = await api.get("/api/franchise/advance/progress", { timeout: 8000 });
     return data || { active: false };
   } catch {
-    return { active: false };
+    // No answer is not the same as "no sim running".
+    return { active: false, unreachable: true };
   }
 }
 
+const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Ask for a background sim's answer until it is ready. A dropped call or a gateway error
+ * (502/503/504) only means "ask again": the sim runs on the server either way.
+ */
+async function waitForSimResult(jobId, signal) {
+  const GIVE_UP_AFTER = 40; // failed calls in a row, about two minutes
+  let failed = 0;
+  let wait = 300;
+  for (;;) {
+    if (signal?.aborted) {
+      const err = new Error("canceled");
+      err.code = "ERR_CANCELED";
+      throw err;
+    }
+    await pause(wait);
+    wait = Math.min(1200, wait + 100);
+    try {
+      const { data } = await api.get("/api/franchise/advance/result", { params: { job_id: jobId }, timeout: 45000 });
+      failed = 0;
+      if (data?.status !== "running") return data;
+    } catch (e) {
+      const status = Number(e?.response?.status) || 0;
+      const retry = !status || status === 502 || status === 503 || status === 504;
+      failed += 1;
+      if (!retry || failed >= GIVE_UP_AFTER) throw e;
+      await pause(Math.min(4000, 500 * failed));
+    }
+  }
+}
+
+/**
+ * A 409 only means "something else holds the sim slot right now" and nothing was simmed, so asking again is safe.
+ * It used to end the sim without a word.
+ */
+export async function retryWhileBusy(run, signal, { tries = 4, waitMs = 1200 } = {}) {
+  for (let n = 1; ; n += 1) {
+    try {
+      return await run();
+    } catch (e) {
+      if (e?.response?.status !== 409 || n >= tries || signal?.aborted) throw e;
+      await pause(waitMs);
+    }
+  }
+}
+
+export const advanceFranchise = (opts = {}) => retryWhileBusy(() => advanceOnce(opts), opts?.signal);
+
 /** @param {{ mode?: string, count?: number, auto_resolve?: boolean, auto_fill_lines?: boolean, target_iso?: string }} [opts] */
-export async function advanceFranchise(opts = {}) {
+async function advanceOnce(opts = {}) {
   const { mode = "day", count = 1, auto_resolve = true, auto_fill_lines = false, target_iso, signal } = opts;
   const m = String(mode || "day").toLowerCase();
   const heavy =
@@ -97,11 +147,14 @@ export async function advanceFranchise(opts = {}) {
         count,
         auto_resolve,
         auto_fill_lines,
+        background: true,
         ...(target_iso ? { target_iso } : {}),
       },
-      { timeout: heavy ? 600000 : 180000, ...(signal ? { signal } : {}) }
+      { timeout: 60000, ...(signal ? { signal } : {}) }
     );
-    return data;
+    // An older server answers in one long request; a current one hands back a job.
+    if (!data?.job_id) return data;
+    return await waitForSimResult(data.job_id, signal);
   } catch (e) {
     if (e?.code === "ERR_CANCELED" || e?.response?.status === 409) throw e;
     if (isTimeoutError(e)) {
@@ -309,6 +362,23 @@ export async function saveAhlLines(body) {
   return data;
 }
 
+/** Mentors and the AHL club plan. @param {{ style?: string, kid_id?: string, mentor_id?: string }} body */
+export async function saveAhlDevelopment(body) {
+  const { data } = await api.post("/api/franchise/ahl/development", body || {});
+  return data;
+}
+
+/** Re-sign phase: one farm player's deal. @param {{ player_id: string, action: string, years?: number }} body */
+export async function signFarmDeal(body) {
+  const { data } = await api.post("/api/franchise/farm/deal", body || {});
+  return data;
+}
+
+export async function saveAhlLeadership(body) {
+  const { data } = await api.post("/api/franchise/ahl/leadership", body || {});
+  return data;
+}
+
 export async function getLeagueOperations({ signal } = {}) {
   const { data } = await api.get("/api/franchise/league-operations", { signal });
   return data;
@@ -507,6 +577,32 @@ export async function getStatsCentral(revision, seasonYear) {
   return prefetchStatsCentral(revision ?? null, seasonYear ?? null);
 }
 
+/** Game-by-game form for every club and player. The server caches it until a game is played. */
+export async function getStatsTrends(scope = "regular_season") {
+  const { data } = await api.get("/api/franchise/stats-central/trends", { params: { scope } });
+  return data;
+}
+
+// Playoff Stats Central: same payload shape as the regular season (stat_scope "playoffs").
+let playoffStatsCentralCache = null;
+export function peekStatsCentralPlayoffs(revision, seasonYear) {
+  const c = playoffStatsCentralCache;
+  if (!c?.payload || revision == null) return null;
+  if (seasonYear != null && c.seasonYear !== seasonYear) return null;
+  return c.revision === revision ? c.payload : null;
+}
+export async function getStatsCentralPlayoffs(revision, seasonYear) {
+  const cached = peekStatsCentralPlayoffs(revision ?? null, seasonYear ?? null);
+  if (cached) return cached;
+  const { data } = await api.get("/api/franchise/stats-central", { params: { scope: "playoffs" } });
+  playoffStatsCentralCache = {
+    revision: data?.stats_revision ?? revision ?? null,
+    seasonYear: data?.season_year ?? seasonYear ?? null,
+    payload: data,
+  };
+  return data;
+}
+
 export async function getDraftClassDetail() {
   const { data } = await api.get("/api/franchise/draft-class/detail");
   return data;
@@ -588,6 +684,12 @@ export async function signTvDeal(option) {
 
 export async function getContractOffice() {
   const { data } = await api.get("/api/franchise/contract-office");
+  return data;
+}
+
+// Next July's free agents (league-wide + your club) and who already extended / re-signed.
+export async function getUpcomingFreeAgents() {
+  const { data } = await api.get("/api/franchise/contracts/upcoming-free-agents");
   return data;
 }
 
@@ -681,6 +783,56 @@ export async function getDisasterDraft() {
 
 export async function pickDisasterDraft(body) {
   const { data } = await api.post("/api/franchise/disaster-draft/pick", body);
+  return data;
+}
+
+export async function getChallenges() {
+  const { data } = await api.get("/api/franchise/challenges");
+  return data?.challenges || [];
+}
+
+export async function getArbitrationRoom(playerId) {
+  const { data } = await api.get("/api/franchise/arbitration-room", { params: { player_id: playerId } });
+  return data;
+}
+
+export async function arbitrationAction(body) {
+  const { data } = await api.post("/api/franchise/arbitration-room", body);
+  return data;
+}
+
+export async function getSeriesRoom() {
+  const { data } = await api.get("/api/franchise/series-room");
+  return data;
+}
+
+export async function setSeriesPlan(plan) {
+  const { data } = await api.post("/api/franchise/series-room", { plan });
+  return data;
+}
+
+export async function getNewClubOptions() {
+  const { data } = await api.get("/api/franchise/new-club");
+  return data;
+}
+
+export async function getExpansionDraft() {
+  const { data } = await api.get("/api/franchise/expansion-draft");
+  return data;
+}
+
+export async function expansionDraftAction(body) {
+  const { data } = await api.post("/api/franchise/expansion-draft", body, { timeout: 120000 });
+  return data;
+}
+
+export async function getFantasyDraft() {
+  const { data } = await api.get("/api/franchise/fantasy-draft");
+  return data;
+}
+
+export async function fantasyDraftAction(body) {
+  const { data } = await api.post("/api/franchise/fantasy-draft", body, { timeout: 120000 });
   return data;
 }
 
@@ -791,6 +943,17 @@ export async function advanceFreeAgencyDay(days = 1) {
     { days: Math.max(1, Number(days) || 1) },
     { timeout: 300000 }
   );
+  return data;
+}
+
+/** The Free Agent Frenzy: the live ten-minute event. */
+export async function faLive() {
+  const { data } = await api.get("/api/franchise/free-agency/live", { timeout: 120000 });
+  return data;
+}
+
+export async function faLiveMove(move, payload = {}) {
+  const { data } = await api.post(`/api/franchise/free-agency/live/${move}`, payload, { timeout: 120000 });
   return data;
 }
 
@@ -1032,6 +1195,18 @@ export async function declineInboundTradeOffer(offerId) {
 /** Ask an NTC/M-NTC player to waive for a destination team. */
 export async function requestNtcWaive(payload) {
   const { data } = await api.post("/api/franchise/trade/ntc-waive", payload || {});
+  return data;
+}
+
+/** Your protected players and, for one of them, every club's waiver status. */
+export async function getClauseDesk(playerId = "") {
+  const { data } = await api.get("/api/franchise/trade/clause-desk", { params: playerId ? { player_id: playerId } : {} });
+  return data;
+}
+
+/** Ask a protected player to waive: scope "any", or "teams" with team_ids. */
+export async function askClauseWaiver(payload) {
+  const { data } = await api.post("/api/franchise/trade/clause-desk/ask", payload || {});
   return data;
 }
 
@@ -1299,6 +1474,12 @@ export async function liveTtsStatus() {
   return data;
 }
 
+/** Seat other announcers in the live booth ({ pbp, color } are voice ids from the status above). */
+export async function liveTtsVoices(picks) {
+  const { data } = await api.post("/api/franchise/live/tts-voices", picks, { timeout: 8000 });
+  return data;
+}
+
 /** Star / unstar a draft prospect (same scouting-meta patch the Scouting screen uses). */
 export async function setProspectShortlist(prospectId, on) {
   const res = await api.post("/api/franchise/scouting/focus", {
@@ -1308,4 +1489,10 @@ export async function setProspectShortlist(prospectId, on) {
     context: { meta_only: true, meta_patch: { watchlist: Boolean(on) }, prospect_id: String(prospectId) },
   });
   return res?.data || {};
+}
+
+/** A finished World Juniors, whole: bracket, results, rosters, stats, medals. */
+export async function getWjcArchive(year) {
+  const { data } = await api.get("/api/franchise/wjc/archive", { params: { year } });
+  return data;
 }

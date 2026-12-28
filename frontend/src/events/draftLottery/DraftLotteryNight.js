@@ -1,19 +1,14 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import PlayerHeadshot from "../../components/PlayerHeadshot";
 import { pickFranchiseData } from "../shared/eventHelpers";
 import {
   REVEAL_SPEEDS,
   buildRevealSequence,
   enumerateLotteryOutcomes,
   formatRecord,
-  lotteryMeaning,
   normalizeLotteryField,
   normalizeLotteryPicks,
-  normalizeProspects,
   pct,
   pickOrdinal,
-  prospectLine,
-  prospectProduction,
   revealTiming,
   slotProbabilities,
   slotRange,
@@ -65,33 +60,6 @@ function Move({ movement, big = false }) {
   return <span className={`lot2-move is-hold${big ? " is-big" : ""}`}>=</span>;
 }
 
-function Prospect({ p, size = 64, label }) {
-  if (!p) return null;
-  return (
-    <div className="lot2-prospect">
-      <PlayerHeadshot
-        player={{ ...p, id: p.id, name: p.name, position: p.position, age: p.age }}
-        size="md"
-        preferPhoto
-        showFlag={false}
-        style={{ "--size": `${size}px` }}
-      />
-      <div className="lot2-prospect__text">
-        {label ? <div className="lot2-prospect__label">{label}</div> : null}
-        <div className="lot2-prospect__name">
-          {p.name} <span className="lot2-prospect__pos">{p.position}</span>
-        </div>
-        <div className="lot2-prospect__meta">{prospectLine(p)}</div>
-        <div className="lot2-prospect__meta">
-          Ranked #{p.rank}
-          {prospectProduction(p) ? ` · ${prospectProduction(p)}` : ""}
-          {p.potential_score != null ? ` · ceiling ${Math.round(Number(p.potential_score))}` : ""}
-        </div>
-      </div>
-    </div>
-  );
-}
-
 function SpeedToggle({ speed, onChange }) {
   return (
     <div className="lot2-speed" role="radiogroup" aria-label="Reveal speed">
@@ -118,18 +86,12 @@ function FieldTable({ field, baseProbs }) {
   // Columns with no data on this save (older payloads) are dropped so club names get the room.
   const hasRec = field.some((t) => formatRecord(t.record));
   const hasPts = field.some((t) => t.record?.pts != null);
-  const hasState = field.some((t) => t.team_state_label);
-  const hasFans = field.some((t) => t.fan_mood || t.fan_confidence != null);
   const cols = [
     "34px",
     "minmax(240px, 1.7fr)",
     hasRec ? "84px" : null,
     hasPts ? "40px" : null,
-    hasState ? "minmax(96px, 1fr)" : null,
-    hasFans ? "minmax(74px, 0.8fr)" : null,
     "minmax(200px, 2.2fr)",
-    "minmax(64px, 0.5fr)",
-    "minmax(64px, 0.5fr)",
     "minmax(84px, 0.6fr)",
   ].filter(Boolean).join(" ");
   const rowStyle = { gridTemplateColumns: cols };
@@ -140,18 +102,12 @@ function FieldTable({ field, baseProbs }) {
         <span role="columnheader">Club</span>
         {hasRec ? <span role="columnheader">Record</span> : null}
         {hasPts ? <span role="columnheader">Pts</span> : null}
-        {hasState ? <span role="columnheader">State</span> : null}
-        {hasFans ? <span role="columnheader">Fans</span> : null}
         <span role="columnheader">Odds at #1</span>
-        <span role="columnheader">Top 2</span>
-        <span role="columnheader">Top 3</span>
         <span role="columnheader">Range</span>
       </div>
       {field.map((t) => {
         const row = baseProbs.get(t.rank) || [];
         const p1 = row[0] || 0;
-        const top2 = (row[0] || 0) + (row[1] || 0);
-        const top3 = top2 + (row[2] || 0);
         const { best, worst } = slotRange(row);
         return (
           <div key={t.rank} className={`lot2-field__row${t.is_user ? " is-user" : ""}`} role="row" style={rowStyle}>
@@ -178,29 +134,11 @@ function FieldTable({ field, baseProbs }) {
                 {t.record?.pts ?? "—"}
               </span>
             ) : null}
-            {hasState ? (
-              <span className={`lot2-field__state is-${t.team_state || "none"}`} role="cell">
-                {t.team_state_label || "—"}
-                {Number(t.points_back) > 0 ? <small>{t.points_back} pts out</small> : null}
-              </span>
-            ) : null}
-            {hasFans ? (
-              <span className="lot2-field__fans" role="cell">
-                {t.fan_mood || "—"}
-                {t.fan_confidence != null ? <small>{t.fan_confidence}/100</small> : null}
-              </span>
-            ) : null}
             <span className="lot2-field__odds" role="cell">
               <span className="lot2-meter" aria-hidden="true">
                 <span style={{ width: `${Math.min(100, p1 * 100 * 4.5)}%` }} />
               </span>
               <b>{pct(p1)}</b>
-            </span>
-            <span className="lot2-field__num" role="cell">
-              {pct(top2)}
-            </span>
-            <span className="lot2-field__num" role="cell">
-              {pct(top3)}
             </span>
             <span className="lot2-field__num" role="cell">
               {best && worst ? (best === worst ? `#${best}` : `#${best}–#${worst}`) : "—"}
@@ -212,13 +150,13 @@ function FieldTable({ field, baseProbs }) {
   );
 }
 
-function Intro({ field, baseProbs, prospects, draftYear, userRow, speed, onSpeed, onWatch, onViewAll, hasPicks }) {
+function Intro({ field, baseProbs, draftYear, userRow, speed, onSpeed, onWatch, onViewAll, hasPicks }) {
   const userProbs = userRow ? baseProbs.get(userRow.rank) || [] : [];
   const userRange = slotRange(userProbs);
   const favourite = field[0];
   const longest = [...field].reverse().find((t) => (baseProbs.get(t.rank) || [])[0] > 0);
   return (
-    <main className={`lot2-intro${prospects.length ? "" : " no-prize"}`}>
+    <main className="lot2-intro no-prize">
       <section className="lot2-hero">
         <div className="lot2-hero__year">{draftYear ? `${draftYear} NHL Draft` : "NHL Draft"}</div>
         <div className="lot2-hero__head" role="heading" aria-level={1}>
@@ -238,24 +176,6 @@ function Intro({ field, baseProbs, prospects, draftYear, userRow, speed, onSpeed
           </span>
         </div>
 
-        <dl className="lot2-glance">
-          <div>
-            <dt>Clubs in the draw</dt>
-            <dd>{field.length}</dd>
-          </div>
-          <div>
-            <dt>Balls drawn</dt>
-            <dd>2</dd>
-          </div>
-          <div>
-            <dt>Biggest possible jump</dt>
-            <dd>10</dd>
-          </div>
-          <div>
-            <dt>Possible draws</dt>
-            <dd>{field.length * Math.max(0, field.length - 1)}</dd>
-          </div>
-        </dl>
 
         {userRow ? (
           <div className="lot2-fate">
@@ -301,26 +221,6 @@ function Intro({ field, baseProbs, prospects, draftYear, userRow, speed, onSpeed
         <FieldTable field={field} baseProbs={baseProbs} />
       </section>
 
-      {prospects.length ? (
-      <aside className="lot2-intro__prize">
-        <div className="lot2-sect">
-          <span className="lot2-sect__head">The prize</span>
-          <span className="lot2-sect__note">Top of the class</span>
-        </div>
-        {prospects.length ? (
-          <ol className="lot2-prize">
-            {prospects.slice(0, 6).map((p) => (
-              <li key={p.id}>
-                <span className="lot2-prize__rank">{p.rank}</span>
-                <Prospect p={p} size={p.rank === 1 ? 84 : 60} />
-              </li>
-            ))}
-          </ol>
-        ) : (
-          null
-        )}
-      </aside>
-      ) : null}
     </main>
   );
 }
@@ -341,7 +241,6 @@ function Reveal({
   field,
   fieldByRank,
   outcomes,
-  prospects,
   speed,
   onSpeed,
   onSkip,
@@ -383,12 +282,11 @@ function Reveal({
   const userPending = userRow && !revealedRanks.has(userRow.rank);
   const userProbs = userRow ? probs.get(userRow.rank) || [] : [];
   const userRange = slotRange(userProbs);
-  const prospectAtSlot = prospects[slot - 1];
   const remaining = sequence.length - index;
 
   return (
     <main className={`lot2-reveal${isUser && opened ? " is-user-moment" : ""}`}>
-      <section className={`lot2-stage${prospectAtSlot ? " has-prospect" : ""}`}>
+      <section className="lot2-stage">
         <div className="lot2-stage__top">
           <span className="lot2-stage__count">
             Envelope {index + 1} of {sequence.length}
@@ -448,15 +346,6 @@ function Reveal({
           </div>
         ) : null}
 
-        {prospectAtSlot ? (
-          <div className="lot2-stage__prospect">
-            <Prospect
-              p={prospectAtSlot}
-              size={92}
-              label={`Best available on the board at #${slot}`}
-            />
-          </div>
-        ) : null}
       </section>
 
       <aside className="lot2-side">
@@ -559,7 +448,7 @@ function Reveal({
 
 /* ───────────────────────── Final order ───────────────────────── */
 
-function Results({ picks, fieldByRank, prospects, userRow }) {
+function Results({ picks, fieldByRank, userRow }) {
   const first = picks[0];
   const firstTeam = first ? fieldByRank.get(Number(first.original_rank) || 1) : null;
   const biggestFall = [...picks].sort((a, b) => Number(a.movement) - Number(b.movement))[0];
@@ -572,7 +461,7 @@ function Results({ picks, fieldByRank, prospects, userRow }) {
         : "";
 
   return (
-    <main className={`lot2-results${prospects.length ? "" : " no-pros"}`}>
+    <main className="lot2-results no-pros">
       <header className="lot2-results__top">
         <div>
           <div className="lot2-hero__year">Final lottery order</div>
@@ -596,7 +485,6 @@ function Results({ picks, fieldByRank, prospects, userRow }) {
                 : Number(userPick.movement) < 0
                   ? `, down ${Math.abs(userPick.movement)} from slot ${userPick.original_rank}.`
                   : ", right where you finished."}
-              {prospects[userPick.pick - 1] ? ` Best on the board there: ${prospects[userPick.pick - 1].name}.` : ""}
             </p>
           ) : null}
         </div>
@@ -606,7 +494,6 @@ function Results({ picks, fieldByRank, prospects, userRow }) {
         {picks.map((p) => {
           const t = fieldByRank.get(Number(p.original_rank) || p.pick) || {};
           const isUser = Boolean(t.is_user);
-          const pros = prospects[p.pick - 1];
           return (
             <article
               key={`${p.pick}-${p.team_id}`}
@@ -628,49 +515,15 @@ function Results({ picks, fieldByRank, prospects, userRow }) {
                 </div>
                 <div className="lot2-order__meta">
                   {p.is_traded && p.via_team_name ? `via ${p.via_team_name} · ` : ""}
-                  {formatRecord(t.record) ? `${formatRecord(t.record)} · ` : ""}
-                  slot {p.original_rank} · {t.odds ?? p.odds ?? 0}% draw odds
+                  {Number(p.movement) ? `from slot ${p.original_rank}` : "held slot"}
                 </div>
-                <div className="lot2-order__means">{lotteryMeaning({ ...t, movement: p.movement, pickRow: p }, p.pick)}</div>
               </div>
               <Move movement={p.movement} big />
-              <div className="lot2-order__pros">
-                {pros ? (
-                  <>
-                    <PlayerHeadshot
-                      player={{ ...pros, id: pros.id, name: pros.name, position: pros.position }}
-                      size="sm"
-                      preferPhoto
-                      showFlag={false}
-                      style={{ "--size": "48px" }}
-                    />
-                    <span>
-                      <span className="lot2-order__pname">{pros.name}</span>
-                      <span className="lot2-order__pmeta">
-                        {pros.position} · ranked #{pros.rank}
-                      </span>
-                    </span>
-                  </>
-                ) : null}
-              </div>
             </article>
           );
         })}
       </div>
 
-      {prospects.length ? (
-        <section className="lot2-class">
-          <div className="lot2-sect">
-            <span className="lot2-sect__head">Top of the class</span>
-            <span className="lot2-sect__note">Public rankings going into the combine</span>
-          </div>
-          <div className="lot2-class__strip">
-            {prospects.slice(0, 8).map((p) => (
-              <Prospect key={p.id} p={p} size={72} />
-            ))}
-          </div>
-        </section>
-      ) : null}
     </main>
   );
 }
@@ -687,7 +540,6 @@ export default function DraftLotteryNight({ franchiseState = {}, eventData = {},
   const fieldByRank = useMemo(() => new Map(field.map((t) => [t.rank, t])), [field]);
   const outcomes = useMemo(() => enumerateLotteryOutcomes(field.map((t) => t.odds)), [field]);
   const baseProbs = useMemo(() => slotProbabilities(outcomes, field.length).probs, [outcomes, field.length]);
-  const prospects = useMemo(() => normalizeProspects(raw), [raw]);
   const userRow = field.find((t) => t.is_user) || null;
   const draftYear = draftYearOf(franchiseState, raw);
 
@@ -762,7 +614,6 @@ export default function DraftLotteryNight({ franchiseState = {}, eventData = {},
         <Intro
           field={field}
           baseProbs={baseProbs}
-          prospects={prospects}
           draftYear={draftYear}
           userRow={userRow}
           speed={speed}
@@ -781,7 +632,6 @@ export default function DraftLotteryNight({ franchiseState = {}, eventData = {},
           field={field}
           fieldByRank={fieldByRank}
           outcomes={outcomes}
-          prospects={prospects}
           speed={speed}
           onSpeed={setSpeed}
           onSkip={skipToResults}
@@ -789,7 +639,7 @@ export default function DraftLotteryNight({ franchiseState = {}, eventData = {},
       ) : null}
 
       {stage === "results" && picks.length ? (
-        <Results picks={picks} fieldByRank={fieldByRank} prospects={prospects} userRow={userRow} />
+        <Results picks={picks} fieldByRank={fieldByRank} userRow={userRow} />
       ) : null}
 
       {stage !== "intro" && !picks.length ? (

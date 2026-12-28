@@ -44,6 +44,101 @@ INJURY_SEVERITY_KEY = "_world_injury_severity"
 INJURY_ORIGINAL_GAMES_KEY = "_world_injury_original_games"
 INJURY_LAST_LOG_KEY = "_world_injury_last_log"
 INJURY_DAY_TO_DAY_KEY = "_world_day_to_day"
+INJURY_CAUSE_KEY = "_world_injury_cause"
+
+# (diagnosis, how it happens, team games missed, weight, who: S skater / G goalie / A anyone)
+_HIT = ("took a big hit along the boards{vs}", "was caught with a heavy open-ice hit{vs}")
+_BLOCK = ("blocked a shot{vs}",)
+_FALL = ("went hard into the end boards{vs}", "got tangled up and fell awkwardly{vs}")
+_STRIDE = ("pulled up on a rush{vs}", "felt it grab in a race for the puck{vs}")
+_KNEE = ("was hit knee on knee{vs}", "had his leg fallen on in front of the net{vs}")
+_CREASE = ("was run into in his crease{vs}",)
+_SPLIT = ("stretched for a save{vs}", "went post to post and stayed down{vs}")
+DIAGNOSES: Dict[str, Tuple[Tuple[str, Tuple[str, ...], Tuple[int, int], float, str], ...]] = {
+    "minor": (
+        ("Bruised foot", _BLOCK, (1, 4), 1.3, "S"),
+        ("Bruised hand", ("was slashed on the hand{vs}",), (1, 4), 1.0, "S"),
+        ("Bruised shoulder", _HIT, (1, 5), 1.1, "S"),
+        ("Bruised ribs", _HIT, (2, 5), 0.8, "S"),
+        ("Tweaked groin", _STRIDE, (1, 5), 1.0, "S"),
+        ("Charley horse", _KNEE, (1, 3), 0.8, "S"),
+        ("Facial cut", ("took a high stick{vs}", "was hit by a deflected puck{vs}"), (1, 2), 0.7, "S"),
+        ("Stiff back", ("felt his back tighten up{vs}",), (1, 4), 0.8, "A"),
+        ("Illness", ("came down sick",), (1, 2), 0.7, "A"),
+        ("Tweaked groin", _SPLIT, (1, 5), 1.4, "G"),
+        ("Bruised collarbone", ("took a hard shot up high{vs}",), (1, 3), 0.9, "G"),
+    ),
+    "moderate": (
+        ("Concussion", _HIT, (5, 14), 1.0, "S"),
+        ("Sprained knee (MCL)", _KNEE, (8, 18), 1.0, "S"),
+        ("Groin strain", _STRIDE, (5, 12), 1.1, "S"),
+        ("High ankle sprain", _FALL, (9, 18), 0.8, "S"),
+        ("Broken finger", ("was slashed on the hand{vs}",) + _BLOCK, (6, 13), 0.9, "S"),
+        ("Separated shoulder", _HIT + _FALL, (8, 18), 0.8, "S"),
+        ("Hamstring strain", _STRIDE, (5, 12), 0.8, "S"),
+        ("Groin strain", _SPLIT, (6, 14), 1.3, "G"),
+        ("Hip strain", _SPLIT, (7, 16), 1.0, "G"),
+        ("Concussion", _CREASE, (5, 14), 0.6, "G"),
+    ),
+    "major": (
+        ("Broken foot", _BLOCK, (19, 28), 1.2, "S"),
+        ("Broken wrist", _FALL, (20, 32), 1.0, "S"),
+        ("Broken collarbone", _HIT, (20, 30), 0.9, "S"),
+        ("Torn MCL", _KNEE, (22, 36), 0.9, "S"),
+        ("Broken ankle", _BLOCK + _FALL, (26, 42), 0.6, "S"),
+        ("Torn shoulder labrum", _HIT, (32, 52), 0.4, "S"),
+        ("Torn ACL", _KNEE, (50, 70), 0.3, "S"),
+        ("Torn hip labrum", _SPLIT, (28, 48), 0.8, "G"),
+        ("Torn MCL", _SPLIT + _CREASE, (22, 36), 1.0, "G"),
+    ),
+}
+
+
+_PARTS = (("head", ("concussion", "facial")), ("shoulder", ("shoulder", "collarbone")), ("hand", ("hand", "finger", "wrist")), ("ribs", ("rib",)), ("back", ("back",)),
+          ("hip", ("hip", "groin")), ("leg", ("hamstring", "charley")), ("knee", ("knee", "mcl", "acl")), ("foot", ("foot", "ankle")))
+
+
+def body_part(label: Any) -> str:
+    low = str(label or "").lower()
+    return next((part for part, words in _PARTS if any(w in low for w in words)), "")
+
+
+def _play_hurt_night(player: Any, rng: Any) -> bool:
+    """One game for a man playing hurt (services.medical_room set the odds). True when he made it worse."""
+    plan = getattr(player, "_med", None)
+    if not isinstance(plan, dict) or plan.get("plan") != "hurt" or plan.get("end") or is_world_injured(player) or getattr(player, "_recently_scratched", False):
+        return False
+    plan["left"] = int(plan["left"]) - 1
+    if rng.random() < float(plan["risk"]):
+        plan["end"] = "worse"
+        player._hurt_edge = 0.0
+        _set_player_injured(player, plan["tier"], int(plan["back"]), label=plan["label"], cause="was playing hurt and made it worse")
+        return True
+    if plan["left"] <= 0:
+        plan["end"] = "fine"
+        player._hurt_edge = 0.0
+    return False
+
+
+def _is_goalie(player: Any) -> bool:
+    pos = getattr(player, "position", None) or getattr(getattr(player, "identity", None), "position", None) or ""
+    name = str(getattr(pos, "value", pos) or "").upper().split(".")[-1]
+    return name in {"G", "GK", "GOALIE", "GOALTENDER"}
+
+
+def _pick_diagnosis(player: Any, tier: str, rng: Any, *, practice: bool, opponent: str) -> Tuple[str, str, Tuple[int, int]]:
+    """What is wrong, how it happened, and how long that injury keeps a player out."""
+    who = ("G", "A") if _is_goalie(player) else ("S", "A")
+    rows = [r for r in DIAGNOSES[tier] if r[4] in who]
+    weak = getattr(player, "_weak_spot", None)
+    if isinstance(weak, dict) and rng.random() < 0.5:
+        rows = [r for r in rows if body_part(r[0]) == weak.get("part")] or rows
+    label, causes, span, _w, _who = rng.choices(rows, weights=[r[3] for r in rows], k=1)[0]
+    if practice and label != "Illness":
+        cause = "was hurt in practice"
+    else:
+        cause = rng.choice(list(causes)).replace("{vs}", f" against {opponent}" if opponent else "")
+    return label, cause, span
 
 
 # ---------------------------------------------------------------------------
@@ -420,12 +515,8 @@ def _injury_probability(player: Any, chaos_index: float, low_intensity: bool) ->
     return _clamp(p_inj, 0.001, 0.090)
 
 
-def _roll_tier(player: Any, rng: Any, chaos_index: float) -> Tuple[str, int]:
-    """
-    Roll injury tier and base games missed.
-
-    Games returned are TEAM GAMES missed.
-    """
+def _roll_tier(player: Any, rng: Any, chaos_index: float) -> str:
+    """Roll how bad it is. The diagnosis then says how many team games he misses."""
     fatigue = _safe_float(world_fatigue.get_fatigue(player), 0.0)
     durability = _clamp(world_durability.get_durability(player), 0.0, 1.0)
     chaos = _clamp(float(chaos_index), 0.05, 1.0)
@@ -439,21 +530,15 @@ def _roll_tier(player: Any, rng: Any, chaos_index: float) -> Tuple[str, int]:
         + 0.05 * (1.0 - durability)
     )
 
-    minor_cut = 0.68 - severity_push
-    moderate_cut = 0.93 - severity_push * 0.5
+    # About one long injury (a month and a half or more) per club every two seasons.
+    minor_cut = 0.80 - severity_push * 0.6
+    moderate_cut = 0.957 - severity_push * 0.2
 
     if roll < minor_cut:
-        tier = "minor"
-        games = rng.randint(1, 4)
-    elif roll < moderate_cut:
-        tier = "moderate"
-        games = rng.randint(5, 18)
-    else:
-        tier = "major"
-        games = rng.randint(20, 55)
-
-    games = _apply_duration_modifiers(player, tier, games, chaos_index)
-    return tier, games
+        return "minor"
+    if roll < moderate_cut:
+        return "moderate"
+    return "major"
 
 
 def _apply_duration_modifiers(player: Any, tier: str, base_games: int, chaos_index: float) -> int:
@@ -489,7 +574,10 @@ def _apply_duration_modifiers(player: Any, tier: str, base_games: int, chaos_ind
     elif 0 < age <= 22:
         age_mult = 0.96
 
-    games = int(round(float(base_games) * durability_mult * fatigue_mult * chaos_mult * age_mult))
+    # The club's medical room (services.club_building stamps it on the roster).
+    medical = _clamp(_safe_float(getattr(player, "_medical_mult", 1.0), 1.0), 0.85, 1.15)
+
+    games = int(round(float(base_games) * durability_mult * fatigue_mult * chaos_mult * age_mult * medical))
 
     if tier == "minor":
         return max(1, min(games, 6))
@@ -510,6 +598,7 @@ def _set_player_injured(
     *,
     source: str = "game",
     label: Optional[str] = None,
+    cause: str = "",
 ) -> None:
     """
     Apply injury state to a player.
@@ -525,6 +614,7 @@ def _set_player_injured(
     setattr(player, INJURY_SOURCE_KEY, source)
     setattr(player, INJURY_SEVERITY_KEY, _tier_severity(tier))
     setattr(player, INJURY_LABEL_KEY, label or _tier_human_label(tier))
+    setattr(player, INJURY_CAUSE_KEY, str(cause or ""))
     setattr(player, INJURY_DAY_TO_DAY_KEY, tier == "minor")
 
     cnt = injury_event_count(player) + 1
@@ -537,6 +627,8 @@ def _set_player_injured(
         "player_name": _player_label(player),
         "tier": tier,
         "tier_label": _tier_human_label(tier),
+        "label": label or _tier_human_label(tier),
+        "cause": str(cause or ""),
         "games": games,
         "games_remaining": games,
         "source": source,
@@ -569,6 +661,7 @@ def clear_injury(player: Any) -> None:
     setattr(player, GAMES_KEY, 0)
     setattr(player, TIER_KEY, None)
     setattr(player, INJURY_LABEL_KEY, None)
+    setattr(player, INJURY_CAUSE_KEY, None)
     setattr(player, INJURY_SOURCE_KEY, None)
     setattr(player, INJURY_SEVERITY_KEY, None)
     setattr(player, INJURY_ORIGINAL_GAMES_KEY, 0)
@@ -661,6 +754,7 @@ def maybe_injure_roster_subset(
     *,
     low_intensity: bool = False,
     rate_mult: float = 1.0,
+    opponent: str = "",
 ) -> List[Tuple[str, str, int, str]]:
     """
     Potentially injure a subset of a team's roster.
@@ -670,19 +764,25 @@ def maybe_injure_roster_subset(
 
     This return shape is preserved for existing backend/frontend logging.
     """
+    out: List[Tuple[str, str, int, str]] = []
+    if not low_intensity:
+        for player in list(getattr(team, "roster", None) or []):
+            if _play_hurt_night(player, rng):
+                out.append((_player_label(player), injury_tier(player) or "moderate", injury_games_remaining(player), _player_id(player)))
+
     roster = [
         player
         for player in (getattr(team, "roster", None) or [])
         if not getattr(player, "retired", False)
         and _healthy_enough(player)
+        # A man who sat in the press box can't be hurt in the game.
+        and (low_intensity or not getattr(player, "_recently_scratched", False))
     ]
 
     if not roster:
-        return []
+        return out
 
     rng.shuffle(roster)
-
-    out: List[Tuple[str, str, int, str]] = []
 
     checks = max(0, min(int(max_checks), len(roster)))
 
@@ -696,16 +796,24 @@ def maybe_injure_roster_subset(
         except Exception:
             pass
 
+        if isinstance(getattr(player, "_weak_spot", None), dict):
+            p_inj *= 1.35      # a long injury that never got an operation
+
         if rng.random() >= p_inj:
             continue
 
-        tier, games = _roll_tier(player, rng, chaos_index)
+        tier = _roll_tier(player, rng, chaos_index)
+        diagnosis, cause, (low, high) = _pick_diagnosis(player, tier, rng, practice=low_intensity, opponent=opponent)
+        games = _apply_duration_modifiers(player, tier, rng.randint(low, high), chaos_index)
+        games = max(low, min(games, high + max(1, high // 8)))
 
         _set_player_injured(
             player,
             tier,
             games,
             source="game_low_intensity" if low_intensity else "game",
+            label=diagnosis,
+            cause=cause,
         )
 
         out.append(

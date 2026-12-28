@@ -385,6 +385,47 @@ def test_acceptance_matrix_ntc_blocks():
     assert any("ntc" in r.lower() or "no-trade" in r.lower() for r in ev.get("rejection_reasons") or [])
 
 
+def test_destination_meeting_consent(monkeypatch):
+    from services import trade_service
+    from app.sim_engine.trades import clause_consent as clauses
+
+    session = SimpleNamespace(user_team_id="AAA", ntc_waivers={}, calendar_cursor=0,
+                              calendar=[{"iso": "2026-11-02"}], season_calendar_year=2026)
+    teams = {"AAA": _team("AAA", [_player("a", nmc=True), _player("m", mntc=2, approved=["BBB"])]),
+             "BBB": _team("BBB", [_player("b", ntc=True)]), "CCC": _team("CCC")}
+    monkeypatch.setattr(trade_service, "_trade_context", lambda s: {
+        "team_by_id": teams, "ntc_waivers": s.ntc_waivers,
+        "clause_window_key": clauses.waiver_window(s)["key"]})
+
+    def check(pid, src="AAA", dest="BBB", preview=True):
+        return trade_service.request_ntc_waiver(session, player_id=pid, source_team_id=src,
+                                                destination_team_id=dest, preview=preview)
+
+    assert check("a")["can_request"]
+    assert check("m")["accepted"] and not check("m")["waived"]
+    assert check("m", dest="CCC")["can_request"]
+    assert not session.ntc_waivers and not clauses.consent_revision(session)
+    monkeypatch.setattr(clauses, "_ask_roll", lambda: 0.0)
+    assert check("a", preview=False)["accepted"]
+    assert check("a")["waived"]
+    assert not check("a", dest="CCC")["accepted"]
+    teams["CCC"].roster.append(_player("c"))
+    package = normalize_trade_package({
+        "CCC": [{"type": "player", "id": "m", "team": "AAA", "ntc_waived": True}],
+        "AAA": [{"type": "player", "id": "c", "team": "CCC"}],
+    }, team_by_id=teams)
+    league = _league(list(teams.values()))
+    ctx = trade_service._trade_context(session)
+    assert not validate_trade_rules(package, league, teams, context=ctx)["ok"]
+    assert check("m", dest="CCC", preview=False)["accepted"]
+    assert validate_trade_rules(package, league, teams, context=ctx)["ok"]
+    monkeypatch.setattr(clauses, "_ask_roll", lambda: 0.999)
+    assert not check("b", "BBB", "AAA", False)["accepted"]
+    declined = check("b", "BBB", "AAA")
+    assert not declined["can_request"] and declined["reask_after_label"]
+    assert [p.id for p in teams["AAA"].roster] == ["a", "m"]
+
+
 def test_ntc_waive_allows_trade_with_value_penalty():
     from app.sim_engine.trades.trade_rules import evaluate_ntc_waiver_request, validate_trade_rules
     from app.sim_engine.trades.trade_asset import normalize_trade_package

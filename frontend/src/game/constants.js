@@ -36,6 +36,7 @@ export const SCREENS = {
   SIM_TRACKER: "sim_tracker",
   DEADLINE_DAY: "deadline_day",
   SEASON_HUB: "season_hub",
+  NEGOTIATIONS: "negotiations",
 };
 
 /** Hub left-rail entries (controller order). */

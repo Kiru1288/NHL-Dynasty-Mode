@@ -1238,7 +1238,7 @@ def _team_abbr(team: Any, tid: str) -> str:
         "los angeles kings": "LAK",
         "minnesota wild": "MIN",
         "montreal canadiens": "MTL",
-        "montr├⌐al canadiens": "MTL",
+        "montréal canadiens": "MTL",
         "nashville predators": "NSH",
         "new jersey devils": "NJD",
         "new york islanders": "NYI",
@@ -1315,7 +1315,7 @@ def _is_canadian_franchise_team(team: Any) -> bool:
     if team is None:
         return False
     city = _city_lower(team)
-    hints = ("toronto", "montr├⌐al", "montreal", "ottawa", "winnipeg", "edmonton", "calgary", "vancouver")
+    hints = ("toronto", "montréal", "montreal", "ottawa", "winnipeg", "edmonton", "calgary", "vancouver")
     if any(h in city for h in hints):
         return True
     nm = str(getattr(team, "name", "") or "").lower()
@@ -1533,12 +1533,12 @@ _LEAGUE_DISPLAY_BY_CODE: Dict[str, str] = {
     "CHL_QMJHL": "QMJHL",
     "USHL": "USHL",
     "NCAA": "NCAA",
-    "EU_J_SHL": "SHL",
-    "EU_J_LIIGA": "Liiga",
-    "EU_J_DEL": "DEL",
-    "EU_J_SWISS": "NLA",
-    "EU_J_CZ": "Czechia",
-    "EU_J_SK": "Slovakia",
+    "EU_J_SHL": "Sweden J20",
+    "EU_J_LIIGA": "Finland U20",
+    "EU_J_DEL": "Germany U20",
+    "EU_J_SWISS": "Swiss U20",
+    "EU_J_CZ": "Czechia U20",
+    "EU_J_SK": "Slovakia U20",
     "EU_J_KHL_JR": "MHL",
     "EU_J_NOR": "Norway",
     "EU_J_DEN": "Denmark",
@@ -1549,6 +1549,9 @@ _LEAGUE_DISPLAY_BY_CODE: Dict[str, str] = {
     "QMJHL": "QMJHL",
     "SHL": "SHL",
     "LIIGA": "Liiga",
+    "CZE": "Czech Extraliga",
+    "SVK": "Slovak Extraliga",
+    "EUROPE_PRO": "Europe Pro",
 }
 
 
@@ -1608,6 +1611,9 @@ def _attach_prospect_context_to_row(
     )
     if not lc and isinstance(asg, dict):
         lc = str(asg.get("league_code") or "")
+    mens = getattr(p, "_mens_league", None)
+    if mens and lc.upper().startswith("EU_J"):
+        lc, ln = str(mens), ""
 
     pool = str(getattr(p, "pool_context", "") or "").lower()
     is_junior = (
@@ -1953,7 +1959,7 @@ def build_draft_class_rankings(session: FranchiseSession, sim: Any) -> Dict[str,
         )
     return {
         "entries": entries,
-        "subtitle": f"Draft-age (≤20) in dev leagues ┬╖ showing {len(entries)}",
+        "subtitle": f"Draft-age (≤20) in dev leagues · showing {len(entries)}",
         "total": len(prospects),
     }
 def snapshot_draft_rank_prev(session: FranchiseSession, sim: Any) -> None:
@@ -2049,6 +2055,7 @@ def _normalize_storyline_payload(raw: Dict[str, Any]) -> Dict[str, Any]:
         "team_name",
         "evidence",
         "requires_action",
+        "news_only",
         "status",
         "source",
         "heat",
@@ -2514,13 +2521,13 @@ def _box_stamp_extras(session: Any, gid: str, hid: str, aid: str, lines: Dict[st
         tw = sum(float(r[toi_i] or 0) for _p, r, _f in t) or 1.0
         return sum(f * float(r[toi_i] or 0) for _p, r, f in t) / tw
 
-    p_home = 0.5 + (_skill(hid) - _skill(aid)) * 0.004 + rng.gauss(0.0, 0.05)
+    p_home = 0.5 + (_skill(hid) - _skill(aid)) * 0.006 + rng.gauss(0.0, 0.05)
     p_home = min(0.72, max(0.28, p_home))
     h_wins = int(round(n * p_home))
     for tid, wins in ((hid, h_wins), (aid, n - h_wins)):
         t = takers[tid]
         draws = _split(n, [float(r[toi_i] or 0) for _p, r, _f in t])
-        won = _split(wins, [d * max(5.0, f) ** 2 for d, (_p, _r, f) in zip(draws, t)], caps=draws)
+        won = _split(wins, [d * max(5.0, f) ** 0.9 for d, (_p, _r, f) in zip(draws, t)], caps=draws)
         for (pid, row, _f), d, w in zip(t, draws, won):
             row[_BOX_IDX["fow"]] = w
             row[_BOX_IDX["fol"]] = d - w
@@ -2619,10 +2626,21 @@ def store_compact_box_score(session: Any, box: Dict[str, Any], lines: Optional[D
     lines = dict(lines or {})
     people = bucket["people"]
     ledger = getattr(session, "player_season_stats", None) or {}
+    dressed: Optional[Dict[str, Any]] = None
     for pid in lines:
-        if pid not in people:
+        if pid not in people or people[pid][0] == "Player":
             row = ledger.get(pid) or {}
-            people[pid] = [str(row.get("name") or "Player"), str(row.get("position") or "")]
+            name, pos = str(row.get("name") or ""), str(row.get("position") or "")
+            if not name or not pos:
+                # His first game of the year came in the playoffs: no season row yet, so ask the clubs.
+                if dressed is None:
+                    dressed = {str(getattr(p, "id", None) or getattr(p, "player_id", "")): p for t in (hid, aid)
+                               for a in ("roster", "ahl_roster") for p in list(getattr((getattr(session, "team_by_id", None) or {}).get(t), a, None) or [])}
+                man = dressed.get(pid)
+                raw = getattr(man, "position", None) or getattr(getattr(man, "identity", None), "position", "")
+                name = name or str(getattr(man, "name", "") or getattr(getattr(man, "identity", None), "name", "") or "")
+                pos = pos or str(getattr(raw, "value", raw) or "")
+            people[pid] = [name or "Player", pos]
     scope = str(box.get("stat_scope") or "regular_season")
     if goals and lines and not any(int(gl[0] or 0) > 0 for gl in goals):
         # Untimed light goals: rebuild a timed timeline from the same ledger deltas.
@@ -2678,6 +2696,7 @@ def store_compact_box_score(session: Any, box: Dict[str, Any], lines: Optional[D
         "xg": [round(float(box.get("home_xgf", 0) or 0), 2), round(float(box.get("away_xgf", 0) or 0), 2)],
         "goals": goals,
         "lines": lines,
+        "fights": [f for f in list(box.get("fights") or []) if isinstance(f, dict)],
         "gwg": gwg,
         "stars": _box_three_stars(lines, gwg),
         "ice": [
@@ -2685,10 +2704,15 @@ def store_compact_box_score(session: Any, box: Dict[str, Any], lines: Optional[D
             _unit_ice_minutes(box.get("home_unit_toi")),
         ],
     }
+    fresh = gid not in bucket["games"]
     bucket["games"][gid] = compact
     pidx = bucket["players"]
     for pid in lines:
-        pidx.setdefault(pid, []).append(gid)
+        if fresh or gid not in pidx.get(pid, []):
+            pidx.setdefault(pid, []).append(gid)
+    if fresh and lines:
+        from .special_teams_roles import record_game
+        record_game(session, compact, {str(pid): _box_line_dict(row) for pid, row in lines.items()})
     return compact
 
 
@@ -2969,6 +2993,7 @@ def _player_game_row(compact: Dict[str, Any], pid: str) -> Optional[Dict[str, An
         "date": compact.get("iso"),
         "scope": compact.get("scope"),
         "home": home,
+        "team_id": d["team_id"], "team_name": compact.get("hn" if home else "an") or d["team_id"],
         "opp_id": str(compact.get("away") if home else compact.get("home")),
         "opp_name": str(compact.get("an") if home else compact.get("hn")),
         "result": f"{res} {gf}-{ga}{suffix}",
@@ -3051,6 +3076,57 @@ def _game_log_totals(rows: List[Dict[str, Any]], goalie: bool) -> Dict[str, Any]
     return t
 
 
+def _dossier_record(session, pid, book, goalie):
+    """Use the game-day club, never the player's current club, for historical stats."""
+    from .special_teams_roles import book as role_book, profiles
+
+    splits = []
+    for year in reversed(book.get("order") or []):
+        season = book["seasons"].get(str(year)) or {}
+        groups = {}
+        for gid in dict.fromkeys((season.get("players") or {}).get(pid) or []):
+            game = season["games"].get(gid)
+            row = _player_game_row(game, pid) if game else None
+            if row and row["toi_sec"] > 0:
+                groups.setdefault((row["scope"] or "regular_season", row["team_id"]), []).append(row)
+        for (scope, tid), games in groups.items():
+            games.sort(key=lambda g: g["date"] or "")
+            totals = _game_log_totals(games, goalie or any(g.get("goalie") for g in games))
+            splits.append(dict(totals, year=year, scope=scope, team=games[0]["team_name"], team_id=tid,
+                               first=games[0]["date"], last=games[-1]["date"]))
+    teams = getattr(session, "team_by_id", None) or {}
+    def club(tid):
+        return str(getattr(teams.get(str(tid)), "name", None) or tid or "Unknown club")
+    trades = []
+    seen = set()
+    league = getattr(getattr(session, "sim", None), "league", None) or getattr(session, "league", None)
+    archive = (getattr(session, "legacy", None) or {}).get("trades") or {}
+    for deal in list(getattr(league, "trade_history", None) or []) + list(archive.values()):
+        if not isinstance(deal, dict) or not deal.get("accepted", True):
+            continue
+        for item in deal.get("moved_players") or deal.get("players") or []:
+            move = item if isinstance(item, dict) else {"player_id": item}
+            if str(move.get("player_id") or move.get("asset_id")) != pid:
+                continue
+            date = str(deal.get("calendar_iso") or deal.get("iso") or deal.get("season_year") or deal.get("season") or "")
+            src = club(move.get("source_team_id") or move.get("from_team_id"))
+            dest = club(move.get("acquiring_team_id") or move.get("to_team_id"))
+            key = deal.get("trade_id") or (date, src, dest)
+            if key not in seen:
+                trades.append({"date": date, "from": src, "to": dest, "headline": deal.get("headline")})
+                seen.add(key)
+    roles = {}
+    for team in teams.values():
+        if any(str(getattr(p, "id", "")) == pid for p in getattr(team, "roster", []) or []):
+            roles = profiles(session, team).get(pid, {})
+            break
+    moves = (getattr(session, "dossier_roster_moves", None) or {}).get(pid, [])
+    return {"team_splits": splits, "special_teams": roles,
+            "morale_history": role_book(session).get(pid, {}).get("history", []),
+            "trade_history": sorted(trades, key=lambda x: x["date"], reverse=True),
+            "roster_history": [dict(move, team=club(move["team"])) for move in reversed(moves)]}
+
+
 def get_player_game_log_payload(session: Any, player_id: str, season: Optional[int] = None) -> Dict[str, Any]:
     """One player's per-game lines for a stored season, totals by scope, ledger analytics and WJC history."""
     pid = str(player_id or "").strip()
@@ -3059,6 +3135,9 @@ def get_player_game_log_payload(session: Any, player_id: str, season: Optional[i
     want = int(season) if season else (seasons[-1] if seasons else int(getattr(session, "season_calendar_year", 0) or 0))
     bucket = (book.get("seasons") or {}).get(str(want)) or {}
     games = bucket.get("games") or {}
+    if pid.startswith("NHL_") and pid[4:].isdigit() and pid not in (bucket.get("players") or {}):
+        if pid[4:] in (bucket.get("players") or {}) or pid[4:] in (getattr(session, "universe_players", None) or {}):
+            pid = pid[4:]
     rows: List[Dict[str, Any]] = []
     for gid in (bucket.get("players") or {}).get(pid) or []:
         g = games.get(gid)
@@ -3096,8 +3175,117 @@ def get_player_game_log_payload(session: Any, player_id: str, season: Optional[i
         "games": rows,
         "totals": totals,
         "season_ledger": ledger_out,
+        "record": _dossier_record(session, pid, book, goalie),
         "wjc": wjc,
     }
+
+
+TREND_GAMES = 20  # newest games sent per club and player; season sums cover the rest
+
+
+def get_trends_payload(session: Any, scope: str = "regular_season") -> Dict[str, Any]:
+    """Game-by-game form for every club and player this season, read from the stored box scores.
+
+    Arrays are oldest to newest and hold the last TREND_GAMES games. ``season`` sums cover
+    every game, so a screen can compare any recent stretch with what came before it."""
+    book = getattr(session, "box_score_book", None) or {}
+    year = int(getattr(session, "season_calendar_year", 0) or 0)
+    bucket = (book.get("seasons") or {}).get(str(year)) or {}
+    want_po = str(scope or "") == "playoffs"
+    games = [g for g in (bucket.get("games") or {}).values()
+             if isinstance(g, dict) and ("playoff" in str(g.get("scope") or "regular_season")) == want_po
+             and str(g.get("scope") or "regular_season") not in ("preseason", "exhibition")]
+    games.sort(key=lambda g: (str(g.get("iso") or ""), int(g.get("day") or 0), str(g.get("id") or "")))
+    stamp = (year, want_po, len(games), int(getattr(session, "_stats_revision", 0) or 0))
+    cached = getattr(session, "_trends_cache", None)
+    if isinstance(cached, dict) and cached.get("stamp") == stamp:
+        return cached["payload"]
+
+    teams: Dict[str, List[Dict[str, Any]]] = {}
+    skaters: Dict[str, Dict[str, Any]] = {}
+    goalies: Dict[str, Dict[str, Any]] = {}
+    ix = _BOX_IDX
+
+    def num(row: List[Any], key: str) -> float:
+        i = ix[key]
+        try:
+            return float(row[i] or 0) if i < len(row) else 0.0
+        except (TypeError, ValueError):
+            return 0.0
+
+    for g in games:
+        hid, aid = str(g.get("home") or ""), str(g.get("away") or "")
+        hg, ag = int(g.get("hg") or 0), int(g.get("ag") or 0)
+        home_won = str(g.get("sow")) == hid if g.get("so") and g.get("sow") else hg > ag
+        extra = bool(g.get("ot") or g.get("so"))
+        shots = [sum(x or []) for x in (g.get("shots") or [[], []])]
+        pp = g.get("pp") or [[0, 0], [0, 0]]
+        cf = g.get("cf") or [0, 0]
+        xg = g.get("xg") or [0, 0]
+        for me, them, i in ((hid, aid, 0), (aid, hid, 1)):
+            o = 1 - i
+            won = home_won if i == 0 else not home_won
+            teams.setdefault(me, []).append({
+                "id": g.get("id"), "date": g.get("iso"), "opp": them, "home": i == 0,
+                "r": "W" if won else "OTL" if extra else "L", "x": "SO" if g.get("so") else "OT" if g.get("ot") else "",
+                "gf": (hg, ag)[i], "ga": (hg, ag)[o], "sf": shots[i], "sa": shots[o],
+                "ppg": int(pp[i][0] or 0), "ppo": int(pp[i][1] or 0), "pkga": int(pp[o][0] or 0), "pko": int(pp[o][1] or 0),
+                "cf": float(cf[i] or 0), "ca": float(cf[o] or 0), "xgf": float(xg[i] or 0), "xga": float(xg[o] or 0),
+            })
+        for pid, row in (g.get("lines") or {}).items():
+            if not row or num(row, "toi_sec") <= 0:
+                continue
+            if num(row, "shots_against") > 0:
+                d = goalies.setdefault(str(pid), {"tid": "", "gp": 0, "SA": 0, "GA": 0, "sa": [], "ga": [], "r": []})
+                sa, ga = int(num(row, "shots_against")), int(num(row, "ga"))
+                d["tid"] = str(row[0]); d["gp"] += 1; d["SA"] += sa; d["GA"] += ga
+                d["sa"].append(sa); d["ga"].append(ga)
+                d["r"].append("W" if num(row, "w") else "OTL" if num(row, "otl") else "L" if num(row, "l") else "")
+                continue
+            d = skaters.setdefault(str(pid), {"tid": "", "gp": 0, "G": 0, "A": 0, "S": 0, "T": 0.0, "X": 0.0,
+                                              "g": [], "a": [], "s": [], "t": [], "x": [], "streak": 0, "drought": 0})
+            gg, aa, ss = int(num(row, "g")), int(num(row, "a")), int(num(row, "sog"))
+            tt, xx = round(num(row, "toi_sec") / 60.0, 1), round(num(row, "ixg"), 2)
+            d["tid"] = str(row[0]); d["gp"] += 1; d["G"] += gg; d["A"] += aa; d["S"] += ss; d["T"] += tt; d["X"] += xx
+            for k, v in (("g", gg), ("a", aa), ("s", ss), ("t", tt), ("x", xx)):
+                d[k].append(v)
+            d["streak"] = d["streak"] + 1 if gg + aa else 0      # games in a row with a point
+            d["drought"] = 0 if gg else d["drought"] + 1         # games since his last goal
+
+    people = bucket.get("people") or {}
+    for store, keys in ((skaters, ("g", "a", "s", "t", "x")), (goalies, ("sa", "ga", "r"))):
+        for pid, d in store.items():
+            for k in keys:
+                d[k] = d[k][-TREND_GAMES:]
+            who = people.get(pid) or ["Player", ""]
+            d["name"], d["pos"] = str(who[0]), str(who[1] if len(who) > 1 else "")
+            for k in ("T", "X"):
+                if k in d:
+                    d[k] = round(d[k], 1)
+
+    club = getattr(session, "team_by_id", None) or {}
+    out_teams = {}
+    sums = ("gf", "ga", "sf", "sa", "ppg", "ppo", "pkga", "pko", "cf", "ca", "xgf", "xga")
+    for tid, rows in teams.items():
+        t = club.get(tid)
+        streak = 0
+        for r in reversed(rows):
+            if r["r"] != rows[-1]["r"]:
+                break
+            streak += 1
+        season = {k: round(sum(r[k] for r in rows), 2) for k in sums}
+        season.update({"gp": len(rows), "W": sum(r["r"] == "W" for r in rows), "L": sum(r["r"] == "L" for r in rows),
+                       "OTL": sum(r["r"] == "OTL" for r in rows)})
+        out_teams[tid] = {"id": tid, "name": f"{getattr(t, 'city', '') or ''} {getattr(t, 'name', '') or ''}".strip() or tid,
+                          "short": str(getattr(t, "name", "") or tid), "season": season,
+                          "streak": [rows[-1]["r"], streak], "games": rows[-TREND_GAMES:]}
+    payload = {"season": year, "scope": "playoffs" if want_po else "regular_season", "games": len(games),
+               "user_team_id": str(getattr(session, "user_team_id", "") or ""), "teams": out_teams, "skaters": skaters, "goalies": goalies}
+    try:
+        session._trends_cache = {"stamp": stamp, "payload": payload}
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
+    return payload
 
 
 from app.sim_engine.engine import _BOX_LINE_KEYS as _ENGINE_BOX_LINE_KEYS

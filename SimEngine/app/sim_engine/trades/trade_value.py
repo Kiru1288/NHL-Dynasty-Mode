@@ -32,7 +32,7 @@ logger = logging.getLogger(__name__)
 
 # Bump when the talent curve / depth-star spread changes so Trade Hub caches rebuild
 # without requiring a new franchise save.
-TRADE_VALUE_FORMULA_VERSION = 23  # v23: rights-only discounts (RFA rights, summer pending UFAs); v22: v22: pick slot curve on the player scale; size/toughness pricing
+TRADE_VALUE_FORMULA_VERSION = 26  # v26: talent curve eases past 93; v24: everyday regulars priced at market, contract-control multiplier (term, cost, rentals by season left), dynamic window/need mults; v23: rights-only discounts (RFA rights, summer pending UFAs); v22: v22: pick slot curve on the player scale; size/toughness pricing
 # Soft ceiling used only for UI-relative clamps / legacy helpers — player totals are uncapped.
 TRADE_VALUE_SOFT_CEIL = 4000.0
 LEAGUE_MINIMUM_AAV_M = 0.775
@@ -77,10 +77,12 @@ AHL_HIGH_CEILING_MULT = 0.55  # 23+ AHL tweeners who still project (POT >= 80)
 # v16: depth was still fetching 2nd/3rd-round-pick returns; bottom-six F and
 # third-pair D are replaceable and should come cheap.
 DEPTH_ROLE_MULT = {
-    "third_line_f": 0.55,
-    "fourth_line_f": 0.34,
-    "third_pair_d": 0.48,
-    "extra_d": 0.30,
+    # v24: depth was priced below a 7th-round pick. A third-liner or third-pair D on a
+    # fair deal is a mid-round pick; a fourth-liner is a late-round one.
+    "third_line_f": 0.74,
+    "fourth_line_f": 0.52,
+    "third_pair_d": 0.68,
+    "extra_d": 0.46,
 }
 # Talent-based depth role (ignores where he slots on his own club): a 75 OVR is a
 # bottom-six forward league-wide even when a weak team dresses him in its top six.
@@ -89,10 +91,11 @@ DEPTH_TALENT_D = ((72.0, "extra_d"), (75.5, "third_pair_d"))
 # What the role is worth before the contract becomes the asset. Ordinary
 # multi-year money on a replaceable player is a liability, not a pick.
 DEPTH_ROLE_AAV_M = {
-    "third_line_f": 2.1,
-    "fourth_line_f": 1.05,
-    "third_pair_d": 1.9,
-    "extra_d": 0.95,
+    # v24: what the market actually pays these roles (was ~25% under, so ordinary deals read as dumps).
+    "third_line_f": 2.6,
+    "fourth_line_f": 1.2,
+    "third_pair_d": 2.4,
+    "extra_d": 1.1,
 }
 DEPTH_ROLE_LABEL = {
     "third_line_f": "Third-line role",
@@ -216,8 +219,10 @@ def _pick_projected_range(proj: Dict[str, Any], rnd: int) -> str:
 #: worth a fourth-liner next to the player it becomes. A lottery pick is now star-level
 #: currency: #1 ~ an 89-90 player, a mid 1st ~ an 86, a late 1st ~ an 84, a 2nd ~ an 81-82.
 SLOT_CURVE_POINTS = (
-    (1, 1000.0), (2, 860.0), (3, 740.0), (5, 560.0), (8, 380.0), (10, 300.0),
-    (16, 180.0), (24, 125.0), (32, 95.0), (40, 75.0), (50, 58.0), (64, 42.0),
+    # v25: flatter from #2 back. #6 was worth four #26s, so moving down 20 spots cost the
+    # other club two extra firsts; it is now about one future first and a mid-rounder.
+    (1, 950.0), (2, 760.0), (3, 630.0), (5, 440.0), (8, 310.0), (10, 262.0),
+    (16, 185.0), (24, 142.0), (32, 112.0), (40, 84.0), (50, 63.0), (64, 44.0),
     (80, 30.0), (96, 22.0), (128, 14.0), (160, 9.0), (200, 6.0), (224, 5.0),
 )
 
@@ -882,7 +887,7 @@ def _talent_base(ovr: float) -> float:
     Anchors (prime age, fair contract, before context):
       70 fourth line ~8 · 75 bottom-six ~24 · 80 top-six ~40
       83 first line / top pair ~77 · 86 star ~150 · 88 elite ~284
-      90 superstar ~539 · 92 MVP ~1022 · 94 generational ~1938
+      90 superstar ~539 · 92 MVP ~1022 · 94 generational ~1620 · 97 ~2470
     """
     o = float(ovr or 0.0)
     if o <= 0:
@@ -895,7 +900,8 @@ def _talent_base(ovr: float) -> float:
         anchor = 40.0 * math.exp(0.22 * (o - 80.0))
     else:
         base86 = 40.0 * math.exp(0.22 * 6.0)
-        anchor = base86 * math.exp(0.32 * (o - 86.0))
+        # Past the MVP line the climb eases: a 97 used to cost five 96s, a deal no club could build.
+        anchor = base86 * math.exp(0.32 * (min(o, 93.0) - 86.0) + 0.14 * max(0.0, o - 93.0))
     return max(3.0, float(anchor))
 
 
@@ -1024,7 +1030,18 @@ def _contract_years(player: Any) -> int:
 def _expiry_status(player: Any) -> str:
     for key in ("expiry_status", "ufa_rfa_status", "rights_status", "rights"):
         val = str(_contract_field(player, key, default="") or "").strip().upper()
-        if val in ("UFA", "RFA", "ELC"):
+        if val in ("UFA", "RFA"):
+            # Same rule the summer uses (contract_economy.resolved_rights_status). The cap sheet
+            # stamps every row UFA, so a 20-year-old star on his last ELC year was priced as a rental.
+            if _player_age(player) >= 27:
+                return "UFA"
+            source = str(
+                _contract_field(player, "rights_source", default="") or getattr(player, "rights_source", "") or ""
+            ).lower()
+            if val == "UFA" and source in ("spotrac", "capwages", "user", "released"):
+                return "UFA"
+            return "RFA"
+        if val == "ELC":
             return val
     ctype = str(_contract_field(player, "contract_type", "type", default="") or "").strip().upper()
     if ctype == "ELC":
@@ -1113,7 +1130,7 @@ def _injury_value_mod(
     return -discount
 
 
-def _season_games_remaining(league: Any, season_games: int = 82) -> int:
+def _season_games_remaining(league: Any, season_games: int = 84) -> int:
     snap = getattr(league, "_cpu_standings_snapshot", None) or {}
     gps = []
     for row in snap.values() if isinstance(snap, dict) else []:
@@ -1125,30 +1142,47 @@ def _season_games_remaining(league: Any, season_games: int = 82) -> int:
     return max(0, int(round(season_games - gp)))
 
 
-def _injury_value_pct(player: Any, *, window: str, league: Any, years: int, deadline_phase: float) -> float:
+def _injury_value_pct(
+    player: Any, *, window: str, league: Any, years: int, deadline_phase: float,
+    context: Optional[Dict[str, Any]] = None, age: int = 28,
+) -> float:
     """Share of a player's trade value lost to his current injury.
 
-    A flat few-point discount meant a season-ending injury barely mattered, so you
-    could hand a CPU club a star who wouldn't play again this year at near full price.
-    Now the club loses the share of this season he'll miss (weighted by how much it
-    cares about this season), spread over his term, plus a re-injury risk."""
+    What he misses is part of THIS season, so it costs that share of this season's
+    value and no more. A rental out for the year is nearly worthless; a 20-year-old
+    his club controls for seven years barely moves (you could buy a hurt young star
+    for a quarter of his price and wait three weeks)."""
     if not is_player_injured(player):
         return 0.0
     games = _injury_games_out(player)
-    remaining = _season_games_remaining(league)
     if games <= 0:
         return 0.03
-    if remaining <= 0:
-        lost = 0.0  # offseason: he'll be back by camp, mostly
-    else:
-        lost = min(1.0, games / max(8.0, float(remaining)))
-    now_weight = {"contender": 0.9, "win_now": 0.9, "rebuild": 0.35}.get(str(window or "").lower(), 0.6)
-    if deadline_phase > 0.5 and now_weight >= 0.6:
-        now_weight = min(1.0, now_weight + 0.1)
-    term = max(1, int(years or 1))
-    pct = lost * now_weight / (term ** 0.5)
+    remaining = _games_left_now(league, context)
+    lost = min(1.0, games / max(8.0, float(remaining))) if remaining > 0 else 0.0
+    now_weight = {"contender": 0.95, "win_now": 0.95, "rebuild": 0.45}.get(str(window or "").lower(), 0.7)
+    if deadline_phase > 0.5 and now_weight >= 0.7:
+        now_weight = 1.0
+    # Seasons the club controls him: his deal, or his restricted years if longer.
+    control = max(1, int(years or 1), 27 - int(age) if age < 27 else 1)
+    pct = lost * now_weight / (1.0 + 0.8 * (control - 1))
     pct += 0.08 if games >= 40 else 0.04 if games >= 15 else 0.01
-    return max(0.0, min(0.75, pct))
+    return max(0.0, min(0.95 if control == 1 else 0.6, pct))
+
+
+def _games_left_now(league: Any, context: Optional[Dict[str, Any]]) -> int:
+    """Games a club has left, from the calendar when we have it.
+
+    The standings snapshot is last season's until the first games are played: in
+    October it said one game was left, so a man out two weeks looked done for the year."""
+    ctx = context or {}
+    if ctx.get("calendar_cursor") is None:
+        return _season_games_remaining(league)
+    last = max(40, int(ctx.get("regular_season_last_index") or 192))
+    cur = int(ctx.get("calendar_cursor") or 0)
+    if cur > last:
+        return 0
+    first = 21  # training camp and exhibition days before opening night
+    return int(round(84.0 * min(1.0, (last - cur) / float(last - first))))
 
 
 def _elc_value_mod(
@@ -1343,7 +1377,63 @@ def _resolve_market_ovr(player: Any, league: Any, display_ovr: float) -> Tuple[f
     if is_prospect_val and gp < 20:
         return float(display_ovr), float(display_ovr), 0.0, float(display_ovr)
     market, perf, w = market_ovr_from_performance(player, league, display_ovr=float(display_ovr))
+    if w > 0:
+        # v24: judge production against what his own rating band produces this season.
+        # Middle-six players score less because they play less (fewer minutes, no PP1), so
+        # the raw blend docked every 72-84 regular ~2 points and lifted stars ~1.7.
+        bias = _market_band_bias(league).get(int(float(display_ovr) // 2 * 2), 0.0)
+        # +-3.5: above 82 each point multiplies value, so +6 turned a hot 82 into a superstar.
+        delta = max(-3.5, min(3.5, float(perf) - float(display_ovr) - bias))
+        market = float(display_ovr) + w * delta * _streak_trust(display_ovr)
     return float(market), float(perf), float(w), float(display_ovr)
+
+
+def _streak_trust(display_ovr: float) -> float:
+    """How far one season's form moves a price. Above 82 a point multiplies the price, so a
+    hot half-season made an 89 worth five cold 88s and the user could sell one for three."""
+    return max(0.35, min(1.0, 1.0 - (float(display_ovr) - 80.0) * 0.08))
+
+
+def _market_band_bias(league: Any) -> Dict[int, float]:
+    """Mean (production OVR - rating) per 2-point rating band among regulars with 10+ GP,
+    cached on the league and rebuilt once per sim day."""
+    if league is None:
+        return {}
+    # Cheap key: the day marker publish_trade_deadline_state sets (changes once a sim day).
+    # Summing the ledger every call cost ~0.25 ms per valuation.
+    ledger = getattr(league, "player_season_stats", None)
+    key = (getattr(league, "season_year", None), getattr(league, "_season_left_frac", None),
+           len(ledger) if isinstance(ledger, dict) else 0)
+    cache = getattr(league, "_market_band_bias", None)
+    if isinstance(cache, dict) and cache.get("key") == key:
+        return cache.get("bias") or {}
+    from app.sim_engine.progression.development import market_ovr_from_performance
+
+    sums: Dict[int, List[float]] = {}
+    for team in list(getattr(league, "teams", None) or []):
+        for p in list(getattr(team, "roster", None) or []):
+            try:
+                if _player_pos(p) == "G" or _ledger_gp(p, league) < 10:
+                    continue
+                o = _player_ovr(p)
+                _m, perf, w = market_ovr_from_performance(p, league, display_ovr=float(o))
+                if w <= 0:
+                    continue
+                sums.setdefault(int(o // 2 * 2), []).append(float(perf) - float(o))
+            except Exception:
+                continue
+    bias: Dict[int, float] = {}
+    for band, vals in sums.items():
+        if len(vals) >= 6:
+            # Shrink small samples toward 0. Middle bands run 6-14 points under their rating
+            # on raw production (role, not skill), so the correction has to reach that far.
+            n = len(vals)
+            bias[band] = max(-16.0, min(8.0, (sum(vals) / n) * (n / (n + 6.0))))
+    try:
+        league._market_band_bias = {"key": key, "bias": bias}
+    except Exception:
+        pass
+    return bias
 
 
 def _production_score(player: Any, league: Any = None) -> float:
@@ -1579,19 +1669,20 @@ def _depth_role(player: Any, source_team: Any, org_loc: str) -> str:
 def _everyday_replacement_mult(val_ovr: float) -> float:
     """Share of full price a replaceable NHLer keeps. 83+ is a real top-six piece.
 
-    74 ~0.42 · 78 ~0.50 · 80 ~0.58 · 82 ~0.80. A mid second should beat a
-    third-liner; a late first should beat a good everyday player.
+    v24: 74 ~0.57 · 77 ~0.67 · 80 ~0.80 · 82 ~0.93. The old curve (0.42 at 74, 0.58 at 80)
+    stacked with depth roles and a hard cap, so most regulars were worth less than a
+    7th-round pick and CPU clubs moved real players for nothing.
     """
     o = float(val_ovr)
     if o >= 83.0:
         return 1.0
     if o >= 80.0:
-        mult = 0.58 + (o - 80.0) * 0.11
+        mult = 0.80 + (o - 80.0) * 0.066
     elif o >= 76.0:
-        mult = 0.42 + (o - 76.0) * 0.04
+        mult = 0.62 + (o - 76.0) * 0.045
     else:
-        mult = 0.36 + max(0.0, o - 72.0) * 0.02
-    return max(0.32, min(0.88, mult))
+        mult = 0.52 + max(0.0, o - 72.0) * 0.025
+    return max(0.45, min(1.0, mult))
 
 
 def _replacement_contract_drag(val_ovr: float, cap_hit: float, years: int, age: int) -> float:
@@ -1604,7 +1695,8 @@ def _replacement_contract_drag(val_ovr: float, cap_hit: float, years: int, age: 
     o = float(val_ovr or 0.0)
     if o >= 80.0 or o <= 0.0:
         return 0.0
-    fair = 0.85 + max(0.0, o - 70.0) * 0.16
+    # v24: measured against what the FA market pays (_expected_cap_m), not a line ~30% under it.
+    fair = max(0.85 + max(0.0, o - 70.0) * 0.16, _expected_cap_m(o) * 0.92)
     if age >= 32:
         fair *= 0.72
     elif age >= 29:
@@ -1652,17 +1744,111 @@ def _age_value_mult(age: int, val_ovr: float, pos: str) -> float:
     """Decline curve. Teams buy the next five years, so a 33-year-old is a short window
     no matter how good he is today. Goalies age a little more gracefully."""
     a = int(age or 0)
-    # Softened (was 0.93/0.86/0.78/0.70/0.62/0.55 from 30): a productive 31-32 year-old
-    # still has real seasons left, and the curve crushed his market well before his game.
-    table = {30: 0.98, 31: 0.94, 32: 0.89, 33: 0.83, 34: 0.76, 35: 0.68, 36: 0.60}
+    # Set from two simulated leagues: skaters hold their game to about 35, a quarter of the
+    # 34s are gone within a year and two thirds of the 36s. A 31 still has real seasons left;
+    # a 34 has two or three. The old 0.76 at 34 let the user swap one for a 23-year-old star.
+    table = {30: 0.98, 31: 0.93, 32: 0.85, 33: 0.74, 34: 0.62, 35: 0.49, 36: 0.36}
     if a < 30:
         return 1.0
-    mult = table.get(a, 0.52)
+    mult = table.get(a, 0.26)
     if pos == "G":
         return min(1.0, mult + 0.05)
     if val_ovr >= 88:
         mult = min(1.0, mult + 0.05)
     return mult
+
+
+def _season_state(ctx: Dict[str, Any], league: Any) -> Tuple[float, bool]:
+    """(share of the regular season left, summer?) from the trade context or the league marker."""
+    phase = str((ctx or {}).get("franchise_phase") or getattr(league, "_franchise_phase", "") or "").lower()
+    if phase in _SUMMER_PHASES:
+        return 1.0, True
+    if phase in ("preseason", "training_camp", "camp"):
+        return 1.0, False
+    try:
+        cur = (ctx or {}).get("calendar_cursor")
+        last = (ctx or {}).get("regular_season_last_index")
+        if cur is not None and last:
+            last_i = max(40, int(last))
+            return max(0.0, min(1.0, (last_i - int(cur)) / float(last_i))), False
+    except (TypeError, ValueError):
+        pass
+    left = getattr(league, "_season_left_frac", None)
+    try:
+        return (max(0.0, min(1.0, float(left))), False) if left is not None else (0.6, False)
+    except (TypeError, ValueError):
+        return 0.6, False
+
+
+def _young_regular_growth(age: int, ovr: float, pot: float) -> float:
+    """Regulars of 23-26 with room left. In two simulated leagues they gained about 2.4 points
+    a year with 4+ points of room and about 1 without, but the price only saw today's rating:
+    buying every 24-year-old 82/87 was a free win. Under 23 the prospect pricing covers it."""
+    if age < 23 or age > 26 or ovr < 76.0:
+        return 1.0
+    room = max(0.0, float(pot) - float(ovr) - 2.0)
+    return 1.0 + min(0.30, 0.06 * room) * (0.5 if age == 26 else 1.0)
+
+
+def _control_mult(
+    *,
+    years: int,
+    expiry: str,
+    age: int,
+    val_ovr: float,
+    cap_hit: float,
+    expected_cap: float,
+    window: str,
+    deadline_phase: float,
+    season_left: float,
+    summer: bool,
+) -> float:
+    """What the buyer actually controls. A pending UFA is worth the part of the season that
+    is left (contenders pay more at the deadline, rebuilders less). Term at a fair or cheap
+    price adds value; a good player well under market on a long deal is worth the most."""
+    y = max(0, int(years or 0))
+    exp = str(expiry or "").upper()
+    if y <= 1:
+        if exp == "UFA":
+            if summer:
+                return 1.0  # summer pending UFAs: the rights discount prices them
+            m = 0.42 + 0.38 * max(0.0, min(1.0, season_left))
+            if window == "contender":
+                m *= 1.0 + 0.30 * max(0.0, min(1.0, deadline_phase))
+            elif window == "rebuild":
+                m *= 0.80
+            return round(min(1.0, m), 3)
+        return 0.93  # RFA / ELC: the club keeps his rights after the deal
+    m = {2: 0.90, 3: 0.97}.get(y, 1.02)
+    if age >= 31 and y >= 4:
+        m = min(m, 0.98)  # decline and overpay are priced elsewhere; no term premium
+    if val_ovr >= 78.0 and expected_cap > 0.5:
+        ratio = max(-0.5, min(0.6, (expected_cap - cap_hit) / expected_cap))
+        if ratio > 0:
+            m *= 1.0 + ratio * min(y, 5) * 0.07
+    return round(m, 3)
+
+
+def _dynamic_mult(*, window: str, age: int, val_ovr: float, ovr: float, years: int, need_mod: float) -> float:
+    """The buyer's situation as a share of price (the additive window/need nudges were
+    noise on a star): rebuilders pay less for 30+ and more for young regulars, contenders
+    pay more for prime top-six players, real positional need adds up to 8% on good players."""
+    m = 1.0
+    if window == "rebuild":
+        if age >= 33:
+            m *= 0.72  # he'll be gone before this club is good
+        elif age >= 30:
+            m *= 0.88
+        elif age <= 24 and val_ovr >= 74:
+            m *= 1.06
+    elif window == "contender":
+        if 24 <= age <= 32 and ovr >= 80:
+            m *= 1.05
+        elif age <= 22 and ovr < 78:
+            m *= 0.95
+    if val_ovr >= 80 and need_mod > 0:
+        m *= 1.0 + min(0.08, float(need_mod) / 60.0)
+    return round(m, 3)
 
 
 def _term_surplus_value(
@@ -1913,9 +2099,12 @@ def _evaluate_player_asset_value_impl(
         age=age,
         is_prospect_val=is_prospect_val,
     )
+    # Season over and his deal ends this July: nobody takes on the contract, only his rights.
+    contract_over = bool(player_rights_status(player, source_team, league, context))
     # Analytics-forward front offices pay for underlying numbers; old-school ones don't.
     _an_adj = _analytics_value_adj(player, source_team, acquiring_team, age, context)
     if _an_adj:
+        _an_adj *= _streak_trust(ovr)
         val_ovr = float(val_ovr) + _an_adj
     # Old-school clubs pay for size and sandpaper; everyone pays for a tall goalie.
     try:
@@ -1995,6 +2184,8 @@ def _evaluate_player_asset_value_impl(
     )
     if is_prospect_val and cap_hit <= 0.05:
         contract_mod = min(contract_mod, 1.25)
+    if contract_over:
+        contract_mod = max(0.0, contract_mod)
     # Cheap replacement / depth AAV is not franchise surplus — clamp positive
     # surplus for sub-star talent so league-min deals cannot mint premium assets.
     if contract_ref < 76 and contract_mod > 0:
@@ -2071,7 +2262,9 @@ def _evaluate_player_asset_value_impl(
     )
     # Real injury cost is applied proportionally below (the flat mod was clamped to
     # a few points); keep only a token amount inside the context stack.
-    injury_pct = _injury_value_pct(player, window=window, league=league, years=years, deadline_phase=deadline_phase)
+    injury_pct = _injury_value_pct(
+        player, window=window, league=league, years=years, deadline_phase=deadline_phase, context=ctx, age=age,
+    )
     if injury_pct > 0:
         injury_mod = max(injury_mod, -1.0)
 
@@ -2263,6 +2456,24 @@ def _evaluate_player_asset_value_impl(
     age_mult = 1.0 if is_prospect_val else _age_value_mult(age, val_ovr, pos)
     if total > 0:
         total *= pos_mult * age_mult
+    # --- v24: contract control and the buyer's situation, as multipliers --------
+    season_left, summer = _season_state(ctx, league)
+    control_mult = 1.0 if is_prospect_val else _control_mult(
+        years=years, expiry=expiry, age=age, val_ovr=contract_ref, cap_hit=cap_hit,
+        expected_cap=expected_cap, window=window, deadline_phase=deadline_phase,
+        season_left=season_left, summer=summer,
+    )
+    dyn_mult = 1.0 if is_prospect_val else _dynamic_mult(
+        window=window, age=age, val_ovr=val_ovr, ovr=ovr, years=years, need_mod=need_mod,
+    )
+    if total > 0:
+        total *= control_mult * dyn_mult
+        growth = _young_regular_growth(age, ovr, pot)
+        total *= growth
+        components["growth_mult"] = round(growth, 3)
+    components["control_mult"] = round(control_mult, 3)
+    components["dynamic_mult"] = round(dyn_mult, 3)
+    components["season_left"] = round(season_left, 2)
     total += term_surplus * (age_mult if total > 0 else 1.0)
     components["position_mult"] = round(pos_mult, 3)
     components["age_mult"] = round(age_mult, 3)
@@ -2277,7 +2488,14 @@ def _evaluate_player_asset_value_impl(
     depth_role = ""
     role_mult = 1.0
     role_burden = 0.0
-    if org_loc in ("ahl", "echl") and age >= 23 and not is_prospect_val:
+    if org_loc in ("ahl", "echl") and age >= 23 and not is_prospect_val and val_ovr >= 74.0:
+        # v24: an NHL-calibre player stuck on the farm (full roster) is not filler. He was
+        # capped near 1 + 0.6/pt, so CPU clubs gave 78-80 OVR players away for 7th-rounders.
+        depth_role = "ahl_nhl_calibre"
+        role_mult = 0.85
+        if total > 0:
+            total *= role_mult
+    elif org_loc in ("ahl", "echl") and age >= 23 and not is_prospect_val:
         if low_ceiling:
             # AHL-only veteran: a roster filler, not a trade chip.
             depth_role = "ahl_filler"
@@ -2290,8 +2508,10 @@ def _evaluate_player_asset_value_impl(
             role_mult = AHL_HIGH_CEILING_MULT
             total *= role_mult
     else:
-        role = _depth_role(player, source_team, org_loc)
-        if not role and org_loc == "nhl" and low_ceiling and age >= 23 and pos != "G":
+        # v24: the role comes from his ability, not his rank on the selling club. A buyer
+        # plays an 82 D in its top four even if a stacked blue line has him on the third pair.
+        role = ""
+        if org_loc == "nhl" and low_ceiling and age >= 23 and pos != "G":
             for _cut, _r in (DEPTH_TALENT_D if pos == "D" else DEPTH_TALENT_F):
                 if val_ovr < _cut:
                     role = _r
@@ -2323,16 +2543,17 @@ def _evaluate_player_asset_value_impl(
             depth_role = "everyday"
     # A replaceable body is a sweetener when he is cheap, and not a draft pick
     # when he is merely "fine". Young cost-controlled players keep their price.
+    # v24: only true depth (under 74) is capped; it was every non-star under 80.
     if (
         total > 0
         and not blue_chip
-        and val_ovr < 80.0
+        and val_ovr < 74.0
         and not (age <= 24 and cap_hit <= 1.25)
     ):
         if cap_hit <= 1.25 and years <= 2:
-            total = min(total, 5.0)
+            total = min(total, 8.0)
         else:
-            total = min(total, 1.5)
+            total = min(total, 3.0)
     role_adjust = float(total) - total_pre_role
     total_pre_floor = float(total)
     prospect_floor = prospect_floor_value(age, ovr, pot, _scouting_confidence(player))
@@ -2359,36 +2580,15 @@ def _evaluate_player_asset_value_impl(
     # Hockey value floor: a near-minimum deal can be waived/buried for almost
     # nothing, so it should never cost a sweetener to move.
     hockey_floor = 0.0 if cap_hit <= LEAGUE_MINIMUM_AAV_M + 0.25 else -15.0
-    # Injury: scale with how much of the remaining season (and term) the player misses.
-    # The flat context discount alone moved a 92 OVR star only ~4% for a 60-game injury.
-    inj_games = _injury_games_out(player) if is_player_injured(player) else 0
-    if inj_games > 0 and total > 0:
-        ictx = context or {}
-        last_idx = max(40, int(ictx.get("regular_season_last_index", 192) or 192))
-        cur = int(ictx.get("calendar_cursor", 0) or 0)
-        season_left = max(0.08, min(1.0, (last_idx - cur) / float(last_idx))) if cur <= last_idx else 1.0
-        games_left = max(8.0, 82.0 * season_left)
-        share_missed = min(1.0, inj_games / games_left)
-        term = max(1, int(years or 1))
-        weight = 0.6 if term <= 1 else 0.6 / (1.0 + 0.5 * (term - 1))
-        inj_discount = share_missed * weight + (0.08 if inj_games > games_left else 0.0)
-        inj_discount = max(0.0, min(0.65, inj_discount))
-        _utid = str(ictx.get("user_team_id") or "")
-        _acq_tid = str(getattr(acquiring_team, "team_id", getattr(acquiring_team, "id", "")) or "")
-        if _utid and _acq_tid == _utid and term >= 2:
-            # Selling an injured star to the user: the GM knows you'll have him healthy
-            # next season, so he isn't a bargain-bin buy.
-            inj_discount *= 0.6
-        components["injury_share_discount"] = round(inj_discount, 3)
-        total *= 1.0 - inj_discount
     total = max(hockey_floor, float(total))
     # A winning club's players are worth more. A losing club's players are worth less.
     result_pct = _team_points_pct(source_team)
     if result_pct is not None and total > 0:
+        # v24: softened (was x1.14 / x0.84): a player's price shouldn't swing 30% on his club's record.
         if result_pct >= 0.575:
-            total *= 1.14
+            total *= 1.06
         elif result_pct <= 0.425:
-            total *= 0.84
+            total *= 0.95
     # Contract burden sits outside the context clamp so albatross deals go negative.
     # Depth players are also measured against what their ROLE is worth, and a
     # replaceable contract can wipe the small on-ice price entirely.
@@ -2396,6 +2596,10 @@ def _evaluate_player_asset_value_impl(
         val_ovr, cap_hit, years, age,
     )
     components["replacement_drag"] = round(replacement_drag, 2)
+    if contract_over:
+        cap_dump_mod = role_burden = replacement_drag = 0.0
+        components["cap_dump"] = components["role_contract"] = components["replacement_drag"] = 0.0
+        total = max(0.0, total)
     total = max(PLAYER_VALUE_FLOOR, total + min(cap_dump_mod, role_burden, replacement_drag))
     try:
         from app.sim_engine.progression.transcendent_gravity import TRADE_PREMIUM, is_transcendent
@@ -2428,6 +2632,16 @@ def _evaluate_player_asset_value_impl(
         explain.append("Elite prospect upside")
     if term_surplus >= 8:
         explain.append(f"Cost-controlled contract (+{term_surplus:.0f} surplus over {years} yr)")
+    if control_mult < 0.9 and expiry == "UFA" and years <= 1:
+        explain.append(f"Rental: {int(round(season_left * 100))}% of the season left on an expiring deal (x{control_mult:.2f})")
+    elif control_mult >= 1.05:
+        explain.append(f"Term at a team-friendly price (x{control_mult:.2f})")
+    elif years in (2, 3) and control_mult < 0.99:
+        explain.append(f"{years} years of control left (x{control_mult:.2f})")
+    if dyn_mult >= 1.04:
+        explain.append(f"Fits the buyer's situation (x{dyn_mult:.2f})")
+    elif dyn_mult <= 0.95:
+        explain.append(f"Poor fit for the buyer's window (x{dyn_mult:.2f})")
     if age_mult <= 0.8:
         explain.append(f"Age {age} — decline years discount")
     if pos == "G":
@@ -2980,8 +3194,14 @@ def evaluate_package_value(
     raw_in = sum(v.get("total", 0.0) for v in incoming_vals)
     # Quality over quantity: both sides are summed with diminishing weights, so four
     # middling pieces no longer add up to one star (roster spots and contracts are finite).
-    out_total = effective_package_total([v.get("total", 0.0) for v in out_vals])
-    in_total = effective_package_total([v.get("total", 0.0) for v in incoming_vals])
+    # Picks take no roster spot: they stack on a gentle taper instead of vanishing under
+    # the headline cap (five picks used to cost a club the same as two).
+    out_total = effective_package_total(
+        [v.get("total", 0.0) for v in out_vals], kinds=[_row_kind(v) for v in out_vals], giving=True
+    )
+    in_total = effective_package_total(
+        [v.get("total", 0.0) for v in incoming_vals], kinds=[_row_kind(v) for v in incoming_vals]
+    )
     # Retained salary is dead cap the retaining club carries for the rest of the deal.
     # It cost nothing before: nets were identical at 0%, 25% and 50%, so a CPU club
     # would eat half of every contract it sent the user for free.
@@ -3043,19 +3263,58 @@ CONSOLIDATION_TAIL = 0.04
 PACKAGE_HEADLINE_CAP = 1.15
 
 
-def effective_package_total(values: List[float]) -> float:
-    """Package worth. The headline asset counts fully. Extra pieces are heavily
-    discounted, then the whole package is capped just above that headline.
-    Negative contracts always count in full."""
-    pos = sorted((float(v) for v in values if float(v) > 0), reverse=True)
-    neg = sum(float(v) for v in values if float(v) < 0)
-    total = 0.0
-    for i, v in enumerate(pos):
-        w = CONSOLIDATION_WEIGHTS[i] if i < len(CONSOLIDATION_WEIGHTS) else CONSOLIDATION_TAIL
-        total += v * w
-    if pos:
-        total = min(total, pos[0] * PACKAGE_HEADLINE_CAP)
-    return round(total + neg, 2)
+# Draft picks don't use a roster spot or a contract, so extra picks are not "filler":
+# each one adds real value on a gentle taper, outside the player headline cap. Five
+# picks used to price the same as two (everything past the best piece was capped at
+# +15%), so a club handed over a pile of picks for a depth player.
+PICK_STACK_WEIGHTS = (0.90, 0.80, 0.70, 0.62, 0.55)
+PICK_STACK_TAIL = 0.50
+
+
+def _row_kind(row: Any) -> str:
+    if not isinstance(row, dict):
+        return "player"
+    t = str(row.get("type") or row.get("asset_type") or "").lower()
+    if t == "pick" or row.get("pick_id") is not None:
+        return "pick"
+    return "player"
+
+
+# A club that gives up two stars has lost two stars. The bundle discount is for what comes
+# back: applied to its own side, a 92 bought a 90 and a 91 from the same club.
+GIVEN_UP_STAR_VALUE = 70.0
+GIVEN_UP_STAR_WEIGHT = 0.85
+
+
+def effective_package_total(values: List[float], kinds: Optional[List[str]] = None, *, giving: bool = False) -> float:
+    """Package worth. The headline asset counts fully. Extra players are heavily
+    discounted and capped together at +15% of the headline (roster spots and contracts
+    are finite). Extra picks stack on PICK_STACK_WEIGHTS, uncapped. Negative contracts
+    always count in full. Without ``kinds`` every piece is treated as a player."""
+    vals = [float(v or 0.0) for v in values]
+    ks = list(kinds or [])
+    ks = [str(ks[i]) if i < len(ks) else "player" for i in range(len(vals))]
+    pos = sorted(((v, k) for v, k in zip(vals, ks) if v > 0), key=lambda t: t[0], reverse=True)
+    neg = sum(v for v in vals if v < 0)
+    if not pos:
+        return round(neg, 2)
+    head = pos[0][0]
+    player_extra = 0.0
+    pick_extra = 0.0
+    n_pl = n_pk = 0
+    for v, k in pos[1:]:
+        if k == "pick":
+            w = PICK_STACK_WEIGHTS[n_pk] if n_pk < len(PICK_STACK_WEIGHTS) else PICK_STACK_TAIL
+            pick_extra += v * w
+            n_pk += 1
+        elif giving and v >= GIVEN_UP_STAR_VALUE:
+            pick_extra += v * GIVEN_UP_STAR_WEIGHT
+        else:
+            n_pl += 1
+            w = CONSOLIDATION_WEIGHTS[n_pl] if n_pl < len(CONSOLIDATION_WEIGHTS) else CONSOLIDATION_TAIL
+            player_extra += v * w
+    player_extra = min(player_extra, head * (PACKAGE_HEADLINE_CAP - 1.0))
+    return round(head + player_extra + pick_extra + neg, 2)
 
 
 def fairness_size_scale(value_breakdown: Optional[Dict[str, Any]]) -> float:

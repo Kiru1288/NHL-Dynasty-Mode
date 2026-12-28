@@ -1,8 +1,10 @@
 /** Shared cap / offer math for Contract Office + offseason desks. */
 
 export function computeOfferCapHitM(aav, years, signingBonus = 0) {
-  const y = Math.max(1, Number(years) || 1);
-  return Math.round(((Number(aav) || 0) * y + (Number(signingBonus) || 0)) / y * 1000) / 1000;
+  // The signing bonus is a share of the AAV paid up front. It does not raise the cap hit.
+  void years;
+  void signingBonus;
+  return Math.round((Number(aav) || 0) * 1000) / 1000;
 }
 
 function countedCurrentHit(capSnapshot, playerRow, replaceCurrentHit) {

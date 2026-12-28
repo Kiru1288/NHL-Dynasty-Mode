@@ -44,6 +44,44 @@ def load_corrections() -> Dict[int, Dict[str, Any]]:
     return {int(k): v for k, v in raw.items() if str(k).isdigit() and isinstance(v, dict) and v.get("team")}
 
 
+def drop_same_man_twice(teams: Any, league: Any = None) -> List[str]:
+    """The roster feed and the ratings list can spell one man two ways (Cam and Cameron Lund, Raphael
+    and Raphaël Lavoie). Same surname, matching first name, same age and position: keep the one with an NHL id."""
+    import unicodedata
+
+    def key(name: str) -> List[str]:
+        flat = "".join(c for c in unicodedata.normalize("NFKD", str(name)) if not unicodedata.combining(c)).lower()
+        return "".join(c if c.isalnum() else " " for c in flat).split()
+
+    real: Dict[Any, List[str]] = {}
+    twins = []
+    for want_real in (True, False):
+        for t in teams or []:
+            for attr in ("roster", "ahl_roster", "prospect_pool"):
+                for p in list(getattr(t, attr, None) or []):
+                    pid = str(getattr(p, "id", "") or "")
+                    if pid.startswith("NHL_") != want_real:
+                        continue
+                    ident = getattr(p, "identity", None)
+                    words = key(getattr(ident, "name", "") or "")
+                    if len(words) < 2:
+                        continue
+                    pos = str(getattr(getattr(ident, "position", None), "value", getattr(ident, "position", "")))
+                    k = (" ".join(words[1:]), getattr(ident, "age", None), "D" if "D" in pos else pos == "G")
+                    if want_real:
+                        real.setdefault(k, []).append(words[0])
+                    elif any(a == words[0] or (min(len(a), len(words[0])) >= 3 and (a.startswith(words[0]) or words[0].startswith(a))) for a in real.get(k, [])):
+                        twins.append((t, attr, p))
+    out = []
+    for t, attr, p in twins:
+        getattr(t, attr).remove(p)
+        for lst in (getattr(league, "players", None), getattr(league, "free_agents", None)):
+            if isinstance(lst, list) and p in lst:
+                lst.remove(p)
+        out.append(str(p.identity.name))
+    return out
+
+
 def apply_roster_corrections(teams: List[Any]) -> List[str]:
     fixes = load_corrections()
     if not fixes:

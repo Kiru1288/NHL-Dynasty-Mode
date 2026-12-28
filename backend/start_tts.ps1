@@ -9,7 +9,7 @@
 #   .\start_tts.ps1 -Python "C:\Path\To\python.exe"   use a specific Python 3.10-3.13
 #
 # Idempotent: re-running skips finished steps. Afterwards start the API as usual
-# (.\start_api.ps1) - the backend finds the worker on 127.0.0.1:8765 by itself and
+# (.\start_api.ps1) - the backend finds the worker on 127.0.0.1:8766 by itself and
 # even restarts it if it is not running. Or use .\start_all.ps1 to do both.
 #
 # If PowerShell refuses to run scripts:  powershell -ExecutionPolicy Bypass -File .\start_tts.ps1
@@ -21,7 +21,7 @@ param(
     [switch]$ExtraVoices,
     [switch]$NoStart,
     [string]$Python = "",
-    [int]$Port = 8765
+    [int]$Port = 8766
 )
 
 $ErrorActionPreference = "Stop"

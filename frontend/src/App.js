@@ -40,7 +40,6 @@ const AhlCenter = React.lazy(() => import("./screens/AhlCenter"));
 const EuropeScreen = React.lazy(() => import("./screens/EuropeScreen"));
 const GmOfficeScreen = React.lazy(() => import("./screens/GmOfficeScreen"));
 const ProspectSigningScreen = React.lazy(() => import("./screens/ProspectSigningScreen"));
-const Scouting = React.lazy(() => import("./screens/Scouting"));
 const PuckGptScreen = React.lazy(() => import("./screens/PuckGptScreen"));
 const PuckBuddy = React.lazy(() => import("./components/game/PuckBuddy"));
 const CapLedger = React.lazy(() => import("./screens/CapLedger"));
@@ -50,6 +49,8 @@ const FranchiseIdentity = React.lazy(() => import("./screens/FranchiseIdentity")
 const LegacyHall = React.lazy(() => import("./screens/LegacyHall"));
 const FranchiseCommand = React.lazy(() => import("./screens/FranchiseCommand"));
 const SimTracker = React.lazy(() => import("./screens/SimTracker"));
+const NegotiationTable = React.lazy(() => import("./screens/NegotiationTable"));
+const CaptainChoice = React.lazy(() => import("./components/captain/CaptainChoice"));
 
 function ScreenLoadingFallback({ label = "Loading…" }) {
   return (
@@ -225,7 +226,10 @@ function useSetupSoundtrack(screen) {
 }
 
 function GameRoot() {
-  const { screen, setScreen, hydrateFranchiseHeavyState, franchiseState } = useGameUI();
+  const { screen, setScreen, hydrateFranchiseHeavyState, franchiseState, refreshFranchise, sessionBootstrapping } = useGameUI();
+  // Until the save is back, a screen would claim "no players" or "no games". Say it is loading instead.
+  const restoring = sessionBootstrapping && !franchiseState?.team?.name && !franchiseState?.team?.team_name
+    && screen !== SCREENS.SETUP && screen !== SCREENS.HUB && screen !== SCREENS.SETTINGS;
   const [hubKept, setHubKept] = React.useState(false);
   useEffect(() => {
     if (screen === SCREENS.HUB) setHubKept(true);
@@ -243,7 +247,7 @@ function GameRoot() {
       SCREENS.POWER_PLAY,
       SCREENS.PENALTY_KILL,
     ].includes(screen);
-    const needsDraft = screen === SCREENS.DRAFT_CLASS;
+    const needsDraft = screen === SCREENS.DRAFT_CLASS || screen === SCREENS.SCOUTING;
     if (!needsRosterBrowser && !needsDraft) return;
     hydrateFranchiseHeavyState({
       includeRosterBrowser: needsRosterBrowser,
@@ -275,14 +279,20 @@ function GameRoot() {
           </div>
         </Suspense>
       )}
-      {screen !== SCREENS.HUB ? (
+      {restoring ? <ScreenLoadingFallback label="Loading your franchise…" /> : screen !== SCREENS.HUB ? (
       <Suspense fallback={<ScreenLoadingFallback label="Loading screen…" />}>
         <ScreenErrorBoundary key={screen} name={screen} onHub={() => setScreen(SCREENS.HUB)}>
         {screen === SCREENS.ROSTER && <RosterScreen />}
         {screen === SCREENS.CALENDAR && <CalendarScreen />}
         {screen === SCREENS.SEASON_HUB && <SeasonHubScreen />}
         {screen === SCREENS.SIM_TRACKER && (
-          <SimTracker onExit={() => setScreen(SCREENS.CALENDAR)} />
+          <SimTracker
+            onExit={async () => {
+              if (!/^playoff/.test(String(franchiseState?.phase || franchiseState?.season_phase || ""))) return setScreen(SCREENS.CALENDAR);
+              await refreshFranchise();       // a playoff game goes back to the bracket, with its result in
+              return setScreen(SCREENS.HUB);
+            }}
+          />
         )}
         {screen === SCREENS.STORYLINES && <StorylinesScreen />}
         {screen === SCREENS.CHEMISTRY && <ChemistryScreen />}
@@ -299,9 +309,10 @@ function GameRoot() {
         {screen === SCREENS.DRAFT_CLASS && <DraftClass />}
         {screen === SCREENS.DRAFT_LOTTERY && <DraftLottery />}
         {screen === SCREENS.TEAM_NEEDS && <TeamNeeds />}
-        {screen === SCREENS.SCOUTING && <Scouting />}
+        {screen === SCREENS.SCOUTING && <DraftClass key="ops" startOn="ops" />}
         {screen === SCREENS.PUCKGPT && <PuckGptScreen />}
         {screen === SCREENS.OFFICE && <OfficeScreen />}
+        {screen === SCREENS.NEGOTIATIONS && <NegotiationTable />}
         {screen === SCREENS.LEAGUE_OPERATIONS && <LeagueOperations />}
         {screen === SCREENS.GM_WORLD && <LeagueOperations />}
         {screen === SCREENS.FRANCHISE_IDENTITY && <FranchiseIdentity />}
@@ -318,6 +329,9 @@ function GameRoot() {
         <PuckBuddy />
       </Suspense>
       <DeadlineInvite screen={screen} />
+      {franchiseState?.captain_choice?.open && !franchiseState.fantasy_draft_pending && !franchiseState.expansion_draft_pending && screen !== SCREENS.SETUP && screen !== SCREENS.SIM_TRACKER ? (
+        <Suspense fallback={null}><CaptainChoice season={franchiseState.captain_choice.season} /></Suspense>
+      ) : null}
     </GameCanvas>
   );
 }

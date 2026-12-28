@@ -77,9 +77,13 @@ _POSSESSIVE_S_RE = None
 def _fix_plural_possessive(text: Any) -> Any:
     """'Ottawa Senators's' -> 'Ottawa Senators''. Only capitalised words (team names)."""
     global _POSSESSIVE_S_RE
-    if not isinstance(text, str) or "s's" not in text:
+    if not isinstance(text, str):
         return text
     import re as _re
+
+    text = _re.sub(r"(?<![\d.,-])1 (point|game|goal|assist|win|loss|start)(?:e?s)\b", r"1 \1", text)
+    if "s's" not in text:
+        return text
 
     if _POSSESSIVE_S_RE is None:
         _POSSESSIVE_S_RE = _re.compile(r"\b([A-Z][A-Za-z]*s)'s\b")
@@ -88,7 +92,7 @@ def _fix_plural_possessive(text: Any) -> Any:
 
 def _record_storyline(session: FranchiseSession, event: Dict[str, Any]) -> None:
     raw = event if isinstance(event, dict) else {}
-    for _k in ("headline", "summary", "short_summary", "title"):
+    for _k in ("headline", "summary", "short_summary", "title", "description", "why"):
         if isinstance(raw.get(_k), str):
             raw[_k] = _fix_plural_possessive(raw[_k])
     ev = _normalize_storyline_payload(raw)

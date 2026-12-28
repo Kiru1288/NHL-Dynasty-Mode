@@ -1,18 +1,29 @@
+import useAiBooth from "./useAiBooth";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { teamPalette } from "../components/boxscore/BoxScoreArcade";
 import PlayerHeadshot from "../components/PlayerHeadshot";
+import LiveRink from "../components/live/LiveRink";
+import CoachBoard from "../components/live/CoachBoard";
+import Interlude from "../components/live/Interlude";
+import { FinalCard, Intermission, PregameShow, seriesLine, ShootoutBoard, WhistleCard, ShootoutPick, ChallengeCard, KickReview, ArgueBar } from "../components/live/LiveCards";
+import { announce, hypeMusic, playGoalSong, singChant } from "../components/live/arenaSound";
+import TeamMark from "../components/live/TeamMark";
+import { SPEEDS, WATCH_MODES, calmBefore, findRushes, nextJump, speedName, stillTrue, trimStop } from "../components/live/liveReel";
+import "../styles/live-game.css";
 import { baseURL, getFranchiseSessionId } from "../services/api";
 import {
-  liveAbort,
   liveAdvance,
   liveCommit,
   liveCoach,
+  liveEvents,
   livePause,
   liveResume,
   liveStart,
   liveState,
   liveTtsStatus,
   liveTtsUrl,
+  liveTtsVoices,
+  gmOfficeAction,
 } from "../services/franchiseService";
 
 /* ==========================================================================
@@ -20,26 +31,30 @@ import {
    The server simulates ahead and returns a dense motion track; this screen
    buffers it and plays it back on its own requestAnimationFrame clock. The
    playback head (not the server) drives the clock, score, plays, commentary
-   and alerts the viewer sees. Markers are moved through refs, never through
-   per-frame React state. If the server sends no `motion`, playback falls
-   back to the server clock and whatever tracking frames the snapshot has.
+   and alerts the viewer sees. The rink itself is a canvas (components/live)
+   that the loop paints directly. If the server sends no `motion`, playback
+   falls back to the server clock and whatever tracking frames the snapshot has.
    ========================================================================== */
 
-const SPEEDS = [1, 2, 4, 8];
-// Broadcast pace slows the on-ice motion (the game clock slows with it) so plays are readable; Real time = 1:1.
-const PACE_KEY = "nhl.live.pace";
-const PACES = { broadcast: 0.6, real: 1 };
+// 1x is true speed. How long a game takes is a separate choice: see WATCH_MODES in liveReel.js.
+const WATCH_KEY = "nhl.live.watch";
+const REPLAY_KEY = "nhl.live.replays";
+const FULLRINK_KEY = "nhl.live.fullRink";
+const ANGLE_KEY = "nhl.live.angle";
+const MUTED_KEY = "nhl.live.muted";
 // Buffer kept ahead of the playback head (presentation seconds) and chunk size asked per /advance
-// (game seconds). Both grow with speed so 4x / 8x never starve (F2).
-const bufferMin = (speed) => Math.max(8, 3 * speed);
-const chunkSec = (speed) => Math.max(16, 8 * speed);
+// (game seconds). Both grow with speed so 4x / 8x never starve; a cut has to look further ahead to know what to skip.
+const bufferMin = (speed, watch) => Math.max(watch === "full" ? 8 : 34, 3 * speed);
+const chunkSec = (speed, watch) => Math.max(watch === "full" ? 16 : 24, 8 * speed);
 const FETCH_GAP_MS = 150;
-const LABEL_LAYOUT_MS = 100; // label collision pass at ~10 Hz (F1)
-const CLIP_WAIT_MS = 1500; // neural clip must be ready this soon after reveal, else browser voice
+const CLIP_WAIT_MS = 2600; // how long a line waits for its clip after it is due
 const REPLAY_RATE = 0.5;
 // Spoken commentary uses the browser's speech voices (or neural clips when the local voice worker is running).
 const BROWSER_VOICE = true;
-const STOP_PHASES = new Set(["stoppage", "offside", "icing", "penalty", "goal", "intermission"]);
+/** Said more slowly and heard later than a play call: stories, and the voice over the loudspeakers. */
+const LONG_LINE = new Set(["story", "pa"]);
+const TALE = new Set(["story", "color", "filler", "reset", "banter"]);   // what the booth drops when a chance comes
+const STOP_PHASES = new Set(["stoppage", "fight", "offside", "icing", "penalty", "goal", "intermission"]);
 const STOP_LABEL = {
   offside: "Offside",
   icing: "Icing",
@@ -142,25 +157,33 @@ function prosodyChunks(text, { profile, speaker, lang, rateMul, sameVoice, seed 
     return { text: seg, rate: clampN(rate, 0.6, 2), pitch: clampN(pitch, 0.5, 2), volume };
   });
 }
-const STALE_MS = 6000;
+const STALE_MS = 5000;
 const UTTER_TIMEOUT_MS = 12000;
 const WATCHDOG_MS = 10000;
-const QUEUE_CAP = 3;
 const MAX_EVENTS = 500;
 const MAX_LINES = 120;
-const SHOT_MARKERS = 6;
-const SHOT_FADE_SEC = 45; // shot markers fade out over this many presentation seconds
-const TRAIL_LEN = 16;
 
 const TACTICS = [
-  { key: "forecheck", label: "Forecheck", opts: [["passive", "Sit back"], ["balanced", "Balanced"], ["aggressive", "Hard"]], tip: "How hard your forwards chase the puck in the other team's zone." },
-  { key: "defense", label: "D posture", opts: [["passive", "Collapse"], ["balanced", "Balanced"], ["aggressive", "Pinch"]], tip: "Collapse protects the slot; Pinch keeps pucks in but risks odd-man rushes." },
-  { key: "shot_selection", label: "Shooting", opts: [["passive", "Patient"], ["balanced", "Balanced"], ["aggressive", "Fire away"]], tip: "Patient waits for better looks; Fire away takes more, lower-quality shots." },
+  { key: "forecheck", label: "Forecheck", opts: [["passive", "sit back"], ["balanced", "normal"], ["aggressive", "send two"]] },
+  { key: "defense", label: "Defencemen", opts: [["passive", "protect the net"], ["balanced", "normal"], ["aggressive", "pinch in"]] },
+  { key: "breakout", label: "Breakout", opts: [["passive", "off the boards"], ["balanced", "short passes"], ["aggressive", "long passes"]] },
+  { key: "shot_selection", label: "Shooting", opts: [["passive", "wait for a good one"], ["balanced", "normal"], ["aggressive", "shoot on sight"]] },
 ];
 const SPECIAL = [
-  { key: "pp_style", label: "Power play", opts: [["passive", "Set up"], ["aggressive", "Shoot"]], tip: "Set up works the umbrella for a clean look; Shoot throws pucks at the net early." },
-  { key: "pk_style", label: "Penalty kill", opts: [["passive", "Box"], ["aggressive", "Pressure"]], tip: "Box protects the middle; Pressure chases the puck carrier." },
+  { key: "pp_style", label: "Power play", opts: [["passive", "set it up"], ["aggressive", "shoot early"]] },
+  { key: "pk_style", label: "Penalty kill", opts: [["passive", "hold the box"], ["aggressive", "pressure"]] },
 ];
+/* what a tip from the bench is good for, and what its button says */
+const ALERT_WHY = {
+  timeout: "A timeout stops their run and gives your five a rest.",
+  next_line: "Fresh legs win the next race to the puck.",
+  pull_goalie: "Six skaters give you the extra man in front.",
+  blender: "New linemates can wake a flat bench up.",
+  bench_player: "Someone else can take those minutes.",
+  change_goalie: "A new face in net can settle everybody down.",
+  shorten_bench: "Your best players see more ice.",
+};
+const ALERT_DO = { timeout: "Call timeout", next_line: "Send fresh legs", pull_goalie: "Pull the goalie", bench_player: "Sit them down", change_goalie: "Change the goalie" };
 const KIND_LABEL = {
   roll_lines: "Roll lines",
   shorten_bench: "Shorten bench",
@@ -171,6 +194,10 @@ const KIND_LABEL = {
   tactics: "Tactics",
   open_lines: "Open lines",
   blender: "Shuffle lines",
+  shootout_order: "Shootout order",
+  swap_players: "Players swapped",
+  special_units: "Special teams unit changed",
+  change_goalie: "Goalie change",
 };
 
 /* ---------- helpers ---------- */
@@ -228,7 +255,8 @@ function darken(hex, f) {
 }
 const inkOn = (hex) => (luminance(hex) > 0.58 ? "#071233" : "#ffffff");
 function teamColors(card) {
-  const c = Array.isArray(card?.colors) ? card.colors.filter(Boolean) : [];
+  const own = card?.look?.colors;
+  const c = own ? [own.primary, own.secondary, own.accent].filter(Boolean) : Array.isArray(card?.colors) ? card.colors.filter(Boolean) : [];
   const pal = teamPalette(card || {});
   return { primary: c[0] || pal.primary || "#0b1844", secondary: c[1] || pal.secondary || "#ffe7c4", tertiary: c[2] || null };
 }
@@ -244,12 +272,18 @@ function kitColors(teams) {
   let homeKit = h.primary;
   if (luminance(homeKit) > 0.55) homeKit = luminance(h.secondary) <= 0.55 ? h.secondary : darken(homeKit, 0.5);
   // Away trim must read on white AND differ from the home kit (DET red vs OTT red -> not red/red).
-  const bad = (c) => !hexRgb(c) || luminance(c) > 0.78 || colorDist(c, homeKit) < 150;
+  const bad = (c) => !hexRgb(c) || luminance(c) > 0.5 || colorDist(c, homeKit) < 150;
   const awayTrim = [a.primary, a.secondary, a.tertiary, darken(a.primary, 0.55), "#0b1844"].find((c) => c && !bad(c)) || "#0b1844";
+  // On the ice each club wears the uniform designed in Franchise Identity. Two dark (or two light) sweaters never meet.
+  const plain = (c, dark) => ({ body: dark ? c.primary : "#ffffff", sleeve: dark ? c.primary : "#ffffff", shoulder: c.primary, stripe_color: dark ? c.secondary : c.primary, stripe_accent: c.secondary, stripe: "double", number_color: dark ? "#ffffff" : c.primary });
+  const hu = { ...(teams?.home?.look?.uniforms?.home || plain(h, true)), primary: teams?.home?.look?.colors?.primary || h.primary };
+  let au = teams?.away?.look?.uniforms?.away || plain(a, false);
+  if (colorDist(au.body, hu.body) < 130) au = luminance(hu.body) > 0.6 ? teams?.away?.look?.uniforms?.home || plain(a, true) : plain(a, false);
+  au = { ...au, primary: teams?.away?.look?.colors?.primary || a.primary };
   // chip = how each team is painted in UI: home = dark kit fill; away = white fill, trim ink + trim outline.
   return {
-    home: { ...h, kit: homeKit, kitInk: inkOn(homeKit), trim: "#071233", id: homeKit, idInk: inkOn(homeKit), chip: { "--st-bg": homeKit, "--st-fg": inkOn(homeKit), "--st-line": "#071233" } },
-    away: { ...a, kit: "#fbfbf6", kitInk: awayTrim, trim: awayTrim, id: awayTrim, idInk: inkOn(awayTrim), chip: { "--st-bg": "#fbfbf6", "--st-fg": awayTrim, "--st-line": awayTrim } },
+    home: { ...h, uniform: hu, kit: homeKit, kitInk: inkOn(homeKit), trim: "#071233", id: homeKit, idInk: inkOn(homeKit), card: { "--st-bg": homeKit, "--st-fg": inkOn(homeKit), "--st-line": "rgba(255,255,255,.35)" }, chip: { "--st-bg": homeKit, "--st-fg": inkOn(homeKit), "--st-line": "#071233" } },
+    away: { ...a, uniform: au, kit: "#fbfbf6", kitInk: awayTrim, trim: awayTrim, id: awayTrim, idInk: inkOn(awayTrim), card: { "--st-bg": awayTrim, "--st-fg": inkOn(awayTrim), "--st-line": "rgba(255,255,255,.35)" }, chip: { "--st-bg": "#fbfbf6", "--st-fg": awayTrim, "--st-line": awayTrim } },
   };
 }
 const otherSide = (s) => (s === "home" ? "away" : s === "away" ? "home" : null);
@@ -270,9 +304,10 @@ function writeLang(code) {
 function readSoundPrefs() {
   try {
     const raw = JSON.parse(window.localStorage.getItem(SOUND_KEY) || "{}");
-    return { crowd: raw.crowd !== false, voice: raw.voice !== false, volume: Number.isFinite(raw.volume) ? raw.volume : 0.8 };
+    // The announcers have their own level. An old save only had one for everything, so they start at full.
+    return { crowd: raw.crowd !== false, voice: raw.voice !== false, volume: Number.isFinite(raw.voiceVolume) ? raw.volume : 0.5, voiceVolume: Number.isFinite(raw.voiceVolume) ? raw.voiceVolume : 1 };
   } catch {
-    return { crowd: true, voice: true, volume: 0.8 };
+    return { crowd: true, voice: true, volume: 0.5, voiceVolume: 1 };
   }
 }
 function writeSoundPrefs(p) {
@@ -292,15 +327,6 @@ function fmtPct(v) {
 function homeAttacksRight(period) {
   return num(period, 1) % 2 === 1;
 }
-function netXFor(ev) {
-  const x = num(ev?.shot_loc?.x);
-  if (Math.abs(x) > 25) return x >= 0 ? 89 : -89;
-  const right = homeAttacksRight(ev?.period);
-  if (ev?.side === "home") return right ? 89 : -89;
-  if (ev?.side === "away") return right ? -89 : 89;
-  return x >= 0 ? 89 : -89;
-}
-/** Clock derived from playback time. OT length comes from the server when it can be worked out. */
 function clockFromT(t, otLen = 300) {
   const s = Math.max(0, num(t));
   if (s < 3600) {
@@ -339,6 +365,19 @@ function firstSentence(s, max = 90) {
   const t = String(s || "").split(/(?<=[.!?])\s/)[0] || "";
   return t.length > max ? `${t.slice(0, max - 1)}…` : t;
 }
+/** True when the shooter really is in alone: nobody but the goalie between him and the net, or on his back, just before the shot. */
+function aloneAt(frames, e, roster) {
+  const f = frames.find((x) => x._p >= num(e._p) - 0.7);
+  const me = f?.p?.find((r) => String(r[0]) === String(e.shooter_id));
+  if (!me || !Array.isArray(f.pk)) return false;
+  const net = f.pk[0] >= 0 ? 89 : -89;
+  const mine = Math.hypot(net - num(me[1]), num(me[2]));
+  return !f.p.some((r) => {
+    const who = roster.get(String(r[0]));
+    if (!who || who.side === e.side || upper(who.pos || who.position) === "G") return false;
+    return Math.hypot(net - num(r[1]), num(r[2])) < mine + 2 || Math.hypot(num(r[1]) - num(me[1]), num(r[2]) - num(me[2])) < 6;
+  });
+}
 /** Old-style tracking frames -> v2 motion frames (fallback when `motion` is missing). */
 function convertTracking(frames) {
   if (!Array.isArray(frames)) return [];
@@ -353,11 +392,6 @@ function convertTracking(frames) {
       p: (Array.isArray(f.tokens) ? f.tokens : []).filter((k) => k && has(k.id)).map((k) => [k.id, num(k.x), num(k.y), k.side]),
     }));
 }
-function shortName(info, id) {
-  const s = info?.short || (info?.name ? String(info.name).trim().split(/\s+/).slice(-1)[0] : "");
-  return s ? upper(s).slice(0, 11) : has(info?.number) ? "" : `#${id}`;
-}
-
 function deriveStars(events) {
   const tally = new Map();
   const get = (id, name, side) => {
@@ -395,7 +429,7 @@ function deriveStars(events) {
   const scored = [...tally.values()].map((r) => {
     let v = r.g * 3 + r.a * 2;
     if (r.goalie) v += r.sv * 0.12 + (r.ga === 0 && r.sv >= 15 ? 2 : 0) - r.ga * 0.4;
-    const line = r.goalie ? `${r.sv} SV${r.ga === 0 && r.sv > 0 ? " · shutout" : ""}` : `${r.g}G ${r.a}A`;
+    const line = r.goalie ? `${r.sv} SV${r.ga === 0 && r.sv >= 15 ? " · shutout" : ""}` : `${r.g}G ${r.a}A`;
     return { ...r, v, line };
   });
   return scored.filter((r) => r.v > 0).sort((a, b) => b.v - a.v).slice(0, 3);
@@ -423,7 +457,23 @@ function writePref(key, v) {
     /* ignore */
   }
 }
-function useBooth({ enabled, volume, lang, lines, clipsRef }) {
+/** Stop talking the way a person does when he is talked over: trail off, never mid-click. */
+function trailOff(a) {
+  if (!a || a.paused) return;
+  const v0 = a.volume;
+  let n = 0;
+  const src = a.src;
+  const id = setInterval(() => {
+    n += 1;
+    if (a.src !== src || n >= 6) {
+      clearInterval(id);
+      if (a.src === src) a.pause();
+      return;
+    }
+    a.volume = Math.max(0, v0 * (1 - n / 6));
+  }, 25);
+}
+function useBooth({ enabled, volume, lang, lines, clipsRef, keepRef, neural }) {
   const synth = typeof window !== "undefined" && window.speechSynthesis ? window.speechSynthesis : null;
   const [voices, setVoices] = useState(() => {
     try {
@@ -475,7 +525,7 @@ function useBooth({ enabled, volume, lang, lines, clipsRef }) {
     ranked.find((v) => v.name === colorPick && v.name !== pbpVoice?.name) ||
     ranked.find((v) => v !== pbpVoice && v.name !== pbpVoice?.name) ||
     null;
-  cfgRef.current = { enabled, volume, lang, pbpVoice, colorVoice, voices, rateMul };
+  cfgRef.current = { enabled, volume, lang, pbpVoice, colorVoice, voices, rateMul, neural };
 
   useEffect(() => {
     if (!synth) return undefined;
@@ -501,7 +551,7 @@ function useBooth({ enabled, volume, lang, lines, clipsRef }) {
     clearTimeout(capRef.current);
     Object.values(seatsRef.current).forEach((a) => {
       try {
-        a?.pause();
+        trailOff(a);
       } catch {
         /* ignore */
       }
@@ -511,22 +561,17 @@ function useBooth({ enabled, volume, lang, lines, clipsRef }) {
     } catch {
       /* ignore */
     }
-    if (audioRef.current) {
-      try {
-        audioRef.current.pause();
-      } catch {
-        /* ignore */
-      }
-      audioRef.current = null;
-    }
+    audioRef.current = null;
     busyRef.current = false;
   }, [synth]);
 
+  const nowRef = useRef(null);
   const playNextRef = useRef(() => {});
   playNextRef.current = () => {
     const q = queueRef.current;
     const now = Date.now();
-    while (q.length && now - num(q[0]._at, now) > (q[0].kind === "story" ? 45000 : STALE_MS)) q.shift();
+    // Lateness is judged against the game, not the wall clock, and a call that is no longer true is dropped.
+    while (q.length && (now - num(q[0]._at, now) > (LONG_LINE.has(q[0].kind) ? 45000 : STALE_MS) || (!q[0]._set && keepRef?.current && !keepRef.current(q[0])))) q.shift();
     const line = q.shift();
     const cfg = cfgRef.current;
     if (!line || !cfg.enabled) {
@@ -543,32 +588,29 @@ function useBooth({ enabled, volume, lang, lines, clipsRef }) {
       playNextRef.current();
     };
     busyRef.current = true;
+    nowRef.current = line;
     setCurrent(line);
     const hint = line.tts_hint || {};
-    const pauseMs = clampN(num(hint.pause_before_ms, 0), 0, 900);
+    const pauseMs = clampN(num(hint.pause_before_ms, 0), 0, 400);
     // Neural clip (prefetched when the line arrived, ahead of reveal). One Audio element per seat, so
     // play-by-play and analyst cut each other off like a real booth.
     const wantsClip = !!(line.audio_url || line.audio_key);
     const rec = wantsClip ? clipsRef?.current?.get(line.id) : null;
     if (rec && rec.url) {
-      const seat = line.speaker === "color" ? "color" : "pbp";
-      const other = seat === "color" ? "pbp" : "color";
+      const seat = line.speaker === "color" ? "color" : line.speaker === "pa" ? "pa" : "pbp";
       try {
-        seatsRef.current[other]?.pause();
+        Object.values(seatsRef.current).forEach((x) => trailOff(x));
       } catch {
         /* ignore */
       }
-      let a = seatsRef.current[seat];
-      if (!a) {
-        a = new Audio();
-        a.preload = "auto";
-        seatsRef.current[seat] = a;
-      }
+      const a = new Audio();                   // a fresh one, so the line before it can trail off underneath
+      a.preload = "auto";
+      seatsRef.current[seat] = a;
       a.onended = done;
       a.onerror = done;
       a.src = rec.url;
       const energy = clampN(num(hint.energy, line.profile === "hype" ? 0.9 : 0.55), 0, 1);
-      a.volume = clampN(num(cfg.volume, 0.8) * (0.8 + 0.2 * energy), 0, 1);
+      a.volume = clampN(num(cfg.volume, 1) * (0.92 + 0.08 * energy), 0, 1);
       audioRef.current = a;
       setLastPath("neural");
       const start = () => {
@@ -582,8 +624,8 @@ function useBooth({ enabled, volume, lang, lines, clipsRef }) {
       }, 30000);
       return;
     }
-    if (wantsClip && (!rec || rec.state === "loading") && Date.now() - num(line._at, 0) < CLIP_WAIT_MS) {
-      // Not ready yet: wait a moment (up to 1.5 s after reveal), then try again.
+    if (wantsClip && (!rec || rec.state === "loading") && Date.now() - num(line._at, 0) < CLIP_WAIT_MS * (line._set ? 2.5 : 1)) {
+      // Not ready yet: wait a moment, then try again.
       killRef.current = setTimeout(() => {
         if (tokenRef.current !== token) return;
         tokenRef.current += 1;
@@ -593,7 +635,7 @@ function useBooth({ enabled, volume, lang, lines, clipsRef }) {
       }, 120);
       return;
     }
-    if (!BROWSER_VOICE) {
+    if (!BROWSER_VOICE || (cfg.neural && cfg.lang === "en")) {      // one booth, two voices: a robot never fills in for them
       // Captions only: hold each line just long enough to read, so the call keeps up with the play.
       const hold = line.kind === "story" ? 1100 + String(line.text || "").length * 34 : 650 + String(line.text || "").length * 24;
       killRef.current = setTimeout(done, Math.min(line.kind === "story" ? 4200 : 2400, hold));
@@ -604,7 +646,9 @@ function useBooth({ enabled, volume, lang, lines, clipsRef }) {
     const lineVoices = line.lang && line.lang !== cfg.lang ? rankVoices(cfg.voices, line.lang) : null;
     const pbp = lineVoices ? lineVoices[0] : cfg.pbpVoice;
     const col = lineVoices ? lineVoices[1] || null : cfg.colorVoice;
-    const voice = isColor ? col || pbp : pbp;
+    const isPa = line.speaker === "pa";                  // the building's own voice: slow, deep, a third person if there is one
+    const paVoice = isPa ? cfg.voices.find((v) => /guy|davis|david|mark|george|ryan|brian|daniel/i.test(v.name) && String(v.lang).slice(0, 2) === String(cfg.lang).slice(0, 2) && v !== pbp && v !== col) : null;
+    const voice = isPa ? paVoice || pbp : isColor ? col || pbp : pbp;
     if (!synth || !voice) {
       // No voice for this language: captions only, held long enough to read.
       killRef.current = setTimeout(done, Math.min(5000, 1200 + String(line.text || "").length * 45));
@@ -630,8 +674,8 @@ function useBooth({ enabled, volume, lang, lines, clipsRef }) {
       const u = new SpeechSynthesisUtterance(c.text);
       u.voice = voice;
       u.lang = voice.lang;
-      u.rate = c.rate;
-      u.pitch = c.pitch;
+      u.rate = isPa ? 0.84 : c.rate;
+      u.pitch = isPa ? (paVoice ? 0.8 : 0.55) : c.pitch;
       u.volume = vol * c.volume;
       u.onerror = done;
       if (i === chunks.length - 1) u.onend = done;
@@ -667,7 +711,7 @@ function useBooth({ enabled, volume, lang, lines, clipsRef }) {
     if (!enabled || !fresh.length) return;
     const now = Date.now();
     for (const l of fresh) {
-      const isStory = l.kind === "story";
+      const isStory = LONG_LINE.has(l.kind);
       // Stories are told in sequence (intermissions arrive in one burst), so they get a longer life than play calls.
       if (now - num(l._at, 0) > (isStory ? 45000 : STALE_MS)) continue;
       if (num(l.priority) >= 3) {
@@ -677,8 +721,15 @@ function useBooth({ enabled, volume, lang, lines, clipsRef }) {
         continue;
       }
       const q = queueRef.current;
+      const cur = nowRef.current;
+      if (num(l.priority) === 2 && l.speaker !== "color" && busyRef.current && cur && num(cur.priority, 1) < 2 && TALE.has(cur.kind) && ((!l.audio_url && !l.audio_key) || clipsRef?.current?.get(l.id)?.url)) {
+        haltOutput();                          // the tale trails off: something is happening on the ice
+        queueRef.current = [l];
+        playNextRef.current();
+        continue;
+      }
       q.push(l);
-      const cap = q.every((x) => x.kind === "story") ? 8 : QUEUE_CAP;
+      const cap = q.every((x) => x.kind === "story") ? 8 : 3; // a short queue: the booth stays with the play
       while (q.length > cap) {
         let drop = 0;
         for (let i = 1; i < q.length; i += 1) if (num(q[i].priority) < num(q[drop].priority)) drop = i;
@@ -732,6 +783,18 @@ function useBooth({ enabled, volume, lang, lines, clipsRef }) {
     }
   }, [synth]);
 
+  /** A written line for a set piece (the opening, a stoppage nobody saw coming). It waits its turn behind the one being spoken. */
+  const say = useCallback((line) => {
+    if (!enabled || !line) return;
+    queueRef.current = [...queueRef.current.filter((l) => l._set).slice(-1), { ...line, _set: true, _at: Date.now() }];
+    if (!busyRef.current) playNextRef.current();
+  }, [enabled]);
+  const hush = useCallback(() => {
+    queueRef.current = [];
+    haltOutput();
+    setCurrent(null);
+  }, [haltOutput]);
+
   let status = "off";
   if (!synth) status = "unsupported";
   else if (!voices.length) status = "loading";
@@ -756,6 +819,8 @@ function useBooth({ enabled, volume, lang, lines, clipsRef }) {
     supported: !!synth,
     lastPath,
     prime,
+    say,
+    hush,
   };
 }
 
@@ -812,6 +877,30 @@ function useCrowdAudio({ enabled, level, mood, duck, goalPulse, hornPulse, volum
     crowd.connect(master);
     master.connect(ctx.destination);
     src.start();
+    // the murmur under the roar: a few bands of voices that come and go on their own
+    [[310, 0.11, 0.5], [520, 0.17, 0.42], [890, 0.23, 0.26], [1450, 0.31, 0.12]].forEach(([f, rate, amt], i) => {
+      const s2 = ctx.createBufferSource();
+      s2.buffer = buf;
+      s2.loop = true;
+      s2.playbackRate.value = 0.8 + i * 0.13;
+      const b2 = ctx.createBiquadFilter();
+      b2.type = "bandpass";
+      b2.frequency.value = f;
+      b2.Q.value = 3.2;
+      const g2 = ctx.createGain();
+      g2.gain.value = amt;
+      const lfo = ctx.createOscillator();
+      const deep = ctx.createGain();
+      lfo.frequency.value = rate;
+      deep.gain.value = amt * 0.5;
+      lfo.connect(deep);
+      deep.connect(g2.gain);
+      lfo.start();
+      s2.connect(b2);
+      b2.connect(g2);
+      g2.connect(crowd);
+      s2.start(0, i * 0.7);
+    });
     ctxRef.current = ctx;
     nodesRef.current = { band, low, crowd, master };
   }, []);
@@ -830,9 +919,9 @@ function useCrowdAudio({ enabled, level, mood, duck, goalPulse, hornPulse, volum
     const n = nodesRef.current;
     if (!ctx || !n) return;
     const lvl = Math.max(0, Math.min(1, num(level, 0.3)));
-    const base = (0.05 + lvl * 0.34) * (duck ? 0.42 : 1);
+    const base = (0.2 + lvl * 0.42) * (duck ? 0.3 : 1); // the building drops well under the announcers
     baseRef.current = base;
-    n.crowd.gain.setTargetAtTime(base, ctx.currentTime, 0.35);
+    n.crowd.gain.setTargetAtTime(base, ctx.currentTime, duck ? 0.12 : 0.45);
     n.band.frequency.setTargetAtTime(MOOD_BAND[mood] || 640, ctx.currentTime, 0.6);
     n.band.Q.setTargetAtTime(mood === "boo" ? 1.6 : 0.5, ctx.currentTime, 0.6);
   }, [level, mood, duck, enabled]);
@@ -952,6 +1041,27 @@ function useCrowdAudio({ enabled, level, mood, duck, goalPulse, hornPulse, volum
     []
   );
 
+  /** The warm-up tape: on while it is wanted and the sound is on. */
+  const tape = useRef(null);
+  const [wantTape, setWantTape] = useState(false);
+  useEffect(() => {
+    const ctx = ctxRef.current;
+    const n = nodesRef.current;
+    if (!wantTape || !enabled || !ctx || !n) return undefined;
+    const gain = ctx.createGain();
+    gain.connect(n.master);
+    const stop = hypeMusic(ctx, gain, { loud: 0.52 });
+    tape.current = { gain, ctx };
+    return () => {
+      tape.current = null;
+      stop(1.4);
+    };
+  }, [wantTape, enabled]);
+  useEffect(() => {
+    const m = tape.current;
+    if (m) m.gain.gain.setTargetAtTime(duck ? 0.42 : 1, m.ctx.currentTime, 0.18); // under the voices, never over them
+  }, [duck, wantTape, enabled]);
+
   /** Procedural SFX: pass, shot, boards, whistle, organ stings, final horn. No files. */
   const sfx = useCallback(
     (kind) => {
@@ -994,7 +1104,52 @@ function useCrowdAudio({ enabled, level, mood, duck, goalPulse, hornPulse, volum
         o.stop(t + start + dur + 0.05);
         return o;
       };
-      if (kind === "pass") {
+      // Eighteen thousand people making the same noise: many voices through a mouth-shaped filter, on a swell of air.
+      const crowdCall = (from, to, dur, mouth, peak) => {
+        const g = ctx.createGain();
+        g.gain.setValueAtTime(0.0001, t);
+        g.gain.linearRampToValueAtTime(peak, t + dur * 0.22);
+        g.gain.linearRampToValueAtTime(peak * 0.7, t + dur * 0.55);
+        g.gain.linearRampToValueAtTime(0.0001, t + dur);
+        g.connect(out);
+        mouth.forEach(([f, q, amt]) => {
+          const b = ctx.createBiquadFilter();
+          b.type = "bandpass";
+          b.frequency.value = f;
+          b.Q.value = q;
+          const a = ctx.createGain();
+          a.gain.value = amt;
+          b.connect(a);
+          a.connect(g);
+          for (let i = 0; i < 6; i += 1) {
+            const o = ctx.createOscillator();
+            const v = (i % 2 ? 1.5 : 1) * (0.93 + Math.random() * 0.14);
+            const late = Math.random() * 0.12;
+            o.type = "sawtooth";
+            o.frequency.setValueAtTime(from * v, t + late);
+            o.frequency.linearRampToValueAtTime(to * v, t + dur);
+            const og = ctx.createGain();
+            og.gain.value = 0.16;
+            o.connect(og);
+            og.connect(b);
+            o.start(t + late);
+            o.stop(t + dur + 0.05);
+          }
+        });
+        n.crowd.gain.cancelScheduledValues(t);
+        n.crowd.gain.setTargetAtTime(Math.min(0.85, baseRef.current + peak * 0.9), t, 0.12);
+        n.crowd.gain.setTargetAtTime(baseRef.current, t + dur * 0.6, 0.7);
+      };
+      if (kind === "ooh") crowdCall(230, 165, 1.3, [[430, 5, 1], [820, 6, 0.6]], 0.42);
+      else if (kind === "groan") crowdCall(190, 120, 1.5, [[560, 4, 1], [950, 5, 0.5]], 0.34);
+      else if (kind === "yell") {
+        // a few men on the bench at once: short, sharp, angry
+        crowdCall(330, 210, 0.42, [[720, 7, 1], [1500, 6, 0.8]], 0.4);
+        crowdCall(290, 165, 1.1, [[640, 7, 1], [1250, 6, 0.8]], 0.34);
+      } else if (kind === "relief") crowdCall(170, 150, 0.9, [[500, 3, 0.8], [1100, 4, 0.4]], 0.18);
+      else if (kind === "cheer") crowdCall(260, 300, 1.6, [[730, 3, 1], [1250, 3, 0.8], [2500, 3, 0.3]], 0.4);
+      else if (kind === "swell") crowdCall(200, 250, 2.6, [[600, 2, 0.6], [1200, 2.5, 0.5]], 0.24);
+      else if (kind === "pass") {
         noise(0.05, "bandpass", 2400, 3, 0.18);
         tone("sine", 980, 700, 0, 0.06, 0.05);
       } else if (kind === "shot") {
@@ -1003,16 +1158,34 @@ function useCrowdAudio({ enabled, level, mood, duck, goalPulse, hornPulse, volum
       } else if (kind === "boards") {
         tone("sine", 95, 50, 0, 0.28, 0.32);
         noise(0.18, "lowpass", 420, 0.7, 0.3);
+      } else if (kind === "pad") {
+        noise(0.12, "lowpass", 700, 0.8, 0.45);
+        tone("sine", 140, 70, 0, 0.12, 0.16);
+      } else if (kind === "post") {
+        tone("triangle", 1750, 1690, 0, 0.7, 0.16);
+        tone("sine", 2630, 2600, 0, 0.45, 0.08);
+      } else if (kind === "hit" || kind === "bighit") {
+        noise(0.2, "lowpass", 300, 0.7, kind === "hit" ? 0.35 : 0.6);
+        tone("sine", 80, 42, 0, 0.3, kind === "hit" ? 0.22 : 0.4);
+        if (kind === "bighit") noise(0.35, "bandpass", 1500, 1.5, 0.16); // the glass
+      } else if (kind === "tick") {
+        noise(0.03, "bandpass", 1900, 4, 0.12);
+      } else if (kind === "skate") {
+        noise(0.16, "highpass", 3200, 0.6, 0.06);
       } else if (kind === "whistle") {
-        const o = tone("sine", 2850, 2850, 0, 0.55, 0.07);
-        const lfo = ctx.createOscillator();
-        const lg = ctx.createGain();
-        lfo.frequency.value = 28;
-        lg.gain.value = 70;
-        lfo.connect(lg);
-        lg.connect(o.frequency);
-        lfo.start(t);
-        lfo.stop(t + 0.6);
+        // a pea whistle: two close, loud tones with a fast flutter, and a breath of air
+        [2650, 3120].forEach((f, i) => {
+          const o = tone("square", f, f * 0.985, 0, 0.62, i ? 0.05 : 0.075);
+          const lfo = ctx.createOscillator();
+          const lg = ctx.createGain();
+          lfo.frequency.value = 34;
+          lg.gain.value = 120;
+          lfo.connect(lg);
+          lg.connect(o.frequency);
+          lfo.start(t);
+          lfo.stop(t + 0.65);
+        });
+        noise(0.5, "highpass", 4200, 0.7, 0.05);
       } else if (kind === "organ" || kind === "charge") {
         // Rink organ: square + sine stack per note. "charge" = the classic rising call.
         const notes = kind === "charge" ? [392, 523.25, 659.25, 783.99, 659.25, 783.99] : [523.25, 659.25, 783.99, 1046.5];
@@ -1033,7 +1206,82 @@ function useCrowdAudio({ enabled, level, mood, duck, goalPulse, hornPulse, volum
     [enabled]
   );
 
-  return { unlock, sfx };
+  // The club's own goal song, once the horn dies down. It stops for the next faceoff.
+  const songRef = useRef(null);
+  const song = useCallback(
+    (team) => {
+      const ctx = ctxRef.current;
+      const n = nodesRef.current;
+      songRef.current?.();
+      songRef.current = null;
+      if (team && ctx && n && enabled) songRef.current = playGoalSong(ctx, n.master, team);
+    },
+    [enabled]
+  );
+  // The building sings, and the visitors' fans sing back.
+  const singRef = useRef(null);
+  const clipsOf = useRef(new Map());
+  const sing = useCallback(
+    (text, opts) => {
+      const ctx = ctxRef.current;
+      const n = nodesRef.current;
+      singRef.current?.();
+      singRef.current = null;
+      if (!text || !ctx || !n || !enabled) return;
+      if (!opts?.key) {
+        singRef.current = singChant(ctx, n.master, text, opts);
+        return;
+      }
+      // The words are really shouted (made once by the voice program). It may still be busy: give it a moment, then sing it here.
+      let dead = false;
+      let stop = null;
+      singRef.current = () => {
+        dead = true;
+        stop?.();
+      };
+      (async () => {
+        const store = clipsOf.current;
+        let clip = store.get(opts.key);
+        for (let i = 0; !clip && i < 18 && !dead; i += 1) {
+          try {
+            const r = await fetch(`${liveTtsUrl(opts.key)}?need=0`);
+            if (r.status === 200) clip = await ctx.decodeAudioData(await r.arrayBuffer());
+            else if (r.status !== 202) break;
+          } catch {
+            break;
+          }
+          if (!clip) await new Promise((ok) => setTimeout(ok, 450));
+        }
+        if (dead) return;
+        if (!clip) {
+          stop = singChant(ctx, n.master, text, opts);
+          return;
+        }
+        store.set(opts.key, clip);
+        const s = ctx.createBufferSource();
+        const g = ctx.createGain();
+        s.buffer = clip;
+        g.gain.value = Math.min(1.6, num(opts.loud, 0.4) * 2.4);
+        s.connect(g);
+        if (ctx.createStereoPanner && opts.side === "away") {
+          const pan = ctx.createStereoPanner();
+          pan.pan.value = 0.55;
+          g.connect(pan);
+          pan.connect(n.master);
+        } else g.connect(n.master);
+        s.start();
+        const t1 = ctx.currentTime;
+        g.gain.setTargetAtTime(0, t1 + Math.max(1, clip.duration - 0.7), 0.25);
+        stop = () => {
+          g.gain.cancelScheduledValues(ctx.currentTime);
+          g.gain.setTargetAtTime(0, ctx.currentTime, 0.3);
+          setTimeout(() => { try { s.stop(); } catch { /* already over */ } }, 1300);
+        };
+      })();
+    },
+    [enabled]
+  );
+  return { tape: setWantTape, unlock, sfx, song, sing };
 }
 
 
@@ -1041,18 +1289,18 @@ function useCrowdAudio({ enabled, level, mood, duck, goalPulse, hornPulse, volum
    Small pieces
    ========================================================================== */
 const Est = ({ title = "Estimated by the sim, not measured" }) => (
-  <sup className="st-est" title={title}>
+  <sup className="lg-est" title={title}>
     est.
   </sup>
 );
 
 /** One fatigue bar everywhere: green -> amber -> red, always labelled as an estimate. */
 function Fatigue({ value }) {
-  if (!has(value)) return <span className="st-fat is-none" title="No fatigue data" />;
+  if (!has(value)) return <span className="lg-fat is-none" title="No fatigue data" />;
   const f = Math.max(0, Math.min(1, num(value)));
   const lvl = f > 0.72 ? "is-red" : f > 0.45 ? "is-amber" : "is-green";
   return (
-    <span className={`st-fat ${lvl}`} title={`Fatigue ${Math.round(f * 100)}% (estimated)`}>
+    <span className={`lg-fat ${lvl}`} title={`Fatigue ${Math.round(f * 100)}% (estimated)`}>
       <i style={{ width: `${Math.max(6, Math.round(f * 100))}%` }} />
     </span>
   );
@@ -1060,122 +1308,124 @@ function Fatigue({ value }) {
 
 /** A team chip in its identity (home dark kit / away white with trim). */
 const TeamChip = ({ side, colors, teams, children, className = "" }) => (
-  <span className={`st-chip is-${side} ${className}`} style={colors[side]?.chip}>
+  <span className={`lg-chip is-${side} ${className}`} style={colors[side]?.chip}>
     {children || teams?.[side]?.abbr || (side === "home" ? "HME" : "AWY")}
   </span>
 );
 
-function Scorebug({ teams, colors, score, sog, period, clockText, manpower, flashSide, final, intermission, late, stopped }) {
+/** The TV scoreboard, cut like a network graphic: two slanted club panels, the clock, and one line of context underneath. */
+function Scorebug({ teams, colors, score, sog, period, clockText, manpower, flashSide, final, intermission, late, stopped, context, momentum }) {
   const mp = manpower || {};
   const state = upper(mp.state) || "EV";
-  const block = (side) => {
-    const card = teams?.[side] || {};
-    return (
-      <div className={`st-bug__team is-${side}${flashSide === side ? " is-flash" : ""}${card.is_user ? " is-user" : ""}`} style={colors[side].chip} title={card.name || ""}>
-        <b className="st-bug__abbr">
-          {card.abbr || (side === "home" ? "HOME" : "AWAY")}
-          {card.is_user ? <span className="st-bug__you">you</span> : null}
-        </b>
-        <strong className="st-bug__score" key={`${side}-${num(score?.[side])}`}>
-          {num(score?.[side])}
-        </strong>
-        {has(sog?.[side]) ? (
-          <span className="st-bug__sog">
-            <small>SOG</small> {sog[side]}
-          </span>
-        ) : null}
-      </div>
-    );
-  };
-  const periodLabel = final ? `Final${final.decision && final.decision !== "REG" ? ` / ${final.decision}` : ""}` : intermission ? "Intermission" : periodName(period);
-  // D11: "OTT PP 0:52" in the PP team's colours, never a bare "PP 4V5".
+  const abbr = (side) => teams?.[side]?.abbr || (side === "home" ? "HOME" : "AWAY");
   const ppSide = mp.pp_side;
   const showPP = !final && ppSide && (state === "PP" || state === "SH");
   const en = !final && state === "EN";
-  return (
-    <div className={`st-bug${late ? " is-late" : ""}${stopped ? " is-stopped" : ""}`} role="group" aria-label="Scoreboard">
-      {block("away")}
-      <div className="st-bug__mid">
-        <span className="st-bug__period">{periodLabel}</span>
-        {!final ? <span className="st-bug__clock">{clockText}</span> : null}
-        {showPP ? (
-          <span className="st-bug__pp" style={colors[ppSide].chip} title={`${teams?.[ppSide]?.name || ""} power play`}>
-            {teams?.[ppSide]?.abbr} PP{has(mp.pp_sec_left) ? ` ${mmss(mp.pp_sec_left)}` : ""}
-          </span>
-        ) : en ? (
-          <span className="st-bug__pp is-en" title="A goalie is pulled for an extra attacker">
-            Extra attacker
-          </span>
-        ) : !final && (state === "4V4" || state === "3V3") ? (
-          <span className="st-bug__pp is-even">{state === "3V3" ? "3 on 3" : "4 on 4"}</span>
-        ) : null}
+  const even = !final && /^[345]V[345]$/.test(state) && state !== "5V5" && clockText !== "SO" ? `${state[0]} on ${state[2]}` : null;
+  const block = (side) => {
+    const card = teams?.[side] || {};
+    const n = num(score?.[side]);
+    const lit = flashSide === side;
+    return (
+      <div className={`lg-nb__team is-${side}${lit ? " is-goal" : ""}${showPP && ppSide === side ? " is-up" : ""}`} style={{ "--st-bg": colors[side].id, "--st-fg": colors[side].idInk }} title={`${card.name || ""}${card.is_user ? " (your club)" : ""}`}>
+        <TeamMark team={card} size={96} className="lg-nb__mark" />
+        <b className="lg-nb__abbr">{lit ? "GOAL" : abbr(side)}</b>
+        <strong className="lg-nb__score" key={`${side}-${n}`}>
+          {n}
+        </strong>
       </div>
-      {block("home")}
+    );
+  };
+  const periodLabel = final ? `Final${final.decision && final.decision !== "REG" ? ` / ${final.decision}` : ""}` : intermission ? "Int." : periodName(period);
+  const pull = Math.max(-1, Math.min(1, num(momentum?.value)));
+  const tab = showPP ? (
+    <div className="lg-nb__tab" key="pp" title={`${teams?.[ppSide]?.name || ""} power play`}>
+      <b>{abbr(ppSide)}</b> {/^PP$/i.test(mp.text || "PP") ? "Power play" : mp.text}
+      {has(mp.pp_sec_left) ? <em>{mmss(mp.pp_sec_left)}</em> : null}
+      {has(mp.pp_sec_left) ? <i style={{ width: `${Math.max(0, Math.min(100, (num(mp.pp_sec_left) / Math.max(120, num(mp.pp_len, 120))) * 100))}%` }} /> : null}
+    </div>
+  ) : en ? (
+    <div className="lg-nb__tab is-en" key="en" title="The goalie is on the bench for an extra attacker">
+      {mp.en_side ? `${abbr(mp.en_side)} net empty` : "Empty net"}
+    </div>
+  ) : even ? (
+    <div className="lg-nb__tab is-even" key="even">{even}</div>
+  ) : null;
+  return (
+    <div className={`lg-nb${late ? " is-late" : ""}${stopped ? " is-stopped" : ""}`} role="group" aria-label="Scoreboard">
+      <div className="lg-nb__strip">
+        {block("away")}
+        {block("home")}
+        <div className="lg-nb__clock">
+          <span>{periodLabel}</span>
+          {!final ? <b>{clockText}</b> : null}
+        </div>
+      </div>
+      {!final && momentum ? (
+        <i className="lg-nb__mom" title={`Momentum: ${momentum.label || (Math.abs(pull) > 0.2 ? abbr(pull > 0 ? "home" : "away") : "even")}`} style={{ background: `linear-gradient(90deg, ${colors.away.id} calc(${50 - 45 * pull}% - 2px), #fff 0, #fff calc(${50 - 45 * pull}% + 2px), ${colors.home.id} 0)` }} />
+      ) : null}
+      <div className="lg-nb__lower">
+        {tab}
+        {has(sog?.home) || has(sog?.away) ? (
+          <span className="lg-nb__shots">
+            Shots <b>{num(sog?.away)}</b>
+            <b>{num(sog?.home)}</b>
+          </span>
+        ) : null}
+        <span className="lg-nb__line">
+          <b>{context.top}</b> {context.line}
+        </span>
+      </div>
     </div>
   );
 }
 
-/** Head-and-shoulders silhouettes, generated once. */
-function crowdPath(count, w, h, seed) {
-  let d = "";
-  let arms = "";
-  const step = w / count;
-  for (let i = 0; i < count; i += 1) {
-    const j = hash01(`${seed}:${i}`);
-    const x = i * step + step / 2 + (j - 0.5) * step * 0.35;
-    const hy = h * (0.42 + j * 0.12);
-    const r = step * (0.2 + j * 0.05);
-    d += `M${(x - r * 2.2).toFixed(1)},${h} Q${(x - r * 2.1).toFixed(1)},${(hy + r * 1.6).toFixed(1)} ${x.toFixed(1)},${(hy + r * 1.5).toFixed(1)} Q${(x + r * 2.1).toFixed(1)},${(hy + r * 1.6).toFixed(1)} ${(x + r * 2.2).toFixed(1)},${h} Z `;
-    d += `M${(x + r).toFixed(1)},${hy.toFixed(1)} a${r.toFixed(1)},${r.toFixed(1)} 0 1 0 ${(-2 * r).toFixed(1)},0 a${r.toFixed(1)},${r.toFixed(1)} 0 1 0 ${(2 * r).toFixed(1)},0 Z `;
-    if (j > 0.35) arms += `M${(x - r * 1.6).toFixed(1)},${(hy + r * 1.8).toFixed(1)} L${(x - r * 2.4).toFixed(1)},${(hy - r * 1.6).toFixed(1)} M${(x + r * 1.6).toFixed(1)},${(hy + r * 1.8).toFixed(1)} L${(x + r * 2.4).toFixed(1)},${(hy - r * 1.6).toFixed(1)} `;
-  }
-  return { d, arms };
+const lastShot = (e) => ({ side: e.side, who: surnameOf(e.shooter_name) || "", end: SHOT_ENDS[e.type === "goal" ? "GOAL" : upper(e.outcome)] || "", xg: num(e.xg) });
+const SHOT_ENDS = { SAVED: "saved", GOAL: "goal", BLOCKED: "blocked", MISSED: "missed", MISS: "missed", WIDE: "missed", POST: "hit the post" };
+
+/** Who is winning the chances: your share of the goals and of the expected goals, and what the last shot was worth. */
+function ChanceBox({ side, teams, score, xg, last }) {
+  const us = side === "away" ? "away" : "home";
+  const them = otherSide(us);
+  const pct = (a, b) => (num(a) + num(b) > 0 ? `${Math.round((100 * num(a)) / (num(a) + num(b)))}%` : "–");
+  const abbr = (s) => teams?.[s]?.abbr || (s === "home" ? "HOME" : "AWAY");
+  const cell = (label, value, tip) => (
+    <div title={tip}>
+      <dt>{label}</dt>
+      <dd>{value}</dd>
+    </div>
+  );
+  return (
+    <section className="lg-xg" aria-label={`${abbr(us)} goal share and expected goals`}>
+      <b className="lg-xg__who">{abbr(us)}</b>
+      <dl>
+        {cell("Goal share", pct(score?.[us], score?.[them]), "Your part of all the goals in this game")}
+        {cell("xG share", pct(xg?.[us], xg?.[them]), "Your part of all the expected goals. Above 50% you have the better chances")}
+        {cell("xG for", num(xg?.[us]).toFixed(2), "Goals your shots would bring on an average night")}
+        {cell("xG against", num(xg?.[them]).toFixed(2), "Goals their shots would bring on an average night")}
+      </dl>
+      <p>
+        {last ? (
+          <>
+            <span>Last shot</span> {abbr(last.side)} {last.who}
+            {last.end ? `, ${last.end}` : ""} <b>{num(last.xg).toFixed(2)} xG</b>
+          </>
+        ) : (
+          <span>No shots yet</span>
+        )}
+      </p>
+    </section>
+  );
 }
 
-/** The crowd (D6): silhouettes that bob with the noise and throw their arms up on goals, a loudness meter and a mood word. */
-function Crowd({ crowd, colors, drama, goal, chant }) {
-  const c = crowd || {};
-  const lvl = Math.max(0, Math.min(1, num(c.level, 0.25)));
-  const mood = c.mood || "buzz";
-  const tier = num(c.rivalry?.tier);
-  const back = useMemo(() => crowdPath(46, 1000, 60, "b"), []);
-  const front = useMemo(() => crowdPath(38, 1000, 60, "f"), []);
-  const segs = 10;
-  const lit = Math.round(lvl * segs);
+/** The one place on the picture where a short message shows: the strongest one, one at a time. */
+function Ribbon({ tag }) {
   return (
-    <div
-      className={`st-crowd is-${mood}${drama ? ` is-${drama}` : ""}${goal ? " is-goal" : ""}${lvl > 0.75 ? " is-loud" : ""}`}
-      style={{ "--st-crowd": lvl, "--st-crowd-dur": `${(1.5 - lvl * 1.0).toFixed(2)}s`, "--st-home": colors.home.kit, "--st-away": colors.away.trim }}
-      title={crowd ? `Crowd: ${mood} (${Math.round(lvl * 100)}%)` : "No crowd data from the sim"}
-    >
-      <div className="st-crowd__meter" aria-label={`Crowd ${mood}`}>
-        <span className="st-crowd__word">{crowd ? mood : "—"}</span>
-        <span className="st-crowd__bars">
-          {Array.from({ length: segs }, (_, i) => (
-            <i key={i} className={i < lit ? "is-lit" : ""} />
-          ))}
-        </span>
-      </div>
-      <svg className="st-crowd__svg" viewBox="0 0 1000 60" preserveAspectRatio="xMidYMax slice" aria-hidden="true">
-        <g className="st-crowd__back">
-          <path d={back.d} />
-        </g>
-        <g className="st-crowd__arms">
-          <path d={front.arms} />
-        </g>
-        <g className="st-crowd__front">
-          <path d={front.d} />
-        </g>
-        <rect className="st-crowd__pocket" x="760" y="0" width="120" height="60" />
-      </svg>
-      {chant ? (
-        <span key={chant} className="st-crowd__chant">
-          {chant}
-        </span>
-      ) : null}
-      {tier > 0 ? (
-        <span className="st-crowd__rival" title="Rivalry">
-          {"★".repeat(Math.min(3, tier))} {c.rivalry?.name || "Rivals"}
+    <div className="lg-ribbon" aria-live="polite">
+      {tag ? (
+        <span key={tag.key} className={`lg-flag is-${tag.kind}`} style={tag.style}>
+          {tag.text}
+          {tag.sub ? <small>{tag.sub}</small> : null}
         </span>
       ) : null}
     </div>
@@ -1184,727 +1434,50 @@ function Crowd({ crowd, colors, drama, goal, chant }) {
 
 /** Momentum (D24): tug-of-war rope in both team identities, with a label. */
 function Momentum({ momentum, colors, teams }) {
-  if (!momentum) return <div className="st-mom is-empty" />;
+  if (!momentum) return <div className="lg-mom is-empty" />;
   const v = Math.max(-1, Math.min(1, num(momentum.value)));
   return (
     <div
-      className="st-mom"
+      className="lg-mom"
       style={{ "--st-home": colors.home.kit, "--st-away-line": colors.away.trim, "--st-knot": `${50 + v * 45}%` }}
-      title="Momentum: a model estimate from recent shots and chances"
+      title="Momentum: shots, chances, hits, battles won and time in the zone, lately"
     >
       <TeamChip side="away" colors={colors} teams={teams} />
-      <span className="st-mom__rope">
-        <i className="st-mom__knot" />
+      <span className="lg-mom__rope">
+        <i className="lg-mom__knot" />
       </span>
       <TeamChip side="home" colors={colors} teams={teams} />
-      <span className="st-mom__label">{momentum.label || (Math.abs(v) < 0.15 ? "Even" : v > 0 ? `${teams?.home?.abbr || "Home"} pushing` : `${teams?.away?.abbr || "Away"} pushing`)}</span>
+      <span className="lg-mom__label">{(Math.abs(v) < 0.15 ? "Even" : v > 0 ? `${teams?.home?.abbr || "Home"} pushing` : `${teams?.away?.abbr || "Away"} pushing`)}</span>
     </div>
   );
 }
 
 /* ---------- Rink ---------- */
-function starPoints(cx, cy, r) {
-  const out = [];
-  for (let i = 0; i < 10; i += 1) {
-    const rad = i % 2 === 0 ? r : r * 0.45;
-    const ang = (Math.PI / 5) * i - Math.PI / 2;
-    out.push(`${(cx + rad * Math.cos(ang)).toFixed(2)},${(cy + rad * Math.sin(ang)).toFixed(2)}`);
-  }
-  return out.join(" ");
-}
-// Ice is 200 x 85 ft; the SVG adds boards, glass, benches / boxes and a ring of seats around it.
-const VB = { x: -110, y: -52, w: 220, h: 104 };
-// Players may stand in the benches (+y) and penalty boxes (-y), just outside the boards.
-const clampX = (x) => Math.max(-99.5, Math.min(99.5, num(x)));
-const clampY = (y) => Math.max(-50.5, Math.min(50.5, num(y)));
-const RED = "#c8102e";
-const BLUE = "#0b3d91";
-const ICE_LINE = 2 / 12; // 2-inch lines (goal lines, circles, hashes, creases)
-// Marker sizes in feet (true-ish scale): skaters 2.4 ft, goalies 3 ft.
-const SK_R = 0.85; // smaller bodies leave room to see skating lines and gaps
-const G_R = 1.1;
-const PUCK_R = 1.05; // drawn at about 2 ft so it reads (a real puck is 3 in)
 const SHOT_TYPES = new Set(["slap", "one_timer", "onetimer", "snap", "wrist", "backhand", "tip", "wraparound", "deke"]);
-const PUFFS = 6;
-const AD_TEXT = ["NHL DYNASTY", "", "ZAMBONI FUEL", "PUCKSTOP", "NHL DYNASTY", "", "ICEBOX COLA", "BENCH BOSS"];
-
-/** Rounded rect as a path (for even-odd rings). */
-function rrPath(x, y, w, h, r) {
-  return `M${x + r},${y} H${x + w - r} A${r},${r} 0 0 1 ${x + w},${y + r} V${y + h - r} A${r},${r} 0 0 1 ${x + w - r},${y + h} H${x + r} A${r},${r} 0 0 1 ${x},${y + h - r} V${y + r} A${r},${r} 0 0 1 ${x + r},${y} Z`;
-}
-
-/** Arena around the sheet: seats (muted), benches and boxes behind the glass, the white board face with dasher ads. */
-function Arena({ colors, teams, boxed }) {
-  const area = (side, x0, x1, y0, y1, label) => (
-    <g key={`${label}${side}`} className={`st-area is-${side}${label === "box" && boxed?.[side] ? " is-busy" : ""}`}>
-      <rect x={x0} y={y0} width={x1 - x0} height={y1 - y0} rx="1.2" className="st-area__floor" />
-      <rect x={x0} y={label === "box" ? y1 - 0.9 : y0} width={x1 - x0} height="0.9" fill={colors[side].kit} stroke={colors[side].trim} strokeWidth="0.2" />
-      <text x={(x0 + x1) / 2} y={(y0 + y1) / 2 + (label === "box" ? -0.4 : 0.5)} textAnchor="middle" dominantBaseline="middle" className="st-area__txt">
-        {label === "box" ? `${teams?.[side]?.abbr || ""} BOX` : `${teams?.[side]?.abbr || ""} BENCH`}
-      </text>
-    </g>
-  );
-  // Ads on the board face, top and bottom straights only.
-  const ads = [];
-  [-1, 1].forEach((sy) => {
-    for (let i = 0; i < 8; i += 1) {
-      const x = -68 + i * 17;
-      const txt = AD_TEXT[(i + (sy > 0 ? 3 : 0)) % AD_TEXT.length] || teams?.home?.abbr || "";
-      const y = sy < 0 ? -44.4 : 42.6;
-      ads.push(
-        <g key={`ad${sy}${i}`} className={`st-ad${i % 3 === 1 ? " is-team" : ""}`} style={i % 3 === 1 ? { "--st-bg": colors.home.kit, "--st-fg": colors.home.kitInk } : undefined}>
-          <rect x={x - 7.6} y={y} width="15.2" height="1.8" rx="0.4" />
-          <text x={x} y={y + 0.95} textAnchor="middle" dominantBaseline="middle">
-            {txt}
-          </text>
-        </g>
-      );
-    }
-  });
-  return (
-    <g className="st-arena" aria-hidden="true">
-      <path className="st-seats" d={`${rrPath(-110, -52, 220, 104, 36)} ${rrPath(-102.4, -44.9, 204.8, 89.8, 30.4)}`} fillRule="evenodd" />
-      <rect className="st-seats__row" x="-107.6" y="-49.6" width="215.2" height="99.2" rx="33.6" />
-      <rect className="st-seats__row" x="-105.2" y="-47.3" width="210.4" height="94.6" rx="31.4" />
-      {area("home", -36, -6, 44.9, 50.6, "bench")}
-      {area("away", 6, 36, 44.9, 50.6, "bench")}
-      {area("home", -14, -2.5, -50.6, -44.9, "box")}
-      {area("away", 2.5, 14, -50.6, -44.9, "box")}
-      <path className="st-boardface" d={`${rrPath(-102, -44.5, 204, 89, 30)} ${rrPath(-100, -42.5, 200, 85, 28)}`} fillRule="evenodd" />
-      {ads}
-      <rect className="st-glass" x="-102.2" y="-44.7" width="204.4" height="89.4" rx="30.2" />
-    </g>
-  );
-}
-
-/** NHL markings at true widths: 1 ft red / blue lines, 2 in goal lines, circles, hashes, L-marks, creases, trapezoids. */
-function RinkMarkings({ colors, teams }) {
-  const L = ICE_LINE;
-  const circles = [
-    [-69, -22],
-    [-69, 22],
-    [69, -22],
-    [69, 22],
-  ];
-  const neutral = [
-    [-20, -22],
-    [-20, 22],
-    [20, -22],
-    [20, 22],
-  ];
-  const net = (side) => {
-    const s = side === "right" ? 1 : -1;
-    const gx = 89 * s;
-    const cx = gx - 4.47 * s;
-    return (
-      <g key={side}>
-        <path d={`M${gx},-4 L${cx},-4 A6,6 0 0 ${s > 0 ? 0 : 1} ${cx},4 L${gx},4 Z`} className="st-crease" strokeWidth={L} />
-        <path d={`M${gx},-3 L${gx + 2.2 * s},-3 Q${gx + 3.4 * s},-3 ${gx + 3.4 * s},-1.8 L${gx + 3.4 * s},1.8 Q${gx + 3.4 * s},3 ${gx + 2.2 * s},3 L${gx},3`} fill="url(#st-net-mesh)" stroke="#3a3f4f" strokeWidth="0.28" />
-        <line x1={gx} y1="-3" x2={gx} y2="3" stroke={RED} strokeWidth="0.55" strokeLinecap="round" />
-        {/* trapezoid: 18 ft at the goal line, 28 ft at the end boards */}
-        <path d={`M${gx},-9 L${100 * s},-14 M${gx},9 L${100 * s},14`} stroke={RED} strokeWidth={L} fill="none" />
-      </g>
-    );
-  };
-  return (
-    <g className="st-rink-lines">
-      <circle cx="0" cy="0" r="9" fill={colors.home.kit} fillOpacity="0.1" stroke={colors.home.kit} strokeOpacity="0.25" strokeWidth="0.4" />
-      <text x="0" y="0.4" className="st-rink-logo" fill={colors.home.kit} fillOpacity="0.26" textAnchor="middle" dominantBaseline="middle">
-        {teams?.home?.abbr || ""}
-      </text>
-      <line x1="89" y1="-43" x2="89" y2="43" stroke={RED} strokeWidth={L} />
-      <line x1="-89" y1="-43" x2="-89" y2="43" stroke={RED} strokeWidth={L} />
-      <line x1="25.5" y1="-43" x2="25.5" y2="43" stroke={BLUE} strokeWidth="1" />
-      <line x1="-25.5" y1="-43" x2="-25.5" y2="43" stroke={BLUE} strokeWidth="1" />
-      <path d="M0,-43 V-9 M0,9 V43" stroke={RED} strokeWidth="1" />
-      <path d="M0,-43 V-9 M0,9 V43" stroke="#ffffff" strokeWidth="0.12" strokeDasharray="1 1" opacity="0.7" />
-      <circle cx="0" cy="0" r="15" fill="none" stroke={BLUE} strokeWidth={L} />
-      <circle cx="0" cy="0" r="0.5" fill={BLUE} />
-      <path d="M-10,-42.5 A10,10 0 0 0 10,-42.5" fill="none" stroke={RED} strokeWidth={L} />
-      {circles.map(([cx, cy]) => (
-        <g key={`c${cx}${cy}`}>
-          <circle cx={cx} cy={cy} r="15" fill="none" stroke={RED} strokeWidth={L} />
-          <circle cx={cx} cy={cy} r="1" fill={RED} />
-          <path d={[-2.9, 2.9].map((dx) => `M${cx + dx},${cy - 14.72} v-2 M${cx + dx},${cy + 14.72} v2`).join(" ")} stroke={RED} strokeWidth={L} />
-          <path
-            d={[-1, 1]
-              .flatMap((sx) => [-1, 1].map((sy) => `M${cx + sx * 6},${cy + sy * 0.75} H${cx + sx * 2} V${cy + sy * 3.75}`))
-              .join(" ")}
-            stroke={RED}
-            strokeWidth={L}
-            fill="none"
-          />
-        </g>
-      ))}
-      {neutral.map(([cx, cy]) => (
-        <circle key={`n${cx}${cy}`} cx={cx} cy={cy} r="1" fill={RED} />
-      ))}
-      {net("right")}
-      {net("left")}
-    </g>
-  );
-}
-
-const overlaps = (a, b) => a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
-const toPct = (x, y) => ({ left: `${((clampX(x) - VB.x) / VB.w) * 100}%`, top: `${((clampY(y) - VB.y) / VB.h) * 100}%` });
-
-/**
- * The rink. Markers render once per on-ice set; the playback loop writes their
- * transforms through `apiRef.current.draw()`. Label collision and overlay
- * dodging run only when `layout` is true (~10 Hz).
- */
-function Rink({ apiRef, onIce, roster, colors, teams, period, shots, headPt, celebration, saveFlash, drama, dramaText, alert, onAlertAction, onAlertDismiss, tracking, buffering, stop, faceoff, foWin, danger, hit, delayed, statPop, replay, onSkipReplay, boxed, scale = 1, strip = null, names = "key" }) {
-  const markRef = useRef(new Map());
-  const scaleRef = useRef(scale);
-  scaleRef.current = scale;
-  // Angled "broadcast" view of the rink (on by default; remembered per browser).
-  const [tilt, setTilt] = useState(() => {
-    try {
-      return window.localStorage.getItem("st.view.tilt") !== "0";
-    } catch {
-      return true;
-    }
-  });
-  const toggleTilt = () =>
-    setTilt((v) => {
-      try {
-        window.localStorage.setItem("st.view.tilt", v ? "0" : "1");
-      } catch {
-        /* ignore */
-      }
-      return !v;
-    });
-  const namesRef = useRef(names);
-  namesRef.current = names;
-  const hoverRef = useRef(null);
-  const selRef = useRef(null);
-  const puckRef = useRef(null);
-  const puckBodyRef = useRef(null);
-  const puckShadowRef = useRef(null);
-  const haloRef = useRef(null);
-  const trailRef = useRef([]);
-  const passRef = useRef(null);
-  const puffRef = useRef([]);
-  const svgRef = useRef(null);
-  const rinkRef = useRef(null);
-  const stRef = useRef({ lift: -1, loose: null, shot: null });
-
-  useEffect(() => {
-    apiRef.current = {
-      draw(fr) {
-        const marks = markRef.current;
-        const car = has(fr.carrier) ? String(fr.carrier) : null;
-        const list = fr.layout ? [] : null;
-        fr.pos.forEach((xy, id) => {
-          const el = marks.get(id);
-          if (!el) return;
-          const cx = clampX(xy[0]);
-          const cy = clampY(xy[1]);
-          el.g.setAttribute("transform", `translate(${cx.toFixed(2)} ${cy.toFixed(2)})`);
-          if (!el.shown) {
-            el.g.style.visibility = "visible";
-            el.shown = true;
-          }
-          const isCar = id === car;
-          if (el.car !== isCar) {
-            el.g.classList.toggle("is-carrier", isCar);
-            el.car = isCar;
-          }
-          if (list) list.push({ id, el, cx, cy });
-        });
-        if (list) {
-          // Names (HFM style): numbers only by default; names for the carrier, the last passer / receiver,
-          // goalies and hovered / selected players. "all" labels everyone that fits; "off" only hover / selection.
-          const mode = namesRef.current;
-          const recent = fr.recent || null;
-          const hov = hoverRef.current;
-          const sel = selRef.current;
-          const sc = scaleRef.current;
-          const half = SK_R * sc + 0.25;
-          const off = half + 1.45;
-          const px = fr.pk ? fr.pk[0] : 0;
-          const py = fr.pk ? fr.pk[1] : 0;
-          list.forEach((m) => {
-            const key = m.id === car || m.id === hov || m.id === sel || (recent && recent.has(m.id));
-            m.want = mode === "all" || (mode === "key" ? key || m.el.g0 : m.id === hov || m.id === sel);
-            m.force = m.id === car || m.id === hov || m.id === sel || (mode !== "off" && m.el.g0);
-            m.pr = m.id === hov || m.id === sel ? -2e6 : m.id === car ? -1e6 : m.el.g0 ? -1e5 : (m.cx - px) ** 2 + (m.cy - py) ** 2;
-          });
-          list.sort((a, b) => a.pr - b.pr);
-          // Bodies and the puck are obstacles for labels.
-          const placed = list.map((m) => ({ x: m.cx - half, y: m.cy - half, w: 2 * half, h: 2 * half }));
-          if (fr.pk) placed.push({ x: px - 1.6, y: py - 1.6, w: 3.2, h: 3.2 });
-          for (const m of list) {
-            const { el, cx, cy } = m;
-            if (!el.tag) continue;
-            let pick = null;
-            if (m.want) {
-              const w = el.w;
-              const h = 2.3;
-              const tries = [
-                [0, off],
-                [0, -off],
-                [w / 2 + half + 0.5, 0],
-                [-(w / 2 + half + 0.5), 0],
-              ];
-              for (const [dx, dy] of tries) {
-                const r = { x: cx + dx - w / 2, y: cy + dy - h / 2, w, h };
-                if (r.x < -101 || r.x + r.w > 101 || r.y < -51 || r.y + r.h > 51) continue;
-                if (!placed.some((q) => overlaps(q, r))) {
-                  pick = [dx, dy, r];
-                  break;
-                }
-              }
-              if (!pick && m.force) pick = [0, cy > 40 ? -off : off, null];
-            }
-            if (pick) {
-              if (pick[2]) placed.push(pick[2]);
-              el.tag.setAttribute("transform", `translate(${pick[0].toFixed(2)} ${pick[1].toFixed(2)})`);
-              if (el.hidden) {
-                el.tag.style.visibility = "visible";
-                el.hidden = false;
-              }
-            } else if (!el.hidden) {
-              el.tag.style.visibility = "hidden";
-              el.hidden = true;
-            }
-          }
-          // Overlays must not sit on the puck: nudge them away.
-          const rink = rinkRef.current;
-          if (rink && fr.pk) {
-            const rr = rink.getBoundingClientRect();
-            const sx = rr.left + ((fr.pk[0] - VB.x) / VB.w) * rr.width;
-            const sy = rr.top + ((fr.pk[1] - VB.y) / VB.h) * rr.height;
-            const els = [...rink.querySelectorAll("[data-avoid]")];
-            const stack = document.querySelector(".st-nstack");
-            if (stack) els.push(stack);
-            const pad = Math.max(18, rr.width * 0.02);
-            for (const o of els) {
-              const r = o.getBoundingClientRect();
-              const dy0 = o._dodge || 0;
-              const top = r.top - dy0;
-              const bottom = r.bottom - dy0;
-              const hitP = sx > r.left - pad && sx < r.right + pad && sy > top - pad && sy < bottom + pad;
-              let dy = 0;
-              if (hitP) dy = sy < (top + bottom) / 2 ? bottom - sy + pad : -(sy - top + pad);
-              if (Math.abs(dy - dy0) > 2 && (hitP || dy0)) {
-                o._dodge = dy;
-                o.style.setProperty("--st-dodge", `${Math.round(dy)}px`);
-                o.classList.toggle("is-dodge", !!dy);
-              }
-            }
-          }
-        }
-
-        // Puck: on the stick in front of a moving carrier, lifted when pz says so, halo pulses only while loose.
-        const pk = puckRef.current;
-        const S = stRef.current;
-        if (pk) {
-          if (fr.pk) {
-            pk.setAttribute("transform", `translate(${clampX(fr.pk[0]).toFixed(2)} ${clampY(fr.pk[1]).toFixed(2)})`);
-            if (pk.style.visibility !== "visible") pk.style.visibility = "visible";
-            const lift = Math.round(Math.min(6, Math.max(0, num(fr.pz))) * 10) / 10;
-            if (lift !== S.lift) {
-              S.lift = lift;
-              const s = 1 + Math.min(0.5, lift * 0.12);
-              puckBodyRef.current?.setAttribute("transform", lift > 0 ? `translate(0 ${(-lift * 0.45).toFixed(2)}) scale(${s.toFixed(2)})` : "");
-              if (puckShadowRef.current) puckShadowRef.current.style.opacity = lift > 0 ? String(Math.min(0.45, 0.15 + lift * 0.08)) : "0";
-            }
-            const loose = !car;
-            if (loose !== S.loose) {
-              S.loose = loose;
-              haloRef.current?.classList.toggle("is-loose", loose);
-            }
-          } else if (pk.style.visibility !== "hidden") pk.style.visibility = "hidden";
-        }
-        // Trail: longer and brighter when the puck is fast; a sharp streak on shots.
-        const tr = fr.trail || [];
-        const lines = trailRef.current;
-        const spd = num(fr.puckSpeed);
-        const shown = Math.min(lines.length, Math.round(3 + spd / 9));
-        const bright = Math.min(1, 0.25 + spd / 90);
-        const shot = !!fr.shot;
-        if (shot !== S.shot) {
-          S.shot = shot;
-          lines.forEach((ln) => ln && ln.classList.toggle("is-shot", shot));
-        }
-        for (let i = 0; i < lines.length; i += 1) {
-          const ln = lines[i];
-          if (!ln) continue;
-          const a = tr[tr.length - 2 - i];
-          const b = tr[tr.length - 1 - i];
-          if (!a || !b || i >= shown || spd < 6) {
-            if (ln.style.visibility !== "hidden") ln.style.visibility = "hidden";
-            continue;
-          }
-          ln.setAttribute("x1", clampX(a[0]).toFixed(2));
-          ln.setAttribute("y1", clampY(a[1]).toFixed(2));
-          ln.setAttribute("x2", clampX(b[0]).toFixed(2));
-          ln.setAttribute("y2", clampY(b[1]).toFixed(2));
-          ln.style.visibility = "visible";
-          ln.style.opacity = String((bright * (1 - i / shown)).toFixed(2));
-        }
-        // Pass: faint dotted path for 0.6 s.
-        const pl = passRef.current;
-        if (pl) {
-          const P = fr.pass;
-          if (P && fr.pk && P.age < 600) {
-            pl.setAttribute("x1", clampX(P.x).toFixed(2));
-            pl.setAttribute("y1", clampY(P.y).toFixed(2));
-            pl.setAttribute("x2", clampX(fr.pk[0]).toFixed(2));
-            pl.setAttribute("y2", clampY(fr.pk[1]).toFixed(2));
-            pl.style.opacity = String((0.55 * (1 - P.age / 600)).toFixed(2));
-            pl.style.visibility = "visible";
-          } else if (pl.style.visibility !== "hidden") pl.style.visibility = "hidden";
-        }
-        // Snow puffs on hard stops (frame `sp`).
-        const puffs = fr.puffs || [];
-        puffRef.current.forEach((c, i) => {
-          if (!c) return;
-          const p = puffs[i];
-          if (!p || p.age > 700) {
-            if (c.style.visibility !== "hidden") c.style.visibility = "hidden";
-            return;
-          }
-          const k = p.age / 700;
-          c.setAttribute("cx", clampX(p.x).toFixed(2));
-          c.setAttribute("cy", clampY(p.y).toFixed(2));
-          c.setAttribute("r", (0.8 + k * 1.8).toFixed(2));
-          c.style.opacity = String((0.8 * (1 - k)).toFixed(2));
-          c.style.visibility = "visible";
-        });
-        const svg = svgRef.current;
-        if (svg && svg.dataset.ph !== (fr.ph || "play")) svg.dataset.ph = fr.ph || "play";
-      },
-    };
-    return () => {
-      apiRef.current = null;
-    };
-  }, [apiRef]);
-
-  const homeRight = homeAttacksRight(period);
-  const enOf = drama === "en-home" ? "home" : drama === "en-away" ? "away" : null;
-
-  const marker = ({ id, side }) => {
-    const info = roster.get(String(id)) || {};
-    const col = colors[side] || colors.home;
-    const isG = upper(info.pos) === "G";
-    const numTxt = has(info.number) ? String(info.number) : "";
-    const name = shortName(info, id);
-    const w = Math.max(3.6, name.length * 1.12 + 1.6);
-    const r = isG ? G_R : SK_R;
-    const reg = (g) => {
-      const k = String(id);
-      if (!g) {
-        markRef.current.delete(k);
-        return;
-      }
-      const prev = markRef.current.get(k);
-      if (prev && prev.g === g) return;
-      const tag = g.querySelector(".st-tag");
-      markRef.current.set(k, { g, tag, w, g0: isG, car: g.classList.contains("is-carrier"), hidden: !tag || tag.style.visibility !== "visible", shown: g.style.visibility === "visible" });
-    };
-    const tip = [numTxt ? `#${numTxt}` : "", info.name || name, info.pos || "", teams?.[side]?.abbr || ""].filter(Boolean).join(" · ");
-    const k = String(id);
-    return (
-      <g
-        key={`${side}-${id}`}
-        ref={reg}
-        className={`st-tok is-${side}${isG ? " is-g" : ""}`}
-        style={{ visibility: "hidden" }}
-        onMouseEnter={() => {
-          hoverRef.current = k;
-        }}
-        onMouseLeave={() => {
-          if (hoverRef.current === k) hoverRef.current = null;
-        }}
-        onClick={() => {
-          selRef.current = selRef.current === k ? null : k;
-        }}
-      >
-        <title>{`${tip} (position estimated)`}</title>
-        <g transform={scale !== 1 ? `scale(${scale})` : undefined}>
-          <circle className="st-tok__carry" r={r + 0.9} />
-          {side === "away" ? (
-            <rect x={-r} y={-r} width={2 * r} height={2 * r} rx={r * 0.35} fill={col.kit} stroke={col.trim} strokeWidth={isG ? 0.42 : 0.34} />
-          ) : (
-            <circle r={r} fill={col.kit} stroke={isG ? "#fbfbf6" : "#071233"} strokeWidth={isG ? 0.38 : 0.26} />
-          )}
-          <text y="0.08" textAnchor="middle" dominantBaseline="middle" fill={col.kitInk} className={`st-tok__num${numTxt.length > 1 ? " is-2" : ""}`}>
-            {numTxt || (isG ? "G" : "")}
-          </text>
-        </g>
-        {name ? (
-          <g className="st-tag" style={{ visibility: "hidden" }}>
-            <rect x={-w / 2} y="-1.15" width={w} height="2.3" rx="1.15" />
-            <text y="0.1" textAnchor="middle" dominantBaseline="middle">
-              {name}
-            </text>
-          </g>
-        ) : null}
-      </g>
-    );
-  };
-
-  // Shot markers: small and faint so the ice stays clean (D19, round 5).
-  const shotMark = (e) => {
-    const age = Math.max(0, headPt - ptOf(e));
-    if (age > SHOT_FADE_SEC) return null;
-    const x = clampX(e.shot_loc.x);
-    const y = clampY(e.shot_loc.y);
-    const out = upper(e.outcome) || (e.type === "goal" ? "GOAL" : "");
-    const op = Math.max(0.08, 0.45 * (1 - age / SHOT_FADE_SEC));
-    const col = colors[e.side]?.trim || "#a9bfdc";
-    const label = `${e.description || "Shot attempt"} — ${out === "GOAL" || e.type === "goal" ? "goal" : out === "SAVED" ? "saved" : out === "BLOCKED" ? "blocked" : "missed"}`;
-    if (out === "GOAL" || e.type === "goal")
-      return (
-        <polygon key={`s${e.seq}`} points={starPoints(x, y, 1.6)} className="st-mk is-goal" opacity={Math.min(0.8, op + 0.25)}>
-          <title>{label}</title>
-        </polygon>
-      );
-    return (
-      <circle key={`s${e.seq}`} cx={x} cy={y} r="0.7" className={`st-mk is-${out === "SAVED" ? "save" : out === "BLOCKED" ? "block" : "miss"}`} stroke={col} opacity={op}>
-        <title>{label}</title>
-      </circle>
-    );
-  };
-
-  const foArrow = foWin ? (() => {
-    const winDefendsLeft = (foWin.side === "home") === homeRight;
-    const dx = winDefendsLeft ? -1 : 1;
-    const x = clampX(foWin.x);
-    const y = clampY(foWin.y);
-    return (
-      <g key={foWin.key} className="st-fo-arrow" style={colors[foWin.side]?.chip}>
-        <path d={`M${x},${y} L${x + dx * 8},${y}`} />
-        <path d={`M${x + dx * 8},${y} l${-dx * 2},-1.6 M${x + dx * 8},${y} l${-dx * 2},1.6`} />
-      </g>
-    );
-  })() : null;
-
-  return (
-    <div className="st-rinkcell">
-      <div ref={rinkRef} className={`st-rink${replay ? " is-replay" : ""}${tilt ? " is-3d" : ""}`}>
-        <svg ref={svgRef} viewBox={`${VB.x} ${VB.y} ${VB.w} ${VB.h}`} preserveAspectRatio="xMidYMid meet" className="st-rink-svg" role="img" aria-label="Rink" data-ph="play">
-          <defs>
-            <clipPath id="st-rink-clip">
-              <rect x="-100" y="-42.5" width="200" height="85" rx="28" ry="28" />
-            </clipPath>
-            <pattern id="st-ice-scratch" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(24)">
-              <line x1="0" y1="0" x2="0" y2="7" stroke="#8fb2d1" strokeOpacity="0.12" strokeWidth="0.09" />
-              <line x1="3.4" y1="1" x2="3.4" y2="4.6" stroke="#8fb2d1" strokeOpacity="0.09" strokeWidth="0.07" />
-            </pattern>
-            <linearGradient id="st-ice-sheen" x1="0" y1="0" x2="1" y2="1">
-              <stop offset="0" stopColor="#ffffff" stopOpacity="0" />
-              <stop offset="0.45" stopColor="#ffffff" stopOpacity="0.55" />
-              <stop offset="0.55" stopColor="#ffffff" stopOpacity="0" />
-            </linearGradient>
-            <radialGradient id="st-ice-vignette" cx="0.5" cy="0.5" r="0.62">
-              <stop offset="0.72" stopColor="#9fb7d0" stopOpacity="0" />
-              <stop offset="1" stopColor="#9fb7d0" stopOpacity="0.3" />
-            </radialGradient>
-            <pattern id="st-net-mesh" width="0.7" height="0.7" patternUnits="userSpaceOnUse">
-              <rect width="0.7" height="0.7" fill="#f6f8fc" />
-              <path d="M0 0L.7 .7M.7 0L0 .7" stroke="#a3adc2" strokeWidth="0.08" />
-            </pattern>
-          </defs>
-          {/* layer order: arena -> ice -> markings -> shot marks -> trails -> players -> puck */}
-          <Arena colors={colors} teams={teams} boxed={boxed} />
-          <g clipPath="url(#st-rink-clip)">
-            <rect x="-100" y="-42.5" width="200" height="85" className="st-ice" />
-            <rect x="-100" y="-42.5" width="200" height="85" fill="url(#st-ice-scratch)" />
-            <rect x="-100" y="-42.5" width="200" height="85" fill="url(#st-ice-sheen)" opacity="0.35" />
-            <RinkMarkings colors={colors} teams={teams} />
-            <rect x="-100" y="-42.5" width="200" height="85" fill="url(#st-ice-vignette)" />
-            {enOf ? <circle cx={(enOf === "home" ? !homeRight : homeRight) ? 90.6 : -90.6} cy="0" r="6" className="st-emptynet" /> : null}
-          </g>
-          <rect x="-99.55" y="-42.05" width="199.1" height="84.1" rx="27.55" ry="27.55" className="st-rink-kick" />
-          <rect x="-100" y="-42.5" width="200" height="85" rx="28" ry="28" className="st-rink-boards" />
-          <rect x="-98.6" y="-41.1" width="197.2" height="82.2" rx="26.6" ry="26.6" className="st-rink-inner" />
-
-          <g className="st-shots">{shots.map(shotMark)}</g>
-          {faceoff ? (
-            <g className="st-fo" aria-hidden="true">
-              <circle cx={clampX(faceoff.x)} cy={clampY(faceoff.y)} r="4" />
-            </g>
-          ) : null}
-          {foArrow}
-          {hit ? <circle key={hit.key} cx={clampX(hit.x)} cy={clampY(hit.y)} r="2.2" className="st-hitring" /> : null}
-
-          <g className="st-puffs" aria-hidden="true">
-            {Array.from({ length: PUFFS }, (_, i) => (
-              <circle
-                key={i}
-                ref={(el) => {
-                  puffRef.current[i] = el;
-                }}
-                r="1"
-                style={{ visibility: "hidden" }}
-              />
-            ))}
-          </g>
-          <line ref={passRef} className="st-passline" style={{ visibility: "hidden" }} />
-          <g className="st-trail" aria-hidden="true">
-            {Array.from({ length: TRAIL_LEN - 1 }, (_, i) => (
-              <line
-                key={i}
-                ref={(el) => {
-                  trailRef.current[i] = el;
-                }}
-                strokeWidth={Math.max(0.2, 0.9 - i * 0.06)}
-                style={{ visibility: "hidden" }}
-              />
-            ))}
-          </g>
-
-          {onIce.map(marker)}
-
-          <g ref={puckRef} className="st-puck" style={{ visibility: "hidden" }}>
-            <ellipse ref={puckShadowRef} className="st-puck__shadow" cx="0.25" cy="0.35" rx={PUCK_R * 1.15} ry={PUCK_R * 0.8} style={{ opacity: 0 }} />
-            <g ref={puckBodyRef}>
-              <circle ref={haloRef} className="st-puck__halo" r={PUCK_R + 1} />
-              <circle r={PUCK_R} fill="#0a0a0a" stroke="#ffffff" strokeWidth="0.26" />
-            </g>
-          </g>
-        </svg>
-
-        {strip}
-        {tracking ? (
-          <span className="st-estpos" title="Player and puck positions are generated by the sim to illustrate the play. They never affect the result.">
-            Estimated positions
-          </span>
-        ) : (
-          <span className="st-estpos is-off" title="The sim sent no tracking data for this stretch">
-            No tracking data
-          </span>
-        )}
-        <div className="st-deadveil" aria-hidden="true" />
-        <div className="st-deadbar" aria-hidden="true">
-          <span className="st-deadbar__whistle" />
-          <span className="st-deadbar__txt">
-            <b>{stop && STOP_LABEL[stop.reason] ? STOP_LABEL[stop.reason] : "Whistle"}</b>
-            <small>{stop && stop.reason === "goal" ? "play is dead" : "Play stopped · faceoff next"}</small>
-          </span>
-        </div>
-        {replay ? (
-          <div className="st-replayframe" aria-hidden="true">
-            <i>Replay</i>
-            <i>Slow motion</i>
-            <i>Replay</i>
-            <i>Not live</i>
-          </div>
-        ) : null}
-        <div className="st-legend" data-avoid="" aria-label="Who is who on the rink">
-          <span>
-            <i className="is-dot" style={{ background: colors?.home?.kit, borderColor: colors?.home?.trim }} />
-            {teams?.home?.abbr || "Home"}
-          </span>
-          <span>
-            <i className="is-sq" style={{ background: colors?.away?.kit, borderColor: colors?.away?.trim }} />
-            {teams?.away?.abbr || "Away"}
-          </span>
-          <span>
-            <i className="is-g">G</i>goalie
-          </span>
-          <span>
-            <i className="is-puck" />
-            puck
-          </span>
-        </div>
-        <button type="button" className={`st-tiltbtn${tilt ? " is-on" : ""}`} data-avoid="" onClick={toggleTilt} title={tilt ? "Switch to the flat top-down rink" : "Switch to the angled 3D rink"}>
-          {tilt ? "3D" : "2D"}
-        </button>
-        {buffering ? <span className="st-buffer" title="Waiting for the sim to send the next stretch of play">buffering</span> : null}
-
-        {replay ? (
-          <div className="st-replaybug" data-avoid="">
-            <span className="st-replaybug__reel" aria-hidden="true" />
-            <b>Replay</b>
-            <small>{replay.kind === "save" ? "the save" : "the goal"}</small>
-            <button type="button" className="st-btn is-ghost is-sm" onClick={onSkipReplay} title="Back to live">
-              Skip
-            </button>
-          </div>
-        ) : null}
-
-        {stop ? (
-          <div key={stop.key} className={`st-stop is-${stop.reason}`} data-avoid="">
-            <span className="st-stop__whistle" aria-hidden="true" />
-            <b>{STOP_LABEL[stop.reason] || "Whistle"}</b>
-          </div>
-        ) : null}
-        {foWin ? (
-          <span key={`fw${foWin.key}`} className="st-fowin" style={{ ...toPct(foWin.x, foWin.y), ...colors[foWin.side]?.chip }}>
-            {teams?.[foWin.side]?.abbr} win the draw
-          </span>
-        ) : null}
-        {delayed ? (
-          <span className="st-delayed" data-avoid="" title="Delayed penalty: play continues until the offending team touches the puck">
-            <span className="st-delayed__arm" aria-hidden="true" />
-            Delayed penalty · {teams?.[delayed.side]?.abbr || ""}
-          </span>
-        ) : null}
-        {danger ? (
-          <span key={danger.key} className="st-danger" data-avoid="" style={toPct(danger.x, danger.y)}>
-            {danger.text}
-          </span>
-        ) : null}
-
-        {dramaText && !replay ? (
-          <span key={dramaText.split(" ")[0]} className={`st-drama is-${String(drama || "").split("-")[0]}`} data-avoid="">
-            {dramaText}
-          </span>
-        ) : null}
-
-        {alert ? (
-          <div key={alert.id} className={`st-alert is-${alert.severity || "low"}`} data-avoid="">
-            <p>{alert.text}</p>
-            <div className="st-alert__row">
-              {alert.action?.kind ? (
-                <button type="button" className="st-btn is-sm" onClick={() => onAlertAction(alert)} title={`Send this order: ${KIND_LABEL[alert.action.kind] || alert.action.kind}`}>
-                  {KIND_LABEL[alert.action.kind] || "Do it"}
-                </button>
-              ) : null}
-              <button type="button" className="st-btn is-ghost is-sm" onClick={() => onAlertDismiss(alert.id)} title="Dismiss">
-                Dismiss
-              </button>
-            </div>
-          </div>
-        ) : statPop ? (
-          <div key={statPop.key} className="st-statpop" data-avoid="" style={colors[statPop.side]?.chip}>
-            <b>{statPop.name}</b>
-            <span>{statPop.text}</span>
-          </div>
-        ) : null}
-
-        {saveFlash ? (
-          <span key={saveFlash.key} className="st-saveflash" style={toPct(saveFlash.x, saveFlash.y)}>
-            Save!
-          </span>
-        ) : null}
-
-        {celebration ? (
-          <div key={celebration.seq} className={`st-goalburst is-${celebration.side}`} style={colors[celebration.side]?.chip}>
-            <strong>Goal!</strong>
-            <em>
-              {celebration.abbr ? `${celebration.abbr} · ` : ""}
-              {celebration.score}
-            </em>
-          </div>
-        ) : null}
-      </div>
-    </div>
-  );
-}
+const TRICK_LABEL = { lacrosse: "Lacrosse move", between_legs: "Between the legs", behind_back: "Behind the back", spin: "Spin-o-rama", toe_drag: "Toe drag", no_look: "No-look pass", drop: "Drop pass", give_go: "Give-and-go", bank: "Off the boards to himself", slip: "Through the skates", fake_one_timer: "Fake one-timer" };
 
 /** Lower-third under the rink (D14): never covers the play. */
-function Caption({ line, live }) {
-  if (!line) return <div className="st-caption is-empty" aria-hidden="true" />;
+function Caption({ line, live, talking, off, onVoice }) {
+  if (!line) return <div className="lg-caption is-empty" aria-hidden="true" />;
   const color = line.speaker === "color";
   return (
-    <div key={line.id} className={`st-caption is-${line.profile || "calm"} is-${color ? "color" : "pbp"}${live ? " is-live" : " is-old"}`} aria-live="polite">
-      <span>{color ? "Analyst" : "Play-by-play"}</span>
+    <div key={line.id} className={`lg-caption is-${line.profile || "calm"} is-${color ? "color" : "pbp"}${live ? " is-live" : " is-old"}`} aria-live="polite">
+      <span>
+        {line.speaker === "pa" ? "Arena" : color ? "Co-host" : "Play-by-play"}
+        {off ? null : (
+          <i className={`lg-eq${talking ? " is-on" : ""}`} aria-hidden="true">
+            <b />
+            <b />
+            <b />
+          </i>
+        )}
+      </span>
       <p>{line.text}</p>
+      {off ? (
+        <button type="button" className="lg-btn lg-hear" onClick={onVoice}>
+          Hear the announcers
+        </button>
+      ) : null}
     </div>
   );
 }
@@ -1913,9 +1486,9 @@ function Caption({ line, live }) {
 function ScorerCard({ card, colors, teams }) {
   if (!card) return null;
   return (
-    <div key={card.seq} className={`st-scorer is-${card.side}`} style={colors[card.side]?.chip}>
-      <PlayerHeadshot player={card.player} size="md" className="st-scorer__face" teamColors={{ primary: colors[card.side]?.primary, secondary: colors[card.side]?.secondary }} showFlag={false} />
-      <div className="st-scorer__txt">
+    <div key={card.seq} className={`lg-scorer is-${card.side}`} style={colors[card.side]?.card}>
+      <PlayerHeadshot player={card.player} size="md" className="lg-scorer__face" teamColors={{ primary: colors[card.side]?.primary, secondary: colors[card.side]?.secondary }} showFlag={false} />
+      <div className="lg-scorer__txt">
         <small>{teams?.[card.side]?.abbr} goal</small>
         <b>
           {has(card.number) ? `#${card.number} ` : ""}
@@ -1928,161 +1501,36 @@ function ScorerCard({ card, colors, teams }) {
   );
 }
 
-/* ==========================================================================
-   Drawers behind the bottom dock: Lines | Tactics | Special teams | Game
-   ========================================================================== */
-function LinesPanel({ bench, colors, onCoach, live }) {
-  const [menu, setMenu] = useState(null);
-  const side = bench?.user_side;
-  const col = side ? colors[side] : colors.home;
-  const players = useMemo(() => (Array.isArray(bench?.players) ? bench.players : []), [bench]);
-  const byId = useMemo(() => {
-    const m = new Map();
-    players.forEach((p) => m.set(String(p.player_id), p));
-    return m;
-  }, [players]);
-
-  const groups = useMemo(() => {
-    const L = bench?.lines || {};
-    const on = bench?.on_line || {};
-    const out = [];
-    const F = Array.isArray(L.F) ? L.F : [];
-    const D = Array.isArray(L.D) ? L.D : [];
-    const G = Array.isArray(L.G) ? L.G : [];
-    if (F.length || D.length || G.length) {
-      F.forEach((ids, i) => out.push({ key: `F${i + 1}`, label: `L${i + 1}`, code: `F${i + 1}`, ids: ids || [], on: on.F === i }));
-      D.forEach((ids, i) => out.push({ key: `D${i + 1}`, label: `D${i + 1}`, code: `D${i + 1}`, ids: ids || [], on: on.D === i }));
-      if (G.length) out.push({ key: "G", label: "G", code: null, ids: G.filter(has), on: false, goalies: true });
-    } else if (players.length) {
-      const by = new Map();
-      players.forEach((p) => {
-        const k = p.line_label || "—";
-        if (!by.has(k)) by.set(k, []);
-        by.get(k).push(p.player_id);
-      });
-      [...by.keys()].sort().forEach((k) => {
-        const code = /^L(\d)$/.test(k) ? `F${k.slice(1)}` : /^D\d$/.test(k) ? k : null;
-        out.push({ key: k, label: k, code, ids: by.get(k), on: false, goalies: k === "G" });
-      });
-    }
-    return out.map((g) => {
-      const ps = g.ids.map((id) => byId.get(String(id))).filter(Boolean);
-      const allOn = ps.length > 0 && ps.every((p) => p.on_ice) && !g.goalies;
-      return { ...g, ps, missing: g.ids.length - ps.length, on: g.on || allOn };
-    });
-  }, [bench, players, byId]);
-
-  if (!bench || !groups.length) return <p className="st-empty">The sim hasn't sent your bench yet. Your lines show up here as soon as it does.</p>;
-
+/** Who has the puck, with his face. */
+function PuckCard({ id, loose, roster, colors, teams }) {
+  const r = id ? roster.get(id) : null;
+  if (!r) return <div className="lg-puck is-empty" aria-hidden="true" />;
   return (
-    <div className="st-lines" style={col.chip}>
-      <div className="st-lines__quick">
-        <button type="button" className="st-btn is-ghost" disabled={!live} onClick={() => onCoach("roll_lines", {})} title="Share ice time evenly across all four lines">
-          Roll lines
-        </button>
-        <button type="button" className="st-btn is-ghost" disabled={!live} onClick={() => onCoach("blender", { on: true })} title="Shuffle the wingers across your top three lines (centres stay). Press again for a new mix.">
-          Blender
-        </button>
-        <button type="button" className="st-btn is-ghost" disabled={!live} onClick={() => onCoach("blender", { on: false })} title="Go back to the lines you started the game with">
-          Undo blender
-        </button>
-        <button type="button" className="st-btn is-ghost" disabled={!live} onClick={() => onCoach("shorten_bench", {})} title="Lean on your top two lines and pairs; they tire faster">
-          Shorten bench
-        </button>
-        <span className="st-lines__key">
-          Fatigue <Est />: <i className="is-green" /> fresh <i className="is-amber" /> tiring <i className="is-red" /> gassed
-        </span>
-      </div>
-      <div className="st-lines__grid">
-        {groups.map((g) => (
-          <section key={g.key} className={`st-line${g.on ? " is-on" : ""}${g.goalies ? " is-g" : ""}`}>
-            {g.code ? (
-              <button type="button" className="st-line__tag" disabled={!live} title={`Send out ${g.label} at the next change`} onClick={() => onCoach("next_line", { line: g.code })}>
-                {g.label}
-              </button>
-            ) : (
-              <span className="st-line__tag">{g.label}</span>
-            )}
-            <div className="st-line__chips">
-              {g.ps.map((p) => {
-                const open = menu === p.player_id;
-                return (
-                  <div key={p.player_id} className={`st-pchip${p.on_ice ? " is-ice" : ""}${open ? " is-open" : ""}`}>
-                    <button
-                      type="button"
-                      className="st-pchip__btn"
-                      onClick={() => setMenu(open ? null : p.player_id)}
-                      disabled={!live || g.goalies}
-                      title={`${p.name || p.short}${has(p.toi_sec) ? ` · TOI ${mmss(p.toi_sec)} (est.)` : ""} · ${num(p.g)}G ${num(p.a)}A${has(p.plus_minus) ? ` · ${num(p.plus_minus) > 0 ? "+" : ""}${num(p.plus_minus)}` : ""}`}
-                    >
-                      <span className="st-pchip__num">{has(p.number) ? p.number : "–"}</span>
-                      <span className="st-pchip__name">
-                        {p.short || p.name}
-                        {p.hot ? <span className="st-pchip__form is-hot" title="Hot tonight">hot</span> : null}
-                        {p.cold ? <span className="st-pchip__form is-cold" title="Struggling tonight">cold</span> : null}
-                      </span>
-                      <Fatigue value={p.fatigue} />
-                    </button>
-                    {open ? (
-                      <div className="st-pchip__menu">
-                        <button
-                          type="button"
-                          className="st-btn is-ghost is-sm"
-                          onClick={() => {
-                            onCoach("bench_player", { player_id: p.player_id });
-                            setMenu(null);
-                          }}
-                        >
-                          {p.benched ? "Back in lineup" : "Sit him"}
-                        </button>
-                        <button
-                          type="button"
-                          className="st-btn is-ghost is-sm"
-                          onClick={() => {
-                            onCoach("bench_player", { player_id: p.player_id, double_shift: !p.double_shift });
-                            setMenu(null);
-                          }}
-                        >
-                          {p.double_shift ? "End double-shift" : "Double-shift"}
-                        </button>
-                      </div>
-                    ) : null}
-                  </div>
-                );
-              })}
-              {g.missing > 0 ? <span className="st-line__gap">{g.missing} unknown</span> : null}
-            </div>
-            {g.on ? <span className="st-line__on">On ice</span> : null}
-          </section>
-        ))}
-      </div>
+    <div className="lg-puck" style={colors[r.side]?.card}>
+      <PlayerHeadshot key={id} player={facePlayer(id, null, roster, teams)} size="md" className="lg-puck__face" teamColors={{ primary: colors[r.side]?.primary, secondary: colors[r.side]?.secondary }} showFlag={false} />
+      <span>
+        <small>{loose ? "Last touch" : "On the puck"}</small>
+        <b>{surname(roster, id)}</b>
+        <em>
+          {has(r.number) ? `#${r.number} ` : ""}
+          {r.pos || ""}
+        </em>
+      </span>
     </div>
   );
 }
 
 function Seg({ label, opts, value, onPick, disabled, tip }) {
   return (
-    <div className="st-seg" title={tip}>
-      <span className="st-seg__label">{label}</span>
-      <div className="st-seg__opts" role="radiogroup" aria-label={label}>
+    <div className="lg-seg" title={tip}>
+      <span className="lg-seg__label">{label}</span>
+      <div className="lg-seg__opts" role="radiogroup" aria-label={label}>
         {opts.map(([v, text]) => (
           <button key={v} type="button" role="radio" aria-checked={value === v} className={value === v ? "is-on" : ""} disabled={disabled} onClick={() => onPick(v)}>
             {text}
           </button>
         ))}
       </div>
-    </div>
-  );
-}
-
-function TacticsPanel({ coach, live, onCoach, list, dflt }) {
-  const tactics = coach?.tactics || {};
-  return (
-    <div className="st-tac">
-      {list.map((t) => (
-        <Seg key={t.key} label={t.label} tip={t.tip} opts={t.opts} value={tactics[t.key] || dflt} disabled={!live} onPick={(v) => onCoach("tactics", { [t.key]: v })} />
-      ))}
-      <p className="st-note">Changes start at the next whistle or line change. The rest of the game is re-simulated from there.</p>
     </div>
   );
 }
@@ -2105,16 +1553,16 @@ function StatsTable({ stats, teams, colors, compact }) {
   push("Saves", "saves");
   push("Save %", "sv_pct", fmtPct);
   push("Penalty minutes", "pim");
-  if (!rows.length) return <p className="st-empty">Stats appear once the puck drops.</p>;
+  if (!rows.length) return <p className="lg-empty">Stats appear once the puck drops.</p>;
   return (
-    <div className={`st-stats${compact ? " is-compact" : ""}`}>
-      <div className="st-stats__head">
+    <div className={`lg-stats${compact ? " is-compact" : ""}`}>
+      <div className="lg-stats__head">
         <TeamChip side="away" colors={colors} teams={teams} />
         <span />
         <TeamChip side="home" colors={colors} teams={teams} />
       </div>
       {rows.map((r) => (
-        <div key={r.label} className="st-stats__row">
+        <div key={r.label} className="lg-stats__row">
           <b className={r.an > r.hn ? "is-lead" : ""}>{r.av}</b>
           <span>{r.label}</span>
           <b className={r.hn > r.an ? "is-lead" : ""}>{r.hv}</b>
@@ -2133,28 +1581,28 @@ function Plays({ events, teams, colors }) {
         .reverse(),
     [events]
   );
-  if (!rows.length) return <p className="st-empty">Big plays land here, newest on top.</p>;
+  if (!rows.length) return <p className="lg-empty">Big plays land here, newest on top.</p>;
   return (
-    <ol className="st-plays">
+    <ol className="lg-plays">
       {rows.map((e) => {
         const col = colors[e.side];
         return (
-          <li key={e.seq} className={`st-play is-${e.type}${num(e.importance) >= 3 ? " is-big" : ""}`}>
-            <span className="st-play__time">
+          <li key={e.seq} className={`lg-play is-${e.type}${num(e.importance) >= 3 ? " is-big" : ""}`}>
+            <span className="lg-play__time">
               {e.clock || ""} <small>{periodName(e.period)}</small>
             </span>
             {e.team_abbr || teams?.[e.side]?.abbr ? (
-              <span className="st-play__team" style={col ? { "--st-kit": col.kit, "--st-kit-ink": col.kitInk, "--st-trim": col.trim } : undefined}>
+              <span className="lg-play__team" style={col ? { "--st-kit": col.kit, "--st-kit-ink": col.kitInk, "--st-trim": col.trim } : undefined}>
                 {e.team_abbr || teams?.[e.side]?.abbr}
               </span>
             ) : (
-              <span className="st-play__team is-none" />
+              <span className="lg-play__team is-none" />
             )}
             <p>
-              {e.type === "goal" ? <b className="st-play__goal">Goal</b> : null}
+              {e.type === "goal" ? <b className="lg-play__goal">Goal</b> : null}
               {e.description || String(e.type || "").replace("_", " ")}
               {e.type === "goal" && e.score_after ? (
-                <small className="st-play__score">
+                <small className="lg-play__score">
                   {" "}
                   {teams?.away?.abbr} {e.score_after.away} – {e.score_after.home} {teams?.home?.abbr}
                 </small>
@@ -2167,116 +1615,86 @@ function Plays({ events, teams, colors }) {
   );
 }
 
-function GamePanel({ stats, events, teams, colors, isFinal, simToEnd, onSimToEnd, onLeave, onCommit, working, languages, lang, onLang, compact, onCompact, names, onNames }) {
+function GamePanel({ stats, events, teams, colors, names, onNames, watch, onWatch, replaysOn, onReplays, ice3d, onIce3d }) {
   return (
-    <div className="st-gamepanel">
+    <div className="lg-gamepanel">
       <section>
-        <h3 className="st-h">Box score</h3>
+        <h3 className="lg-h">Box score</h3>
         <StatsTable stats={stats} teams={teams} colors={colors} />
       </section>
-      <section className="st-gamepanel__plays">
-        <h3 className="st-h">Big plays</h3>
+      <section className="lg-gamepanel__plays">
+        <h3 className="lg-h">Big plays</h3>
         <Plays events={events} teams={teams} colors={colors} />
       </section>
-      <section className="st-gamepanel__side">
-        <h3 className="st-h">Game</h3>
-        <label className="st-field" title="Language for commentary from now on">
-          <span>Commentary</span>
-          <select className="st-select" value={lang} onChange={(e) => onLang(e.target.value)}>
-            {languages.map((l) => (
-              <option key={l.code} value={l.code}>
-                {l.label}
-              </option>
-            ))}
-          </select>
-        </label>
+      <section className="lg-gamepanel__side">
+        <h3 className="lg-h">Picture</h3>
         {onNames ? (
           <Seg
-            label="Names on markers"
-            tip="Numbers only like a TV tracker; names for the puck carrier, last passer and goalies; or everyone (V)"
+            label="Name tags"
+            tip="Nothing, numbers plus the puck carrier's name, or every name (V)"
             opts={[
               ["off", "Off"],
-              ["key", "Key players"],
-              ["all", "All"],
+              ["key", "Puck carrier"],
+              ["all", "Everyone"],
             ]}
             value={names}
             onPick={onNames}
           />
         ) : null}
-        {onCompact ? (
-          <label className="st-check" title="Smaller player markers so the play reads tighter (C)">
-            <input type="checkbox" checked={!!compact} onChange={onCompact} /> Compact markers
-          </label>
-        ) : null}
-        <button type="button" className="st-btn is-ghost" onClick={onSimToEnd} disabled={isFinal || simToEnd} title="Skip to the final horn; no more coaching">
-          {simToEnd ? "Simming…" : "Sim to end"}
-        </button>
-        {isFinal ? (
-          <button type="button" className="st-btn" disabled={working} onClick={onCommit}>
-            {working ? "Saving result & simming the league…" : "Commit result"}
-          </button>
-        ) : (
-          <button type="button" className="st-btn is-ghost" onClick={onLeave} title="Walk out; the rest of the game is fast-simmed">
-            Leave game
-          </button>
-        )}
+        <Seg label="What to watch" tip="How much of the game is shown. Players always move at true speed (B)" opts={WATCH_MODES.map(([k, l]) => [k, l])} value={watch} onPick={onWatch} />
+        <label className="lg-check" title="A short slow-motion replay after every goal and penalty">
+          <input type="checkbox" checked={!!replaysOn} onChange={onReplays} /> Replays
+        </label>
+        <label className="lg-check" title="The big 3D rink: drag to go all the way round (I)">
+          <input type="checkbox" checked={ice3d} onChange={onIce3d} /> 3D view
+        </label>
       </section>
     </div>
   );
 }
 
 /* ---------- Help ---------- */
-function Help({ colors, teams, onClose }) {
+function Help({ teams, onClose }) {
   return (
-    <div className="st-modal" role="dialog" aria-modal="true" aria-label="How this screen works" onClick={onClose}>
-      <div className="st-help" onClick={(e) => e.stopPropagation()}>
-        <header className="st-help__head">
+    <div className="lg-modal" role="dialog" aria-modal="true" aria-label="How this screen works" onClick={onClose}>
+      <div className="lg-help" onClick={(e) => e.stopPropagation()}>
+        <header className="lg-help__head">
           <h2>How the live game works</h2>
-          <button type="button" className="st-btn is-ghost is-sm" onClick={onClose}>
+          <button type="button" className="lg-btn is-ghost is-sm" onClick={onClose}>
             Close
           </button>
         </header>
-        <div className="st-help__grid">
+        <div className="lg-help__grid">
           <section>
-            <h3 className="st-h">The screen</h3>
-            <p>The rink and the score are the game. The line under the score says what is happening right now. Everything else lives behind the four tabs at the bottom.</p>
-            <h3 className="st-h">Rink legend</h3>
-            <ul className="st-help__legend">
+            <h3 className="lg-h">The screen</h3>
+            <p>The rink and the score are the game. The strip above the ice says what just happened. Everything else is behind the buttons at the bottom.</p>
+            <h3 className="lg-h">On the ice</h3>
+            <ul className="lg-help__legend">
+              <li>{teams?.home?.abbr || "Home"} (home) wear their colour. {teams?.away?.abbr || "Away"} (away) wear white.</li>
               <li>
-                <svg viewBox="-4 -4 8 8" aria-hidden="true">
-                  <circle r="2.8" fill={colors.home.kit} stroke="#071233" strokeWidth="0.6" />
-                </svg>
-                {teams?.home?.abbr || "Home"} (home): dark circles
+                <i className="lg-help__ring" /> Yellow ring: has the puck
               </li>
-              <li>
-                <svg viewBox="-4 -4 8 8" aria-hidden="true">
-                  <rect x="-2.7" y="-2.7" width="5.4" height="5.4" rx="1.3" fill="#fbfbf6" stroke={colors.away.trim} strokeWidth="0.8" />
-                </svg>
-                {teams?.away?.abbr || "Away"} (away): white squares
-              </li>
-              <li>
-                <i className="st-help__ring" /> Gold ring: has the puck
-              </li>
-              <li>
-                <i className="st-help__trail" /> Cyan streak: where the puck just went
-              </li>
-              <li>
-                <svg viewBox="-4 -4 8 8" aria-hidden="true">
-                  <polygon points={starPoints(0, 0, 3)} fill="#ffe23a" stroke="#071233" strokeWidth="0.4" />
-                </svg>
-                Shot marks: star = goal, white dot = save, dashed = missed or blocked. They fade after a while.
-              </li>
-              <li>Benches sit outside the top boards, penalty boxes outside the bottom boards. Penalised players skate to the box.</li>
-              <li>After a whistle a stamp says why (offside, icing, frozen puck…). At a faceoff the dot is ringed and an arrow shows who won it.</li>
-              <li>After goals (and some big saves) an instant replay runs in slow motion. Press R or Esc to skip. Replays are skipped at 4x and 8x.</li>
-              <li>Markers show jersey numbers. Names appear for the puck carrier, the last passer and receiver, goalies, and anyone you hover or click (change it with V).</li>
-              <li>The puck has a halo that pulses while it's loose, a streak on shots and a dotted line on passes. Positions are estimated by the sim to show the play and never change the result.</li>
+              <li>A thin line follows a pass. A thick white and blue streak follows a shot.</li>
+              <li>The benches are along the bottom boards. The penalty boxes are behind the top boards.</li>
+              <li>Hover a player to see his name. Click him to keep it on. Change name tags with V.</li>
+              <li>The camera follows the puck. TV is the fixed broadcast camera. Rink (F) shows the whole sheet. 3D (I) is the big 3D rink: drag to go all the way round it (or Q and E), scroll or pinch to come closer. The small map always shows everyone.</li>
+              <li>After every goal a short replay runs in slow motion. Press R or Esc to skip it. You can turn replays off under Plays.</li>
+              <li>The score, scorers, shots and penalties come from the sim. How players move, pass and hit between them is worked out to match, and never changes the result.</li>
             </ul>
+            <h3 className="lg-h">How much to watch</h3>
+            <ul>
+              {WATCH_MODES.map(([k, l, tip]) => (
+                <li key={k}>
+                  <b>{l}</b>: {tip.replace("True speed. ", "")}.
+                </li>
+              ))}
+            </ul>
+            <p>1x is true speed. Slow is for studying a play. 2x and up are fast-forward.</p>
           </section>
           <section>
-            <h3 className="st-h">Coaching</h3>
-            <p>Every order (line, tactic, timeout, goalie) starts at the next whistle or change and the sim re-plays the rest of the game from there. What you have already watched never changes.</p>
-            <p>An order can be rejected, for example pulling the goalie on a penalty kill, a second timeout, or a line that isn't dressed. The reason shows next to the dock.</p>
+            <h3 className="lg-h">Coaching</h3>
+            <p>Every order (line, tactic, timeout, goalie) starts at the next change and the sim re-plays the rest of the game from there. What you have already watched never changes. The game is worked out a little ahead of the picture, so an order can take half a minute to show.</p>
+            <p>An order can be rejected, for example pulling the goalie on a penalty kill, a second timeout, or a line that isn't dressed. The reason shows next to the buttons.</p>
             <ul>
               <li>
                 <b>Timeout</b>: one per game. Rests your players and settles momentum.
@@ -2287,32 +1705,46 @@ function Help({ colors, teams, onClose }) {
               <li>
                 <b>Roll lines / Shorten bench</b>: even ice time or lean on your top players.
               </li>
+              <li>
+                <b>Orders in force</b> show in a strip above the ice, with the time left. Press × to call one off.
+              </li>
+              <li>
+                <b>Shootout</b>: pick your first three shooters in the Game tab.
+              </li>
             </ul>
-            <h3 className="st-h">Fatigue</h3>
+            <h3 className="lg-h">Between periods</h3>
+            <p>The booth talks through the period while the ice is cleaned. Press Drive the Zamboni to do it yourself: arrow keys or WASD, or the buttons on a phone.</p>
+            <h3 className="lg-h">Fatigue</h3>
             <p>
-              Bars go <span className="st-help__fat is-green">green</span> to <span className="st-help__fat is-amber">amber</span> to <span className="st-help__fat is-red">red</span>. They are estimates from time on ice. Tired players lose races and give up chances.
+              Bars go <span className="lg-help__fat is-green">green</span> to <span className="lg-help__fat is-amber">amber</span> to <span className="lg-help__fat is-red">red</span>. They are estimates from time on ice. Tired players lose races and give up chances.
             </p>
           </section>
           <section>
-            <h3 className="st-h">Coaching notes, analytics</h3>
-            <p>When a decision is worth making (a line getting caved, their top line out against your fourth, a tired pair, a cold goalie) a card pops up top-right with the numbers behind it and buttons to act. Cards fold into the bell after a few seconds; the bell keeps the full log and can pause the game on critical calls.</p>
-            <p>Stats (S) opens the analytics drawer: line and player shot shares (CF%), expected goals, zone starts, ice time, goalies and matchups. Pin it to keep it beside the rink. The strip on the top boards shows who is on and how long the shift has run (amber after 45 s, red after 60 s).</p>
-            <h3 className="st-h">Momentum, crowd</h3>
-            <p>The rope under the rink is momentum: the knot slides toward the team creating more chances lately.</p>
-            <p>The stands bounce with the crowd. Big moments, rivalries and chants make them louder.</p>
-            <h3 className="st-h">Sound and language</h3>
-            <p>Click Sound on once (browsers need a click before they talk). The booth reads the play in your browser's voices.</p>
+            <h3 className="lg-h">Coaching notes, analytics</h3>
+            <p>When a decision is worth making (a line getting caved, their top line out against your fourth, a tired pair, a cold goalie, a swing in momentum) a card pops up at the top right with the numbers behind it and buttons to act. Cards fold into the bell after a while; the bell keeps the full log and can pause the game on critical calls.</p>
+            <p>Stats (S) opens the analytics drawer: line and player shot shares (CF%), expected goals, zone starts, ice time, goalies and matchups. Pin it to keep it beside the rink. The strip under the rink shows who is on and how long the shift has run (amber after 45 s, red after 60 s).</p>
+            <h3 className="lg-h">Momentum, crowd</h3>
+            <p>The bar under the score is momentum: it fills toward the team that is winning battles, holding the zone and creating chances. It gives players a small lift or makes them force plays.</p>
+            <p>The home crowd gets loud when its team pushes and goes quiet when it does not. Fans of big-market clubs travel, and you will hear them too. The home bench gets the last change at every whistle.</p>
+            <h3 className="lg-h">Sound and language</h3>
+            <p>Turn Commentary on once (browsers need a click before they talk). The booth reads the play in your browser's voices.</p>
             <p>
               Missing a voice? On Windows: Settings → Time &amp; language → Speech → Manage voices → Add voices, pick the language, then restart the browser. Edge also offers natural online voices.
             </p>
           </section>
           <section>
-            <h3 className="st-h">Keys</h3>
-            <dl className="st-keys">
+            <h3 className="lg-h">Keys</h3>
+            <dl className="lg-keys">
               <dt>Space</dt>
               <dd>Pause / resume</dd>
               <dt>1–4</dt>
               <dd>Speed 1x, 2x, 4x, 8x</dd>
+              <dt>0</dt>
+              <dd>Slow motion</dd>
+              <dt>B</dt>
+              <dd>Broadcast cut / full game / key moments</dd>
+              <dt>F</dt>
+              <dd>Full rink / follow the puck</dd>
               <dt>T</dt>
               <dd>Timeout</dd>
               <dt>G</dt>
@@ -2329,10 +1761,8 @@ function Help({ colors, teams, onClose }) {
               <dd>Analytics drawer</dd>
               <dt>N</dt>
               <dd>Coaching log</dd>
-              <dt>C</dt>
-              <dd>Compact markers</dd>
               <dt>V</dt>
-              <dd>Names: key players / all / off</dd>
+              <dd>Name tags: puck carrier / everyone / off</dd>
               <dt>Esc</dt>
               <dd>Close drawer, help or replay</dd>
             </dl>
@@ -2348,7 +1778,6 @@ function Help({ colors, teams, onClose }) {
    ========================================================================== */
 const OZ_KINDS = ["oz_draws", "oz_draw_line", "faceoff_line", "oz_line"];
 const PAUSE_CRIT_KEY = "nhl.live.pauseCritical";
-const COMPACT_KEY = "nhl.live.compactMarkers";
 const NAMES_KEY = "nhl.live.markerNames";
 const NOTIF_KIND_LABEL = {
   fatigue: "Fatigue",
@@ -2372,6 +1801,7 @@ const share = (a, b) => (num(a) + num(b) > 0 ? (100 * num(a)) / (num(a) + num(b)
 const fx = (v, d = 1) => (has(v) ? num(v).toFixed(d) : "–");
 const signed = (v, d = 0) => (has(v) ? `${num(v) > 0 ? "+" : ""}${num(v).toFixed(d)}` : "–");
 const isFDKey = (k) => /^[FD]\d$/.test(String(k || ""));
+const surnameOf = (n) => String(n || "").trim().split(" ").slice(-1)[0] || "Shooter";
 function surname(roster, pid) {
   const r = roster.get(String(pid)) || {};
   return r.short || (r.name ? String(r.name).split(/\s+/).slice(-1)[0] : `#${pid}`);
@@ -2411,7 +1841,15 @@ function lineKeysOnIce(lines, ids) {
 }
 
 /** Numbers along the top boards (HFM style): who is on, the line keys, and the shift clock. */
-function OnIceStrip({ onIce, roster, colors, teams, analytics, shiftStart, gameSec }) {
+function OnIceStrip({ onIce: now, roster, colors, teams, analytics, shiftStart, gameSec, shapes, playOn }) {
+  // While a unit changes at a whistle the ice is half empty: keep showing the last full one until the next is out.
+  const kept = useRef({ home: [], away: [] });
+  const full = (s) => {
+    const l = now.filter((p) => p.side === s);
+    if (l.filter((p) => upper(roster.get(p.id)?.pos) !== "G").length >= 3 || !kept.current[s].length) kept.current[s] = l;
+    return kept.current[s];
+  };
+  const onIce = [...full("away"), ...full("home")];
   const side = (s) => {
     const ids = onIce.filter((p) => p.side === s).map((p) => p.id);
     const sk = ids.filter((id) => upper(roster.get(id)?.pos) !== "G");
@@ -2422,25 +1860,31 @@ function OnIceStrip({ onIce, roster, colors, teams, analytics, shiftStart, gameS
       const st = shiftStart.get(id);
       if (has(st)) shift = Math.max(shift, gameSec - st);
     });
-    const key = lineKeysOnIce(analytics?.lines?.[s], ids);
+    // power-play and penalty-kill names only while the sides are uneven; six skaters means the goalie is out
+    const them = onIce.filter((p) => p.side !== s && upper(roster.get(p.id)?.pos) !== "G").length;
+    const uneven = sk.length !== them && sk.length < 6 && them < 6;
+    const key = sk.length > 5 ? "6 skaters" : lineKeysOnIce((analytics?.lines?.[s] || []).filter((l) => uneven || !/^P[PK]/.test(String(l.key || ""))), ids);
     const lvl = shift > 60 ? "is-red" : shift > 45 ? "is-amber" : "";
+    const special = /^P[PK] /.test(shapes?.[s] || "");
+    const shape = uneven && special ? shapes[s] : "";
     return (
-      <div className={`st-onice__team is-${s}`}>
+      <div className={`lg-onice__team is-${s}`}>
         <TeamChip side={s} colors={colors} teams={teams} />
-        <span className="st-onice__nums">
+        <span className="lg-onice__nums">
           {ids.map((id) => {
             const r = roster.get(id) || {};
             const g = upper(r.pos) === "G";
             return (
-              <span key={id} className={`st-onice__n${g ? " is-g" : ""}`} style={colors[s].chip} title={`${r.name || surname(roster, id)}${r.pos ? ` · ${r.pos}` : ""}`}>
+              <span key={id} className={`lg-onice__n${g ? " is-g" : ""}`} style={colors[s].chip} title={`${r.name || surname(roster, id)}${r.pos ? ` · ${r.pos}` : ""}`}>
                 {has(r.number) ? r.number : g ? "G" : "?"}
               </span>
             );
           })}
         </span>
-        {key ? <span className="st-onice__key">{key}</span> : null}
+        {shape ? <span className="lg-onice__key is-shape">{shape}</span> : key ? <span className="lg-onice__key">{key}</span> : null}
+        {playOn?.side === s ? <span className="lg-onice__style is-play" title="The play they are running">{playOn.name}</span> : !uneven && !special && shapes?.[s] ? <span className="lg-onice__style">{shapes[s]}</span> : null}
         {sk.length ? (
-          <span className={`st-onice__shift ${lvl}`} title="Longest current shift on the ice (estimated)">
+          <span className={`lg-onice__shift ${lvl}`} title="Longest current shift on the ice (estimated)">
             {mmss(shift)}
           </span>
         ) : null}
@@ -2449,7 +1893,7 @@ function OnIceStrip({ onIce, roster, colors, teams, analytics, shiftStart, gameS
   };
   if (!onIce.length) return null;
   return (
-    <div className="st-onice" aria-label="On the ice now">
+    <div className="lg-onice" aria-label="On the ice now">
       {side("away")}
       {side("home")}
     </div>
@@ -2480,9 +1924,9 @@ function sortRows(rows, sort, get) {
 }
 const PctBar = ({ v }) => {
   const p = pct100(v);
-  if (p === null) return <span className="st-pbar is-none">–</span>;
+  if (p === null) return <span className="lg-pbar is-none">–</span>;
   return (
-    <span className={`st-pbar${p >= 55 ? " is-good" : p <= 45 ? " is-bad" : ""}`} title={`${p.toFixed(1)}%`}>
+    <span className={`lg-pbar${p >= 55 ? " is-good" : p <= 45 ? " is-bad" : ""}`} title={`${p.toFixed(1)}%`}>
       <i style={{ width: `${Math.max(4, Math.min(100, p))}%` }} />
       <b>{Math.round(p)}</b>
     </span>
@@ -2512,8 +1956,8 @@ function LinesTab({ an, side, setSide, userSide, roster, colors, teams, onIceIds
   const mine = side === userSide;
   return (
     <>
-      <div className="st-an__bar">
-        <div className="st-an__seg" role="radiogroup" aria-label="Team">
+      <div className="lg-an__bar">
+        <div className="lg-an__seg" role="radiogroup" aria-label="Team">
           {["home", "away"].map((s) => (
             <button key={s} type="button" role="radio" aria-checked={side === s} className={side === s ? "is-on" : ""} onClick={() => setSide(s)}>
               {teams?.[s]?.abbr || s}
@@ -2522,21 +1966,21 @@ function LinesTab({ an, side, setSide, userSide, roster, colors, teams, onIceIds
           ))}
         </div>
         {mine ? (
-          <span className="st-an__acts">
-            <button type="button" className="st-btn is-ghost is-sm" disabled={!live} onClick={() => onCoach("shorten_bench", {})} title="Sit the 4th line and 3rd pair at even strength (F1–F3, D1–D2)">
+          <span className="lg-an__acts">
+            <button type="button" className="lg-btn is-ghost is-sm" disabled={!live} onClick={() => onCoach("shorten_bench", {})} title="Sit the 4th line and 3rd pair at even strength (F1–F3, D1–D2)">
               Shorten bench to F1–F3
             </button>
-            <button type="button" className="st-btn is-ghost is-sm" disabled={!live} onClick={() => onCoach("roll_lines", {})} title="Even ice time for all four lines">
+            <button type="button" className="lg-btn is-ghost is-sm" disabled={!live} onClick={() => onCoach("roll_lines", {})} title="Even ice time for all four lines">
               Roll all four
             </button>
           </span>
         ) : null}
       </div>
       {!rows.length ? (
-        <p className="st-empty">No line numbers yet — they build up as shifts are played.</p>
+        <p className="lg-empty">No line numbers yet — they build up as shifts are played.</p>
       ) : (
-        <div className="st-an__scroll">
-          <table className="st-tbl">
+        <div className="lg-an__scroll">
+          <table className="lg-tbl">
             <thead>
               <tr>
                 <SortTh k="order" label="Line" sort={sort} setSort={setSort} />
@@ -2557,12 +2001,12 @@ function LinesTab({ an, side, setSide, userSide, roster, colors, teams, onIceIds
               {sorted.map((l) => (
                 <tr key={l.key} className={l.onNow ? "is-ice" : ""}>
                   <td>
-                    <span className="st-tbl__key" style={colors[side].chip}>
+                    <span className="lg-tbl__key" style={colors[side].chip}>
                       {l.key}
                     </span>
-                    {l.onNow ? <span className="st-tbl__on" title="On the ice now" /> : null}
+                    {l.onNow ? <span className="lg-tbl__on" title="On the ice now" /> : null}
                   </td>
-                  <td className="is-left st-tbl__names">{l.names || "–"}</td>
+                  <td className="is-left lg-tbl__names">{l.names || "–"}</td>
                   <td>{has(l.toi_sec) ? mmss(l.toi_sec) : "–"}</td>
                   <td>{has(l.shifts) ? l.shifts : "–"}</td>
                   <td>
@@ -2587,14 +2031,14 @@ function LinesTab({ an, side, setSide, userSide, roster, colors, teams, onIceIds
                     <Fatigue value={l.fatigue} />
                   </td>
                   {mine ? (
-                    <td className="st-tbl__act">
+                    <td className="lg-tbl__act">
                       {isFDKey(l.key) ? (
-                        <button type="button" className="st-btn is-sm" disabled={!live} onClick={() => onCoach("next_line", { line: l.key })} title={`Send ${l.key} out for the next shift`}>
+                        <button type="button" className="lg-btn is-sm" disabled={!live} onClick={() => onCoach("next_line", { line: l.key })} title={`Send ${l.key} out for the next shift`}>
                           Next shift
                         </button>
                       ) : null}
                       {ozKind && /^F\d$/.test(l.key) ? (
-                        <button type="button" className="st-btn is-ghost is-sm" disabled={!live} onClick={() => onCoach(ozKind, { line: l.key })} title="Use this line for offensive-zone draws">
+                        <button type="button" className="lg-btn is-ghost is-sm" disabled={!live} onClick={() => onCoach(ozKind, { line: l.key })} title="Use this line for offensive-zone draws">
                           OZ draws
                         </button>
                       ) : null}
@@ -2636,8 +2080,8 @@ function PlayersTab({ an, side, setSide, userSide, roster, colors, teams, bench,
   const mine = side === userSide;
   return (
     <>
-      <div className="st-an__bar">
-        <div className="st-an__seg" role="radiogroup" aria-label="Team">
+      <div className="lg-an__bar">
+        <div className="lg-an__seg" role="radiogroup" aria-label="Team">
           {["home", "away"].map((s) => (
             <button key={s} type="button" role="radio" aria-checked={side === s} className={side === s ? "is-on" : ""} onClick={() => setSide(s)}>
               {teams?.[s]?.abbr || s}
@@ -2645,13 +2089,13 @@ function PlayersTab({ an, side, setSide, userSide, roster, colors, teams, bench,
             </button>
           ))}
         </div>
-        {mine ? <span className="st-note">Click one of your players to sit him or double-shift him.</span> : null}
+        {mine ? <span className="lg-note">Click one of your players to sit him or double-shift him.</span> : null}
       </div>
       {!rows.length ? (
-        <p className="st-empty">No player numbers yet.</p>
+        <p className="lg-empty">No player numbers yet.</p>
       ) : (
-        <div className="st-an__scroll">
-          <table className="st-tbl is-players">
+        <div className="lg-an__scroll">
+          <table className="lg-tbl is-players">
             <thead>
               <tr>
                 <SortTh k="name" label="Player" sort={sort} setSort={setSort} />
@@ -2678,17 +2122,17 @@ function PlayersTab({ an, side, setSide, userSide, roster, colors, teams, bench,
                 const gs = has(p.rating_tonight) ? num(p.rating_tonight) : null;
                 return (
                   <tr key={p.id} className={`${mine && live ? "is-click" : ""}${b.on_ice ? " is-ice" : ""}${open ? " is-open" : ""}`} onClick={() => mine && live && setMenu(open ? null : p.id)}>
-                    <td className="is-left st-tbl__player">
-                      <span className="st-tbl__num" style={colors[side].chip}>
+                    <td className="is-left lg-tbl__player">
+                      <span className="lg-tbl__num" style={colors[side].chip}>
                         {has(p.number) ? p.number : "–"}
                       </span>
                       {p.name}
                       {p.pos ? <small>{p.pos}</small> : null}
                       {open ? (
-                        <span className="st-tbl__menu" onClick={(e) => e.stopPropagation()}>
+                        <span className="lg-tbl__menu" onClick={(e) => e.stopPropagation()}>
                           <button
                             type="button"
-                            className="st-btn is-ghost is-sm"
+                            className="lg-btn is-ghost is-sm"
                             onClick={() => {
                               onCoach("bench_player", { player_id: p.id });
                               setMenu(null);
@@ -2698,7 +2142,7 @@ function PlayersTab({ an, side, setSide, userSide, roster, colors, teams, bench,
                           </button>
                           <button
                             type="button"
-                            className="st-btn is-ghost is-sm"
+                            className="lg-btn is-ghost is-sm"
                             onClick={() => {
                               onCoach("bench_player", { player_id: p.id, double_shift: !b.double_shift });
                               setMenu(null);
@@ -2726,7 +2170,7 @@ function PlayersTab({ an, side, setSide, userSide, roster, colors, teams, bench,
                     <td>
                       <Fatigue value={p.fatigue} />
                     </td>
-                    <td>{gs === null ? "–" : <span className={`st-gs${gs >= 7 ? " is-hi" : gs < 4 ? " is-lo" : ""}`}>{gs.toFixed(1)}</span>}</td>
+                    <td>{gs === null ? "–" : <span className={`lg-gs${gs >= 7 ? " is-hi" : gs < 4 ? " is-lo" : ""}`}>{gs.toFixed(1)}</span>}</td>
                   </tr>
                 );
               })}
@@ -2741,7 +2185,7 @@ function PlayersTab({ an, side, setSide, userSide, roster, colors, teams, bench,
 function TeamTab({ an, colors, teams }) {
   const h = an?.teams?.home;
   const a = an?.teams?.away;
-  if (!h || !a) return <p className="st-empty">Team numbers arrive with the next update from the sim.</p>;
+  if (!h || !a) return <p className="lg-empty">Team numbers arrive with the next update from the sim.</p>;
   const ratio = (s) => {
     const m = /^(\d+)\s*\/\s*(\d+)$/.exec(String(s || ""));
     return m ? { n: Number(m[1]), d: Number(m[2]) } : null;
@@ -2766,12 +2210,14 @@ function TeamTab({ an, colors, teams }) {
   const fA = fo(a);
   const fH = fo(h);
   if (fA !== null || fH !== null) add("Faceoffs", fA, fH, pctTxt(fA), pctTxt(fH), `${num(a.fo_w)}–${num(h.fo_w)} won`);
-  if (has(a.pdo) || has(h.pdo)) add("PDO", a.pdo, h.pdo, fx(a.pdo, 3), fx(h.pdo, 3), "Shooting % + save %, luck indicator (1.000 = average)");
-  if (has(a.hits) || has(h.hits)) add("Hits", a.hits, h.hits, num(a.hits), num(h.hits));
+  if (has(a.pdo) || has(h.pdo)) add("PDO", a.pdo, h.pdo, fx(a.pdo, 1), fx(h.pdo, 1), "Shooting % + save %, luck indicator (100 = average)");
+  if (has(a.hits) || has(h.hits)) add("Hits", a.hits, h.hits, num(a.hits), num(h.hits), "Counted from the play you see. They never change the score");
+  if (has(a.takeaways) || has(h.takeaways)) add("Takeaways", a.takeaways, h.takeaways, num(a.takeaways), num(h.takeaways), "Counted from the play you see");
+  if (has(a.giveaways) || has(h.giveaways)) add("Giveaways", a.giveaways, h.giveaways, num(a.giveaways), num(h.giveaways), "Counted from the play you see");
   if (has(a.blocks) || has(h.blocks)) add("Blocks", a.blocks, h.blocks, num(a.blocks), num(h.blocks));
   return (
-    <div className="st-mirror" style={{ "--st-home-bg": colors.home.kit, "--st-away-line": colors.away.trim }}>
-      <div className="st-mirror__head">
+    <div className="lg-mirror" style={{ "--st-home-bg": colors.home.kit, "--st-away-line": colors.away.trim }}>
+      <div className="lg-mirror__head">
         <TeamChip side="away" colors={colors} teams={teams} />
         <span />
         <TeamChip side="home" colors={colors} teams={teams} />
@@ -2780,11 +2226,11 @@ function TeamTab({ an, colors, teams }) {
         const tot = Math.abs(r.av) + Math.abs(r.hv);
         const aw = tot ? (100 * Math.abs(r.av)) / tot : 50;
         return (
-          <div key={r.label} className="st-mirror__row" title={r.title}>
+          <div key={r.label} className="lg-mirror__row" title={r.title}>
             <b className={r.av > r.hv ? "is-lead" : ""}>{r.aTxt}</b>
-            <span className="st-mirror__mid">
+            <span className="lg-mirror__mid">
               <small>{r.label}</small>
-              <span className="st-mirror__bar">
+              <span className="lg-mirror__bar">
                 <i className="is-away" style={{ width: `${aw}%` }} />
                 <i className="is-home" style={{ width: `${100 - aw}%` }} />
               </span>
@@ -2799,10 +2245,10 @@ function TeamTab({ an, colors, teams }) {
 
 function GoaliesTab({ an, roster, colors, teams }) {
   const g = an?.goalies && typeof an.goalies === "object" ? Object.entries(an.goalies) : [];
-  if (!g.length) return <p className="st-empty">Goalie numbers arrive after the first shots.</p>;
+  if (!g.length) return <p className="lg-empty">Goalie numbers arrive after the first shots.</p>;
   return (
-    <div className="st-an__scroll">
-      <table className="st-tbl">
+    <div className="lg-an__scroll">
+      <table className="lg-tbl">
         <thead>
           <tr>
             <th className="is-left">Goalie</th>
@@ -2820,7 +2266,7 @@ function GoaliesTab({ an, roster, colors, teams }) {
             const s = x.side || roster.get(id)?.side || "home";
             return (
               <tr key={id}>
-                <td className="is-left st-tbl__player">
+                <td className="is-left lg-tbl__player">
                   <TeamChip side={s} colors={colors} teams={teams} />
                   {roster.get(id)?.name || surname(roster, id)}
                 </td>
@@ -2845,21 +2291,21 @@ function MatchupsTab({ an, colors, teams, userSide }) {
   const now = m.on_ice_now || {};
   const top = Array.isArray(m.top) ? m.top : [];
   return (
-    <div className="st-match">
-      <div className="st-match__now">
+    <div className="lg-match">
+      <div className="lg-match__now">
         <small>On the ice now</small>
         <div>
-          <span className="st-tbl__key" style={colors.home.chip}>
+          <span className="lg-tbl__key" style={colors.home.chip}>
             {teams?.home?.abbr} {now.home_line || "–"}
           </span>
           <b>vs</b>
-          <span className="st-tbl__key" style={colors.away.chip}>
+          <span className="lg-tbl__key" style={colors.away.chip}>
             {teams?.away?.abbr} {now.away_line || "–"}
           </span>
         </div>
       </div>
       {top.length ? (
-        <table className="st-tbl">
+        <table className="lg-tbl">
           <thead>
             <tr>
               <th className="is-left">{teams?.home?.abbr}</th>
@@ -2885,12 +2331,16 @@ function MatchupsTab({ an, colors, teams, userSide }) {
           </tbody>
         </table>
       ) : (
-        <p className="st-empty">Matchups build up as lines face each other.</p>
+        <p className="lg-empty">Matchups build up as lines face each other.</p>
       )}
-      {userSide ? <p className="st-note">Tip: send a line out with "Next shift" on the Lines tab when you like a matchup.</p> : null}
+      {userSide ? <p className="lg-note">Tip: send a line out with "Next shift" on the Lines tab when you like a matchup.</p> : null}
     </div>
   );
 }
+
+/** What an infraction is called on the ice, and what the bench shouts when there is no whistle. */
+const CALL_WORD = { tripping: "TRIP", hooking: "HOOK", holding: "HOLD", slashing: "SLASH", high_sticking: "HIGH STICK", cross_checking: "CROSS-CHECK", roughing: "ROUGHING", interference: "INTERFERENCE", boarding: "BOARDING", too_many_men: "TOO MANY MEN" };
+const YELLS = ["HEY REF!", "CALL THAT!", "ARE YOU BLIND?", "OPEN YOUR EYES!", "THAT'S TWO MINUTES!", "COME ON!"];
 
 const AN_TABS = [
   ["lines", "Lines"],
@@ -2898,31 +2348,79 @@ const AN_TABS = [
   ["team", "Team"],
   ["goalies", "Goalies"],
   ["matchups", "Matchups"],
+  ["refs", "Refs"],
 ];
-function StatsPanel({ an, roster, colors, teams, userSide, bench, onIceIds, pinned, onPin, onClose, onCoach, live, ozKind }) {
+/** The officials' own page: who is working, how they call it, what they have called and what they have let go. */
+function RefsTab({ crew, events, teams }) {
+  const rows = (events || []).filter((e) => (e.type === "penalty" && !e.meta?.fight) || (e.type === "ref_error" && e.meta?.kind === "no_call"));
+  const against = (e) => (e.type === "penalty" ? e.side || e.meta?.side : e.meta?.side === "home" ? "away" : "home");
+  const count = (side, type) => rows.filter((e) => e.type === type && against(e) === side).length;
+  return (
+    <div className="lg-an__scroll lg-refs">
+      <p className="lg-refs__crew">
+        <b>{crew?.style || "Two referees"}</b>
+        <span>{(crew?.names || []).join(" and ")}</span>
+      </p>
+      <table>
+        <thead>
+          <tr>
+            <th>Against</th>
+            <th>Called</th>
+            <th>Let go</th>
+          </tr>
+        </thead>
+        <tbody>
+          {["away", "home"].map((s) => (
+            <tr key={s}>
+              <td>{teams?.[s]?.abbr || s}</td>
+              <td>{count(s, "penalty")}</td>
+              <td>{count(s, "ref_error")}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {rows.length ? (
+        <ul>
+          {[...rows].reverse().map((e) => (
+            <li key={e.seq} className={e.type === "penalty" ? "is-called" : "is-missed"}>
+              <b>{e.type === "penalty" ? "Called" : "Let go"}</b>
+              <span>{e.description}</span>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="lg-empty">Nothing called and nothing missed yet.</p>
+      )}
+    </div>
+  );
+}
+
+function StatsPanel({ crew, events, an, roster, colors, teams, userSide, bench, onIceIds, pinned, onPin, onClose, onCoach, live, ozKind }) {
   const [tab, setTab] = useState("lines");
   const [side, setSide] = useState(userSide || "home");
   return (
-    <aside className={`st-an${pinned ? " is-pinned" : ""}`} aria-label="Game analytics">
-      <header className="st-an__head">
+    <aside className={`lg-an${pinned ? " is-pinned" : ""}`} aria-label="Game analytics">
+      <header className="lg-an__head">
         <h3>Analytics</h3>
-        <nav className="st-an__tabs">
+        <nav className="lg-an__tabs">
           {AN_TABS.map(([k, label]) => (
             <button key={k} type="button" className={tab === k ? "is-on" : ""} onClick={() => setTab(k)}>
               {label}
             </button>
           ))}
         </nav>
-        <button type="button" className={`st-btn is-ghost is-sm${pinned ? " is-on" : ""}`} onClick={onPin} title={pinned ? "Unpin: float over the rink" : "Pin beside the rink"} aria-pressed={pinned}>
+        <button type="button" className={`lg-btn is-ghost is-sm${pinned ? " is-on" : ""}`} onClick={onPin} title={pinned ? "Unpin: float over the rink" : "Pin beside the rink"} aria-pressed={pinned}>
           {pinned ? "Pinned" : "Pin"}
         </button>
-        <button type="button" className="st-btn is-ghost is-sm" onClick={onClose} title="Close (S)">
+        <button type="button" className="lg-btn is-ghost is-sm" onClick={onClose} title="Close (S)">
           Close
         </button>
       </header>
-      {an?.sample_note ? <p className="st-an__note">{an.sample_note}</p> : null}
-      {!an ? (
-        <p className="st-empty">Analytics arrive with the next update from the sim.</p>
+      {an?.sample_note ? <p className="lg-an__note">{an.sample_note}</p> : null}
+      {tab === "refs" ? (
+        <RefsTab crew={crew} events={events} teams={teams} />
+      ) : !an ? (
+        <p className="lg-empty">Analytics arrive with the next update from the sim.</p>
       ) : tab === "lines" ? (
         <LinesTab an={an} side={side} setSide={setSide} userSide={userSide} roster={roster} colors={colors} teams={teams} onIceIds={onIceIds} onCoach={onCoach} live={live} ozKind={ozKind} />
       ) : tab === "players" ? (
@@ -2934,7 +2432,7 @@ function StatsPanel({ an, roster, colors, teams, userSide, bench, onIceIds, pinn
       ) : (
         <MatchupsTab an={an} colors={colors} teams={teams} userSide={userSide} />
       )}
-      <p className="st-an__foot">
+      <p className="lg-an__foot">
         Counts come from the game's events. TOI, shifts and fatigue are estimated from the on-ice track (<Est />).
       </p>
     </aside>
@@ -2942,32 +2440,23 @@ function StatsPanel({ an, roster, colors, teams, userSide, bench, onIceIds, pinn
 }
 
 /* ---------- coaching notifications ---------- */
-function NotifCard({ n, onAct, onDismiss, live }) {
+function NotifCard({ n, onAct, onDismiss, live, more }) {
   const acts = Array.isArray(n.actions) ? n.actions.slice(0, 3) : [];
-  // Routine advice clears itself so it never sits over the rink; critical calls (priority 3) wait for the coach.
-  const dismissRef = useRef(onDismiss);
-  dismissRef.current = onDismiss;
-  const nid = n.id;
-  const prio = num(n.priority, 2);
-  useEffect(() => {
-    if (prio >= 3) return undefined;
-    const id = setTimeout(() => dismissRef.current({ id: nid }), 9000);
-    return () => clearTimeout(id);
-  }, [nid, prio]);
   return (
-    <div className={`st-ncard is-p${num(n.priority, 2)}`} role="alert">
-      <div className="st-ncard__top">
-        <span className="st-ncard__kind">{NOTIF_KIND_LABEL[n.kind] || n.kind || "Coach"}</span>
-        <button type="button" className="st-ncard__x" onClick={() => onDismiss(n)} aria-label="Dismiss" title="Dismiss">
+    <div className={`lg-ncard is-p${num(n.priority, 2)}`} role="alert">
+      <div className="lg-ncard__top">
+        <span className="lg-ncard__kind">{NOTIF_KIND_LABEL[n.kind] || n.label || "Coach"}</span>
+        {more ? <span className="lg-ncard__more">+{more} more</span> : null}
+        <button type="button" className="lg-ncard__x" onClick={() => onDismiss(n)} aria-label="Dismiss" title="Dismiss">
           ×
         </button>
       </div>
-      <b className="st-ncard__title">{n.title}</b>
+      <b className="lg-ncard__title">{n.title}</b>
       {n.body ? <p>{n.body}</p> : null}
       {acts.length ? (
-        <div className="st-ncard__acts">
+        <div className="lg-ncard__acts">
           {acts.map((a, i) => (
-            <button key={i} type="button" className={`st-btn is-sm${i ? " is-ghost" : ""}`} disabled={!live || !a?.order?.kind} onClick={() => onAct(n, a)}>
+            <button key={i} type="button" className={`lg-btn is-sm${i ? " is-ghost" : ""}`} disabled={!live || !a?.order?.kind} onClick={() => onAct(n, a)}>
               {a.label || KIND_LABEL[a?.order?.kind] || "Do it"}
             </button>
           ))}
@@ -2987,18 +2476,18 @@ function NotifLog({ list, statusOf, onAct, onDismiss, live, pauseCritical, setPa
     return `${periodName(c.period)} ${mmss(c.left)}`;
   };
   return (
-    <div className="st-nlog" role="dialog" aria-label="Coaching notifications">
+    <div className="lg-nlog" role="dialog" aria-label="Coaching notifications">
       <header>
         <b>Coaching log</b>
-        <button type="button" className="st-btn is-ghost is-sm" onClick={onClose}>
+        <button type="button" className="lg-btn is-ghost is-sm" onClick={onClose}>
           Close
         </button>
       </header>
-      <label className="st-check">
+      <label className="lg-check">
         <input type="checkbox" checked={pauseCritical} onChange={() => setPauseCritical(!pauseCritical)} /> Pause the game on critical decisions
       </label>
       {kinds.length > 1 ? (
-        <div className="st-nlog__filters">
+        <div className="lg-nlog__filters">
           {["all", ...kinds].map((k) => (
             <button key={k} type="button" className={kind === k ? "is-on" : ""} onClick={() => setKind(k)}>
               {k === "all" ? "All" : NOTIF_KIND_LABEL[k] || k}
@@ -3007,29 +2496,29 @@ function NotifLog({ list, statusOf, onAct, onDismiss, live, pauseCritical, setPa
         </div>
       ) : null}
       {!rows.length ? (
-        <p className="st-empty">No coaching notes yet.</p>
+        <p className="lg-empty">No coaching notes yet.</p>
       ) : (
-        <ol className="st-nlog__list">
+        <ol className="lg-nlog__list">
           {rows.map((n) => {
             const st = statusOf(n);
             const acts = Array.isArray(n.actions) ? n.actions.slice(0, 3) : [];
             return (
               <li key={n.id} className={`is-p${num(n.priority, 1)} is-${st}`}>
-                <div className="st-nlog__meta">
+                <div className="lg-nlog__meta">
                   <span>{whenOf(n)}</span>
                   <span>{NOTIF_KIND_LABEL[n.kind] || n.kind}</span>
-                  <em className={`st-nstat is-${st}`}>{st}</em>
+                  <em className={`lg-nstat is-${st}`}>{st}</em>
                 </div>
                 <b>{n.title}</b>
                 {n.body ? <p>{n.body}</p> : null}
                 {st === "new" && acts.length ? (
-                  <div className="st-ncard__acts">
+                  <div className="lg-ncard__acts">
                     {acts.map((a, i) => (
-                      <button key={i} type="button" className={`st-btn is-sm${i ? " is-ghost" : ""}`} disabled={!live || !a?.order?.kind} onClick={() => onAct(n, a)}>
+                      <button key={i} type="button" className={`lg-btn is-sm${i ? " is-ghost" : ""}`} disabled={!live || !a?.order?.kind} onClick={() => onAct(n, a)}>
                         {a.label || "Do it"}
                       </button>
                     ))}
-                    <button type="button" className="st-btn is-ghost is-sm" onClick={() => onDismiss(n)}>
+                    <button type="button" className="lg-btn is-ghost is-sm" onClick={() => onDismiss(n)}>
                       Dismiss
                     </button>
                   </div>
@@ -3046,17 +2535,37 @@ function NotifLog({ list, statusOf, onAct, onDismiss, live, pauseCritical, setPa
 /* ==========================================================================
    Screen
    ========================================================================== */
+function ShooterPicker({ players, order, onSet, live }) {
+  const list = players.filter((p) => upper(p.position || p.pos) !== "G");
+  if (list.length < 3) return null;
+  const pick = (i, id) => {
+    const next = [0, 1, 2].map((k) => (k === i ? id : order[k] || ""));
+    onSet(next.filter((x, k) => x && next.indexOf(x) === k));
+  };
+  return (
+    <fieldset className="lg-shooters">
+      <legend>Shootout order</legend>
+      {[0, 1, 2].map((i) => (
+        <select key={i} className="lg-select" value={order[i] || ""} disabled={!live || (i > 0 && !order[i - 1])} onChange={(e) => pick(i, e.target.value)} aria-label={`Shooter ${i + 1}`}>
+          <option value="">{`${i + 1}. Coach picks`}</option>
+          {list.map((p) => (
+            <option key={p.player_id} value={String(p.player_id)}>
+              {`${i + 1}. ${p.short || p.name}`}
+            </option>
+          ))}
+        </select>
+      ))}
+    </fieldset>
+  );
+}
+
 const DOCK_TABS = [
-  ["lines", "Lines", "Your lines, fatigue and who's on the ice (L)"],
-  ["tactics", "Tactics", "Forecheck, defensive posture and shooting"],
-  ["special", "Special teams", "Power play and penalty kill style"],
-  ["game", "Game", "Box score, big plays, language, sim to end, leave"],
+  ["coach", "Coach", "Lines, power play, game plan and goalie (L)"],
+  ["game", "Plays", "Box score, big plays and picture settings"],
 ];
 const TabIcon = ({ k }) => (
-  <svg className="st-tab__ico" viewBox="0 0 20 20" aria-hidden="true">
-    {k === "lines" ? <path d="M3 5h14M3 10h14M3 15h14" /> : null}
-    {k === "tactics" ? <path d="M4 4l4 4M8 4L4 8M12 13a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0-5 0M6 16c3 0 5-2 6-6l-2 1m2-1l1 2" /> : null}
-    {k === "special" ? <path d="M3 7h6M6 4v6M11 13h6" /> : null}
+  <svg className="lg-tab__ico" viewBox="0 0 20 20" aria-hidden="true">
+    {k === "coach" ? <path d="M3 5h14M3 10h14M3 15h14" /> : null}
     {k === "game" ? <path d="M4 3h12v14H4zM7 7h6M7 10h6M7 13h4" /> : null}
     {k === "stats" ? <path d="M3 16l4-5 3 3 7-9M3 3v14h14" /> : null}
   </svg>
@@ -3070,6 +2579,10 @@ function friendlyOrder(o) {
   const kind = o.kind;
   const p = o.payload || {};
   let what = KIND_LABEL[kind] || "Order";
+  if (kind === "kick_ruling") return { status: "applied", text: firstSentence(o.effect || "The ruling is in", 70) };
+  if (kind === "argue") return { status: o.status === "rejected" ? "rejected" : "applied", text: o.effect || o.reason || "You let him hear it" };
+  if (kind === "challenge") return { status: o.status === "rejected" ? "rejected" : "applied", text: p.go ? "Challenge sent up" : "The goal stands" };
+  if (kind === "shootout_order") return { status: o.status || "applied", text: (p.shooters || []).length ? "Shooters set" : "The coach picks the shooters" };
   if (kind === "tactics") {
     const key = Object.keys(p)[0];
     const def = [...TACTICS, ...SPECIAL].find((t) => t.key === key);
@@ -3077,12 +2590,14 @@ function friendlyOrder(o) {
     if (def) what = `${def.label}: ${opt ? opt[1] : p[key]}`;
   } else if (kind === "pull_goalie") what = p.pull === false ? "Goalie back in" : "Goalie pulled";
   else if (kind === "next_line" && p.line) what = `${String(p.line).replace("F", "L")} up next`;
+  else if ((kind === "roll_lines" || kind === "shorten_bench") && p.on === false) what = "Normal ice time";
+  else if (kind === "blender" && p.on === false) what = "Original lines";
   else if (kind === "bench_player") what = p.double_shift ? "Double-shift" : p.double_shift === false ? "Double-shift off" : "Bench change";
   const st = o.status || "queued";
   if (st === "rejected") return { status: st, text: `${what} — not allowed${o.reason ? `: ${firstSentence(o.reason, 70)}` : ""}` };
   if (st === "applying") return { status: st, text: `${what} — applying…` };
   if (st === "applied") return { status: st, text: `${what} — in effect` };
-  return { status: st, text: `${what} — at the next whistle` };
+  return { status: st, text: `${what} — at the next change` };
 }
 /** Chants only when they fit the game (crowd lines can lag the score). */
 function chantFits(text, homeDiff) {
@@ -3112,7 +2627,6 @@ export default function SimTracker({ sessionId: sessionIdProp, onExit }) {
   const [onIce, setOnIce] = useState([]);
   const [phase, setPhase] = useState({ ph: "play", pos: null, zone: null });
   const [buffering, setBuffering] = useState(false);
-  const [hasTracking, setHasTracking] = useState(false);
 
   const [speed, setSpeed] = useState(1);
   useEffect(() => {
@@ -3129,51 +2643,91 @@ export default function SimTracker({ sessionId: sessionIdProp, onExit }) {
       }
     };
   }, []);
-  const [paceMode, setPaceMode] = useState(() => {
+  const readText = (k, ok, dflt) => {
     try {
-      return window.localStorage.getItem(PACE_KEY) === "real" ? "real" : "broadcast";
+      const v = window.localStorage.getItem(k);
+      return ok.includes(v) ? v : dflt;
     } catch {
-      return "broadcast";
+      return dflt;
     }
-  });
-  const paceRef = useRef(PACES[paceMode] || 0.6);
-  paceRef.current = PACES[paceMode] || 0.6;
-  const togglePace = () => {
-    const next = paceMode === "real" ? "broadcast" : "real";
-    setPaceMode(next);
+  };
+  const writeText = (k, v) => {
     try {
-      window.localStorage.setItem(PACE_KEY, next);
+      window.localStorage.setItem(k, v);
     } catch {
       /* ignore */
     }
   };
+  const [watch, setWatchState] = useState(() => readText(WATCH_KEY, WATCH_MODES.map((m) => m[0]), "cut"));
+  const setWatch = (v) => {
+    setWatchState(v);
+    writeText(WATCH_KEY, v);
+  };
+  const [replaysOn, setReplaysOn] = useState(() => readText(REPLAY_KEY, ["on", "off"], "on") === "on");
+  const [angle, setAngle] = useState(() => readText(ANGLE_KEY, ["tv", "ice"], "tv"));
+  const toggleAngle = () => {
+    const next = angle === "ice" ? "tv" : "ice";
+    writeText(ANGLE_KEY, next);
+    setAngle(next);
+  };
+  const [fullRink, setFullRink] = useState(() => readText(FULLRINK_KEY, ["on", "off"], "off") === "on");
+  const toggleReplays = () => {
+    writeText(REPLAY_KEY, replaysOn ? "off" : "on");
+    setReplaysOn(!replaysOn);
+  };
+  const pickView = (v) => {
+    const a = v === "ice" ? "ice" : "tv";
+    writeText(ANGLE_KEY, a);
+    setAngle(a);
+    if (v !== "ice") {
+      writeText(FULLRINK_KEY, v === "full" ? "on" : "off");
+      setFullRink(v === "full");
+    }
+  };
+  const toggleFull = () => {
+    writeText(FULLRINK_KEY, fullRink ? "off" : "on");
+    setFullRink(!fullRink);
+  };
+  const [wipe, setWipe] = useState(null);
+  const [sog, setSog] = useState({ home: 0, away: 0 });
+  const [xg, setXg] = useState({ home: 0, away: 0, last: null });
+  const [strength, setStrength] = useState("EV");
   const [held, setHeld] = useState(false);
   const [simToEnd, setSimToEnd] = useState(false);
   const [booting, setBooting] = useState(true);
   const [err, setErr] = useState("");
-  const [working, setWorking] = useState(false);
+  const [saveState, setSaveState] = useState("saving");
   const [confirm, setConfirm] = useState(null);
   const [lastOrder, setLastOrder] = useState(null);
   const [toast, setToast] = useState(null);
   const [dismissed, setDismissed] = useState(() => new Set());
   const [celebration, setCelebration] = useState(null);
   const [scorer, setScorer] = useState(null);
-  const [saveFlash, setSaveFlash] = useState(null);
   const [stop, setStop] = useState(null);
-  const [faceoff, setFaceoff] = useState(null);
   const [foWin, setFoWin] = useState(null);
   const [danger, setDanger] = useState(null);
   const [hit, setHit] = useState(null);
+  const [trick, setTrick] = useState(null);
+  const [aside, setAside] = useState(null); // the small thing that just happened around the play
+  const [playOn, setPlayOn] = useState(null); // the drawn play a team is running right now
+  const [ruling, setRuling] = useState(null); // a challenge: under review, then the ruling
+  const [refCall, setRefCall] = useState(null); // the officials got one wrong
   const [delayed, setDelayed] = useState(null);
+  const [arm, setArm] = useState(null); // a delayed offside or an icing that is not settled yet
+  const [puckLoose, setPuckLoose] = useState(false);
+  const [onPuck, setOnPuck] = useState(null); // whose face is up: the last man to really have it
+  const [shapes, setShapes] = useState(null); // power play and penalty kill, by name
   const [statPop, setStatPop] = useState(null);
   const [replay, setReplay] = useState(null);
   const [periodCard, setPeriodCard] = useState(null);
   const [banner, setBanner] = useState(null);
   const [intro, setIntro] = useState(false);
+  const [oddity, setOddity] = useState(null); // glass coming down, a fan on the ice: play waits while it is shown
   const [goalPulse, setGoalPulse] = useState(0);
   const [hornPulse, setHornPulse] = useState(0);
   const [lang, setLang] = useState(readLang);
   const [soundOn, setSoundOn] = useState(false);
+  const [aiVoice,setAiVoice]=useState(false);
   const [soundMenu, setSoundMenu] = useState(false);
   const [prefs, setPrefs] = useState(readSoundPrefs);
   const [drawer, setDrawer] = useState(null);
@@ -3197,7 +2751,6 @@ export default function SimTracker({ sessionId: sessionIdProp, onExit }) {
       /* ignore */
     }
   };
-  const [compact, setCompactState] = useState(() => readFlag(COMPACT_KEY));
   const [names, setNamesState] = useState(() => {
     try {
       const v = window.localStorage.getItem(NAMES_KEY);
@@ -3220,20 +2773,31 @@ export default function SimTracker({ sessionId: sessionIdProp, onExit }) {
   const [logOpen, setLogOpen] = useState(false);
   const [logSeen, setLogSeen] = useState(() => new Set());
   const seenNotif = useRef(new Set());
+  const cardAt = useRef(new Map());
 
   const serverRef = useRef(null);
-  const dispRef = useRef(null);
+  const leadRef = useRef(0);
   const sinceRef = useRef(0);
   const speedRef = useRef(speed);
+  const watchRef = useRef(watch);
+  watchRef.current = watch;
+  const replaysRef = useRef(replaysOn);
+  replaysRef.current = replaysOn;
+  const userSideRef = useRef(null);
   const heldRef = useRef(held);
   const introRef = useRef(false);
+  const hushRef = useRef(() => {});
   const langRef = useRef(lang);
   const simToEndRef = useRef(false);
   const soundRef = useRef(false);
   const sfxRef = useRef(() => {});
+  const songRef = useRef(() => {});
   const rinkApi = useRef(null);
+  const mapRef = useRef(null);
   const timers = useRef({});
   const rosterRef = useRef(new Map());
+  const colorsRef = useRef(null);
+  const mineRef = useRef(null); // which side is yours
   const clipsRef = useRef(new Map());
   const seenLines = useRef(new Set());
   const seenEvents = useRef(new Set());
@@ -3253,8 +2817,6 @@ export default function SimTracker({ sessionId: sessionIdProp, onExit }) {
     fetching: false,
     lastFetch: 0,
     backoffUntil: 0,
-    trail: [],
-    trailAt: 0,
     sig: "",
     shownSec: -1,
     shownPt: -1,
@@ -3265,11 +2827,19 @@ export default function SimTracker({ sessionId: sessionIdProp, onExit }) {
     buffering: false,
     sides: new Map(),
     ready: false,
-    lastLayout: 0,
     lastCarrier: null,
-    passAt: 0,
-    boardsAt: 0,
-    puckIn: true,
+    marks: [], // everything worth watching, seen or still to come
+    rush: {},
+    fxAt: 0,
+    spat: 0,
+    freeze: 0,
+    sound: {},
+    sog: { home: 0, away: 0 },
+    pens: [],
+    mp: "EV",
+    leaving: new Set(),
+    wantMore: false,
+    jumpAt: 0,
     lastStopReason: null,
     lastStopPt: -1e9,
     stopCount: 0,
@@ -3283,21 +2853,13 @@ export default function SimTracker({ sessionId: sessionIdProp, onExit }) {
     posOut: new Map(),
     shiftStart: new Map(),
     liveSig: "",
-    carPrev: null,
-    carV: [0, 0],
-    prevC: null,
-    pass: null,
-    recent: new Map(),
-    recentSet: new Set(),
-    puffs: [],
-    spFrame: null,
   });
   speedRef.current = speed;
   heldRef.current = held;
-  introRef.current = intro;
+  introRef.current = intro || !!oddity || drawer === "coach" || !!confirm; // the game waits while you are at the coaching board
   langRef.current = lang;
   simToEndRef.current = simToEnd;
-  soundRef.current = soundOn && prefs.voice;
+  soundRef.current = soundOn && prefs.voice && !aiVoice;
 
   const flash = useCallback((key, fn, ms) => {
     clearTimeout(timers.current[key]);
@@ -3319,19 +2881,29 @@ export default function SimTracker({ sessionId: sessionIdProp, onExit }) {
   );
 
   /* ---------- neural clip prefetch (lines arrive ahead of reveal) ---------- */
-  const prefetchClip = useCallback((line) => {
+  const prefetchClip = useCallback((line, at) => {
     const src = line.audio_url ? resolveAudioUrl(line.audio_url) : line.audio_key ? liveTtsUrl(line.audio_key) : "";
     const clips = clipsRef.current;
-    if (!src || !has(line.id) || clips.has(line.id)) return;
-    const rec = { state: "loading", url: null };
+    if (!src || !has(line.id)) return;
+    if (clips.get(line.id)?.src === src) return;
+    const rec = { state: "loading", url: null, src };
     clips.set(line.id, rec);
     let tries = 0;
     const go = async () => {
       tries += 1;
       try {
-        const r = await fetch(src);
+        // How soon it is needed, so the voices are made in the order they are spoken. One that is over is let go.
+        // A story keeps: it may be told a while after its moment.
+        const past = pb.current.head - num(at, pb.current.head);
+        const late = past > 0 && LONG_LINE.has(line.kind) ? Math.max(0, past - 40) : past;
+        const own = src.includes("/live/tts/");
+        const r = await fetch(own ? `${src}${src.includes("?") ? "&" : "?"}need=${(-late).toFixed(1)}` : src);
+        if (r.status === 202 && late > 5) {
+          rec.state = "failed";
+          return;
+        }
         if (r.status === 202) {
-          if (tries < 30) setTimeout(go, 400);
+          if (tries < 90) setTimeout(go, tries < 25 ? 350 : 900);
           else rec.state = "failed";
           return;
         }
@@ -3348,7 +2920,7 @@ export default function SimTracker({ sessionId: sessionIdProp, onExit }) {
       }
     };
     go();
-    while (clips.size > 80) {
+    while (clips.size > 160) {
       const k = clips.keys().next().value;
       const old = clips.get(k);
       if (old?.url) URL.revokeObjectURL(old.url);
@@ -3375,11 +2947,10 @@ export default function SimTracker({ sessionId: sessionIdProp, onExit }) {
           if (!c || !has(c.id) || seenLines.current.has(c.id)) return;
           seenLines.current.add(c.id);
           P.pendLines.push({ ...c, _t: ptOf(c, num(at, P.head)) });
-          if (c.audio_url || c.audio_key) prefetchClip(c);
+          if (c.audio_url || c.audio_key) prefetchClip(c, ptOf(c, num(at, P.head)));
         });
         P.pendLines.sort((a, b) => a._t - b._t || num(a.seq) - num(b.seq));
       }
-      if (s.tracking?.frames?.length) setHasTracking(true);
     },
     [prefetchClip]
   );
@@ -3390,7 +2961,9 @@ export default function SimTracker({ sessionId: sessionIdProp, onExit }) {
     list.forEach((e) => {
       if (!e || seenEvents.current.has(e.seq)) return;
       seenEvents.current.add(e.seq);
-      P.pendEvents.push({ ...e, _p: ptOf(e) });
+      const ev = { ...e, _p: ptOf(e) };
+      P.pendEvents.push(ev);
+      P.marks.push(ev);
     });
     P.pendEvents.sort((a, b) => a._p - b._p || num(a.seq) - num(b.seq));
   }, []);
@@ -3410,10 +2983,11 @@ export default function SimTracker({ sessionId: sessionIdProp, onExit }) {
     if (!P.started) {
       // First real frames: start the head at the first one (pt can differ from the game clock).
       P.head = add[0]._p;
+      P.fxAt = P.head;
       P.started = true;
     }
     P.frames.push(...add);
-    setHasTracking(true);
+    P.marks.push(...findRushes(add, P.rush));
   }, []);
 
   /* ---------- boot ---------- */
@@ -3435,11 +3009,18 @@ export default function SimTracker({ sessionId: sessionIdProp, onExit }) {
       if (s) {
         const P = pb.current;
         const t0 = num(s.clock?.sec_elapsed_game);
-        P.head = t0;
-        P.bufferedTo = t0;
+        // Joining a game under way: playback runs on presentation time (stoppages included), not on the game clock.
+        const p0 = num(s.pt, t0);
+        P.head = p0;
+        P.bufferedTo = p0;
         P.simGame = t0;
+        P.joined = t0 > 1;
         P.gc = t0;
         P.ready = true;
+        // Shots so far, when joining a game already under way. From here on every shot is counted as it is seen.
+        P.sog = { home: num(s.stats?.home?.sog ?? s.shots?.home), away: num(s.stats?.away?.sog ?? s.shots?.away) };
+        setSog({ ...P.sog });
+        setXg({ home: num(s.xg?.home), away: num(s.xg?.away), last: null });
         const old = (Array.isArray(s.commentary) ? s.commentary : []).filter((c) => c && has(c.id));
         old.forEach((c) => seenLines.current.add(c.id));
         // Notes that already exist when we attach go to the log only, already read.
@@ -3448,9 +3029,39 @@ export default function SimTracker({ sessionId: sessionIdProp, onExit }) {
         setLogSeen(new Set(oldN));
         setLines(old.slice(-MAX_LINES).map((c) => ({ ...c, _at: 0 })));
         if (Number.isFinite(Number(s.seq))) sinceRef.current = Number(s.seq);
-        if (s.tracking?.frames?.length) appendFrames(convertTracking(s.tracking.frames));
+        // Only the picture of this moment: after a skipped period the last stored one can be from long ago.
+        const recent = convertTracking(s.tracking?.frames || []).filter((f) => Math.abs(num(f.t, NaN) - p0) < 20);
+        if (recent.length) appendFrames(recent.map((f) => ({ ...f, gc: t0 - (p0 - f.t) })));
+        P.head = p0;
         mergeServer(s);
-        setDisp({ ...s, _p: t0 });
+        setDisp({ ...s, _p: p0 });
+        // Joining late: pick up what already happened, so big plays, period cards and stars cover the whole game.
+        if (t0 > 1) {
+          try {
+            const got = await liveEvents(sessionId, 0);
+            const past = (got?.events || []).filter((e) => e && num(e.seq) <= num(s.seq)).map((e) => ({ ...e, _p: ptOf(e) }));
+            if (!dead && past.length && !got.gap) {
+              P.gSaves = new Map();
+              P.gShots = new Map();
+              past.forEach((e) => {
+                seenEvents.current.add(e.seq);
+                const out = upper(e.outcome);
+                if (e.type !== "goal" && !(e.type === "attempt" && out === "SAVED")) return;
+                const g = String(e.goalie_id ?? e.goalie_name ?? "");
+                P.gShots.set(g, (P.gShots.get(g) || 0) + 1);
+                if (e.type !== "goal") P.gSaves.set(g, (P.gSaves.get(g) || 0) + 1);
+                const k = String(e.shooter_id ?? e.shooter_name ?? "");
+                P.shots.set(k, (P.shots.get(k) || 0) + 1);
+              });
+              const shot = [...past].reverse().find((e) => (e.type === "attempt" || e.type === "goal") && e.side);
+              if (shot) setXg((x) => (x.last ? x : { ...x, last: lastShot(shot) }));
+              setEvents((prev) => [...past, ...prev].slice(-MAX_EVENTS));
+              P.joined = false;
+            }
+          } catch {
+            /* the game still plays; only the look back is missing */
+          }
+        }
         setGameSec(t0);
         // Pregame intro (E5) for a fresh game; the buffer keeps filling behind it.
         if (t0 <= 1 && !s.final && s.status !== "final") setIntro(true);
@@ -3465,19 +3076,22 @@ export default function SimTracker({ sessionId: sessionIdProp, onExit }) {
   // Voice engine status (D23).
   useEffect(() => {
     let dead = false;
+    let id = 0;
     const poll = async () => {
+      let up = false;
       try {
         const st = await liveTtsStatus();
+        up = st?.worker === "up";
         if (!dead) setTtsStatus(st || null);
       } catch {
         if (!dead) setTtsStatus({ worker: "down", engine: "browser" });
       }
+      if (!dead) id = setTimeout(poll, up ? 30000 : 4000);      // the voices take a few seconds to wake up
     };
     poll();
-    const id = setInterval(poll, 30000);
     return () => {
       dead = true;
-      clearInterval(id);
+      clearTimeout(id);
     };
   }, []);
 
@@ -3498,8 +3112,8 @@ export default function SimTracker({ sessionId: sessionIdProp, onExit }) {
       // Pace by presentation time when the server supports it: stoppages, skate-outs and celebrations
       // freeze the game clock, so asking by game time alone can stall the buffer at 0:00.
       const body = {
-        until_t: P.simGame + chunkSec(speedRef.current),
-        until_pt: Math.max(P.bufferedTo, P.head) + chunkSec(speedRef.current),
+        until_t: P.simGame + chunkSec(speedRef.current, watchRef.current),
+        until_pt: Math.max(P.bufferedTo, P.head) + chunkSec(speedRef.current, watchRef.current),
         since_seq: sinceRef.current,
         lang: langRef.current,
       };
@@ -3544,7 +3158,6 @@ export default function SimTracker({ sessionId: sessionIdProp, onExit }) {
       if (toEnd) {
         P.head = P.bufferedTo;
         P.vel = 0;
-        P.trail = [];
         P.replay = null;
         P.pendingReplay = null;
         setReplay(null);
@@ -3558,17 +3171,40 @@ export default function SimTracker({ sessionId: sessionIdProp, onExit }) {
       P.fetching = false;
     }
   };
+  const intRef = useRef(false);
   const canFetchRef = useRef(false);
-  canFetchRef.current = !!server && !booting && !serverFinal && !serverPaused && !serverInt && !held;
+  intRef.current = serverInt;
+  canFetchRef.current = !!server && !booting && !serverFinal && !serverPaused && !serverInt && !held && !server?.coach?.hold;
+
+  /* ---------- the goal tape: your own goals are kept for good (GM Office, Goal tapes) ---------- */
+  const tapeRef = useRef(() => {});
+  tapeRef.current = (e) => {
+    const P = pb.current;
+    const fs = P.frames.filter((f) => f._p >= e._p - 8 && f._p <= e._p + 1.6 && Array.isArray(f.pk) && Array.isArray(f.p));
+    if (fs.length < 25) return;
+    const t0 = fs[0]._p;
+    const tm = serverRef.current?.teams || {};
+    const ids = new Set(fs.flatMap((f) => f.p.map((r) => String(r[0]))));
+    const men = [...ids].map((id) => [id, Object.fromEntries(Object.entries(rosterRef.current.get(id) || {}).filter(([, v]) => typeof v === "number" || typeof v === "boolean" || (typeof v === "string" && v.length < 60)))]);
+    const club = (t) => ({ id: t?.id ?? t?.team_id, abbr: t?.abbr, name: t?.name });
+    const key = Math.max(0, fs.findIndex((f) => f._p >= e._p - 0.05));
+    gmOfficeAction({
+      action: "tapes", do: "tape", key, spot: fs[Math.max(0, key - 8)].pk, mark: String(e.shooter_id ?? ""),
+      frames: fs.map((f) => ({ t: Math.round((f._p - t0) * 100) / 100, p: f.p.map((r) => r.slice(0, 5)), pk: f.pk, pz: f.pz || 0, c: f.c ?? null })),
+      roster: Object.fromEntries(men), teams: { home: club(tm.home), away: club(tm.away) }, colors: colorsRef.current,
+      meta: { scorer: e.shooter_name, scorer_id: String(e.shooter_id ?? ""), goalie: e.goalie_name, assists: e.assist_names, how: e.meta?.shot_type || "", strength: e.strength, clock: e.clock, period: e.period,
+        home: tm.home?.abbr, away: tm.away?.abbr, home_score: e.score_after?.home, away_score: e.score_after?.away },
+    }).catch(() => {});
+  };
 
   /* ---------- reveal (events, lines, snapshots) at the head ---------- */
   const revealRef = useRef(() => {});
-  revealRef.current = (head) => {
+  revealRef.current = (head, quiet = false) => {
     const P = pb.current;
     const evs = [];
     while (P.pendEvents.length && P.pendEvents[0]._p <= head + 1e-6) evs.push(P.pendEvents.shift());
     const ls = [];
-    while (P.pendLines.length && P.pendLines[0]._t <= head + 1e-6) ls.push({ ...P.pendLines.shift(), _at: Date.now() });
+    while (P.pendLines.length && P.pendLines[0]._t <= head + 1e-6) ls.push({ ...P.pendLines.shift(), _at: quiet ? 0 : Date.now() });
     let snap = null;
     let snapAt = 0;
     while (P.pendSnaps.length && P.pendSnaps[0].t <= head + 1e-6) {
@@ -3577,38 +3213,139 @@ export default function SimTracker({ sessionId: sessionIdProp, onExit }) {
       snapAt = q.t;
     }
     if (evs.length) {
-      setEvents((prev) => [...prev, ...evs].slice(-MAX_EVENTS));
+      setEvents((prev) => {
+        const all = [...prev, ...evs.filter((e) => e.type !== "detail")];
+        const old = all.length - MAX_EVENTS;
+        return old > 0 ? all.filter((e, i) => i >= old || e.type === "goal" || e.type === "shootout_attempt" || e.type === "penalty") : all;
+      });
       const tm = serverRef.current?.teams || {};
-      const sfx = sfxRef.current;
+      const sfx = quiet ? () => {} : sfxRef.current;
       for (const e of evs) {
         const type = e.type;
+        if (type === "detail") {
+          if (quiet || speedRef.current > 4) continue;
+          const m = e.meta || {};
+          rinkApi.current?.effect("detail", { id: m.player_id, who: m.who, side: m.side, act: m.act, poses: m.poses });
+          const crowd = m.who === "crowd" || m.who === "crew" || m.who === "pa" || m.who === "ref" || m.who === "linesman";
+          setAside({ key: e.seq, side: m.side, abbr: crowd ? "" : e.team_abbr, text: e.description });
+          flash("aside", () => setAside(null), 4600);
+          continue;
+        }
+        // The loudspeakers: goals after the celebration, everything else a beat after the call.
+        if (!quiet && langRef.current === "en" && speedRef.current <= 2) {
+          const said = announce(e, tm, (id) => rosterRef.current.get(String(id ?? ""))?.number);
+          if (said) {
+            P.pendLines.push({ id: `pa${e.seq}`, speaker: "pa", kind: "pa", profile: "calm", priority: 2, lang: "en", text: said, tts_text: said, seq: e.seq, _t: e._p + (type === "goal" ? 8 : 3) });
+            P.pendLines.sort((a, b) => a._t - b._t || num(a.seq) - num(b.seq));
+          }
+        }
+        // Rulings and officials' mistakes are always shown, even when the picture jumps the dead time they came in.
+        if (type === "ref_error" && !simToEndRef.current) {
+          setRefCall({ key: e.seq, kind: e.meta?.kind, text: e.description });
+          flash("refcall", () => setRefCall(null), 4200);
+        } else if (type === "review" && !simToEndRef.current) {
+          // the picture stands still while the officials look; the ruling stays up over whatever comes next (the penalty, the draw)
+          const said = { reason: e.meta?.won ? "nogoal" : "goalstands", side: e.side, call: e.meta?.why, key: e.seq, p: e._p };
+          P.look = true;
+          const told = []; // nobody says how it ended before the officials do
+          for (let i = ls.length - 1; i >= 0; i -= 1) if (ls[i].seq === e.seq) told.push(...ls.splice(i, 1));
+          setRuling({ ...said, reason: "underreview", key: `u${e.seq}` });
+          flash("ruling", () => {
+            P.look = false;
+            setRuling(said);
+            told.forEach((l) => P.pendLines.unshift({ ...l, _t: P.head }));
+            flash("ruling", () => setRuling(null), 4200);
+          }, 2800);
+        }
+        // Facts first: these count whether or not the moment was shown.
+        if (type === "goal" || (type === "attempt" && upper(e.outcome) === "SAVED")) {
+          if (e.side) P.sog[e.side] += 1;
+          setSog({ ...P.sog });
+        }
+        if ((type === "goal" || type === "attempt") && e.side) setXg((x) => ({ ...x, [e.side]: num(x[e.side]) + num(e.xg), last: lastShot(e) }));
+        if (type === "penalty") P.lastCall = e.meta?.infraction;
+        if (type === "penalty" && !e.meta?.fight) P.pens.push({ side: e.side, end: num(e.t) + num(e.meta?.duration_sec, num(e.meta?.minutes, 2) * 60), len: num(e.meta?.duration_sec, num(e.meta?.minutes, 2) * 60), id: String(e.meta?.player_id ?? "") });
+        else if (type === "penalty_end") {
+          const at = P.pens.findIndex((p) => p.id === String(e.meta?.player_id ?? ""));
+          if (at >= 0) P.pens.splice(at, 1);
+          const back = rosterRef.current.get(String(e.meta?.player_id ?? ""));
+          if (!quiet && back && e.meta?.reason === "expired" && e.meta?.manpower_restored) {
+            setTrick({ key: e.seq, side: back.side, text: `${back.last || back.name} is back · Even strength` });
+            flash("trick", () => setTrick(null), 2600);
+          }
+        }
+        if (quiet && type !== "period_end" && type !== "goal" && type !== "final") {
+          if (type === "stoppage") P.lastStopReason = e.meta?.reason || "whistle";
+          continue;
+        }
         if (type === "stoppage") {
+          if (["glass_broken", "fan_on_ice"].includes(e.meta?.reason)) setOddity({ kind: e.meta.reason, booth: e.meta.booth || [], key: e.seq });
           P.lastStopReason = e.meta?.reason || "whistle";
           P.lastStopPt = e._p;
-          if (STOP_PHASES.has(P.ph) && P.ph !== "goal") setStop({ reason: P.lastStopReason, key: e.seq });
+          P.stopInfo = { reason: P.lastStopReason, side: e.side || e.meta?.side, who: rosterRef.current.get(String(e.meta?.player_id ?? ""))?.last, key: e.seq, p: e._p };
+          if (STOP_PHASES.has(P.ph) && P.ph !== "goal") setStop(P.stopInfo);
           if (P.lastStopReason !== "penalty") setDelayed(null);
         } else if (type === "faceoff") {
           const d = parseDot(e.meta?.dot) || parseDot(e.meta?.location) || (P.pk ? [P.pk[0], P.pk[1]] : [0, 0]);
           P.foDot = d;
           const w = e.meta?.winner_side || (e.meta?.winner === "home" || e.meta?.winner === "away" ? e.meta.winner : null);
           if (w) {
-            setFoWin({ side: w, x: d[0], y: d[1], key: e.seq });
+            setFoWin({ side: w, key: e.seq });
             flash("fowin", () => setFoWin(null), 2200);
+          }
+          songRef.current(null);
+        } else if (type === "penalty_shot") {
+          P.lastStopReason = "penalty_shot";
+          P.lastStopPt = e._p;
+          P.stopInfo = { reason: "penalty_shot", side: e.side, who: e.meta?.shooter_short, victim: e.meta?.player_short, key: e.seq, p: e._p };
+          setStop(P.stopInfo);
+        } else if (type === "review") {
+          P.lastStopReason = "review";
+          P.lastStopPt = e._p;
+          P.stopInfo = { reason: e.meta?.won ? "nogoal" : "goalstands", side: e.side, call: e.meta?.why, key: e.seq, p: e._p };
+          if (e.meta?.won) {
+            setScorer(null);
+            songRef.current(null);
           }
         } else if (type === "delayed_penalty" || (type === "penalty" && e.meta?.delayed)) {
           setDelayed({ side: e.side });
+        } else if (type === "penalty" && e.meta?.fight) {
+          P.lastStopReason = "fight";
+          P.lastStopPt = e._p;
+          P.stopInfo = { reason: "fight", side: e.side, who: e.meta.player_short, victim: e.meta.rival_short, key: e.seq, p: e._p };
+          setStop(P.stopInfo);
         } else if (type === "penalty") {
           setDelayed(null);
-        } else if (type === "hit") {
-          const id = String(e.meta?.hitter_id ?? e.shooter_id ?? "");
-          const at = e.shot_loc ? [num(e.shot_loc.x), num(e.shot_loc.y)] : P.posOut.get(id);
-          if (at) {
-            setHit({ x: at[0], y: at[1], key: e.seq });
-            flash("hit", () => setHit(null), 900);
+          P.lastStopReason = "penalty";
+          P.lastStopPt = e._p;
+          P.stopInfo = { reason: "penalty", side: e.side, call: e.meta?.infraction, who: e.meta?.player_short, victim: e.meta?.victim_short, minutes: num(e.meta?.minutes, 2), key: e.seq, p: e._p };
+          setStop(P.stopInfo);
+          const f = P.foul && e._p - P.foul.p < 24 ? P.foul : null;
+          const from = f ? f.p - 2.4 : e._p - 3;
+          if (f && !quiet && replaysRef.current && speedRef.current <= 4 && !simToEndRef.current)
+            P.pendingReplay = { kind: "penalty", at: e._p + 2.6, from, to: f.p + 1.3, anchor: e._p, who: String(e.meta?.player_id ?? f?.who ?? ""), call: e.meta?.infraction };
+          P.foul = null;
+        } else if (type === "trick") {
+          setTrick({ key: e.seq, side: e.side || e.meta?.side, text: `${TRICK_LABEL[e.meta?.move] || String(e.meta?.move || "Trick play").replace(/_/g, " ")} · ${e.meta?.player_name || ""}` });
+          flash("trick", () => setTrick(null), 2600);
+        } else if (type === "shootout_attempt") {
+          const hit = upper(e.outcome) === "GOAL";
+          const tally = `${tm.away?.abbr || "AWY"} ${num(e.meta?.so_away)} – ${num(e.meta?.so_home)} ${tm.home?.abbr || "HME"}`;
+          if (hit) {
+            setCelebration({ seq: e.seq, side: e.side, abbr: tm[e.side]?.abbr || "", score: `Shootout ${tally}` });
+            flash("celeb", () => setCelebration(null), 1700);
+            setGoalPulse((n) => n + 1);
+            if (e.side === "home") setHornPulse((n) => n + 1);
           }
-          sfx("boards");
+          setBanner(`${surnameOf(e.shooter_name)} ${hit ? "scores" : "is stopped"}`);
+          flash("banner", () => setBanner(null), 4200);
+        } else if (type === "hit") {
+          if (e.meta?.big) {
+            const who = rosterRef.current.get(String(e.meta?.hitter_id ?? "")) || {};
+            setHit({ side: e.meta?.side || e.side, text: `Big hit${who.last ? ` · ${who.last}` : ""}`, key: e.seq });
+            flash("hit", () => setHit(null), 1800);
+          }
         } else if (type === "attempt") {
-          sfx("shot");
           const out = upper(e.outcome);
           if (out === "SAVED" || out === "GOAL") {
             const k = String(e.shooter_id ?? e.shooter_name ?? "");
@@ -3618,15 +3355,14 @@ export default function SimTracker({ sessionId: sessionIdProp, onExit }) {
           if (e.shot_loc && (ch === "high_danger" || ch === "breakaway" || ch === "rebound" || e.rebound)) {
             const xgv = has(e.xg) ? num(e.xg) : 0;
             // "High-danger" only when the number backs it up; a low value next to a big label reads as a bug.
-            const label = ch === "breakaway" ? "Breakaway" : ch === "rebound" || e.rebound ? "Rebound" : xgv >= 0.15 || !xgv ? "High-danger chance" : "Scoring chance";
-            const pct = xgv >= 0.1 ? ` · ${Math.round(xgv * 100)}% goal chance` : "";
-            setDanger({ x: num(e.shot_loc.x), y: num(e.shot_loc.y), text: `${label}${pct}`, key: e.seq });
+            const by = surnameOf(e.shooter_name) || "";
+            const label = ch === "breakaway" ? (aloneAt(P.frames, e, rosterRef.current) ? "Breakaway · High danger" : "Rush chance") : ch === "rebound" || e.rebound ? "Rebound" : e.meta?.danger === "high" || xgv >= 0.15 || !xgv ? "High danger" : "Good chance";
+            setDanger({ side: e.side, text: by ? `${label} · ${by}` : label, key: e.seq });
+            rinkApi.current?.effect("chance");
             flash("danger", () => setDanger(null), 1700);
           }
           if (out === "SAVED" && num(e.importance) >= 3) {
-            setSaveFlash({ key: e.seq, x: netXFor(e) * 0.95, y: 0 });
-            flash("save", () => setSaveFlash(null), 1400);
-            if (e._p - P.lastSaveReplay > 90 && speedRef.current <= 2 && !simToEndRef.current) {
+            if (e._p - P.lastSaveReplay > 240 && speedRef.current <= 1 && replaysRef.current && !simToEndRef.current) {
               P.lastSaveReplay = e._p;
               P.pendingReplay = { kind: "save", at: e._p + 0.8, from: e._p - 2.2, to: e._p + 0.5, anchor: e._p };
             }
@@ -3640,20 +3376,18 @@ export default function SimTracker({ sessionId: sessionIdProp, onExit }) {
           }
           // Live stat pop-ups (E10), at most every ~2.5 game minutes.
           if (P.gc - P.lastPopGc > 150) {
-            const d = dispRef.current || {};
             const gSide = otherSide(e.side);
             const k = String(e.shooter_id ?? e.shooter_name ?? "");
             const n = P.shots.get(k) || 0;
             const gk = String(e.goalie_id ?? e.goalie_name ?? "");
             const gsv = (P.gSaves && P.gSaves.get(gk)) || 0;
             const gsa = (P.gShots && P.gShots.get(gk)) || 0;
-            if (out === "SAVED" && gSide && e.goalie_name && gsv > 0) {
+            if (out === "SAVED" && gSide && e.goalie_name && gsv >= 5 && !P.joined) {
               const sv = gsa ? gsv / gsa : null;
-              void d;
               setStatPop({ key: e.seq, side: gSide, name: e.goalie_name, text: `${gsv} save${gsv === 1 ? "" : "s"}${sv != null && gsa >= 5 ? ` · ${fmtPct(sv)}` : ""} tonight` });
               P.lastPopGc = P.gc;
               flash("pop", () => setStatPop(null), 4200);
-            } else if (n >= 3 && e.shooter_name && e.side) {
+            } else if (n >= 3 && !P.joined && e.shooter_name && e.side) {
               setStatPop({ key: e.seq, side: e.side, name: e.shooter_name, text: `${n} shots on goal tonight` });
               P.lastPopGc = P.gc;
               flash("pop", () => setStatPop(null), 4200);
@@ -3661,9 +3395,16 @@ export default function SimTracker({ sessionId: sessionIdProp, onExit }) {
           }
         } else if (type === "goal") {
           const sa = e.score_after;
+          if (!quiet && e.side === mineRef.current) setTimeout(() => tapeRef.current(e), 1300);
           const k = String(e.shooter_id ?? e.shooter_name ?? "");
           P.shots.set(k, (P.shots.get(k) || 0) + 1);
           setDelayed(null);
+          setStop(null); // nothing covers the word GOAL
+          if (e.goalie_id || e.goalie_name) {
+            const g = String(e.goalie_id ?? e.goalie_name);
+            if (!P.gShots) P.gShots = new Map();
+            P.gShots.set(g, (P.gShots.get(g) || 0) + 1); // the one that beat him counts too
+          }
           setCelebration({ seq: e.seq, side: e.side, abbr: tm[e.side]?.abbr || "", score: sa && has(sa.home) ? `${tm.away?.abbr || "AWY"} ${sa.away} – ${sa.home} ${tm.home?.abbr || "HME"}` : "" });
           flash("celeb", () => setCelebration(null), 1500);
           const info = rosterRef.current.get(String(e.shooter_id)) || {};
@@ -3679,31 +3420,26 @@ export default function SimTracker({ sessionId: sessionIdProp, onExit }) {
           });
           flash("scorer", () => setScorer(null), 6500);
           setGoalPulse((n) => n + 1);
-          if (e.side === "home") setHornPulse((n) => n + 1);
-          else sfx("whistle");
-          if (speedRef.current <= 2 && !simToEndRef.current) P.pendingReplay = { kind: "goal", at: e._p + 1.8, from: e._p - 6, to: e._p + 0.8, anchor: e._p };
+          if (e.meta?.cue && !quiet) {
+            P.cue = e.meta.cue;
+            rinkApi.current?.effect("detail", { act: [P.cue] });
+          }
+          if (e.side === "home") {
+            setHornPulse((n) => n + 1);
+            if (!quiet && speedRef.current <= 2) songRef.current(tm.home?.name || tm.home?.abbr);
+          } else sfx("whistle");
+          // At 4x and 8x the replay is shorter, but you still see the goal.
+          if (!quiet && replaysRef.current && !simToEndRef.current) P.pendingReplay = { kind: "goal", at: e._p + 4.4, from: e._p - (speedRef.current >= 4 ? 3.2 : 6), to: e._p + 0.8, anchor: e._p };
         } else if (type === "period_end") {
           sfx("horn");
           const per = num(e.period, 1);
-          const all = [...eventsRef.current, ...evs].filter((x) => num(x.period) === per);
-          const sog = { home: 0, away: 0 };
-          const goals = { home: 0, away: 0 };
-          let best = null;
-          all.forEach((x) => {
-            if (!x.side) return;
-            if (x.type === "goal") {
-              goals[x.side] += 1;
-              sog[x.side] += 1;
-            } else if (x.type === "attempt" && upper(x.outcome) === "SAVED") sog[x.side] += 1;
-            const score = x.type === "goal" ? 10 + num(x.xg) : x.type === "attempt" ? num(x.xg) + num(x.importance) : -1;
-            if (score > 0 && (!best || score > best.score)) best = { score, text: x.description };
-          });
-          setPeriodCard({ period: per, sog, goals, best: best?.text || "" });
-          flash("pcard", () => setPeriodCard(null), 15000);
+          setPeriodCard({ period: per });
+          setDrawer(null);
         } else if (type === "period_start" && num(e.period) > 1) {
           setBanner(num(e.period) >= 5 ? "Shootout" : num(e.period) === 4 ? "Overtime" : `${periodName(e.period)} period`);
           flash("banner", () => setBanner(null), 2600);
           setPeriodCard(null);
+          rinkApi.current?.flood();
           sfx("organ");
         } else if (type === "final") {
           sfx("horn");
@@ -3723,30 +3459,12 @@ export default function SimTracker({ sessionId: sessionIdProp, onExit }) {
       if (!f._m) {
         const m = new Map();
         (Array.isArray(f.p) ? f.p : []).forEach((r) => m.set(String(r[0]), r));
-        // Penalised players sit in the box (drawn behind the -y glass).
-        (Array.isArray(f.bx) ? f.bx : []).forEach((r) => {
-          const id = String(r[0]);
-          if (!m.has(id)) m.set(id, [r[0], num(r[1]), num(r[2]) < -41 ? -47.6 : num(r[2])]);
-        });
         f._m = m;
       }
       return f._m;
     };
-    /** Cubic Hermite with velocities estimated from the neighbouring frames (non-uniform time). */
-    const herm = (p0, p1, p2, p3, t0, t1, t2, t3, k, m1o, m2o) => {
-      const dt = t2 - t1 > 1e-6 ? t2 - t1 : 0.5;
-      const v12 = (p2 - p1) / dt;
-      const m1 = m1o !== undefined ? m1o : t2 - t0 > 1e-6 ? (p2 - p0) / (t2 - t0) : v12;
-      const m2 = m2o !== undefined ? m2o : t3 - t1 > 1e-6 ? (p3 - p1) / (t3 - t1) : v12;
-      const k2 = k * k;
-      const k3 = k2 * k;
-      return (2 * k3 - 3 * k2 + 1) * p1 + (k3 - 2 * k2 + k) * dt * m1 + (-2 * k3 + 3 * k2) * p2 + (k3 - k2) * dt * m2;
-    };
-    const cos2 = (ax, ay, bx, by) => {
-      const d = Math.hypot(ax, ay) * Math.hypot(bx, by);
-      return d > 1e-6 ? (ax * bx + ay * by) / d : 1;
-    };
-    /** Sample the buffered track at presentation time t. */
+    const turn = (a, b, k) => a + ((((b - a) % 360) + 540) % 360 - 180) * k;
+    /** The track at presentation time t. Frames come ten a second and already obey the physics; the puck goes straight between them, the men curve. */
     const sample = (P, t) => {
       const fs = P.frames;
       const n = fs.length;
@@ -3765,102 +3483,274 @@ export default function SimTracker({ sessionId: sessionIdProp, onExit }) {
       const b = fs[lo + 1] || null;
       const span = b ? b._p - a._p : 0;
       const k = b && span > 0 ? Math.max(0, Math.min(1, (t - a._p) / span)) : 0;
-      const reach = Math.max(1, span / 0.5);
-      const a0 = fs[lo - 1] || a;
-      const b1 = fs[lo + 2] || b || a;
       const am = frameMap(a);
       const bm = b ? frameMap(b) : null;
-      const a0m = frameMap(a0);
-      const b1m = frameMap(b1);
-      const t0 = a0._p;
-      const t1 = a._p;
-      const t2 = b ? b._p : a._p + 0.5;
-      const t3 = b1 !== b && b1 ? b1._p : t2 + (t2 - t1);
-      pos.clear();
-      am.forEach((r, id) => {
-        if (r[3]) P.sides.set(id, r[3]);
-        const q = bm && bm.get(id);
+      // men skate in curves: the ends of each step are matched to the step before and the step after
+      const zm = lo > 0 && b && a._p - fs[lo - 1]._p < 0.25 ? frameMap(fs[lo - 1]) : null;
+      const cm = b && fs[lo + 2] && fs[lo + 2]._p - b._p < 0.25 ? frameMap(fs[lo + 2]) : null;
+      const k2 = k * k;
+      const k3 = k2 * k;
+      const bend = (id, i, p, q) => {
+        const z = zm && zm.get(id);
+        const c = cm && cm.get(id);
+        const m0 = z ? (q - num(z[i])) / 2 : q - p;
+        const m1 = c ? (num(c[i]) - p) / 2 : q - p;
+        return (2 * k3 - 3 * k2 + 1) * p + (k3 - 2 * k2 + k) * m0 + (3 * k2 - 2 * k3) * q + (k3 - k2) * m1;
+      };
+      const put = (id, x, y, f, pose) => {
         let out = P.posOut.get(id);
         if (!out) {
-          out = [0, 0];
+          out = [0, 0, 0, 0];
           P.posOut.set(id, out);
         }
-        if (q) {
-          const ax = num(r[1]);
-          const ay = num(r[2]);
-          const bx = num(q[1]);
-          const by = num(q[2]);
-          if (Math.abs(bx - ax) > 40 * reach || Math.abs(by - ay) > 40 * reach) {
-            out[0] = k < 0.5 ? ax : bx;
-            out[1] = k < 0.5 ? ay : by;
-          } else {
-            const p0 = a0m.get(id);
-            const p3 = b1m.get(id);
-            const ok0 = p0 && a0 !== a && Math.abs(num(p0[1]) - ax) < 30 && Math.abs(num(p0[2]) - ay) < 30;
-            const ok3 = p3 && b1 !== b && Math.abs(num(p3[1]) - bx) < 30 && Math.abs(num(p3[2]) - by) < 30;
-            out[0] = herm(ok0 ? num(p0[1]) : ax, ax, bx, ok3 ? num(p3[1]) : bx, ok0 ? t0 : t1, t1, t2, ok3 ? t3 : t2, k);
-            out[1] = herm(ok0 ? num(p0[2]) : ay, ay, by, ok3 ? num(p3[2]) : by, ok0 ? t0 : t1, t1, t2, ok3 ? t3 : t2, k);
-          }
-          pos.set(id, out);
-        } else if (k < 0.5) {
-          out[0] = num(r[1]);
-          out[1] = num(r[2]);
-          pos.set(id, out);
-        }
+        out[0] = x;
+        out[1] = y;
+        out[2] = f;
+        out[3] = pose;
+        pos.set(id, out);
+      };
+      pos.clear();
+      am.forEach((r, id) => {
+        const q = bm && bm.get(id);
+        const near = k < 0.5 || !q ? r : q;
+        if (q) put(id, bend(id, 1, num(r[1]), num(q[1])), bend(id, 2, num(r[2]), num(q[2])), turn(num(r[3]), num(q[3]), k), num(near[4], 1));
+        else if (k < 0.5) put(id, num(r[1]), num(r[2]), num(r[3]), num(r[4], 1));
       });
       if (bm && k >= 0.5)
         bm.forEach((q, id) => {
-          if (pos.has(id)) return;
-          let out = P.posOut.get(id);
-          if (!out) {
-            out = [0, 0];
-            P.posOut.set(id, out);
-          }
-          out[0] = num(q[1]);
-          out[1] = num(q[2]);
-          pos.set(id, out);
+          if (!pos.has(id)) put(id, num(q[1]), num(q[2]), num(q[3]), num(q[4], 1));
         });
-      // Puck: same Hermite, but kinks stay sharp (shot release, deflection, pass reception).
       let pk = null;
-      let pv = 0;
+      const pv = [0, 0];
       if (Array.isArray(a.pk)) {
         const ax = num(a.pk[0]);
         const ay = num(a.pk[1]);
-        if (b && Array.isArray(b.pk) && Math.abs(num(b.pk[0]) - ax) < 70 * reach && Math.abs(num(b.pk[1]) - ay) < 70 * reach) {
-          const bx = num(b.pk[0]);
-          const by = num(b.pk[1]);
-          const dt = t2 - t1 > 1e-6 ? t2 - t1 : 0.5;
-          const vx = (bx - ax) / dt;
-          const vy = (by - ay) / dt;
-          pv = Math.hypot(vx, vy);
-          let m1x;
-          let m1y;
-          let m2x;
-          let m2y;
-          const has0 = a0 !== a && Array.isArray(a0.pk);
-          const has3 = b1 && b1 !== b && Array.isArray(b1.pk);
-          const ux = has0 ? (ax - num(a0.pk[0])) / Math.max(1e-6, t1 - t0) : vx;
-          const uy = has0 ? (ay - num(a0.pk[1])) / Math.max(1e-6, t1 - t0) : vy;
-          const wx = has3 ? (num(b1.pk[0]) - bx) / Math.max(1e-6, t3 - t2) : vx;
-          const wy = has3 ? (num(b1.pk[1]) - by) / Math.max(1e-6, t3 - t2) : vy;
-          if (!has0 || (pv > 20 && (cos2(ux, uy, vx, vy) < 0.6 || pv > 2 * Math.hypot(ux, uy) + 15))) {
-            m1x = vx;
-            m1y = vy;
-          }
-          if (!has3 || (Math.hypot(wx, wy) > 20 && (cos2(vx, vy, wx, wy) < 0.6 || Math.hypot(wx, wy) > 2 * pv + 15))) {
-            m2x = vx;
-            m2y = vy;
-          }
-          pk = [
-            herm(has0 ? num(a0.pk[0]) : ax, ax, bx, has3 ? num(b1.pk[0]) : bx, has0 ? t0 : t1, t1, t2, has3 ? t3 : t2, k, m1x, m2x),
-            herm(has0 ? num(a0.pk[1]) : ay, ay, by, has3 ? num(b1.pk[1]) : by, has0 ? t0 : t1, t1, t2, has3 ? t3 : t2, k, m1y, m2y),
-          ];
-        } else pk = [ax, ay];
+        pk = [ax, ay];
+        if (b && Array.isArray(b.pk) && span < 1.2) {
+          const dx = num(b.pk[0]) - ax;
+          const dy = num(b.pk[1]) - ay;
+          pk = [ax + dx * k, ay + dy * k];
+          pv[0] = dx / span;
+          pv[1] = dy / span;
+        }
       }
       const near = k < 0.5 || !b ? a : b;
       const gc = b && b._g >= a._g ? a._g + (b._g - a._g) * k : a._g;
       const pz = b ? num(a.pz) + (num(b.pz) - num(a.pz)) * k : num(a.pz);
       return { pos, pk, near, gc, pv, pz, pp: a.pp || null };
+    };
+    /** Play every sound and spark between the last picture and this one, each once. */
+    const effects = (P, from, to, now) => {
+      const fs = P.frames;
+      const api = rinkApi.current;
+      const fast = speedRef.current >= 4;
+      const say = (kind, gap) => {
+        if (now - (P.sound[kind] || 0) < gap) return;
+        P.sound[kind] = now;
+        sfxRef.current(kind);
+      };
+      let lo = 0;
+      let hi = fs.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (fs[mid]._p <= from) lo = mid + 1;
+        else hi = mid;
+      }
+      for (; lo < fs.length && fs[lo]._p <= to; lo += 1) {
+        const f = fs[lo];
+        const m = frameMap(f);
+        const pk = f.pk || [0, 0];
+        if (Array.isArray(f.sp))
+          f.sp.forEach((id) => {
+            const q = m.get(String(id));
+            if (!q) return;
+            api?.effect("snow", { x: num(q[1]), y: num(q[2]) });
+            if (!fast && !P.replay) say("skate", 380);
+          });
+        if (!Array.isArray(f.fx)) continue;
+        for (const x of f.fx) {
+          const [kind, who, more] = x;
+          const q = m.get(String(who));
+          const at = { x: q ? num(q[1]) : pk[0], y: q ? num(q[2]) : pk[1] };
+          if (kind === "pass" || kind === "dump") {
+            if (!fast) say("pass", 160);
+          } else if (kind === "shot") {
+            say("shot", 120);
+            if (more === "one_timer") api?.effect("word", { text: "ONE-TIMER!", ...at });
+            P.shotBy = rosterRef.current.get(String(who))?.side || null;
+          } else if (kind === "save" || kind === "block") {
+            api?.effect("save", { x: pk[0], y: pk[1] });
+            if (!(kind === "save" && Math.abs(pk[0]) > 89)) api?.effect("word", { text: kind === "save" ? "SAVE" : "BLOCKED", x: pk[0], y: pk[1] });
+            say("pad", 150);
+            if (!P.replay && kind === "save") say(P.shotBy === "home" ? "ooh" : "relief", 2500);
+          } else if (kind === "post" && num(f._p) - (P.missAt ?? -9) < 1.2 && num(f._p) >= P.missAt) {
+            say("post", 200); // it already went wide: the frame rattles, nobody calls it a post
+          } else if (kind === "post") {
+            api?.effect("post", { x: pk[0], y: pk[1] });
+            api?.effect("word", { text: "POST", x: pk[0], y: pk[1] });
+            say("post", 200);
+            if (!P.replay) say("ooh", 2500);
+          } else if (kind === "flag") {
+            if (!P.replay && who === "icing" && more === "race") {
+              setTrick({ key: `w${f._p}`, side: null, text: `${serverRef.current?.teams?.[x[3]]?.abbr || ""} iced it · Race to the dots` });
+              flash("trick", () => setTrick(null), 1600);
+            } else if (!P.replay && who === "icing" && more === "won") {
+              setTrick({ key: `w${f._p}`, side: null, text: `Icing on ${teams?.[x[3]]?.abbr || "them"} · Faceoff in their end` });
+              flash("trick", () => setTrick(null), 1600);
+            } else if (!P.replay && who === "icing" && more === "played") {
+              setTrick({ key: `w${f._p}`, side: null, text: "Played before the line · No icing" });
+              flash("trick", () => setTrick(null), 1500);
+            } else if (!P.replay && more === "waved") {
+              setTrick({ key: `w${f._p}`, side: null, text: "Beaten to the dots · Icing waved off" });
+              flash("trick", () => setTrick(null), 1500);
+            } else if (!P.replay && more === "clear") {
+              setTrick({ key: `w${f._p}`, side: null, text: "Everybody is out · Play on" });
+              flash("trick", () => setTrick(null), 1300);
+            }
+          } else if (kind === "sixth") {
+            if (!P.replay) {
+              setTrick({ key: `w${f._p}`, side: more, text: `${serverRef.current?.teams?.[more]?.abbr || "They"} have six skaters out!` });
+              flash("trick", () => setTrick(null), 2200);
+            }
+          } else if (kind === "nocall") {
+            const v = m.get(String(more));
+            const spot = v ? { x: num(v[1]), y: num(v[2]) } : at;
+            api?.effect("hit", spot);
+            api?.effect("word", { text: `${CALL_WORD[x[3]] || "FOUL"}? NO CALL!`, call: "no", ...spot });
+            if (x[4] !== "unseen" && x[4] !== "blocked") api?.effect("wash", {});
+            if (!P.replay) say("groan", 2500);
+          } else if (kind === "yell") {
+            if (!P.replay) {
+              api?.effect("yell", { side: who, text: YELLS[Math.floor(num(f._p) * 7) % YELLS.length] });
+              say("yell", 1500);
+            }
+          } else if (kind === "thump") {
+            api?.effect("snow", at);
+            if (!fast) say("boards", 420);
+          } else if (kind === "pad") {
+            api?.effect("word", { text: "PLAYS THE REBOUND", ...at });
+          } else if (kind === "gset") {
+            if (!fast) say("pass", 160);
+          } else if (kind === "wide" || kind === "over") {
+            P.missAt = num(f._p);
+            api?.effect("word", { text: kind === "over" || num(f.pz) > 4 ? "OVER" : "WIDE", x: pk[0], y: pk[1] });
+            if (!fast) say("boards", 200);
+            if (!P.replay && P.shotBy === "home") say("groan", 2500);
+          } else if (kind === "foul") {
+            const v = m.get(String(more));
+            api?.effect("hit", v ? { x: num(v[1]), y: num(v[2]) } : at);
+            api?.effect("word", { text: x[4] ? `${CALL_WORD[x[3]] || "PENALTY"}!` : `${CALL_WORD[x[3]] || "PENALTY"}!`, call: "yes", ...(v ? { x: num(v[1]), y: num(v[2]) } : at) });
+            say("hit", 200);
+            if (!P.replay) {
+              if (!fast) P.freeze = now + 260; // a beat on it, so nobody misses what he did
+              P.foul = { p: f._p, who: String(who) };
+            }
+          } else if (kind === "defl") {
+            api?.effect("save", { x: pk[0], y: pk[1] });
+            api?.effect("word", { text: "TIPPED!", ...at });
+            say("tick", 120);
+          } else if (kind === "play") {
+            const side = rosterRef.current.get(String(who))?.side;
+            if (side && !P.replay) {
+              const page = String(more || "");
+              setPlayOn({ side, name: page.replace("\u2605 ", ""), mine: page.startsWith("\u2605") });
+              flash("playon", () => setPlayOn(null), 3600);
+            }
+          } else if (kind === "keep") {
+            api?.effect("word", { text: `${num(more)} PASSES. THEY ARE PINNED`, ...at });
+            if (!P.replay && !fast && rosterRef.current.get(String(who))?.side === "home") say("ooh", 4000);
+          } else if (kind === "deke") {
+            if (!fast && now - (P.sound.deke || 0) > 3500) {
+              P.sound.deke = now;
+              api?.effect("snow", at);
+              api?.effect("word", { text: "DEKE!", ...at });
+              say("skate", 200);
+            }
+          } else if (kind === "gstop") {
+            // on its way past the post, and he takes it anyway: a stop, never a block
+            api?.effect("save", { x: pk[0], y: pk[1] });
+            api?.effect("word", { text: "STOPPED", x: pk[0], y: pk[1] });
+            say("pad", 150);
+            if (!P.replay) say(P.shotBy === "home" ? "ooh" : "relief", 2500);
+          } else if (kind === "gloves") {
+            const w = rosterRef.current.get(String(who));
+            api?.effect("gear", { ...at, side: w?.side || "home" });
+            say("tick", 120);
+            if (!P.replay) say("swell", 2500);
+          } else if (kind === "punch") {
+            const v = m.get(String(more));
+            const spot = v ? { x: num(v[1]), y: num(v[2]) } : at;
+            if (x[3]) {
+              api?.effect("punch", { ...spot });
+              say("hit", 130);
+              if (!P.replay && P.head - num(P.roarAt, -9) > 3) {
+                P.roarAt = P.head;
+                sfxRef.current("ooh");
+              }
+            }
+          } else if (kind === "takedown") {
+            const v = m.get(String(more));
+            api?.effect("punch", { ...(v ? { x: num(v[1]), y: num(v[2]) } : at), big: 1 });
+            say("boards", 200);
+            if (!P.replay) say("swell", 1500);
+          } else if (kind === "off_bench") {
+            const w = rosterRef.current.get(String(who));
+            api?.effect("chance", {});
+            if (!P.replay) {
+              if (P.stopInfo?.reason === "fight") {
+                P.stopInfo = { ...P.stopInfo, benchMan: w?.last || w?.name || "A player", key: `ob${f._p}`, p: f._p };
+                setStop(P.stopInfo);
+              }
+              sfxRef.current("swell");
+            }
+          } else if (kind === "brawl" || kind === "goalie_fight") {
+            api?.effect("chance", {});
+            if (!P.replay) {
+              if (kind === "brawl" && P.stopInfo?.reason === "fight") {
+                P.stopInfo = { ...P.stopInfo, brawl: true, key: `br${f._p}`, p: f._p };
+                setStop(P.stopInfo);
+              }
+              setTrick({ key: `b${f._p}`, side: null, text: kind === "brawl" ? "LINE BRAWL" : "GOALIE FIGHT" });
+              flash("trick", () => setTrick(null), 3200);
+              sfxRef.current("swell");
+            }
+          } else if (kind === "battle2") {
+            say("boards", 300);
+          } else if (kind === "ref_way") {
+            api?.effect("refway", at);
+            api?.effect("word", { text: "HITS THE REF!", ...at });
+            say("boards", 200);
+          } else if (kind === "bounce" || kind === "knuckle" || kind === "fumble") {
+            // the puck itself shows it; only a lost puck is worth a word, and not often
+            if (!fast && kind === "fumble" && now - (P.sound.word || 0) > 20000) {
+              P.sound.word = now;
+              api?.effect("word", { text: "LOSES IT", ...at });
+            }
+          } else if (kind === "goal") {
+            const side = rosterRef.current.get(String(who))?.side || null;
+            api?.effect("goal", { end: pk[0] >= 0 ? 1 : -1, side });
+            if (!P.replay && !fast) P.freeze = now + 450; // hold the picture for a beat
+          } else if (kind === "board") {
+            if (!fast) say("boards", 300);
+          } else if (kind === "hit" || kind === "bighit") {
+            const v = m.get(String(more));
+            const spot = v ? { x: (at.x + num(v[1])) / 2, y: (at.y + num(v[2])) / 2 } : at;
+            api?.effect(kind === "bighit" ? "glass" : "hit", spot);
+            say(kind, 200);
+            if (!P.replay && kind === "bighit") {
+              P.freeze = now + 90;
+              if (rosterRef.current.get(String(who))?.side === "home") say("cheer", 3000);
+            }
+          } else if ((kind === "poke" || kind === "tip") && !fast) {
+            say("tick", 200);
+            if (kind === "tip" && now - (P.sound.word || 0) > 2500) {
+              P.sound.word = now;
+              api?.effect("save", { x: pk[0], y: pk[1] });
+              api?.effect("word", { text: "PICKED OFF", x: pk[0], y: pk[1] });
+            }
+          }
+        }
+      }
     };
 
     const loop = (now) => {
@@ -3872,9 +3762,10 @@ export default function SimTracker({ sessionId: sessionIdProp, onExit }) {
         if (!P.replay && P.pendingReplay && P.head >= P.pendingReplay.at) {
           const R = P.pendingReplay;
           P.pendingReplay = null;
-          if (speedRef.current <= 2 && !simToEndRef.current && P.frames.length && P.frames[0]._p <= R.from + 0.5) {
+          if (replaysRef.current && !simToEndRef.current && P.frames.length && P.frames[0]._p <= R.from + 0.5) {
             P.replay = { ...R, t: R.from };
-            P.trail = [];
+            P.fxAt = R.from;
+            rinkApi.current?.cut();
             setReplay({ kind: R.kind });
             // Bring the analyst's breakdown forward so it plays over the replay.
             const pull = [];
@@ -3892,20 +3783,93 @@ export default function SimTracker({ sessionId: sessionIdProp, onExit }) {
         let viewT;
         const R = P.replay;
         if (R) {
-          if (speedRef.current >= 4 || simToEndRef.current) R.skip = true;
+          if (simToEndRef.current) R.skip = true;
           R.t += dt * REPLAY_RATE;
           P.vel = 0;
           viewT = R.t;
           if (R.t >= R.to || R.skip) {
             P.replay = null;
-            P.trail = [];
+            P.fxAt = P.head;
+            rinkApi.current?.cut();
+            // They threw it during the replay, so it lies there when the picture comes back live.
+            if (P.cue) rinkApi.current?.effect("detail", { act: [P.cue], lying: true });
+            P.cue = null;
             setReplay(null);
             viewT = P.head;
           }
         }
         let room = P.bufferedTo - P.head;
-        const target = heldRef.current || introRef.current || P.replay ? 0 : speedRef.current * paceRef.current;
-        if (!P.replay) {
+        const target = heldRef.current || introRef.current || P.replay || P.look ? 0 : speedRef.current;
+        const frozen = now < P.freeze;
+        // What may be left out: the rest of a whistle once it has been explained, and quiet spells that begin in neutral ice at
+        // even strength. Never anything in an attacking zone or on a power play, and never the end of a close game.
+        if (!P.replay && !P.pendingReplay && !frozen && target > 0 && watchRef.current !== "full" && now - P.jumpAt > 700 && P.frames.length) {
+          while (P.marks.length && P.marks[0]._p < P.head - 80) P.marks.shift();
+          const more = canFetchRef.current;
+          let to = null;
+          let left = 0;
+          P.wantMore = false;
+          if (P.ph === "fight") {
+            /* nobody skips a fight */
+          } else if (STOP_PHASES.has(P.ph) && P.ph !== "intermission") {
+            const hold = P.ph === "goal" ? 6 : P.lastStopReason === "penalty" || P.lastStopReason === "fight" ? 5 : 3.2;
+            if (P.head - num(P.stopAt, P.head) > hold) to = trimStop(P.frames, P.head);
+            if (to !== null && to - P.head < 1.5) to = null;
+          } else if (P.ph === "play" && P.zone === "nz" && P.mp === "EV" && !(P.gc >= 3480 && Math.abs(leadRef.current) <= 1) && P.gc < 3600) {
+            const j = nextJump(P.marks, P.head, more ? P.bufferedTo : P.bufferedTo + 10, watchRef.current);
+            P.wantMore = !!j?.open && more;
+            if (j && (!P.wantMore || P.bufferedTo - P.head > 90)) {
+              to = calmBefore(P.frames, Math.min(P.bufferedTo, j.to));
+              if (to - P.head < 10) to = null;
+              else left = to - P.head;
+            }
+          }
+          if (to !== null) {
+            const was = P.gc;
+            P.head = Math.min(P.bufferedTo, to);
+            P.jumpAt = now;
+            P.wantMore = false;
+            P.fxAt = P.head;
+            revealRef.current(P.head, true);
+            const sm = sample(P, P.head);
+            const c = clockFromT(sm ? sm.gc : was);
+            if (left) {
+              setWipe({ key: P.head, text: `${Math.max(1, Math.round((sm ? sm.gc : was) - was))} seconds later · ${periodName(c.period)} ${mmss(c.left)}` });
+              flash("wipe", () => setWipe(null), 900);
+            }
+            setStop(null);
+            setDelayed(null);
+            setArm(null);
+            P.armUp = "";
+            rinkApi.current?.cut();
+            room = P.bufferedTo - P.head;
+          }
+        } else if (watchRef.current === "full") P.wantMore = false;
+        // The horn has gone: a few seconds of everybody leaving the ice, then the intermission card. Not a minute of empty ice.
+        if (P.ph !== "intermission") P.breakAt = 0;
+        else if (target > 0 && !P.replay && !P.pendingReplay && intRef.current) {
+          if (!P.breakAt) P.breakAt = P.head;
+          if (P.head - P.breakAt > 6 && P.bufferedTo - P.head > 0.3) {
+            P.head = P.bufferedTo;
+            P.fxAt = P.head;
+            revealRef.current(P.head, true);
+            room = 0;
+          }
+        }
+        // The break is over: straight to the skaters lining up, not a minute of empty ice.
+        if (target > 0 && !P.replay && P.ph === "intermission" && !intRef.current) {
+          const nx = P.frames.find((f) => f._p > P.head && f.ph !== "intermission");
+          const last = P.frames[P.frames.length - 1];
+          const go = nx ? nx._p : last && last._p > P.head ? last._p : P.head;
+          if (go - P.head > 1) {
+            P.head = Math.min(P.bufferedTo, go);
+            P.fxAt = P.head;
+            revealRef.current(P.head, true);
+            rinkApi.current?.cut();
+            room = P.bufferedTo - P.head;
+          }
+        }
+        if (!P.replay && !frozen) {
           const ease = Math.max(0, Math.min(1, room / 1.5));
           P.vel += (target * ease - P.vel) * Math.min(1, dt * 5);
           if (room <= 1e-4) P.vel = 0;
@@ -3913,96 +3877,71 @@ export default function SimTracker({ sessionId: sessionIdProp, onExit }) {
           room = P.bufferedTo - P.head;
           viewT = P.head;
           revealRef.current(P.head);
+        } else if (!P.replay) viewT = P.head;
+        if (viewT > P.fxAt) {
+          effects(P, P.fxAt, viewT, now);
+          P.fxAt = viewT;
         }
 
         const smp = sample(P, viewT);
         if (smp) {
           const { near } = smp;
-          let pk = smp.pk;
+          const pk = smp.pk;
           const ph = near.ph || "play";
           if (!P.replay) P.gc = smp.gc;
           const c0 = has(near.c) ? String(near.c) : null;
-          // Puck on the stick: just in front of a moving carrier.
-          const cp = c0 ? smp.pos.get(c0) : null;
-          if (cp) {
-            const pc = P.carPrev;
-            if (pc && pc.id === c0 && viewT > pc.t) {
-              const ivt = 1 / Math.max(1e-3, viewT - pc.t);
-              P.carV[0] += ((cp[0] - pc.x) * ivt - P.carV[0]) * 0.25;
-              P.carV[1] += ((cp[1] - pc.y) * ivt - P.carV[1]) * 0.25;
-            } else {
-              P.carV[0] = 0;
-              P.carV[1] = 0;
-            }
-            P.carPrev = { id: c0, x: cp[0], y: cp[1], t: viewT };
-            const sp = Math.hypot(P.carV[0], P.carV[1]);
-            if (pk && ph === "play" && Math.hypot(pk[0] - cp[0], pk[1] - cp[1]) < 5 && sp > 2) pk = [cp[0] + (P.carV[0] / sp) * 1.7, cp[1] + (P.carV[1] / sp) * 1.7];
-          } else P.carPrev = null;
           if (pk) P.pk = pk;
+          // the face changes once he has had it for a moment, so quick touches do not flicker
+          if (!P.replay && c0 !== P.faceId) {
+            if (c0 !== P.faceNext) [P.faceNext, P.faceAt] = [c0, now];
+            else if (c0 && now - P.faceAt > 120) setOnPuck((P.faceId = c0));
+          }
+          // nobody has it: the card says so instead of naming the last man as if he still did
+          if (c0 || P.replay) P.looseAt = now;
+          const free = now - (P.looseAt || now) > 600;
+          if (free !== !!P.looseUp) setPuckLoose((P.looseUp = free));
           const shot = !c0 && SHOT_TYPES.has(String(smp.pp || ""));
-          // passes: dotted path from where the puck left the stick; names for passer + receiver for 2 s
-          if (c0 !== P.prevC) {
-            if (P.prevC && !c0 && pk && !shot) P.pass = { x: pk[0], y: pk[1], t0: now };
-            if (P.prevC) P.recent.set(P.prevC, now + 2000);
-            if (c0) P.recent.set(c0, now + 2000);
-            P.prevC = c0;
-          }
-          if (P.pass && now - P.pass.t0 > 600) P.pass = null;
-          // snow puffs on hard stops (frame sp)
-          if (near !== P.spFrame) {
-            P.spFrame = near;
-            if (Array.isArray(near.sp))
-              near.sp.forEach((id) => {
-                const q = smp.pos.get(String(id));
-                if (q) P.puffs.push({ x: q[0], y: q[1], t0: now });
-              });
-            while (P.puffs.length > PUFFS) P.puffs.shift();
-          }
-          // trail
-          if (ph !== P.ph && (ph === "faceoff" || ph === "goal")) P.trail = [];
-          if (pk && ph === "play" && now - P.trailAt > 30) {
-            P.trail.push([pk[0], pk[1]]);
-            P.trailAt = now;
-            if (P.trail.length > TRAIL_LEN) P.trail.shift();
-          } else if (ph !== "play" && P.trail.length && now - P.trailAt > 40) {
-            P.trail.shift();
-            P.trailAt = now;
-          }
-          // markers re-render only when the on-ice set changes
-          let sig = "";
+          const lv = Array.isArray(near.lv) ? near.lv.map(String) : [];
+          let sig = `${rosterRef.current.size}:`;
           smp.pos.forEach((_, id) => {
-            sig += `${id},`;
+            if (!lv.includes(id)) sig += `${id},`;
           });
           if (sig !== P.sig) {
             P.sig = sig;
-            setOnIce([...smp.pos.keys()].sort().map((id) => ({ id, side: rosterRef.current.get(id)?.side || P.sides.get(id) || "home" })));
+            setOnIce([...smp.pos.keys()].filter((id) => !lv.includes(id)).sort().map((id) => ({ id, side: rosterRef.current.get(id)?.side || "home" })));
           }
-          const layout = now - P.lastLayout > LABEL_LAYOUT_MS;
-          if (layout) {
-            P.lastLayout = now;
-            P.recentSet.clear();
-            P.recent.forEach((exp, id) => {
-              if (exp > now) P.recentSet.add(id);
-              else P.recent.delete(id);
-            });
+          const loose = Math.hypot(smp.pv[0], smp.pv[1]);
+          // the building gets louder the longer the home team keeps it in the other end
+          if (ph !== "play" || near.z !== "a" || P.replay) P.camped = P.head;
+          else if (P.head - num(P.camped, P.head) > 7 && speedRef.current < 4) {
+            P.camped = P.head - 2;
+            sfxRef.current("swell");
           }
-          const puffs = P.puffs.length ? P.puffs.map((q) => ({ x: q.x, y: q.y, age: now - q.t0 })) : null;
-          if (puffs && puffs.every((q) => q.age > 700)) P.puffs = [];
           rinkApi.current?.draw({
             pos: smp.pos,
             pk,
-            carrier: near.c,
-            trail: P.trail,
-            ph,
-            layout,
-            puckSpeed: smp.pv,
-            shot,
             pz: smp.pz,
-            pass: P.pass ? { x: P.pass.x, y: P.pass.y, age: now - P.pass.t0 } : null,
-            puffs,
-            recent: P.recentSet,
+            pv: smp.pv,
+            carrier: c0,
+            box: Array.isArray(near.bx) ? near.bx.map((r) => [String(r[0]), num(r[1]), num(r[2])]) : [],
+            quiet: ph !== "play",
+            flying: c0 || !pk ? null : shot ? "shot" : loose > 24 ? "pass" : null,
+            dot: ph === "faceoff" ? near.fo?.dot || P.foDot : null,
+            signal: near.dp ? { kind: "delayed" } : near.dl ? { kind: `dl_${near.dl[0]}` } : ph === "goal" ? { kind: "goal" } : STOP_PHASES.has(ph) && P.head - P.lastStopPt < 9 ? { kind: P.lastStopReason, what: P.lastCall } : null,
+            close: !!P.replay,
+            view: P.replay && P.replay.kind === "goal" ? "ice" : null,
+            mark: P.replay && P.replay.kind === "penalty" ? P.replay.who : null,
+            fight: Array.isArray(near.ft) ? near.ft : null,
+            tidy: ph === "faceoff" || ph === "play",
+            look: near.ft?.length ? [0, 1].map((j) => (near.ft[0][j] * 2 + near.ft.reduce((a, r) => a + r[j], 0)) / (near.ft.length + 2)) : P.replay && P.replay.kind === "penalty" && smp.pos.get(P.replay.who) ? smp.pos.get(P.replay.who) : null,
+            speed: P.replay ? 1 : speedRef.current,
           });
 
+          // a ruling that came in as the puck was dropped does not sit over live play
+          if (ph === "play" && P.stopInfo && P.stopInfo.p > 0 && P.head - P.stopInfo.p > 3.5) {
+            P.stopInfo.p = -99;
+            setStop(null);
+          }
           if (!P.replay) {
             // shift clocks (game seconds since each player stepped on)
             let lsig = "";
@@ -4019,20 +3958,32 @@ export default function SimTracker({ sessionId: sessionIdProp, onExit }) {
               });
             }
             const sfx = sfxRef.current;
-            // SFX: passes on a carrier change within a team, boards when the puck reaches them.
-            const c = has(near.c) ? String(near.c) : null;
-            if (c && P.lastCarrier && c !== P.lastCarrier && ph === "play" && now - P.passAt > 160) {
-              sfx("pass");
-              P.passAt = now;
+            // Who is short, and whose net is empty, straight from the picture.
+            let mpNow = String(near.mp || "EV");
+            // a linesman's arm stays on the screen for exactly as long as it is up
+            const armNow = near.dl ? `${near.dl[0]}|${near.dl[1]}` : "";
+            if (armNow !== (P.armUp || "")) {
+              P.armUp = armNow;
+              if (armNow) setArm({ kind: near.dl[0], side: near.dl[1] });
+              else setArm(null);
             }
-            if (c) P.lastCarrier = c;
-            if (pk) {
-              const atBoards = Math.abs(pk[1]) > 40.5 || Math.abs(pk[0]) > 97;
-              if (atBoards && P.puckIn && ph === "play" && now - P.boardsAt > 350) {
-                sfx("boards");
-                P.boardsAt = now;
-              }
-              P.puckIn = !atBoards;
+            const shNow = near.sh ? `${near.sh.home}|${near.sh.away}` : "";
+            if (shNow !== (P.shapeSig || "")) {
+              P.shapeSig = shNow;
+              setShapes(near.sh || null);
+            }
+            if (ph === "play" && smp.pos.size >= 6) {
+              const g = { home: false, away: false };
+              smp.pos.forEach((_, id) => {
+                const who = rosterRef.current.get(id);
+                if (who && upper(who.pos || who.position) === "G") g[who.side] = true;
+              });
+              const open = !g.home && g.away ? "home" : !g.away && g.home ? "away" : null;
+              if (open) mpNow = `EN:${open}`;
+            } else if (P.mp.startsWith("EN:") && !mpNow.startsWith("PP:")) mpNow = P.mp;
+            if (mpNow !== P.mp) {
+              P.mp = mpNow;
+              setStrength(mpNow);
             }
             // possession zone for the situation line
             let zone = null;
@@ -4040,25 +3991,26 @@ export default function SimTracker({ sessionId: sessionIdProp, onExit }) {
             if (posSide && pk) {
               const per = clockFromT(P.gc).period;
               const attacksRight = (posSide === "home") === homeAttacksRight(per);
-              zone = Math.abs(pk[0]) <= 25 ? "nz" : pk[0] > 25 === attacksRight ? "oz" : "dz";
+              zone = Math.abs(pk[0]) <= 25 ? "nz" : (pk[0] > 25) === attacksRight ? "oz" : "dz";
             }
             if (ph !== P.ph || posSide !== P.pos || zone !== P.zone) {
               const wasStop = STOP_PHASES.has(P.ph);
               const isStop = STOP_PHASES.has(ph) && ph !== "intermission";
+              if (isStop && !wasStop) P.stopAt = P.head;
               if (isStop && !wasStop && ph !== "goal") {
                 let reason = ph !== "stoppage" ? ph : P.head - P.lastStopPt < 6 && P.lastStopReason ? P.lastStopReason : "whistle";
                 if (reason === "whistle" && (P.gc < 1 || P.gc % 1200 < 1)) reason = "opening";
-                setStop({ reason, key: `${Math.round(P.head * 10)}` });
+                P.stopAt = P.head;
+                setStop(P.stopInfo && P.head - P.stopInfo.p < 6 ? P.stopInfo : { reason, key: `${Math.round(P.head * 10)}` });
                 if (ph !== "goal") {
                   sfx("whistle");
                   P.stopCount += 1;
                   if (P.stopCount % 3 === 0) flash("organ", () => sfxRef.current("organ"), 1300);
                 }
-              } else if (!isStop && wasStop) setStop(null);
-              if (ph === "faceoff" && P.ph !== "faceoff") {
-                const d = P.foDot && P.head - P.lastStopPt < 30 ? P.foDot : pk ? [pk[0], pk[1]] : [0, 0];
-                setFaceoff({ x: d[0], y: d[1] });
-              } else if (ph !== "faceoff" && P.ph === "faceoff") setFaceoff(null);
+              } else if (!isStop && wasStop) {
+                setStop(null);
+                if (P.stopInfo) P.stopInfo.p = -99;
+              }
               P.ph = ph;
               P.pos = posSide;
               P.zone = zone;
@@ -4066,7 +4018,7 @@ export default function SimTracker({ sessionId: sessionIdProp, onExit }) {
             }
           }
           // keep ~25 s of frames behind the head for replays
-          if (P.frames.length > 200 && P.frames[60]._p < P.head - 25 && !P.replay) P.frames.splice(0, 60);
+          if (P.frames.length > 500 && P.frames[200]._p < P.head - 25 && !P.replay && !P.pendingReplay) P.frames.splice(0, 200);
         } else if (!P.replay) {
           P.gc = P.head; // no tracking at all: game clock follows the head
         }
@@ -4086,9 +4038,11 @@ export default function SimTracker({ sessionId: sessionIdProp, onExit }) {
         if (!canFetchRef.current && !heldRef.current && P.pendEvents.length && P.head >= P.bufferedTo - 0.25) {
           P.bufferedTo = Math.max(P.bufferedTo, P.pendEvents[P.pendEvents.length - 1]._p + 0.3);
         }
-        const needMore = P.bufferedTo - P.head < bufferMin(speedRef.current);
+        // Nothing to show between here and the next picture (a skipped stretch): go straight there instead of waiting.
+        if (!P.replay && P.frames.length && P.frames[P.frames.length - 1]._p < P.head - 1 && P.bufferedTo > P.head + 5) P.bufferedTo = P.head;
+        const needMore = P.wantMore || simToEndRef.current || P.bufferedTo - P.head < bufferMin(speedRef.current, watchRef.current);
         if (needMore && canFetchRef.current && !P.fetching && now - P.lastFetch > FETCH_GAP_MS && now > P.backoffUntil) fetchRef.current();
-        const isBuf = !heldRef.current && !introRef.current && !P.replay && canFetchRef.current && room < 1 && P.vel < target * 0.5;
+        const isBuf = !heldRef.current && !introRef.current && !P.replay && !P.look && canFetchRef.current && room < 1 && P.vel < target * 0.5;
         if (isBuf !== P.buffering) {
           P.buffering = isBuf;
           setBuffering(isBuf);
@@ -4106,17 +4060,17 @@ export default function SimTracker({ sessionId: sessionIdProp, onExit }) {
   }, []);
 
   /* ---------- derived display ---------- */
-  const view = disp || server || {};
-  dispRef.current = view;
+  const view = useMemo(() => disp || server || {}, [disp, server]);
   const teams = useMemo(() => server?.teams || disp?.teams || {}, [server, disp]);
   const colors = useMemo(() => kitColors(teams), [teams]);
+  colorsRef.current = colors;
 
   const roster = useMemo(() => {
     const m = rosterRef.current;
     const put = (p, side) => {
       if (!p || !has(p.player_id)) return;
       const k = String(p.player_id);
-      m.set(k, { ...(m.get(k) || {}), ...p, side: side || p.side || m.get(k)?.side });
+      m.set(k, { ...(m.get(k) || {}), ...p, ...(p.skin_tone ? { skin: p.skin_tone } : {}), side: side || p.side || m.get(k)?.side });
     };
     const r = server?.roster;
     if (r && typeof r === "object") Object.entries(r).forEach(([id, p]) => put({ ...p, player_id: id }, p?.side));
@@ -4129,16 +4083,26 @@ export default function SimTracker({ sessionId: sessionIdProp, onExit }) {
     return new Map(m);
   }, [server, view]);
 
-  const score = useMemo(() => {
+  const liveScore = useMemo(() => {
     let evT = null;
     for (let i = events.length - 1; i >= 0; i -= 1)
-      if (events[i]?.score_after && has(events[i].score_after.home)) {
+      if (["goal", "review", "final"].includes(events[i]?.type) && events[i].score_after && has(events[i].score_after.home)) {
         evT = events[i];
         break;
       }
-    if (evT && num(evT._p) >= num(view._p, -1)) return evT.score_after;
-    return view.score || evT?.score_after || {};
+    // The last goal shown is the score. A snapshot can be older than the goal it arrives after, so it may only add to it.
+    const a = evT?.score_after;
+    const b = view.score;
+    if (!a || !b) return a || b || {};
+    return num(b.home) + num(b.away) > num(a.home) + num(a.away) && num(view.seq) > num(evT.seq) ? b : a;
   }, [events, view]);
+  // The board waits for the ruling: from the challenge until the officials have spoken it shows the score with the goal in it.
+  const board = useRef({ last: liveScore, kept: null, at: 0 });
+  const looking = ruling?.reason === "underreview";
+  if (looking && !board.current.kept) Object.assign(board.current, { kept: board.current.last, at: Date.now() });
+  else if (board.current.kept && ((ruling && !looking) || Date.now() - board.current.at > 15000)) board.current.kept = null;
+  const score = board.current.kept || liveScore;
+  board.current.last = score;
 
   const otLen = useMemo(() => {
     const c = server?.clock;
@@ -4147,16 +4111,35 @@ export default function SimTracker({ sessionId: sessionIdProp, onExit }) {
   }, [server]);
   const playbackDone = pb.current.head >= pb.current.bufferedTo - 0.25 && pb.current.pendEvents.length === 0 && !replay;
   const isFinal = serverFinal && playbackDone;
+  const hold = server?.coach?.hold || null;                // the game is waiting for an answer from the bench
   const isPausedView = held || (serverPaused && playbackDone);
   const intermission = !!view.clock?.intermission || (serverInt && playbackDone);
-  const shootout = num(view.clock?.period) >= 5;
-  const hc = clockFromT(gameSec, otLen);
+  const shootout = !isFinal && (num(view.clock?.period) >= 5 || phase.ph === "shootout");
+  // After the horn the clock reads 0:00 of the period just played, not 20:00 of the next.
+  const hc = phase.ph === "intermission" && gameSec >= 1199 ? { ...clockFromT(gameSec - 2, otLen), left: 0 } : gameSec >= 3600 && gameSec < 3601 && num(score.home) !== num(score.away) ? { period: 3, left: 0 } : clockFromT(gameSec, otLen);
   const period = shootout ? 5 : hc.period;
   const clockText = shootout ? "SO" : intermission ? mmss(view.clock?.sec_left_period ?? 0) : mmss(hc.left);
-  const manpower = view.manpower || {};
-  const mpState = upper(manpower.state) || "EV";
+  // Strength comes from the picture itself, so it can never be a chunk late.
+  const manpower = useMemo(() => {
+    const m = /^(PP|EN):(home|away)$/.exec(strength);
+    if (m && m[1] === "EN") return { state: "EN", en_side: m[2], pp_side: null };
+    if (m) {
+      const running = (list) => (list || []).filter((p) => p.side === otherSide(m[2]) && (p.gone ?? p.end) > gameSec).map((p) => Math.min(p.len || 9999, p.end - gameSec));
+      let down = running(pb.current.pens);
+      if (!down.length) down = running(view.manpower?.pens); // the page was opened in the middle of it
+      const left = down.length ? Math.min(...down) : null;
+      return { state: "PP", pp_side: m[2], pp_sec_left: left, text: down.length > 1 ? "5 on 3" : "PP" };
+    }
+    return { state: upper(strength) || "EV", pp_side: null };
+  }, [strength, gameSec, view.manpower]);
+  const mpState = manpower.state;
+  const ppLeft = manpower.pp_side && has(manpower.pp_sec_left) ? mmss(manpower.pp_sec_left) : null;
+  useEffect(() => {
+    rinkApi.current?.power(ppLeft ? { time: ppLeft, word: manpower.text === "5 on 3" ? "5 ON 3" : "POWER PLAY" } : null);
+  }, [ppLeft, manpower.text]);
   const coach = useMemo(() => server?.coach || {}, [server]);
   const userSide = server?.bench?.user_side || (teams.home?.is_user ? "home" : teams.away?.is_user ? "away" : null);
+  mineRef.current = userSide;
   const stopped = STOP_PHASES.has(phase.ph) || phase.ph === "faceoff";
 
   // Drama: one state at a time, strongest first (E7).
@@ -4164,12 +4147,11 @@ export default function SimTracker({ sessionId: sessionIdProp, onExit }) {
   let drama = null;
   let dramaText = "";
   if (!isFinal && !intermission) {
-    const enSide = mpState === "EN" ? (manpower.pp_side ? otherSide(manpower.pp_side) : null) : null;
     if (shootout) {
       drama = "so";
       dramaText = "Shootout";
-    } else if (mpState === "EN" || (coach.goalie_pulled && userSide)) {
-      const enOf = coach.goalie_pulled && userSide ? userSide : enSide;
+    } else if (mpState === "EN") {
+      const enOf = manpower.en_side;
       drama = enOf ? `en-${enOf}` : "en";
       dramaText = `Empty net${enOf ? ` · ${teams?.[enOf]?.abbr || ""} goalie pulled` : ""}`;
     } else if (manpower.pp_side && (mpState === "PP" || mpState === "SH")) {
@@ -4183,72 +4165,75 @@ export default function SimTracker({ sessionId: sessionIdProp, onExit }) {
       dramaText = diff === 0 ? "Final minutes · tied" : "Final minutes · one-goal game";
     }
   }
+  leadRef.current = diff;
   const late = drama === "late" || drama === "ot";
 
   // Situation line from the frame at the head (A25), the server's sentence only while it's fresh.
-  const situation = useMemo(() => {
-    if (isFinal) return "Final horn.";
-    if (intermission) return `${periodName(view.clock?.period)} intermission.`;
-    if (replay) return replay.kind === "save" ? "Another look at that save." : "Another look at the goal.";
-    if (stop && stop.reason === "opening") return "Players lining up for the opening faceoff.";
-    if (stop && STOP_LABEL[stop.reason]) return `Whistle — ${STOP_LABEL[stop.reason].toLowerCase()}.${stop.reason !== "goal" ? " Faceoff coming up." : ""}`;
-    if (phase.ph === "faceoff") return "Players lining up for the faceoff.";
-    const fresh = view.situation?.text && headPt - num(view._p, -99) < 4;
-    if (fresh) return view.situation.text;
-    const name = (s) => teams?.[s]?.name || teams?.[s]?.abbr || "";
-    const ppSide = manpower.pp_side;
-    const pp = ppSide && (mpState === "PP" || mpState === "SH") ? ` ${name(ppSide)} power play${has(manpower.pp_sec_left) ? `, ${mmss(manpower.pp_sec_left)} left` : ""}.` : "";
-    if (phase.pos && teams?.[phase.pos]) {
-      const opp = name(otherSide(phase.pos));
-      const z = phase.zone === "oz" ? `pressing in the ${opp} zone` : phase.zone === "dz" ? "breaking out of their own zone" : "carrying through the neutral zone";
-      return `${name(phase.pos)} ${z}.${pp}`;
+  const context = useMemo(() => {
+    const line = server?.series ? seriesLine(server.series, teams) : "";
+    if (line) {
+      const [top, ...rest] = line.split(". ");
+      return { top, line: rest.join(". ") || `${teams?.away?.abbr || ""} at ${teams?.home?.abbr || ""}` };
     }
-    if (pp.trim()) return pp.trim();
-    return phase.ph === "play" ? "Puck is in play." : view.situation?.text || "Waiting for the puck drop.";
-  }, [view, isFinal, intermission, replay, stop, phase, manpower, mpState, teams, headPt]);
-
-  const shots = useMemo(
-    () => events.filter((e) => e && (e.type === "attempt" || e.type === "goal") && e.shot_loc && has(e.shot_loc.x) && has(e.shot_loc.y)).slice(-SHOT_MARKERS),
-    [events]
-  );
-
-  // Who is in the penalty box (for the box highlight).
-  const boxed = useMemo(() => {
-    const out = { home: false, away: false };
-    onIce.forEach(({ id, side }) => {
-      const p = pb.current.posOut.get(id);
-      if (p && p[1] < -42.6 && Math.abs(p[0]) < 16) out[side] = true;
-    });
-    return out;
-  }, [onIce, headPt]); // eslint-disable-line react-hooks/exhaustive-deps
+    const rec = (t) => (t?.record ? `${t.abbr} ${t.record}` : t?.abbr || "");
+    return { top: server?.crowd?.rivalry?.name || (server?.honour_night || [])[0] || "Regular season", line: [rec(teams?.away), rec(teams?.home)].filter(Boolean).join("  ·  ") };
+  }, [server?.series, server?.crowd?.rivalry?.name, server?.honour_night, teams]);
 
   const languages = Array.isArray(server?.languages) && server.languages.length ? server.languages : FALLBACK_LANGS;
   const langLabel = (languages.find((l) => l.code === lang) || FALLBACK_LANGS.find((l) => l.code === lang) || { label: lang }).label;
 
   /* ---------- audio ---------- */
-  const booth = useBooth({ enabled: soundOn && prefs.voice, volume: prefs.volume, lang, lines, clipsRef });
+  const ai=useAiBooth({enabled:soundOn && prefs.voice && aiVoice,sessionId,events,teams,score,volume:prefs.voiceVolume,lang,paused:isPausedView,speed});
+  const keepRef = useRef(null);
+  keepRef.current = (line) => {
+    const P = pb.current;
+    return stillTrue(line, { head: P.head, speed: speedRef.current, dead: STOP_PHASES.has(P.ph) || P.ph === "faceoff", onIce: new Set(onIce.map((p) => p.id)), names: [...rosterRef.current].map(([id, p]) => [id, p.last]) });
+  };
+  const booth = useBooth({ enabled: soundOn && prefs.voice && !aiVoice, volume: prefs.voiceVolume, lang, lines, clipsRef, keepRef, neural: ttsStatus?.worker === "up" });
   const crowdAudio = useCrowdAudio({
     enabled: soundOn && prefs.crowd,
     level: Math.min(1, num(view.crowd?.level, 0.3) + (late ? 0.15 : 0)) * (replay ? 0.6 : 1),
     mood: view.crowd?.mood,
-    duck: booth.speaking,
+    duck: aiVoice ? ai.speaking : booth.speaking,
     goalPulse,
     hornPulse,
     volume: prefs.volume,
   });
   sfxRef.current = crowdAudio.sfx;
+  hushRef.current = booth.hush;
+  songRef.current = crowdAudio.song;
   const updatePrefs = (patch) =>
     setPrefs((p) => {
       const next = { ...p, ...patch };
       writeSoundPrefs(next);
       return next;
     });
+  const [heard, setHeard] = useState("");
+  /** Plays the last line again on its own, so it is clear whether the voice reaches the speakers. */
+  const hearVoice = () => {
+    const rec = [...clipsRef.current.values()].reverse().find((r) => r.url);
+    if (!rec) {
+      setHeard("No line is ready yet. Let the game run a few seconds.");
+      return;
+    }
+    const a = new Audio(rec.url);
+    a.volume = clampN(num(prefs.voiceVolume, 1), 0, 1);
+    a.play().then(
+      () => setHeard("Playing now. If you hear nothing, turn up Windows."),
+      () => setHeard("The browser blocked the sound. Click the page and try again.")
+    );
+  };
   const turnSoundOn = () => {
     crowdAudio.unlock();
-    booth.prime();
+    if (!aiVoice) booth.prime();
     setSoundOn(true);
   };
+  const hearOn = () => {
+    updatePrefs({ voice: true });
+    if (!soundOn) turnSoundOn();
+  };
   const toggleSound = () => {
+    writeText(MUTED_KEY, soundOn ? "yes" : "no");
     if (soundOn) setSoundOn(false);
     else turnSoundOn();
   };
@@ -4257,13 +4242,13 @@ export default function SimTracker({ sessionId: sessionIdProp, onExit }) {
     writeLang(code);
   };
   const neural = ttsStatus && ttsStatus.worker === "up" && ttsStatus.engine && ttsStatus.engine !== "browser";
-  const engineName = neural ? String(ttsStatus.engine).replace(/^\w/, (c) => c.toUpperCase()) : "";
   const voiceLabel = !soundOn
     ? null
     : !prefs.voice
     ? "Commentary off"
+    : aiVoice ? (ai.ready ? "AI on air" : ai.status==="Connecting AI…" ? ai.status : "AI offline · captions")
     : neural
-    ? `Neural voices · ${engineName}`
+    ? "Commentary on"
     : booth.status === "unsupported"
     ? "No speech engine · captions"
     : booth.status === "novoice"
@@ -4277,8 +4262,8 @@ export default function SimTracker({ sessionId: sessionIdProp, onExit }) {
     return () => clearInterval(id);
   }, []);
   const lastLine = lines[lines.length - 1];
-  const captionLine = booth.current || lastLine || null;
-  const captionLive = !!booth.current || (lastLine && Date.now() - num(lastLine._at) < STALE_MS);
+  const captionLine = aiVoice && ai.ready && ai.caption ? ai.caption : booth.current || lastLine || null;
+  const captionLive = aiVoice && ai.ready ? ai.speaking : !!booth.current || (lastLine && Date.now() - num(lastLine._at) < STALE_MS);
 
   // Chant (context-aware): shown for a few seconds when it changes, never during a replay.
   const [chant, setChant] = useState(null);
@@ -4286,8 +4271,16 @@ export default function SimTracker({ sessionId: sessionIdProp, onExit }) {
   useEffect(() => {
     if (!chantSrc || !chantFits(chantSrc, diff)) return;
     setChant(chantSrc);
-    flash("chant", () => setChant(null), 5500);
-  }, [chantSrc]); // eslint-disable-line react-hooks/exhaustive-deps
+    const away = view.crowd?.chant_side === "away";
+    if (lang === "en" && !replay && speed <= 4) crowdAudio.sing(chantSrc, { side: away ? "away" : "home", times: 4, key: view.crowd?.chant_key || null, loud: away ? 0.16 + 0.5 * num(view.crowd?.away_share) : 0.24 + 0.3 * num(view.crowd?.level, 0.4) });
+    rinkApi.current?.effect("chant", { side: away ? "away" : "home" });
+    flash("chant", () => setChant(null), 8500);
+  }, [chantSrc, view.crowd?.chant_n]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // The home fans' own habit: phones up, towels, or something on the ice. One for a goal comes with the goal.
+  useEffect(() => {
+    if (view.crowd?.cue?.act) rinkApi.current?.effect("detail", { act: [view.crowd.cue.act] });
+  }, [view.crowd?.cue?.n]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /* ---------- coach ---------- */
   const sendCoach = useCallback(
@@ -4295,9 +4288,9 @@ export default function SimTracker({ sessionId: sessionIdProp, onExit }) {
       try {
         const r = await liveCoach(sessionId, { kind, payload });
         const order = r?.order || r || {};
-        if (r?.snapshot) mergeServer({ coach: r.snapshot.coach, bench: r.snapshot.bench || serverRef.current?.bench });
+        if (r?.snapshot) mergeServer({ coach: r.snapshot.coach, bench: r.snapshot.bench || serverRef.current?.bench, gc: r.snapshot.gc ?? serverRef.current?.gc });
         else if (r?.coach) mergeServer({ coach: r.coach });
-        setLastOrder({ id: order.id, kind, payload, status: order.status || r?.status || "queued", reason: order.reason || "", key: Date.now() });
+        setLastOrder({ id: order.id, kind, payload, status: order.status || r?.status || "queued", reason: order.reason || "", effect: order.effect || "", key: Date.now() });
       } catch (e) {
         setLastOrder({ kind, payload, status: "rejected", reason: errMsg(e, "Order failed."), key: Date.now() });
       }
@@ -4321,7 +4314,9 @@ export default function SimTracker({ sessionId: sessionIdProp, onExit }) {
 
   const canCoach = !!server && !booting && !serverFinal;
   const live = canCoach && !serverInt;
-  const pullLegal = live && mpState === "EV" && !coach.goalie_pulled;
+  userSideRef.current = userSide;
+  const shorthanded = !!manpower.pp_side && manpower.pp_side !== userSide;
+  const pullLegal = live && !shorthanded && period <= 4 && !coach.goalie_pulled;
 
   const doTimeout = () => {
     if (!live || coach.timeout_used) return;
@@ -4361,7 +4356,6 @@ export default function SimTracker({ sessionId: sessionIdProp, onExit }) {
   const dismissAlert = (id) => setDismissed((prev) => new Set([...prev, id]));
 
   /* ---------- coaching notifications (v4) ---------- */
-  const hasNotifFeed = Array.isArray(server?.notifications) || Array.isArray(view.notifications);
   const notifList = useMemo(() => {
     // Items with pt can be read from the (ahead) server snapshot and revealed at the head; others wait for the displayed snapshot.
     const byId = new Map();
@@ -4399,11 +4393,6 @@ export default function SimTracker({ sessionId: sessionIdProp, onExit }) {
     setPauseCriticalState(v);
     writeFlag(PAUSE_CRIT_KEY, v);
   };
-  const toggleCompact = () =>
-    setCompactState((v) => {
-      writeFlag(COMPACT_KEY, !v);
-      return !v;
-    });
   const toggleLog = () =>
     setLogOpen((o) => {
       if (!o) setLogSeen(new Set(notifList.map((n) => n.id)));
@@ -4418,7 +4407,7 @@ export default function SimTracker({ sessionId: sessionIdProp, onExit }) {
       return !o;
     });
   const alertAction = (a) => {
-    if (a.action.kind === "open_lines") setDrawer("lines"); // a suggestion to rework the lines opens the Lines tab
+    if (a.action.kind === "open_lines") setDrawer("coach");
     else sendCoach(a.action.kind, a.action.payload || {});
     dismissAlert(a.id);
   };
@@ -4426,7 +4415,7 @@ export default function SimTracker({ sessionId: sessionIdProp, onExit }) {
   /* ---------- game management ---------- */
   const togglePause = async () => {
     if (serverFinal) return;
-    if (!held) {
+    if (!held && !(serverPaused && playbackDone)) {
       setHeld(true);
       try {
         await livePause(sessionId);
@@ -4462,41 +4451,68 @@ export default function SimTracker({ sessionId: sessionIdProp, onExit }) {
   useEffect(() => {
     if (puckDropped && srvStatus !== "intermission" && !server?.clock?.intermission) setPuckDropped(false);
   }, [puckDropped, srvStatus, server]);
+  // The voices for a show are fetched before it needs them.
+  const preShow = server?.pregame?.booth;
+  const breakShow = server?.break_booth?.lines;
+  const oddShow = oddity?.booth;
+  useEffect(() => {
+    [...Object.values(preShow || {}).flat(), ...(breakShow || []), ...(oddShow || [])].forEach((l) => l && (l.audio_url || l.audio_key) && prefetchClip(l));
+  }, [preShow, breakShow, oddShow, prefetchClip]);
+  // A line of the show that came up before the sound was on is still said if it is on screen.
+  const showLineRef = useRef(null);
+  const boothSay = booth.say;
+  const sayLine = useCallback(
+    (line) => {
+      showLineRef.current = { line, at: Date.now() };
+      boothSay(line);
+    },
+    [boothSay]
+  );
+  useEffect(() => {
+    const last = showLineRef.current;
+    if (soundOn && last && Date.now() - last.at < num(last.line?.dur, 3) * 700) boothSay(last.line);
+  }, [soundOn]); // eslint-disable-line react-hooks/exhaustive-deps
+  // The first click on the game turns its sound on, unless the sound was switched off here before.
+  const startSoundRef = useRef(null);
+  startSoundRef.current = turnSoundOn;
+  useEffect(() => {
+    if (readText(MUTED_KEY, ["yes", "no"], "no") === "yes") return undefined;
+    const go = () => {
+      window.removeEventListener("pointerdown", go);
+      window.removeEventListener("keydown", go);
+      startSoundRef.current();
+    };
+    window.addEventListener("pointerdown", go);
+    window.addEventListener("keydown", go);
+    if (navigator.userActivation?.hasBeenActive) go(); // the click that opened the game counts
+    return () => {
+      window.removeEventListener("pointerdown", go);
+      window.removeEventListener("keydown", go);
+    };
+  }, []);
   const endIntro = useCallback(() => {
     setIntro(false);
+    hushRef.current();
     sfxRef.current("charge");
     setGoalPulse((n) => n + 1);
   }, []);
-  useEffect(() => {
-    if (!intro) return undefined;
-    const id = setTimeout(endIntro, 9000);
-    return () => clearTimeout(id);
-  }, [intro, endIntro]);
-  const onCommit = async () => {
-    setWorking(true);
+  // The result saves itself at the final horn. 404 means it already had been.
+  const saveResult = async () => {
+    setSaveState("saving");
     try {
-      await liveCommit(sessionId);
-      onExit?.();
-    } catch (e) {
-      // 404 on a second commit: the result is already saved.
-      if (e?.response?.status === 404) {
-        onExit?.();
-        return;
+      const done = await liveCommit(sessionId);
+      try {                                                // series won, knocked out, champions: shown on the bracket
+        if (done?.day_result?.events?.length) window.sessionStorage.setItem("dynasty_playoff_events", JSON.stringify({ sessionId, events: done.day_result.events }));
+      } catch {
+        /* the result itself is saved */
       }
-      setErr(errMsg(e, "Commit failed."));
-    } finally {
-      setWorking(false);
-    }
-  };
-  const onLeave = async () => {
-    setWorking(true);
-    try {
-      await liveAbort(sessionId);
-      onExit?.();
+      setSaveState("saved");
     } catch (e) {
-      setErr(errMsg(e, "Could not leave the game."));
-      setWorking(false);
-      setConfirm(null);
+      if (e?.response?.status === 404) setSaveState("saved");
+      else {
+        setSaveState("failed");
+        setErr(errMsg(e, "The result did not save."));
+      }
     }
   };
 
@@ -4520,16 +4536,23 @@ export default function SimTracker({ sessionId: sessionIdProp, onExit }) {
       e.preventDefault();
       if (intro) endIntro();
       else togglePause();
-    } else if (k >= "1" && k <= "4") setSpeed(SPEEDS[Number(k) - 1]);
+    } else if (k >= "0" && k <= "4") setSpeed(SPEEDS[Number(k)]);
+    else if (k === "f" || k === "F") toggleFull();
+    else if (k === "b" || k === "B") {
+      const at = WATCH_MODES.findIndex((m) => m[0] === watch);
+      setWatch(WATCH_MODES[(at + 1) % WATCH_MODES.length][0]);
+    }
     else if (k === "t" || k === "T") doTimeout();
     else if (k === "g" || k === "G") doPull();
-    else if (k === "l" || k === "L") setDrawer((d) => (d === "lines" ? null : "lines"));
+    else if (k === "l" || k === "L") setDrawer((d) => (d === "coach" ? null : "coach"));
     else if (k === "h" || k === "H" || k === "?") setHelp((h) => !h);
     else if (k === "m" || k === "M") toggleSound();
     else if (k === "r" || k === "R") skipReplay();
     else if (k === "s" || k === "S") toggleStats();
     else if (k === "n" || k === "N") toggleLog();
-    else if (k === "c" || k === "C") toggleCompact();
+    else if (k === "i" || k === "I") toggleAngle();
+    else if (angle === "ice" && (k === "q" || k === "Q" || k === "e" || k === "E")) rinkApi.current?.turn(k === "q" || k === "Q" ? -30 : 30);
+    else if (angle === "ice" && (k === "+" || k === "=" || k === "-")) rinkApi.current?.zoom(k === "-" ? 0.8 : 1.25);
     else if (k === "v" || k === "V") setNames(names === "key" ? "all" : names === "all" ? "off" : "key");
   };
   useEffect(() => {
@@ -4543,17 +4566,28 @@ export default function SimTracker({ sessionId: sessionIdProp, onExit }) {
     const fresh = notifList.filter((n) => !seenNotif.current.has(n.id));
     if (!fresh.length) return;
     fresh.forEach((n) => seenNotif.current.add(n.id));
-    const pop = fresh.filter((n) => num(n.priority, 1) >= 2 && statusOf(n) === "new");
+    const pop = fresh.filter((n) => statusOf(n) === "new" && (num(n.priority, 1) >= 2 || (n.actions || []).length > 0));
     if (!pop.length) return;
     const ids = pop.map((n) => n.id);
+    ids.forEach((id) => cardAt.current.set(id, [headPt, Date.now()]));
     setCards((prev) => [...ids, ...prev.filter((id) => !ids.includes(id))].slice(0, 3));
-    const ms = 12000 / ({ 1: 1, 2: 1.5, 4: 2.5, 8: 3 }[speedRef.current] || 1);
-    pop.forEach((n) => flash(`n${n.id}`, () => setCards((prev) => prev.filter((id) => id !== n.id)), num(n.priority) >= 3 ? ms * 1.4 : ms));
     if (pop.some((n) => num(n.priority) >= 3)) {
       sfxRef.current("alert");
       if (pauseCritical && !heldRef.current && !serverFinal) togglePause();
     }
   }, [notifList]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // A card stays for a stretch of the game, and never less than a few real seconds. It folds into the bell unanswered, not dismissed.
+  useEffect(() => {
+    setCards((prev) => {
+      const next = prev.filter((id) => {
+        const [p, at] = cardAt.current.get(id) || [headPt, Date.now()];
+        const n = notifById.get(id);
+        return headPt - p < (num(n?.priority, 2) >= 3 ? 90 : 35) || Date.now() - at < 9000;
+      });
+      return next.length === prev.length ? prev : next;
+    });
+  }, [headPt, notifById]);
 
   // Final horn once the viewer reaches the end.
   const finalOnce = useRef(false);
@@ -4561,8 +4595,9 @@ export default function SimTracker({ sessionId: sessionIdProp, onExit }) {
     if (isFinal && !finalOnce.current) {
       finalOnce.current = true;
       sfxRef.current("horn");
+      saveResult();
     }
-  }, [isFinal]);
+  }, [isFinal]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const stars = useMemo(() => {
     const srv = isFinal && Array.isArray(server?.final?.stars) && server.final.stars.length ? server.final.stars : null;
@@ -4575,139 +4610,153 @@ export default function SimTracker({ sessionId: sessionIdProp, onExit }) {
     if (!(isFinal || intermission)) return [];
     return deriveStars(events).map((x) => ({ ...x, face: facePlayer(x.id, { name: x.name, side: x.side, ...(x.goalie ? { position: "G" } : {}) }, rosterRef.current, teams) }));
   }, [isFinal, intermission, events, server, teams]);
-  const sog = { home: view.stats?.home?.sog, away: view.stats?.away?.sog };
+  // The box score shows the shots you have seen, not the ones the sim has already played ahead.
+  const shownStats = useMemo(() => {
+    const st = view.stats;
+    if (!st || isFinal) return st;
+    // Shots, goals against and saves all come from what has been shown, so the three always add up.
+    const row = (side) => {
+      const opp = otherSide(side);
+      const saves = Math.max(0, num(sog[opp]) - num(score[opp]));
+      return { ...(st[side] || {}), sog: sog[side], saves, sv_pct: sog[opp] ? saves / sog[opp] : null };
+    };
+    return { ...st, home: row("home"), away: row("away") };
+  }, [view.stats, sog, score, isFinal]);
+  const benchIds = useMemo(() => {
+    const out = { home: [], away: [] };
+    const on = new Set(onIce.map((p) => p.id));
+    pb.current.pens.forEach((p) => on.add(p.id)); // a man in the box is not on the bench
+    roster.forEach((p, id) => {
+      if (out[p.side] && !on.has(id) && upper(p.pos || p.position) !== "G") out[p.side].push(id);
+    });
+    return out;
+  }, [roster, onIce]);
+  const teamStyle = (s) => (s ? colors[s]?.chip : undefined);
+  const tags = replay
+    ? []
+    : [
+        arm ? { key: `arm${arm.kind}${arm.side}`, kind: "arm", style: teamStyle(arm.side), text: arm.kind === "icing" ? "Icing?" : "Delayed offside", sub: arm.kind === "icing" ? `${teams?.[arm.side]?.abbr || ""} iced it · Race to the dots` : `${teams?.[arm.side]?.abbr || ""} must leave the zone` } : null,
+        delayed ? { key: "delay", kind: "delay", text: `Delayed penalty${delayed.side ? ` · ${teams?.[delayed.side]?.abbr || ""}` : ""}` } : null,
+        refCall ? { key: `r${refCall.key}`, kind: "ref", text: refCall.text } : null,
+        banner ? { key: `b${banner}`, kind: "banner", text: banner } : null,
+        foWin ? { key: `f${foWin.key}`, kind: "team", style: teamStyle(foWin.side), text: `${teams?.[foWin.side]?.abbr || ""} win the draw` } : null,
+        danger ? { key: `d${danger.key}`, kind: "team", style: teamStyle(danger.side), text: danger.text } : null,
+        trick ? { key: `t${trick.key}`, kind: "team", style: teamStyle(trick.side), text: trick.text } : null,
+        hit ? { key: `h${hit.key}`, kind: "team", style: teamStyle(hit.side), text: hit.text } : null,
+        chant && !stopped ? { key: `c${view.crowd?.chant_n}${chant}`, kind: "stat", text: `${view.crowd?.chant_side === "away" ? `${teams?.away?.name || "Visiting"} fans` : "The crowd"}: ${chant}` } : null,
+        statPop ? { key: `p${statPop.key}`, kind: "stat", text: `${statPop.name}: ${statPop.text}` } : null,
+        dramaText ? { key: "drama", kind: "drama", text: dramaText } : null,
+      ]
+        .filter(Boolean)
+        .slice(0, delayed ? 2 : 1); // one thing at a time; a penalty on the way always stays up
+  const shownCards = cards.map((id) => notifById.get(id)).filter((n) => n && statusOf(n) === "new");
+  const alertNote = alert && alert.action?.kind && !shootout && !shownCards.length ? { id: alert.id, label: "From the bench", priority: alert.severity === "high" ? 3 : 2, title: alert.text, body: ALERT_WHY[alert.action.kind], actions: alert.action?.kind ? [{ label: ALERT_DO[alert.action.kind] || KIND_LABEL[alert.action.kind] || "Do it", order: alert.action }] : [], _alert: alert } : null;
+  const note = shownCards[0] || alertNote;
 
   const analytics = view.analytics || server?.analytics || null;
   const onIceIds = useMemo(() => ({ home: onIce.filter((p) => p.side === "home").map((p) => p.id), away: onIce.filter((p) => p.side === "away").map((p) => p.id) }), [onIce]);
   const allowedKinds = server?.coach?.allowed || server?.coach?.allowed_kinds || server?.flags?.coach_kinds || null;
+  const goals = useMemo(() => {
+    const off = new Set(events.filter((e) => e.type === "review" && e.meta?.won).map((e) => e.meta.goal_seq));
+    return events.filter((e) => e.type === "goal" && !off.has(e.seq));
+  }, [events]);
+  const soTries = useMemo(() => events.filter((e) => e.type === "shootout_attempt"), [events]);
   const ozKind = Array.isArray(allowedKinds) ? OZ_KINDS.find((k) => allowedKinds.includes(k)) || null : null;
 
   /* ---------- overlays ---------- */
   let overlay = null;
   if (isFinal) {
     const fin = server?.final || {};
+    const fs_ = server?.score || score;
     overlay = (
-      <div className="st-final">
-        <span className="st-stamp is-big">{fin.decision && fin.decision !== "REG" ? `Final / ${fin.decision}` : "Final"}</span>
-        <div className="st-final__score">
-          {["away", "home"].map((s) => (
-            <div key={s} className={`st-final__team is-${s}${fin.winner_side === s ? " is-win" : ""}`} style={colors[s].chip}>
-              <b>{teams?.[s]?.abbr || s}</b>
-              <strong>{num(server?.score?.[s] ?? score[s])}</strong>
-              {has(server?.stats?.[s]?.sog) ? <small>SOG {server.stats[s].sog}</small> : null}
-            </div>
-          ))}
-        </div>
-        {stars.length ? (
-          <ol className="st-stars" title={stars[0]?.fromServer ? "Three stars of the game" : "Worked out from this game's events"}>
-            {stars.map((s, i) => (
-              <li key={s.id} className={`st-star is-${i + 1}`} style={{ animationDelay: `${0.25 + i * 0.35}s` }}>
-                <span className="st-star__n">{"★".repeat(i + 1)}</span>
-                <PlayerHeadshot player={s.face} size="md" className="st-star__face" teamColors={{ primary: colors[s.side]?.primary, secondary: colors[s.side]?.secondary }} showFlag={false} />
-                <b>{s.name}</b>
-                <TeamChip side={s.side || "home"} colors={colors} teams={teams} />
-                <small>{s.line}</small>
-              </li>
-            ))}
-          </ol>
-        ) : null}
-        <div className="st-final__box">
-          <StatsTable stats={server?.stats || view.stats} teams={teams} colors={colors} compact />
-        </div>
-        {working ? <p className="st-note">Saving the result and simming the rest of the league's day. This takes a few seconds.</p> : null}
-        <div className="st-final__actions">
-          <button type="button" className="st-btn is-lg" disabled={working || srvStatus === "committed"} onClick={onCommit}>
-            {working ? "Saving result & simming the league…" : srvStatus === "committed" ? "Committed" : "Commit result"}
-          </button>
-          <button type="button" className="st-btn is-ghost" onClick={() => setConfirm("discard")} disabled={working}>
-            Discard &amp; leave
-          </button>
-        </div>
-      </div>
+      <FinalCard
+        decision={fin.decision}
+        score={fs_}
+        sog={{ home: server?.stats?.home?.sog ?? sog.home, away: server?.stats?.away?.sog ?? sog.away }}
+        stats={server?.stats || view.stats}
+        goals={goals}
+        shootout={soTries}
+        stars={stars}
+        teams={teams}
+        colors={colors}
+        winner={fin.winner_side || (num(fs_.home) > num(fs_.away) ? "home" : "away")}
+        userSide={userSide}
+        saveState={saveState}
+        onContinue={() => onExit?.()}
+        onRetry={saveResult}
+      />
     );
-  } else if (intermission || periodCard) {
-    const pc = periodCard;
+  } else if (hold && playbackDone && hold.kind === "shootout") {
+    overlay = <ShootoutPick hold={hold} teams={teams} userSide={userSide} colors={colors} onSend={(ids) => sendCoach("shootout_order", { shooters: ids, go: true })} />;
+  } else if (hold && playbackDone && hold.kind === "kick") {
+    overlay = <KickReview hold={hold} teams={teams} colors={colors} roster={roster} when={hold.when} onDone={() => sendCoach("kick_ruling", {})} />;
+  } else if (hold && playbackDone) {
+    overlay = <ChallengeCard hold={hold} teams={teams} userSide={userSide} colors={colors} roster={roster} score={score} when={hold.when} onAnswer={(go) => {
+          if (go) Object.assign(board.current, { kept: score, at: Date.now() });
+          sendCoach("challenge", { go });
+        }} />;
+  } else if ((intermission || periodCard) && !(drawer === "coach")) {
     overlay = (
-      <div className="st-hold st-pcard">
-        <span className="st-stamp is-big">{pc ? `End of the ${periodName(pc.period)}` : `${periodName(view.clock?.period)} intermission`}</span>
-        {pc ? (
-          <div className="st-pcard__grid">
-            <div className="st-pcard__row">
-              <TeamChip side="away" colors={colors} teams={teams} />
-              <span>Goals</span>
-              <TeamChip side="home" colors={colors} teams={teams} />
-            </div>
-            <div className="st-pcard__row is-num">
-              <b>{pc.goals.away}</b>
-              <span>this period</span>
-              <b>{pc.goals.home}</b>
-            </div>
-            <div className="st-pcard__row is-num">
-              <b>{pc.sog.away}</b>
-              <span>shots on goal</span>
-              <b>{pc.sog.home}</b>
-            </div>
-          </div>
-        ) : null}
-        {pc?.best ? (
-          <p className="st-pcard__best">
-            <small>Play of the period</small>
-            {pc.best}
-          </p>
-        ) : null}
-        {intermission && stars.length ? (
-          <ol className="st-stars is-mini">
-            {stars.map((s, i) => (
-              <li key={s.id} className="st-star">
-                <span className="st-star__n">{"★".repeat(i + 1)}</span>
-                <PlayerHeadshot player={s.face} size="sm" className="st-star__face is-mini" showFlag={false} />
-                <b>{s.name}</b>
-                <small>{s.line}</small>
-              </li>
-            ))}
-          </ol>
-        ) : null}
-        {intermission ? (
-          <>
-            <p>Zamboni's out. Check your lines and tactics, then drop the puck.</p>
-            <button type="button" className="st-btn is-lg" onClick={dropPuck}>
-              Drop the puck
-            </button>
-          </>
-        ) : null}
-      </div>
+      <Intermission
+        period={periodCard?.period || view.clock?.period}
+        score={score}
+        sog={sog}
+        stats={shownStats}
+        goals={goals}
+        stars={stars}
+        teams={teams}
+        colors={colors}
+        roster={roster}
+        rafters={server?.rafters}
+        booth={server?.break_booth?.lines}
+        onSay={sayLine}
+        onHush={booth.hush}
+        onCue={(k) => sfxRef.current(k)}
+        onPlan={() => setDrawer("coach")}
+        onGo={intermission ? dropPuck : () => setPeriodCard(null)}
+      />
     );
   } else if (intro) {
-    const rv = view.crowd?.rivalry;
-    const goalie = (s) => view.on_ice?.[`${s}_goalie`]?.name || null;
-    const rec = (s) => teams?.[s]?.record || (has(teams?.[s]?.wins) ? `${teams[s].wins}-${num(teams[s].losses)}-${num(teams[s].otl)}` : "");
     overlay = (
-      <div className="st-intro">
-        {num(rv?.tier) > 0 ? <span className="st-intro__rival">{rv?.name || "Rivalry night"}</span> : <span className="st-intro__rival is-plain">Tonight</span>}
-        <div className="st-intro__teams">
-          {["away", "home"].map((s, i) => (
-            <React.Fragment key={s}>
-              {i === 1 ? <span className="st-intro__at">at</span> : null}
-              <div className={`st-intro__team is-${s}`} style={colors[s].chip}>
-                <b>{teams?.[s]?.abbr}</b>
-                <span>{teams?.[s]?.name}</span>
-                {rec(s) ? <small>{rec(s)}</small> : null}
-                {goalie(s) ? <em>In goal: {goalie(s)}</em> : null}
-              </div>
-            </React.Fragment>
-          ))}
-        </div>
-        {view.situation?.text ? <p className="st-intro__story">{view.situation.text}</p> : null}
-        <button type="button" className="st-btn is-lg" onClick={endIntro}>
-          Drop the puck
-        </button>
-      </div>
+      <PregameShow
+        data={server?.pregame}
+        teams={teams}
+        colors={colors}
+        roster={roster}
+        userSide={userSide}
+        rivalry={num(view.crowd?.rivalry?.tier) > 0 ? view.crowd.rivalry.name || "Rivalry night" : ""}
+        night={server?.series ? seriesLine(server.series, teams) : (server?.honour_night || []).join(" · ")}
+        held={drawer === "coach"}
+        rafters={server?.rafters}
+        onCue={(k) => sfxRef.current(k)}
+        onSay={sayLine}
+        onMusic={crowdAudio.tape}
+        onDone={endIntro}
+      />
+    );
+  } else if (oddity) {
+    overlay = (
+      <Interlude
+        key={oddity.key}
+        kind={oddity.kind}
+        booth={oddity.booth}
+        teams={teams}
+        colors={colors}
+        roster={roster}
+        rafters={server?.rafters}
+        onCue={(k) => sfxRef.current(k)}
+        onSay={sayLine}
+        onDone={() => {
+          booth.hush();
+          setOddity(null);
+        }}
+      />
     );
   } else if (isPausedView) {
     overlay = (
-      <div className="st-hold is-pause">
-        <span className="st-stamp is-big">Paused</span>
-        <button type="button" className="st-btn is-lg" onClick={togglePause} title="Space">
+      <div className="lg-hold is-pause">
+        <span className="lg-stamp is-big">Paused</span>
+        <button type="button" className="lg-btn is-lg" onClick={togglePause} title="Space">
           Resume
         </button>
       </div>
@@ -4716,18 +4765,18 @@ export default function SimTracker({ sessionId: sessionIdProp, onExit }) {
 
   if (!server) {
     return (
-      <div className="st-root st-root--boot">
-        <div className="st-bootcard">
+      <div className="lg-root lg-root--boot">
+        <div className="lg-bootcard">
           {booting && !err ? (
             <>
-              <span className="st-stamp is-big">Dropping the puck…</span>
+              <span className="lg-stamp is-big">Dropping the puck…</span>
               <p>Building tonight's game.</p>
             </>
           ) : (
             <>
-              <span className="st-stamp is-big">No live game</span>
+              <span className="lg-stamp is-big">No live game</span>
               <p>{err || "The sim didn't return a game."}</p>
-              <button type="button" className="st-btn" onClick={() => onExit?.()}>
+              <button type="button" className="lg-btn" onClick={() => onExit?.()}>
                 Back to calendar
               </button>
             </>
@@ -4738,71 +4787,49 @@ export default function SimTracker({ sessionId: sessionIdProp, onExit }) {
   }
 
   const drawerBody =
-    drawer === "lines" ? (
-      <LinesPanel bench={view.bench || server.bench} colors={colors} onCoach={sendCoach} live={canCoach} />
-    ) : drawer === "tactics" ? (
-      <TacticsPanel coach={coach} live={canCoach} onCoach={sendCoach} list={TACTICS} dflt="balanced" />
-    ) : drawer === "special" ? (
-      <TacticsPanel coach={coach} live={canCoach} onCoach={sendCoach} list={SPECIAL} dflt="passive" />
+    drawer === "coach" ? (
+      <CoachBoard
+        bench={server.bench || view.bench}
+        coach={coach}
+        live={canCoach}
+        onCoach={sendCoach}
+        chip={userSide ? colors[userSide]?.chip : undefined}
+        shootout={<ShooterPicker players={(view.bench || server.bench)?.players || []} order={(coach.shootout_order || []).map(String)} onSet={(ids) => sendCoach("shootout_order", { shooters: ids })} live={canCoach} />}
+        pull={
+          <button type="button" className="lg-btn is-ghost" disabled={coach.goalie_pulled ? !live : !pullLegal} onClick={doPull}>
+            {coach.goalie_pulled ? "Put the goalie back in" : pullArmed ? "Sure? Click again" : "Pull the goalie"}
+          </button>
+        }
+      />
     ) : drawer === "game" ? (
       <GamePanel
-        stats={view.stats}
+        stats={shownStats}
         events={events}
         teams={teams}
         colors={colors}
-        isFinal={isFinal}
-        simToEnd={simToEnd}
-        onSimToEnd={() => setSimToEnd(true)}
-        onLeave={() => setConfirm("leave")}
-        onCommit={onCommit}
-        working={working}
-        languages={languages}
-        lang={lang}
-        onLang={pickLang}
-        compact={compact}
-        onCompact={toggleCompact}
         names={names}
         onNames={setNames}
+        watch={watch}
+        onWatch={setWatch}
+        replaysOn={replaysOn}
+        onReplays={toggleReplays}
+        ice3d={angle === "ice"}
+        onIce3d={toggleAngle}
       />
     ) : null;
 
   const dramaClass = drama ? ` is-drama is-${drama.split("-")[0]}` : "";
   return (
-    <div className={`st-root${dramaClass}${celebration ? " is-goal" : ""}${replay ? " is-replay" : ""}`}>
-      <header className="st-top">
-        <div className="st-top__left">
-          <div className="st-transport" role="group" aria-label="Playback">
-            <span className={`st-live${isFinal ? " is-final" : isPausedView ? " is-paused" : replay ? " is-replay" : ""}`}>
-              <i />
-              {isFinal ? "Final" : isPausedView ? "Paused" : replay ? "Replay" : intermission ? "Int." : "Live"}
-            </span>
-            <button type="button" className={`st-playbtn${held ? " is-paused" : ""}`} onClick={togglePause} disabled={isFinal} title="Pause / resume (Space)" aria-label={held ? "Resume" : "Pause"}>
-              <i />
-            </button>
-            <div className="st-speed" role="radiogroup" aria-label="Playback speed">
-              {SPEEDS.map((s, i) => (
-                <button key={s} type="button" role="radio" aria-checked={speed === s} className={speed === s ? "is-on" : ""} onClick={() => setSpeed(s)} disabled={isFinal} title={`Speed ${s}x (${i + 1})${s >= 4 ? " — replays are skipped" : ""}`}>
-                  {s}x
-                </button>
-              ))}
-            </div>
-            <button
-              type="button"
-              className={`st-pace${paceMode === "real" ? " is-real" : ""}`}
-              onClick={togglePace}
-              title={paceMode === "real" ? "Real-time pace — click for slower broadcast pace" : "Broadcast pace (60%) — click for real time"}
-            >
-              {paceMode === "real" ? "Real time" : "Broadcast"}
-            </button>
-          </div>
-        </div>
+    <div className={`lg-root${dramaClass}${celebration ? " is-goal" : ""}${replay ? " is-replay" : ""}`}>
 
-        <div className="st-top__mid">
+      <main className={`lg-stage${drama ? ` is-${drama.split("-")[0]}` : ""}${angle === "ice" ? " is-3d" : ""}${statsOpen && statsPinned ? " has-an-pinned" : ""}`}>
+        <header className="lg-top">
           <Scorebug
+            momentum={view.momentum}
             teams={teams}
             colors={colors}
             score={isFinal ? server.score || score : score}
-            sog={sog}
+            sog={isFinal && server.stats ? { home: server.stats.home?.sog, away: server.stats.away?.sog } : sog}
             period={period}
             clockText={clockText}
             manpower={manpower}
@@ -4811,22 +4838,180 @@ export default function SimTracker({ sessionId: sessionIdProp, onExit }) {
             intermission={intermission}
             late={late}
             stopped={stopped && !intermission && !isFinal}
+            context={context}
           />
-          <p className="st-situation" aria-live="polite">
-            {situation}
-          </p>
+          {!shootout ? <ChanceBox side={userSide} teams={teams} score={isFinal ? server.score || score : score} xg={xg} last={xg.last} /> : null}
+        </header>
+        <div className="lg-above">
+          {ruling && !overlay ? <WhistleCard stop={ruling} teams={teams} colors={colors} /> : stop && !overlay && !replay ? <WhistleCard stop={stop} teams={teams} colors={colors} /> : <Ribbon tag={overlay ? null : playOn?.mine && !replay ? { key: `mine${playOn.name}`, kind: "mine", text: `Your play: ${playOn.name}` } : tags[0]} />}
+          {shootout && !overlay ? <ShootoutBoard attempts={soTries} teams={teams} colors={colors} /> : null}
         </div>
+        <LiveRink
+          apiRef={rinkApi}
+          mapRef={mapRef}
+          colors={colors}
+          teams={teams}
+          roster={roster}
+          bench={benchIds}
+          names={names}
+          full={fullRink}
+          view={angle === "ice" ? "ice" : null}
+          rafters={server.rafters}
+          mood={num(view.crowd?.level, 0.25)}
+          celebration={shootout ? null : celebration}
+          replay={replay}
+          wipe={overlay ? null : wipe}
+          onSkipReplay={skipReplay}
+          note={overlay ? null : aside}
+          buffering={buffering && !overlay}
+        />
+        {!overlay ? (
+          <div className="lg-mapcell">
+            <canvas ref={mapRef} className="lg-minimap" width="216" height="96" aria-label="Map of the whole rink" />
+          </div>
+        ) : null}
+        <div className="lg-below">
+          <div className="lg-talk">
+            {scorer && !overlay ? null : <PuckCard id={onPuck} loose={puckLoose} roster={roster} colors={colors} teams={teams} />}
+            {scorer && !overlay ? <ScorerCard card={scorer} colors={colors} teams={teams} /> : <Caption line={captionLine} live={captionLive} talking={aiVoice ? ai.speaking : booth.speaking} off={!soundOn || !prefs.voice} onVoice={hearOn} />}
+          </div>
+          <div className="lg-side" aria-live="polite">
+              <OnIceStrip onIce={onIce} roster={roster} colors={colors} teams={teams} analytics={analytics} shiftStart={pb.current.shiftStart} gameSec={gameSec} shapes={shapes} playOn={playOn} />
+          </div>
+        </div>
+        {note && live && !overlay && !replay ? (
+          <div className="lg-popup" aria-live="polite">
+              <NotifCard
+                key={note.id}
+                n={note}
+                onAct={note._alert ? () => alertAction(note._alert) : actNotif}
+                onDismiss={note._alert ? () => dismissAlert(note.id) : dismissNotif}
+                live={live}
+                more={Math.max(0, shownCards.length - 1)}
+              />
+          </div>
+        ) : null}
+        {statsOpen ? (
+          <StatsPanel
+            crew={server.officials}
+            events={events}
+            an={analytics}
+            roster={roster}
+            colors={colors}
+            teams={teams}
+            userSide={userSide}
+            bench={view.bench || server.bench}
+            onIceIds={onIceIds}
+            pinned={statsPinned}
+            onPin={() => setStatsPinned((p) => !p)}
+            onClose={() => setStatsOpen(false)}
+            onCoach={sendCoach}
+            live={canCoach}
+            ozKind={ozKind}
+          />
+        ) : null}
+        {overlay ? <div className="lg-cover">{overlay}</div> : null}
+        {drawer ? (
+          <section className={`lg-drawer is-${drawer}`} aria-label={DOCK_TABS.find((d) => d[0] === drawer)?.[1]}>
+            <button type="button" className="lg-drawer__x lg-btn is-ghost is-sm" onClick={() => setDrawer(null)} title="Close (Esc)">
+              {drawer === "coach" ? "Back to the game" : "Close"}
+            </button>
+            {drawerBody}
+          </section>
+        ) : null}
+      </main>
 
-        <div className="st-top__right">
+      <footer className="lg-dock">
+        <nav className="lg-tabs" aria-label="Coaching">
+          {DOCK_TABS.filter(([k]) => k !== "coach" || !isFinal).map(([k, label, tip]) => (
+            <button key={k} type="button" className={`lg-tab${drawer === k ? " is-on" : ""}`} onClick={() => {
+                if (statsOpen && !statsPinned) setStatsOpen(false);
+                setDrawer((d) => (d === k ? null : k));
+              }} title={tip} aria-expanded={drawer === k}>
+              <TabIcon k={k} />
+              {label}
+            </button>
+          ))}
+          <button type="button" className={`lg-tab${statsOpen ? " is-on" : ""}`} onClick={toggleStats} title="Line, player, team and goalie analytics (S)" aria-expanded={statsOpen}>
+            <TabIcon k="stats" />
+            Stats
+          </button>
+        </nav>
+        {toast ? (
+          <div key={toast.key} className={`lg-ordertoast is-${toast.status}`} aria-live="polite">
+            {toast.text}
+          </div>
+        ) : null}
+          <div className="lg-transport" role="group" aria-label="Playback">
+            <span className={`lg-live${isFinal ? " is-final" : isPausedView ? " is-paused" : replay ? " is-replay" : ""}`}>
+              <i />
+              {isFinal ? "Final" : isPausedView ? "Paused" : replay ? "Replay" : intermission ? "Int." : "Live"}
+            </span>
+            <button type="button" className={`lg-playbtn${held ? " is-paused" : ""}`} onClick={togglePause} disabled={isFinal} title="Pause / resume (Space)" aria-label={held ? "Resume" : "Pause"}>
+              <i />
+            </button>
+            <div className="lg-speed" role="radiogroup" aria-label="Playback speed">
+              {SPEEDS.map((s, i) => (
+                <button key={s} type="button" role="radio" aria-checked={speed === s} className={speed === s ? "is-on" : ""} onClick={() => setSpeed(s)} disabled={isFinal} title={`${s < 1 ? "Slow motion, for studying a play" : s === 1 ? "True speed" : "Fast-forward"} (${i})`}>
+                  {speedName(s)}
+                </button>
+              ))}
+            </div>
+            <select className="lg-select lg-watch" value={watch} onChange={(e) => setWatch(e.target.value)} disabled={isFinal} aria-label="How much of the game to show" title={`${WATCH_MODES.find((m) => m[0] === watch)?.[2]} (B)`}>
+              {WATCH_MODES.map(([k, l]) => (
+                <option key={k} value={k}>
+                  {l}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="lg-views" role="radiogroup" aria-label="Camera">
+            {[["tv", "TV", "The broadcast camera, fixed above the boards"], ["ice", "3D", "The big 3D rink: drag to go all the way round (I)"], ["full", "Rink", "The whole sheet at once (F)"]].map(([k, l, tip]) => {
+              const now = angle === "ice" ? "ice" : fullRink ? "full" : "tv";
+              return (
+                <button key={k} type="button" role="radio" aria-checked={now === k} className={now === k ? "is-on" : ""} title={tip} onClick={() => pickView(k)}>
+                  {l}
+                </button>
+              );
+            })}
+          </div>
+        <div className="lg-calls" hidden={isFinal}>
+          <button type="button" className="lg-call" disabled={serverFinal || simToEnd} onClick={() => setConfirm("sim")} title="Play the rest without watching">
+            <b>{simToEnd ? "Simming…" : "Sim to end"}</b>
+            <small>skip to the final</small>
+          </button>
+          <button type="button" className={`lg-call${coach.timeout_used ? " is-used" : ""}`} disabled={!live || !!coach.timeout_used} onClick={doTimeout} title={coach.timeout_used ? "Timeout already used" : "Call your one timeout (T)"}>
+            <b>{coach.timeout_used ? "Timeout used" : "Timeout"}</b>
+            <small>{coach.timeout_used ? "one per game" : "T"}</small>
+          </button>
+          {coach.goalie_pulled ? (
+            <button type="button" className="lg-call is-hot" disabled={!live} onClick={doPull} title="Put the goalie back in (G)">
+              <b>Recall goalie</b>
+              <small>net is empty</small>
+            </button>
+          ) : (
+            <button
+              type="button"
+              className={`lg-call${pullArmed ? " is-armed" : ""}`}
+              disabled={!pullLegal}
+              onClick={doPull}
+              title={shorthanded ? "Not while you are short a man" : pullArmed ? "Click again to confirm" : "Extra attacker, empty net (G, press twice)"}
+            >
+              <b>{pullArmed ? "Confirm pull?" : "Pull goalie"}</b>
+              <small>{pullArmed ? "click again" : shorthanded ? "not shorthanded" : "G ×2"}</small>
+            </button>
+          )}
+        </div>
+        <div className="lg-desk">
           {!soundOn ? (
-            <button type="button" className="st-btn st-soundon" onClick={turnSoundOn} title="Turn on crowd and commentary (M)">
+            <button type="button" className="lg-btn lg-soundon" onClick={turnSoundOn} title="Turn on crowd and commentary (M)">
               Sound on
             </button>
           ) : (
-            <div className="st-soundwrap">
+            <div className="lg-soundwrap">
               <button
                 type="button"
-                className={`st-voice${neural ? " is-neural" : " is-browser"}${booth.speaking ? " is-speaking" : ""}${prefs.voice ? "" : " is-muted"}`}
+                className={`lg-voice${neural ? " is-neural" : " is-browser"}${(aiVoice ? ai.speaking : booth.speaking) ? " is-speaking" : ""}${prefs.voice ? "" : " is-muted"}`}
                 onClick={() => setSoundMenu((v) => !v)}
                 title={neural ? "Natural neural voices from the local voice worker" : "Sound and commentary settings"}
               >
@@ -4836,20 +5021,50 @@ export default function SimTracker({ sessionId: sessionIdProp, onExit }) {
                 </span>
               </button>
               {soundMenu ? (
-                <div className="st-pop">
-                  <label className="st-check">
+                <div className="lg-pop">
+                  <p className={`lg-boothstate${neural ? " is-ok" : ""}`}>
+                    <b>{neural ? "Announcers ready" : aiVoice ? "AI booth" : ttsStatus?.worker === "up" ? "Announcers loading" : "Natural voices are off"}</b>
+                    {neural ? "No sound? Check that Windows itself is not muted." : aiVoice ? ai.status : ttsStatus?.worker === "up" ? "The first lines take a few seconds." : "Run backend/start_tts.ps1 once."}
+                  </p>
+                  <label className="lg-check">
+                    <input type="checkbox" checked={prefs.voice} onChange={() => updatePrefs({ voice: !prefs.voice })} /> Announcers
+                  </label>
+                  <label className="lg-field">
+                    <span>Announcer volume {Math.round(prefs.voiceVolume * 100)}%</span>
+                    <input className="lg-vol" type="range" min="0" max="1" step="0.05" value={prefs.voiceVolume} onChange={(e) => updatePrefs({ voiceVolume: Number(e.target.value) })} />
+                  </label>
+                  {!aiVoice && neural && ttsStatus.choices?.length
+                    ? [["pbp", "Play-by-play voice"], ["color", "Co-host voice"]].map(([seat, label]) => (
+                        <label className="lg-field" key={seat}>
+                          <span>{label}</span>
+                          <select className="lg-select" value={ttsStatus.voices?.en?.[seat] || ""} onChange={(e) => liveTtsVoices({ [seat]: e.target.value }).then(setTtsStatus).catch(() => {})}>
+                            {ttsStatus.choices.map((c) => (
+                              <option key={c.id} value={c.id} disabled={c.id === ttsStatus.voices?.en?.[seat === "pbp" ? "color" : "pbp"]}>
+                                {c.label}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      ))
+                    : null}
+                  {neural ? (
+                    <button type="button" className="lg-btn is-sm" onClick={hearVoice}>
+                      Test the voice
+                    </button>
+                  ) : null}
+                  {heard ? <p className="lg-pop__note" role="status">{heard}</p> : null}
+                  <label className="lg-check">
                     <input type="checkbox" checked={prefs.crowd} onChange={() => updatePrefs({ crowd: !prefs.crowd })} /> Crowd &amp; rink sounds
                   </label>
-                  <label className="st-check">
-                    <input type="checkbox" checked={prefs.voice} onChange={() => updatePrefs({ voice: !prefs.voice })} /> Commentary
+                  <label className="lg-field">
+                    <span>Crowd volume {Math.round(prefs.volume * 100)}%</span>
+                    <input className="lg-vol" type="range" min="0" max="1" step="0.05" value={prefs.volume} onChange={(e) => updatePrefs({ volume: Number(e.target.value) })} />
                   </label>
-                  <label className="st-field">
-                    <span>Volume</span>
-                    <input className="st-vol" type="range" min="0" max="1" step="0.05" value={prefs.volume} onChange={(e) => updatePrefs({ volume: Number(e.target.value) })} />
-                  </label>
-                  <label className="st-field">
+                  <details className="lg-more">
+                    <summary>Language and other voices</summary>
+                  <label className="lg-field">
                     <span>Language</span>
-                    <select className="st-select" value={lang} onChange={(e) => pickLang(e.target.value)}>
+                    <select className="lg-select" value={lang} onChange={(e) => pickLang(e.target.value)}>
                       {languages.map((l) => (
                         <option key={l.code} value={l.code}>
                           {l.label}
@@ -4857,14 +5072,19 @@ export default function SimTracker({ sessionId: sessionIdProp, onExit }) {
                       ))}
                     </select>
                   </label>
-                  <p className="st-pop__note">
-                    {neural ? `Neural voices (${engineName}) are on. If a clip is late, that line falls back to the browser voice below.` : "The browser voice below reads the commentary."}
+                  <p className="lg-pop__note">
+                    {aiVoice ? "The AI booth generates its own play-by-play." : neural ? "Two announcers, made on this computer. A new choice is heard from the next line on." : "The browser voice below reads the commentary. Run backend/start_tts.ps1 once for natural voices."}
                   </p>
-                  {BROWSER_VOICE && booth.choices && booth.choices.length ? (
+                  <p className="lg-pop__note">AI broadcast · Paid OpenAI Realtime. Sends selected player names and play details. AI-generated voice, no microphone.</p>
+                  <label className="lg-check">
+                    <input type="checkbox" checked={aiVoice} onChange={e=>{setAiVoice(e.target.checked);if(e.target.checked)updatePrefs({voice:true});}}/> Generate live commentary
+                  </label>
+                  {aiVoice && <p className="lg-pop__note" role="status">{ai.status || "Commentary off"}</p>}
+                  {!aiVoice && !neural && BROWSER_VOICE && booth.choices && booth.choices.length ? (
                     <>
-                      <label className="st-field">
+                      <label className="lg-field">
                         <span>Browser play-by-play voice</span>
-                        <select className="st-select" value={booth.pbpName} onChange={(e) => booth.setPbpPick(e.target.value)}>
+                        <select className="lg-select" value={booth.pbpName} onChange={(e) => booth.setPbpPick(e.target.value)}>
                           {booth.choices.map((c) => (
                             <option key={c.name} value={c.name}>
                               {c.natural ? "★ " : ""}
@@ -4873,9 +5093,9 @@ export default function SimTracker({ sessionId: sessionIdProp, onExit }) {
                           ))}
                         </select>
                       </label>
-                      <label className="st-field">
+                      <label className="lg-field">
                         <span>Browser analyst voice</span>
-                        <select className="st-select" value={booth.colorName || "__same__"} onChange={(e) => booth.setColorPick(e.target.value)}>
+                        <select className="lg-select" value={booth.colorName || "__same__"} onChange={(e) => booth.setColorPick(e.target.value)}>
                           <option value="__same__">Same voice, lower pitch</option>
                           {booth.choices
                             .filter((c) => c.name !== booth.pbpName)
@@ -4887,27 +5107,28 @@ export default function SimTracker({ sessionId: sessionIdProp, onExit }) {
                             ))}
                         </select>
                       </label>
-                      <label className="st-field">
+                      <label className="lg-field">
                         <span>Voice speed {Math.round(booth.rateMul * 100)}%</span>
                         <input type="range" min="0.8" max="1.5" step="0.05" value={booth.rateMul} onChange={(e) => booth.setRateMul(e.target.value)} />
                       </label>
                     </>
                   ) : null}
-                  <p className="st-pop__note">
+                  <p className="lg-pop__note" hidden={!!neural}>
                     ★ = natural-sounding browser voice.
                     {!booth.hasNatural ? " Only robotic browser voices found — Microsoft Edge has free natural ones (Aria, Guy, Jenny)." : ""}
                     {booth.stalls ? ` Speech engine stalled ${booth.stalls}× and was restarted.` : ""}
                   </p>
-                  {booth.status === "novoice" ? <p className="st-pop__note">Add a {langLabel} voice in Windows: Settings → Time &amp; language → Speech → Add voices.</p> : null}
-                  <button type="button" className="st-btn is-ghost is-sm" onClick={() => setSoundOn(false)}>
+                  {booth.status === "novoice" ? <p className="lg-pop__note">Add a {langLabel} voice in Windows: Settings → Time &amp; language → Speech → Add voices.</p> : null}
+                  </details>
+                  <button type="button" className="lg-btn is-ghost is-sm" onClick={toggleSound}>
                     Mute all (M)
                   </button>
                 </div>
               ) : null}
             </div>
           )}
-          <div className="st-bellwrap">
-            <button type="button" className={`st-bell${unread ? " has-unread" : ""}${logOpen ? " is-on" : ""}`} onClick={toggleLog} title="Coaching log (N)" aria-label={`Coaching log, ${unread} unread`}>
+          <div className="lg-bellwrap">
+            <button type="button" className={`lg-bell${unread ? " has-unread" : ""}${logOpen ? " is-on" : ""}`} onClick={toggleLog} title="Coaching log (N)" aria-label={`Coaching log, ${unread} unread`}>
               <svg viewBox="0 0 20 20" aria-hidden="true">
                 <path d="M10 2.5c-3 0-5 2.3-5 5.2v3.6L3.4 14h13.2L15 11.3V7.7c0-2.9-2-5.2-5-5.2zM8 15.5a2 2 0 0 0 4 0" />
               </svg>
@@ -4926,162 +5147,49 @@ export default function SimTracker({ sessionId: sessionIdProp, onExit }) {
               />
             ) : null}
           </div>
-          <button type="button" className="st-help-btn" onClick={() => setHelp(true)} title="How this screen works (H)" aria-label="Help">
+          <button type="button" className="lg-help-btn" onClick={() => setHelp(true)} title="How this screen works (H)" aria-label="Help">
             ?
           </button>
-        </div>
-      </header>
-
-      <main className={`st-stage${drama ? ` is-${drama.split("-")[0]}` : ""}${statsOpen && statsPinned ? " has-an-pinned" : ""}`}>
-        <Crowd crowd={view.crowd} colors={colors} drama={drama ? drama.split("-")[0] : null} goal={!!celebration} chant={replay ? null : chant} />
-        <Rink
-          apiRef={rinkApi}
-          onIce={onIce}
-          roster={roster}
-          colors={colors}
-          teams={teams}
-          period={period}
-          shots={shots}
-          headPt={headPt}
-          celebration={celebration}
-          saveFlash={saveFlash}
-          drama={drama}
-          dramaText={banner || dramaText}
-          alert={live && !overlay && !replay && !hasNotifFeed ? alert : null}
-          onAlertAction={alertAction}
-          onAlertDismiss={dismissAlert}
-          tracking={hasTracking}
-          buffering={buffering && !overlay}
-          stop={stop}
-          faceoff={faceoff}
-          foWin={foWin}
-          danger={danger}
-          hit={hit}
-          delayed={delayed}
-          statPop={replay ? null : statPop}
-          replay={replay}
-          onSkipReplay={skipReplay}
-          boxed={boxed}
-          scale={compact ? 0.85 : 1}
-          names={names}
-          strip={<OnIceStrip onIce={onIce} roster={roster} colors={colors} teams={teams} analytics={analytics} shiftStart={pb.current.shiftStart} gameSec={gameSec} />}
-        />
-        <Caption line={captionLine} live={captionLive} />
-        <Momentum momentum={view.momentum} colors={colors} teams={teams} />
-        {scorer && !overlay ? <ScorerCard card={scorer} colors={colors} teams={teams} /> : null}
-        {cards.length && !overlay ? (
-          <div className="st-nstack" aria-live="polite">
-            {cards
-              .map((id) => notifById.get(id))
-              .filter((n) => n && statusOf(n) === "new")
-              .map((n) => (
-                <NotifCard key={n.id} n={n} onAct={actNotif} onDismiss={dismissNotif} live={live} />
-              ))}
-          </div>
-        ) : null}
-        {statsOpen ? (
-          <StatsPanel
-            an={analytics}
-            roster={roster}
-            colors={colors}
-            teams={teams}
-            userSide={userSide}
-            bench={view.bench || server.bench}
-            onIceIds={onIceIds}
-            pinned={statsPinned}
-            onPin={() => setStatsPinned((p) => !p)}
-            onClose={() => setStatsOpen(false)}
-            onCoach={sendCoach}
-            live={canCoach}
-            ozKind={ozKind}
-          />
-        ) : null}
-        {overlay ? <div className="st-cover">{overlay}</div> : null}
-        {drawer ? (
-          <section className={`st-drawer is-${drawer}`} aria-label={DOCK_TABS.find((d) => d[0] === drawer)?.[1]}>
-            <button type="button" className="st-drawer__x st-btn is-ghost is-sm" onClick={() => setDrawer(null)} title="Close (Esc)">
-              Close
-            </button>
-            {drawerBody}
-          </section>
-        ) : null}
-      </main>
-
-      <footer className="st-dock">
-        <nav className="st-tabs" aria-label="Coaching">
-          {DOCK_TABS.map(([k, label, tip]) => (
-            <button key={k} type="button" className={`st-tab${drawer === k ? " is-on" : ""}`} onClick={() => {
-                if (statsOpen && !statsPinned) setStatsOpen(false);
-                setDrawer((d) => (d === k ? null : k));
-              }} title={tip} aria-expanded={drawer === k}>
-              <TabIcon k={k} />
-              {label}
-              {k === "special" && (mpState === "PP" || mpState === "SH") ? <em className="st-tab__dot" /> : null}
-            </button>
-          ))}
-          <button type="button" className={`st-tab${statsOpen ? " is-on" : ""}`} onClick={toggleStats} title="Line, player, team and goalie analytics (S)" aria-expanded={statsOpen}>
-            <TabIcon k="stats" />
-            Stats
-          </button>
-        </nav>
-        {toast ? (
-          <div key={toast.key} className={`st-ordertoast is-${toast.status}`} aria-live="polite">
-            {toast.text}
-          </div>
-        ) : null}
-        <div className="st-calls">
-          <button type="button" className={`st-call${coach.timeout_used ? " is-used" : ""}`} disabled={!live || !!coach.timeout_used} onClick={doTimeout} title={coach.timeout_used ? "Timeout already used" : "Call your one timeout (T)"}>
-            <b>{coach.timeout_used ? "Timeout used" : "Timeout"}</b>
-            <small>{coach.timeout_used ? "one per game" : "T"}</small>
-          </button>
-          {coach.goalie_pulled ? (
-            <button type="button" className="st-call is-hot" disabled={!live} onClick={doPull} title="Put the goalie back in (G)">
-              <b>Recall goalie</b>
-              <small>net is empty</small>
-            </button>
-          ) : (
-            <button
-              type="button"
-              className={`st-call${pullArmed ? " is-armed" : ""}`}
-              disabled={!pullLegal}
-              onClick={doPull}
-              title={mpState !== "EV" ? "Only at even strength" : pullArmed ? "Click again to confirm" : "Extra attacker, empty net (G, press twice)"}
-            >
-              <b>{pullArmed ? "Confirm pull?" : "Pull goalie"}</b>
-              <small>{pullArmed ? "click again" : mpState !== "EV" ? "even strength only" : "G ×2"}</small>
-            </button>
-          )}
         </div>
       </footer>
 
       {help ? <Help colors={colors} teams={teams} onClose={() => setHelp(false)} /> : null}
 
       {confirm ? (
-        <div className="st-modal" role="dialog" aria-modal="true">
-          <div className="st-confirm">
-            <span className="st-stamp is-big">{confirm === "discard" ? "Discard result?" : "Leave the game?"}</span>
-            <p>
-              {confirm === "discard"
-                ? "This live result won't be saved. The night gets fast-simmed when you advance."
-                : "You'll walk out of the rink. The rest of tonight's game gets fast-simmed when you advance."}
-            </p>
-            <div className="st-confirm__row">
-              <button type="button" className="st-btn" onClick={() => setConfirm(null)} disabled={working}>
+        <div className="lg-modal" role="dialog" aria-modal="true">
+          <div className="lg-confirm">
+            <h2>Sim to the end?</h2>
+            <p>The rest of the game is played without you watching. The score so far stays, and you cannot coach after this.</p>
+            <div className="lg-confirm__row">
+              <button type="button" className="lg-btn is-ghost" onClick={() => setConfirm(null)}>
                 Keep watching
               </button>
-              <button type="button" className="st-btn is-ghost" onClick={onLeave} disabled={working}>
-                {working ? "Leaving…" : confirm === "discard" ? "Discard & leave" : "Leave game"}
+              <button
+                type="button"
+                className="lg-btn"
+                onClick={() => {
+                  setConfirm(null);
+                  setIntro(false);
+                  setDrawer(null);
+                  setPeriodCard(null);
+                  setSimToEnd(true);
+                  if (held) togglePause();
+                  else if (serverInt) dropPuck();
+                }}
+              >
+                Sim to end
               </button>
             </div>
           </div>
         </div>
       ) : null}
 
+      {coach.argue && !overlay && pb.current.head >= num(coach.argue.pt) - 0.2 && pb.current.head < num(coach.argue.until) ? <ArgueBar card={coach.argue} onArgue={() => sendCoach("argue", {})} /> : null}
       {err ? (
-        <div className="st-toast" role="alert">
+        <div className="lg-toast" role="alert">
           <b>!</b>
           <span>{err}</span>
-          <button type="button" className="st-btn is-ghost is-sm" onClick={() => setErr("")}>
+          <button type="button" className="lg-btn is-ghost is-sm" onClick={() => setErr("")}>
             OK
           </button>
         </div>

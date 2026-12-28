@@ -71,12 +71,20 @@ PHILOSOPHIES = {
     "flexibility": "Prioritize flexibility and future assets",
 }
 
-CREST_SHAPES = ("shield", "circle", "oval", "hexagon", "diamond", "banner", "roundel")
-CREST_SYMBOLS = ("none", "star", "crown", "puck", "sticks", "maple", "bolt", "peak", "wave", "wolf", "bear", "bird", "anchor")
+CREST_SHAPES = ("shield", "circle", "oval", "hexagon", "diamond", "banner", "roundel", "pennant", "star", "octagon", "arch", "chevron", "puck",
+                "heater", "french", "scutum", "ticket")
+CREST_SYMBOLS = ("none", "star", "crown", "puck", "sticks", "maple", "bolt", "peak", "wave", "wolf", "bear", "bird", "anchor",
+                 "laurel", "wings", "flame", "skate", "trophy", "stars3")
 JERSEY_STRIPES = ("none", "single", "double", "triple", "heritage", "split")
 NUMBER_FONTS = ("block", "athletic", "serif", "rounded", "condensed")
+# Logo maker lettering (numbers on jerseys keep the five above).
+CREST_FONTS = NUMBER_FONTS + ("cartoon", "script", "slab", "pixel", "stencil", "impact", "gothic")
+CREST_KINDS = ("shape", "symbol", "text", "stripe", "icon", "arc", "poly", "path", "ribbon")
+TEXT_WARPS = ("none", "arch", "valley", "bulge", "pinch", "wave", "rise", "flag")
+CREST_BLENDS = ("normal", "multiply", "screen", "overlay", "soft-light")
+MAX_CREST_LAYERS = 24
 NAMEPLATES = ("arched", "straight", "vertical-arch")
-COLLARS = ("v-neck", "lace", "crew", "laced-v")
+COLLARS = ("v-neck", "lace", "crew", "laced-v", "bib", "wishbone", "mock")
 
 # Milestones checked only at season finalization, only for players who played that season.
 _CAREER_MILESTONES = (("gp", (500, 1000, 1500)), ("pts", (500, 1000, 1500)), ("g", (300, 500, 700)), ("a", (500, 1000)))
@@ -404,6 +412,9 @@ def archive_legacy_stage(session: Any, stage: str, season_year: Optional[int] = 
             _stage_rollover(session, lg, row, sy)
         else:
             return row
+        if stage in ("cup", "retirements", "rollover"):
+            from services.legacy_living import close_stage
+            close_stage(session, lg, sy, stage, row)
         if stage == "rollover":
             row["complete"] = True
             row["finalized_at"] = _now_iso()
@@ -854,6 +865,7 @@ def _draft_class(session: Any, sy: int) -> List[Dict[str, Any]]:
         pid = r.get("prospect_id") or r.get("player_id") or r.get("id")
         p = idx.get(str(pid)) if pid else None
         out.append({"season": sy, "draft_year": _i(r.get("draft_year")) or sy + 1,
+                    "original_team_id": str(r.get("original_team_id") or r.get("original_owner_team_id") or r.get("original_owner_team_id") or r.get("original_owner_id") or ""),
                     "overall": _i(r.get("overall_pick") or r.get("overall")) or None,
                     "round": _i(r.get("round")) or None, "team_id": str(r.get("team_id") or r.get("drafting_team_id") or ""),
                     "player_id": str(pid) if pid else None,
@@ -927,7 +939,7 @@ def _archive_retirements(session: Any, lg: Dict[str, Any], sy: int) -> None:
                                 "overall": r.get("overall")}
             _record_event(lg, "retirement", sy, (pid,), player_ids=[pid], team_ids=[str(r.get("team_id") or "")],
                           payload={"name": pr["name"], "final_team": r.get("final_team")})
-        _evaluate_hof(lg, pid, sy)
+
 
 
 def _archive_h2h(session: Any, lg: Dict[str, Any], series: List[Dict[str, Any]], champ: Optional[str], sy: int, which: str = "both") -> None:
@@ -1059,6 +1071,8 @@ def _team_name_at(session: Any, lg: Dict[str, Any], tid: str, version: Optional[
 
 def _event_headline(session: Any, lg: Dict[str, Any], ev: Dict[str, Any]) -> str:
     p = ev.get("payload") or {}
+    if p.get("headline"):
+        return p["headline"]
     t = ev.get("type")
     tid0 = (ev.get("team_ids") or [""])[0]
     team = ((ev.get("team_names_then") or {}).get(tid0) or "") if tid0 else ""
@@ -1517,6 +1531,10 @@ def leadership_evidence(p: Any, tid: str, lg: Dict[str, Any]) -> Dict[str, Any]:
     pr = lg["players"].get(_pid(p)) or {}
     tenure = [s for s in pr.get("seasons") or [] if s.get("team_id") == tid and s.get("source") == "simulated"]
     ev["Seasons with club (in save)"] = len(tenure)
+    farm = lg.get("farm_leaders", {}).get(_pid(p)) or []
+    if farm:
+        ev["Letters worn in the AHL"] = len(farm)
+        ev["AHL captaincies"] = sum(1 for x in farm if x.get("letter") == "C")
     ident = getattr(p, "identity", None)
     age = getattr(ident, "age", None) or getattr(p, "age", None)
     if age:
@@ -1532,6 +1550,8 @@ def _leadership_score(ev: Dict[str, Any]) -> Optional[float]:
         return None
     base = sum(v * w for v, w in have) / sum(w for _, w in have)
     base += min(6, 1.5 * ev.get("Seasons with club (in save)", 0))
+    # Wore the C (2 each) or an A (1 each) on the farm: up to +4.
+    base += min(4.0, 2.0 * ev.get("AHL captaincies", 0) + 1.0 * (ev.get("Letters worn in the AHL", 0) - ev.get("AHL captaincies", 0)))
     age = ev.get("Age")
     if age and age < 23:
         base -= 4
@@ -1590,11 +1610,14 @@ def appoint_captaincy(session: Any, tid: str, captain_id: Optional[str], alterna
     iso = _today_iso(session)
     tenures = lg["captaincy"].setdefault(tid, [])
     want = {"C": [str(captain_id)] if captain_id else [], "A": alternate_ids}
+    ended_roles: List[Tuple[str, str]] = []
+    started_roles: List[Tuple[str, str]] = []
     for t in tenures:
         if t.get("end_season") or t.get("end_iso"):
             continue
         if t["player_id"] not in want.get(t["role"], []):
             t["end_season"], t["end_iso"], t["end_reason"] = sy, iso, "Replaced" if t["role"] == "C" else "Changed"
+            ended_roles.append((str(t["player_id"]), str(t["role"])))
             p = roster.get(t["player_id"])
             if p is not None:
                 _set_flags(p, None)
@@ -1609,10 +1632,21 @@ def appoint_captaincy(session: Any, tid: str, captain_id: Optional[str], alterna
             tenures.append({"player_id": pid, "name": _pname(roster[pid]), "role": role, "start_season": sy, "start_iso": iso,
                             "end_season": None, "end_iso": None, "end_reason": None, "reason": reason, "source": source})
             _set_flags(roster[pid], role)
+            started_roles.append((pid, role))
             if role == "C":
                 _record_event(lg, "captaincy_start", sy, (tid, pid, iso), team_ids=[tid], player_ids=[pid],
                               payload={"name": _pname(roster[pid]), "source": source}, iso=iso)
-    return current_captains(session, tid)
+    try:
+        setattr(team, "captain_id", str(captain_id or ""))
+    except Exception:
+        log.debug("captain_id stamp skipped", exc_info=True)
+    out = current_captains(session, tid)
+    try:
+        out["effects"] = captaincy_change_effects(session, tid, ended_roles, started_roles, source)
+    except Exception:
+        log.debug("captaincy effects skipped", exc_info=True)
+        out["effects"] = []
+    return out
 
 
 def _today_iso(session: Any) -> Optional[str]:
@@ -1642,6 +1676,8 @@ def reconcile_captaincy(session: Any, *, season: Optional[int] = None, appoint_c
             p = idx.get(t["player_id"])
             reason = "Retired" if p is None or getattr(p, "retired", False) else "Left the club"
             t["end_season"], t["end_iso"], t["end_reason"] = sy, iso, reason
+            if t["role"] == "C" and reason == "Left the club":
+                _captain_departure(session, team, tid, t, uid)
             if t["role"] == "C":
                 _record_event(lg, "captaincy_end", sy, (tid, t["player_id"], t["start_iso"]), team_ids=[tid], player_ids=[t["player_id"]],
                               payload={"name": t.get("name"), "reason": reason.lower()}, iso=iso)
@@ -1681,30 +1717,82 @@ def validate_identity(ident: Dict[str, Any]) -> Tuple[Dict[str, Any], List[str]]
         errs.append("primary and secondary colours are too close to read apart (contrast under 1.6:1)")
     crest = ident.get("crest") or {}
     layers = crest.get("layers") if isinstance(crest.get("layers"), list) else []
-    if not 1 <= len(layers) <= 16:
-        errs.append("crest: 1 to 16 layers")
+    if not 1 <= len(layers) <= MAX_CREST_LAYERS:
+        errs.append(f"crest: 1 to {MAX_CREST_LAYERS} layers")
     clean_layers = []
-    for i, L in enumerate(layers[:16]):
+    for i, L in enumerate(layers[:MAX_CREST_LAYERS]):
         if not isinstance(L, dict):
             errs.append(f"crest layer {i}: not an object")
             continue
         kind = L.get("kind")
-        if kind not in ("shape", "symbol", "text", "stripe"):
-            errs.append(f"crest layer {i}: kind must be shape, symbol, text or stripe")
+        if kind not in CREST_KINDS:
+            errs.append(f"crest layer {i}: kind must be one of {', '.join(CREST_KINDS)}")
         cl = {"id": str(L.get("id") or f"l{i}")[:24], "kind": kind, "visible": bool(L.get("visible", True))}
         if kind == "shape":
             cl["shape"] = L.get("shape") if L.get("shape") in CREST_SHAPES else "shield"
         if kind == "symbol":
             cl["symbol"] = L.get("symbol") if L.get("symbol") in CREST_SYMBOLS else "star"
         if kind == "text":
-            cl["text"] = re.sub(r"[^A-Za-z0-9 .&'-]", "", str(L.get("text") or ""))[:6]
-            cl["font"] = L.get("font") if L.get("font") in NUMBER_FONTS else "block"
+            cl["text"] = re.sub(r"[^A-Za-z0-9 .&'!#-]", "", str(L.get("text") or ""))[:14]
+            cl["font"] = L.get("font") if L.get("font") in CREST_FONTS else "block"
+            cl["warp"] = L.get("warp") if L.get("warp") in TEXT_WARPS else "none"
+            cl.update(_crest_nums(L, (("size", 0, 120, 0), ("bend", -60, 60, 30))))
+            lc = L.get("letter_colors")
+            if isinstance(lc, list) and any(isinstance(c, str) and _HEX.match(c) for c in lc):
+                cl["letter_colors"] = [c.upper() if isinstance(c, str) and _HEX.match(c) else None for c in lc[:14]]
+        if kind == "icon":
+            ic = clean_icon(L)
+            if ic is None:
+                errs.append(f"crest layer {i}: icon has no usable path data")
+                ic = {"icon": "", "vb": [0, 0, 24, 24], "paths": ["M0 0Z"]}
+            cl.update(ic)
+        if kind == "arc":
+            # Ring lettering ("OTTAWA \u2022 EST 2026") around the top or bottom of the crest.
+            cl["text"] = re.sub(r"[^A-Za-z0-9 .&'\u2022-]", "", str(L.get("text") or ""))[:24]
+            cl["font"] = L.get("font") if L.get("font") in CREST_FONTS else "block"
+            cl["arc"] = "bottom" if L.get("arc") == "bottom" else "top"
+            for nk, lo, hi, d in (("radius", 30, 96, 70), ("size", 8, 30, 16)):
+                try:
+                    cl[nk] = max(lo, min(hi, float(L.get(nk, d))))
+                except (TypeError, ValueError):
+                    cl[nk] = d
+        if kind == "poly":
+            cl.update(_crest_nums(L, (("sides", 3, 12, 5), ("inner", 0.15, 1, 1))))
+            cl["sides"] = int(round(cl["sides"]))
+        if kind == "stripe" and L.get("thick") is not None:
+            cl.update(_crest_nums(L, (("thick", 2, 80, 18),)))
+        if kind == "path":
+            nodes = []
+            for n in (L.get("nodes") if isinstance(L.get("nodes"), list) else [])[:64]:
+                if not isinstance(n, (list, tuple)) or len(n) < 2:
+                    continue
+                try:
+                    vals = [max(-200.0, min(200.0, float(v))) for v in list(n)[:6]]
+                except (TypeError, ValueError):
+                    continue
+                nodes.append([round(v, 2) for v in vals + [0.0] * (6 - len(vals))])
+            if len(nodes) < 2:
+                errs.append(f"crest layer {i}: a drawing needs at least 2 points")
+            cl["nodes"] = nodes
+            cl["closed"] = bool(L.get("closed", True))
+            cl["mirror"] = bool(L.get("mirror", False))
+        if kind == "ribbon":
+            cl["text"] = re.sub(r"[^A-Za-z0-9 .&'!#\u2022-]", "", str(L.get("text") or ""))[:24]
+            cl["font"] = L.get("font") if L.get("font") in CREST_FONTS else "block"
+            cl["style"] = "flat" if L.get("style") == "flat" else "swallow"
+            cl.update(_crest_nums(L, (("width", 60, 200, 150), ("height", 14, 50, 30), ("bend", -40, 40, 10), ("size", 8, 28, 16))))
+            for ck in ("text_color", "tail"):
+                v = str(L.get(ck) or "none")
+                cl[ck] = v.upper() if _HEX.match(v) else "none"
+        if kind in ("arc", "ribbon", "text") and L.get("spacing") is not None:
+            cl.update(_crest_nums(L, (("spacing", -6, 20, 0),)))
+        cl.update(_crest_finish(L))
         for ck in ("fill", "stroke"):
             v = str(L.get(ck) or "none")
             if v != "none" and not _HEX.match(v):
                 errs.append(f"crest layer {i}: {ck} must be #RRGGBB or none")
             cl[ck] = v.upper() if v != "none" else "none"
-        for nk, lo, hi in (("x", -60, 60), ("y", -60, 60), ("scale", 0.1, 2.5), ("rotation", -180, 180), ("stroke_width", 0, 14)):
+        for nk, lo, hi in (("x", -60, 60), ("y", -60, 60), ("scale", 0.05, 3), ("rotation", -180, 180), ("stroke_width", 0, 14)):
             try:
                 cl[nk] = max(lo, min(hi, float(L.get(nk, 0 if nk != "scale" else 1))))
             except (TypeError, ValueError):
@@ -1737,7 +1825,25 @@ def validate_identity(ident: Dict[str, Any]) -> Tuple[Dict[str, Any], List[str]]
         cu["vintage"] = bool(u.get("vintage", kind in ("heritage_classic", "winter_classic")))
         cu["front_text"] = str(u.get("front_text") or "")[:14]
         cu["captain_letter"] = bool(u.get("captain_letter", True))
-        for nk, lo, hi, d in (("crest_scale", 0.5, 1.5, 1.0), ("crest_y", -0.3, 0.3, 0.0), ("fabric_roughness", 0.3, 1.0, 0.78)):
+        cu["pattern"] = u.get("pattern") if u.get("pattern") in JERSEY_PATTERNS else "none"
+        pcol = str(u.get("pattern_color") or cu.get("stripe_accent") or "#FFFFFF")
+        cu["pattern_color"] = pcol.upper() if _HEX.match(pcol) else str(cu.get("stripe_accent") or "#FFFFFF")
+        cu["shoulder_patch"] = u.get("shoulder_patch") if u.get("shoulder_patch") in SHOULDER_PATCHES else "none"
+        cu["sleeve_numbers"] = bool(u.get("sleeve_numbers", True))
+        pxs = str(u.get("patch_pixels") or "")
+        cu["patch_pixels"] = pxs if re.fullmatch(r"[0-4]{64}", pxs) else ""
+        cu["patch_icon"] = clean_icon(u.get("patch_icon"))
+        if cu["shoulder_patch"] == "icon" and not cu["patch_icon"]:
+            cu["shoulder_patch"] = "none"
+        cu["number_style"] = u.get("number_style") if u.get("number_style") in NUMBER_STYLES else "solid"
+        cu["chest_band"] = bool(u.get("chest_band", False))
+        cbc = str(u.get("chest_band_color") or cu.get("stripe_color") or "#FFFFFF")
+        cu["chest_band_color"] = cbc.upper() if _HEX.match(cbc) else str(cu.get("stripe_color") or "#FFFFFF")
+        cu["elbow_stripes"] = bool(u.get("elbow_stripes", False))
+        cu["yoke_sleeves"] = bool(u.get("yoke_sleeves", False))
+        cu["texture"] = u.get("texture") if u.get("texture") in JERSEY_TEXTURES else "knit"
+        _clean_construction(u, cu)
+        for nk, lo, hi, d in (("crest_scale", 0.5, 1.5, 1.0), ("crest_y", -0.6, 0.9, 0.0), ("crest_x", -0.8, 0.8, 0.0), ("fabric_roughness", 0.3, 1.0, 0.78)):
             try:
                 cu[nk] = max(lo, min(hi, float(u.get(nk, d))))
             except (TypeError, ValueError):
@@ -1747,42 +1853,342 @@ def validate_identity(ident: Dict[str, Any]) -> Tuple[Dict[str, Any], List[str]]
         out["uniforms"][kind] = cu
     arena = ident.get("arena") or {}
     out["arena"] = clean_arena(arena, out.get("colors") or {}, errs)
+    out["art_library"] = _clean_art_library(ident.get("art_library"))
+    out["named_colors"] = _clean_named_colors(ident.get("named_colors"))
     return out, errs
 
 
 OPTIONAL_UNIFORM_SLOTS = ("alternate", "heritage_classic", "winter_classic", "stadium_series")
+# --------------------------------------------------------------------------- arena studio
 ARENA_SHAPES = ("bowl", "horseshoe", "octagon", "barn")
-ARENA_ROOFS = ("dome", "truss", "barn", "open")
+ARENA_ROOFS = ("truss", "timber", "industrial", "modern", "open", "dome", "barn")
 ARENA_LIGHTS = ("show", "warm", "cool")
+ARENA_FOOTPRINTS = ("barn", "urban", "modern", "fieldhouse")
+ARENA_ENDS = ("standard", "wall", "suites", "open")
+ARENA_CORNER_USES = ("seats", "tunnel", "open", "deck")
+ARENA_CORNERS = ("nw", "ne", "sw", "se")
+ARENA_SPOTS = ("none", "w", "e", "n", "s")
+ARENA_CUE_STEPS = ("lights_down", "tunnel", "projection", "intros", "banner_drop", "lights_up")
+ARENA_PLAZA = ("screen", "store", "rink", "statue", "firepit")
+ARENA_CEREMONIES = ("retirement", "anniversary", "championship")
+_ARENA_CHOICES: Dict[str, Tuple[str, ...]] = {
+    "footprint": ARENA_FOOTPRINTS, "end_w": ARENA_ENDS, "end_e": ARENA_ENDS, "corner_shape": ("curved", "square"),
+    "signature": ("none", "windows", "brick", "clock", "neon"),
+    "ice_logo": ("crest", "wordmark", "anniversary", "twin", "ring", "none"),
+    "redline_motif": ("none", "diamonds", "initials", "leaves", "stars", "dots"), "circle_detail": ("none", "ring", "heritage"),
+    "board": ("vintage", "cube", "curved", "none"), "board_face": ("classic", "modern", "stats"),
+    "ribbon_lower": ("score", "sponsor", "intro", "prompt"), "ribbon_ends": ("score", "sponsor", "intro", "prompt"),
+    "goal_light": ("beacon", "lamp", "halo"), "projection": ("crest", "history", "path", "none"), "goal_cue": ("strobe", "sweep", "team"),
+    "banner_style": ("classic", "pennant", "modern"), "retired_display": ("banner", "sweater", "wall"), "stanchion": ("seamless", "classic"),
+    "supporters_spot": ARENA_SPOTS, "flags_spot": ARENA_SPOTS, "feature_stair": ("none", "w", "e"),
+    "tunnel_home": ARENA_CORNERS + ("n", "s"), "tunnel_away": ARENA_CORNERS + ("n", "s"), "tunnel_style": ("plain", "arch", "retired", "fortress"),
+    "mosaic_end": ("w", "e", "n", "s"), "facade_style": ("brick", "glass", "deco", "modern"), "lettering": ("block", "script", "neon"),
+    "statue_pose": ("cup", "shot", "salute"), "statue_base": ("granite", "bronze", "brick"), "statue_spot": ("gate", "plaza"),
+    "mat_exterior": ("brick", "concrete", "sandstone", "timber", "glass", "steel"), "mat_concourse": ("brick", "concrete", "sandstone", "timber", "glass", "steel"),
+}
+_ARENA_NUMS: Dict[str, Tuple[float, float, float]] = {
+    "overhang": (0, 1, 0.35), "aisle_count": (8, 24, 16), "beam_spacing": (3, 10, 6), "ice_logo_scale": (0.5, 1.6, 1.0),
+    "ice_sheen": (0, 1, 0.5), "board_height": (0, 1, 0.5), "cam_height": (0, 1, 0.5), "cam_angle": (0, 1, 0.5),
+    "light_ice": (0, 100, 90), "light_lower": (0, 100, 60), "light_upper": (0, 100, 55), "light_rafters": (0, 100, 35),
+    "light_entry": (0, 100, 50), "crowd_home": (0, 100, 70), "crowd_throwback": (0, 100, 10),
+}
+_ARENA_TEXTS: Dict[str, int] = {
+    "supporters_name": 24, "supporters_banner": 24, "nz_text": 16, "zamboni_sponsor": 18, "pp_text": 20, "pk_text": 20,
+    "mosaic_text": 6, "marquee_text": 24, "statue_name": 24, "motto": 40, "stand_w": 20, "stand_e": 20, "concourse": 20, "lounge": 20,
+}
+_ARENA_BOOLS = ("nz_marks", "bench_wordmark", "hall_of_honour", "mural", "floor_crest", "captain_corner")
+_ARENA_TEXT_RE = re.compile(r"[^A-Za-z0-9 .,&'!#:/\u00C0-\u017F-]")
+
+
+def _arena_text(v: Any, n: int) -> str:
+    return _ARENA_TEXT_RE.sub("", str(v or "")).strip()[:n]
 
 
 def default_arena(colors: Dict[str, str], name: str = "") -> Dict[str, Any]:
-    return {"ice_logo": "crest", "boards_trim": "primary", "name": name or "Home Arena", "shape": "bowl",
-            "roof": "dome", "lights": "show", "seat_color": colors.get("primary", "#1E3A8A"),
-            "seat_accent": colors.get("secondary", "#F8FAFC"), "banner_color": colors.get("secondary", "#F8FAFC"),
-            "ice_tint": "#EAF6FF", "center_line": "#D3242C", "capacity": 18500, "jumbotron": True}
+    p = colors.get("primary", "#1E3A8A")
+    s = colors.get("secondary", "#F8FAFC")
+    a = colors.get("accent", s)
+    out: Dict[str, Any] = {
+        "ice_logo": "crest", "boards_trim": "primary", "name": name or "Home Arena", "shape": "bowl",
+        "roof": "modern", "lights": "show", "seat_color": p, "seat_accent": s, "banner_color": s,
+        "ice_tint": "#EAF6FF", "center_line": "#D3242C", "capacity": 18500, "jumbotron": True,
+    }
+    for k, opts in _ARENA_CHOICES.items():
+        out[k] = opts[0]
+    out.update({"footprint": "modern", "end_w": "standard", "end_e": "standard", "corner_shape": "curved", "signature": "none",
+                "board": "cube", "board_face": "classic", "ribbon_lower": "score", "ribbon_ends": "sponsor", "projection": "none",
+                "supporters_spot": "none", "flags_spot": "none", "feature_stair": "none", "tunnel_home": "sw", "tunnel_away": "se",
+                "tunnel_style": "plain", "mosaic_end": "e", "facade_style": "modern", "mat_exterior": "glass", "mat_concourse": "concrete"})
+    for k, (_lo, _hi, d) in _ARENA_NUMS.items():
+        out[k] = d
+    for k in _ARENA_TEXTS:
+        out[k] = ""
+    for k in _ARENA_BOOLS:
+        out[k] = False
+    out.update({
+        "stair_color": a, "supporters_color": p, "tunnel_color": p, "beam_color": "#384467", "rail_color": p, "kick_color": "#FFD400",
+        "gate_color": p, "pad_color": p, "glass_tint": "#CFE8FF", "bench_color": p, "bench_seat": "#1A1A1A", "zamboni_color": "#FFFFFF",
+        "board_frame": "#0B1430", "board_ring": a, "ribbon_color": p, "goal_light_color": "#FF2A2A", "pp_color": a, "banner_text_color": p,
+        "marquee_color": "#FFE23A", "stall_color": p, "towel_color": "#FFFFFF", "mosaic_color": s,
+        "corners": {c: "seats" for c in ARENA_CORNERS}, "seat_paint": {}, "board_ads": [], "pregame": [], "plaza": [],
+        "rail_banners": [], "gates": ["", "", "", ""], "events": {}, "eras": [], "customized": False,
+    })
+    return out
 
 
-def clean_arena(arena: Dict[str, Any], colors: Dict[str, str], errs: List[str]) -> Dict[str, Any]:
+ARENA_PROP_KINDS = ("statue", "flag", "sign", "trophy", "speaker", "spotlight", "drum", "stage", "cannon", "camera", "plant", "banner_stand")
+
+
+def _clean_arena_props(raw: Any, colors: Dict[str, str]) -> List[Dict[str, Any]]:
+    """Free-placed arena props from the 3D builder: kind, position on the floor or stands, turn, size, colour, label."""
+    out: List[Dict[str, Any]] = []
+    for i, p in enumerate((raw if isinstance(raw, list) else [])[:40]):
+        if not isinstance(p, dict) or p.get("kind") not in ARENA_PROP_KINDS:
+            continue
+        out.append({
+            "id": re.sub(r"[^A-Za-z0-9_-]", "", str(p.get("id") or f"p{i}"))[:24] or f"p{i}",
+            "kind": p["kind"],
+            "x": _num(p.get("x", 0), -60, 60, 0), "y": _num(p.get("y", 0), 0, 30, 0), "z": _num(p.get("z", 0), -60, 60, 0),
+            "rot": _num(p.get("rot", 0), -180, 180, 0), "scale": _num(p.get("scale", 1), 0.3, 4, 1),
+            "color": _hex_or(p.get("color"), colors.get("primary") or "#1E3A8A"),
+            "text": _arena_text(p.get("text"), 20),
+            "locked": bool(p.get("locked", False)),
+        })
+    return out
+
+
+def clean_arena(arena: Dict[str, Any], colors: Dict[str, str], errs: List[str], _depth: int = 0) -> Dict[str, Any]:
+    arena = arena if isinstance(arena, dict) else {}
     base = default_arena(colors)
-    out = {
-        "ice_logo": arena.get("ice_logo") if arena.get("ice_logo") in ("crest", "wordmark", "none") else "crest",
+    out: Dict[str, Any] = {
+        "ice_logo": arena.get("ice_logo") if arena.get("ice_logo") in _ARENA_CHOICES["ice_logo"] else "crest",
         "boards_trim": arena.get("boards_trim") if arena.get("boards_trim") in ("primary", "secondary", "accent") else "primary",
-        "name": (str(arena.get("name") or base["name"]).strip() or base["name"])[:40],
+        "name": (_arena_text(arena.get("name") or base["name"], 40) or base["name"]),
         "shape": arena.get("shape") if arena.get("shape") in ARENA_SHAPES else "bowl",
-        "roof": arena.get("roof") if arena.get("roof") in ARENA_ROOFS else "dome",
         "lights": arena.get("lights") if arena.get("lights") in ARENA_LIGHTS else "show",
-        "jumbotron": bool(arena.get("jumbotron", True)),
         "customized": bool(arena.get("customized")),
     }
-    for k in ("seat_color", "seat_accent", "banner_color", "ice_tint", "center_line"):
-        v = str(arena.get(k) or base[k])
-        out[k] = v.upper() if _HEX.match(v) else base[k]
+    roof = arena.get("roof")
+    out["roof"] = {"dome": "modern", "barn": "timber"}.get(roof, roof) if roof in ARENA_ROOFS else "modern"
+    # Older saves only had a shape: carry it into the new footprint and corners.
+    legacy_fp = {"horseshoe": "urban", "barn": "barn"}.get(out["shape"], "modern")
+    for k, opts in _ARENA_CHOICES.items():
+        if k == "ice_logo":
+            continue
+        v = arena.get(k)
+        out[k] = v if v in opts else (legacy_fp if k == "footprint" else base[k])
+    if "corner_shape" not in arena and out["shape"] in ("octagon", "barn"):
+        out["corner_shape"] = "square"
+    if "end_e" not in arena and out["shape"] == "horseshoe":
+        out["end_e"] = "open"
+    for k, (lo, hi, d) in _ARENA_NUMS.items():
+        out[k] = _num(arena.get(k, d), lo, hi, d)
+    out["aisle_count"] = int(out["aisle_count"])
+    for k, n in _ARENA_TEXTS.items():
+        out[k] = _arena_text(arena.get(k), n)
+    out["mosaic_text"] = out["mosaic_text"].upper()
+    for k in _ARENA_BOOLS:
+        out[k] = bool(arena.get(k, False))
+    for k in ("seat_color", "seat_accent", "banner_color", "ice_tint", "center_line", "stair_color", "supporters_color", "tunnel_color",
+              "beam_color", "rail_color", "kick_color", "gate_color", "pad_color", "glass_tint", "bench_color", "bench_seat", "zamboni_color",
+              "board_frame", "board_ring", "ribbon_color", "goal_light_color", "pp_color", "banner_text_color", "marquee_color",
+              "stall_color", "towel_color", "mosaic_color"):
+        out[k] = _hex_or(arena.get(k), base[k])
+    if "rail_color" not in arena:
+        out["rail_color"] = _hex_or(colors.get(out["boards_trim"]), base["rail_color"])
+    if "board" not in arena and arena.get("jumbotron") is False:
+        out["board"] = "none"
+    out["jumbotron"] = out["board"] != "none"
     try:
         out["capacity"] = int(max(12000, min(24000, int(arena.get("capacity") or base["capacity"]))))
     except (TypeError, ValueError):
         out["capacity"] = base["capacity"]
+    corners = arena.get("corners") if isinstance(arena.get("corners"), dict) else {}
+    out["corners"] = {c: corners.get(c) if corners.get(c) in ARENA_CORNER_USES else "seats" for c in ARENA_CORNERS}
+    paint = arena.get("seat_paint") if isinstance(arena.get("seat_paint"), dict) else {}
+    out["seat_paint"] = {str(k): str(v).upper() for k, v in list(paint.items())[:64]
+                         if re.fullmatch(r"[LU]\d{2}", str(k)) and _HEX.match(str(v or ""))}
+    ads = []
+    for ad in (arena.get("board_ads") or [])[:12] if isinstance(arena.get("board_ads"), list) else []:
+        # Positional: segment i keeps its sponsor; an empty name is an unsold segment.
+        if isinstance(ad, dict):
+            ads.append({"name": _arena_text(ad.get("name"), 18), "color": _hex_or(ad.get("color"), "#FFFFFF"),
+                        "text": _hex_or(ad.get("text"), "#071233")})
+    out["board_ads"] = ads
+    pre = [s for s in (arena.get("pregame") or []) if s in ARENA_CUE_STEPS] if isinstance(arena.get("pregame"), list) else []
+    out["pregame"] = pre[:6]
+    pl = arena.get("plaza") if isinstance(arena.get("plaza"), list) else []
+    out["plaza"] = [p for p in ARENA_PLAZA if p in pl]
+    rb = arena.get("rail_banners") if isinstance(arena.get("rail_banners"), list) else []
+    out["rail_banners"] = [t for t in (_arena_text(x, 20) for x in rb[:6]) if t]
+    gates = arena.get("gates") if isinstance(arena.get("gates"), list) else []
+    out["gates"] = [_arena_text(gates[i] if i < len(gates) else "", 20) for i in range(4)]
+    out["props"] = _clean_arena_props(arena.get("props"), colors)
+    ev = arena.get("events") if isinstance(arena.get("events"), dict) else {}
+    events: Dict[str, Any] = {}
+    r = ev.get("rivalry") if isinstance(ev.get("rivalry"), dict) else None
+    if r:
+        events["rivalry"] = {"opponent": _arena_text(r.get("opponent"), 30), "banner": _arena_text(r.get("banner"), 24)}
+    t = ev.get("tournament") if isinstance(ev.get("tournament"), dict) else None
+    if t:
+        flags = t.get("flags") if isinstance(t.get("flags"), list) else []
+        events["tournament"] = {"name": _arena_text(t.get("name"), 24) or "World Juniors", "neutral": bool(t.get("neutral", True)),
+                                "flags": [x for x in (_arena_text(f, 12) for f in flags[:10]) if x]}
+    c = ev.get("ceremony") if isinstance(ev.get("ceremony"), dict) else None
+    if c:
+        events["ceremony"] = {"kind": c.get("kind") if c.get("kind") in ARENA_CEREMONIES else "retirement",
+                              "honoree": _arena_text(c.get("honoree"), 24)}
+    pof = ev.get("playoffs") if isinstance(ev.get("playoffs"), dict) else None
+    if pof:
+        events["playoffs"] = {"slogan": _arena_text(pof.get("slogan"), 20), "mosaic": _arena_text(pof.get("mosaic"), 6).upper()}
+    out["events"] = events
+    eras = []
+    if _depth == 0:
+        for e in (arena.get("eras") or [])[:4] if isinstance(arena.get("eras"), list) else []:
+            if not isinstance(e, dict) or not isinstance(e.get("arena"), dict):
+                continue
+            snap = clean_arena({k: v for k, v in e["arena"].items() if k not in ("eras",)}, colors, [], _depth=1)
+            snap.pop("eras", None)
+            try:
+                season = int(e.get("season") or 0)
+            except (TypeError, ValueError):
+                season = 0
+            eras.append({"label": _arena_text(e.get("label"), 24) or "Original barn", "season": season, "arena": snap})
+    out["eras"] = eras
     return out
+
+
+_ARENA_NEUTRAL: Dict[str, float] = {}
+
+
+def _arena_scores(a: Dict[str, Any], titles: int = 0, retired: int = 0) -> Dict[str, Any]:
+    """Atmosphere (noise and edge), comfort (attendance) and heritage (tradition), 0-100 each."""
+    notes: List[str] = []
+    fp = a.get("footprint") or "modern"
+    upper = fp != "barn" and float(a.get("overhang") or 0) > 0.05
+    at = 50.0 + {"barn": 10, "urban": 12, "modern": -4, "fieldhouse": 2}.get(fp, 0)
+    for end in ("end_w", "end_e"):
+        at += {"wall": 7, "suites": -2, "open": -4}.get(a.get(end), 0)
+    if upper:
+        at += 8 * float(a.get("overhang") or 0)
+    if a.get("supporters_spot", "none") != "none":
+        at += 8
+        notes.append("a standing supporters' section")
+    if a.get("flags_spot", "none") != "none":
+        at += 2
+    dark = (float(a.get("light_lower", 60)) + float(a.get("light_upper", 55))) / 2 < 45 and float(a.get("light_ice", 90)) >= 70
+    if dark:
+        at += 5
+        notes.append("a dark bowl over a bright sheet")
+    at += {"industrial": 4, "timber": 2, "truss": 2, "open": -3}.get(a.get("roof"), 0)
+    corners = a.get("corners") or {}
+    at += sum({"deck": 1, "open": -1}.get(v, 0) for v in corners.values())
+    cap = int(a.get("capacity") or 18500)
+    at += -4 if cap > 21000 else 3 if cap < 14000 else 0
+    if len(a.get("pregame") or []) >= 3:
+        at += 3
+    if a.get("projection", "none") != "none":
+        at += 1
+    if float(a.get("crowd_home", 70)) >= 80:
+        at += 2
+    co = 50.0 + {"modern": 12, "urban": 4, "barn": -10, "fieldhouse": -2}.get(fp, 0)
+    co += 4 * sum(1 for e in ("end_w", "end_e") if a.get(e) == "suites")
+    co += {"cube": 6, "curved": 8, "vintage": 1, "none": -8}.get(a.get("board"), 0)
+    co += min(8, 2 * len(a.get("plaza") or []))
+    co += 2 if a.get("hall_of_honour") else 0
+    co += 4 if cap >= 20000 else 0
+    co += 3 if a.get("roof") in ("modern", "open") else 0
+    he = 30.0 + min(24, 6 * titles) + min(16, 4 * retired)
+    he += 6 if a.get("statue_name") else 0
+    # props placed in the 3D builder: noise makers help the room, honours help the history (both capped)
+    kinds = [str(p.get("kind")) for p in (a.get("props") or []) if isinstance(p, dict)]
+    at += min(4.0, 1.0 * sum(1 for k in kinds if k in ("speaker", "drum", "cannon", "spotlight")))
+    co += min(3.0, 1.0 * sum(1 for k in kinds if k in ("stage", "camera", "plant")))
+    he += min(4.0, 1.5 * sum(1 for k in kinds if k in ("statue", "trophy", "banner_stand", "flag")))
+    he += 5 if a.get("hall_of_honour") else 0
+    he += 5 if a.get("mural") else 0
+    named = sum(1 for k in ("stand_w", "stand_e", "concourse", "lounge", "supporters_name") if a.get(k)) + sum(1 for g in a.get("gates") or [] if g)
+    he += min(6, named)
+    he += {"brick": 6, "clock": 6, "windows": 3, "neon": 2}.get(a.get("signature"), 0)
+    he += min(8, 4 * len(a.get("eras") or []))
+    he += 4 if fp in ("barn", "fieldhouse") else 0
+    he += 2 if a.get("redline_motif", "none") != "none" else 0
+    he += 1 if a.get("circle_detail") == "heritage" else 0
+    he += 2 if a.get("retired_display") in ("sweater", "wall") and retired else 0
+    he += 1 if a.get("motto") else 0
+    if a.get("signature") in ("brick", "clock"):
+        notes.append("a preserved landmark")
+    clamp = lambda v: round(max(15.0, min(99.0, v)), 1)  # noqa: E731
+    return {"atmosphere": clamp(at), "comfort": clamp(co), "heritage": clamp(he), "notes": notes[:3]}
+
+
+def arena_report(session: Any, tid: Optional[str], ident: Dict[str, Any]) -> Dict[str, Any]:
+    """What the building does for the club: home edge, playoff edge, attendance, fans, tradition and revenue."""
+    colors = (ident or {}).get("colors") or {}
+    a = clean_arena((ident or {}).get("arena") or {}, colors, [])
+    titles = retired = 0
+    ci = 1.0
+    if session is not None and tid:
+        try:
+            lg = ensure_legacy(session)
+            titles = sum(1 for k, x in (lg.get("seasons") or {}).items()
+                         if isinstance(x, dict) and str(x.get("champion_id") or "") == str(tid) and str(k).isdigit())
+            retired = len(lg.get("retired_numbers", {}).get(str(tid), {}) or {})
+        except Exception:
+            titles = retired = 0
+        try:
+            from services.league_operations import _cap_index  # noqa: WPS433
+            ci = float(_cap_index(session) or 1.0)
+        except Exception:
+            ci = 1.0
+    sc = _arena_scores(a, titles, retired)
+    if not _ARENA_NEUTRAL:
+        _ARENA_NEUTRAL.update(_arena_scores(clean_arena({}, {}, []), 0, 0))
+    n = _ARENA_NEUTRAL
+    d_at = sc["atmosphere"] - n["atmosphere"]
+    d_co = sc["comfort"] - n["comfort"]
+    d_he = sc["heritage"] - n["heritage"]
+    playoff_setup = bool((a.get("events") or {}).get("playoffs")) or a.get("towel_color") != "#FFFFFF"
+    fx = {
+        "home_edge": round(max(-0.035, min(0.05, d_at / 900.0)), 3),
+        "playoff_edge": round(max(0.0, min(0.035, (0.01 if playoff_setup else 0.0) + max(0.0, d_at) / 1800.0)), 3),
+        "attendance": round(max(-0.025, min(0.025, d_co * 0.0004 + d_he * 0.0002)), 4),
+        "fan_lift": round(max(-1.0, min(1.5, d_at / 30.0 + d_he / 50.0)), 2),
+        "tradition": round(max(0.0, min(1.5, d_he / 50.0)), 2),
+    }
+    lines = _arena_lines(a)
+    if "neutral_m" not in _ARENA_NEUTRAL:
+        _ARENA_NEUTRAL["neutral_m"] = sum(x["m"] for x in _arena_lines(clean_arena({}, {}, [])))
+    for x in lines:
+        x["m"] = round(x["m"] * ci, 2)
+    total = round(sum(x["m"] for x in lines) - _ARENA_NEUTRAL["neutral_m"] * ci, 2)
+    return {"scores": {k: sc[k] for k in ("atmosphere", "comfort", "heritage")}, "neutral": {k: n[k] for k in ("atmosphere", "comfort", "heritage")},
+            "fx": fx, "lines": lines, "revenue_delta_m": total, "notes": sc["notes"], "titles": titles, "retired": retired}
+
+
+def _arena_lines(a: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Arena business lines before the cap index ($M). An untouched building nets to zero."""
+    lines: List[Dict[str, Any]] = []
+
+    def line(key: str, label: str, m: float) -> None:
+        if abs(m) >= 0.01:
+            lines.append({"key": key, "label": label, "m": round(m, 3)})
+
+    ads = [x for x in a.get("board_ads") or [] if x.get("name")]
+    line("boards", f"Board sponsors ({len(ads)})", 0.15 * len(ads))
+    suites = sum(1 for e in ("end_w", "end_e") if a.get(e) == "suites")
+    line("suites", f"Suite level ({suites} end{'s' if suites != 1 else ''})", 1.2 * suites)
+    plaza = a.get("plaza") or []
+    line("plaza_store", "Plaza team store", 0.4 if "store" in plaza else 0)
+    line("watch_parties", "Plaza screen watch parties", 0.2 if "screen" in plaza else 0)
+    line("plaza_rink", "Public skating on the plaza", 0.15 if "rink" in plaza else 0)
+    line("resurfacer", "Resurfacer sponsor", 0.1 if a.get("zamboni_sponsor") else 0)
+    line("video_board", "Video board ad inventory", {"cube": 0.3, "curved": 0.5}.get(a.get("board"), 0))
+    line("tours", "Hall of honour tours", 0.1 if (a.get("hall_of_honour") or a.get("mural")) else 0)
+    line("events", "Special-event bookings", 0.25 * len(a.get("events") or {}))
+    line("upkeep", "Building upkeep", -({"modern": 0.4, "urban": 0.2, "barn": 0.1, "fieldhouse": 0.15}.get(a.get("footprint"), 0.2)
+                                        + (0.3 if a.get("signature") == "windows" else 0) + (0.2 if a.get("board") == "curved" else 0)))
+    return lines
 
 
 def score_design(ident: Dict[str, Any], slots: List[str]) -> Dict[str, Any]:
@@ -1824,7 +2230,7 @@ def score_design(ident: Dict[str, Any], slots: List[str]) -> Dict[str, Any]:
     return {"score": round(pts), "grade": grade, "verdict": verdict, "notes": notes[:3]}
 
 
-def club_look_effects(ident: Dict[str, Any], rating: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+def club_look_effects(ident: Dict[str, Any], rating: Optional[Dict[str, Any]] = None, session: Any = None, tid: Optional[str] = None) -> Dict[str, Any]:
     """What this season's design does on the ice and at the gate.
 
     A 60 is a wash. An A (about 90) is roughly +0.15 goals a home game and a
@@ -1839,13 +2245,15 @@ def club_look_effects(ident: Dict[str, Any], rating: Optional[Dict[str, Any]] = 
     except (TypeError, ValueError):
         cap = 18500
     if cap >= 20000:
-        edge += 0.04
-    elif cap <= 15000:
-        edge -= 0.03
-    if arena.get("roof") == "open":
         edge += 0.02
-    if arena.get("lights") == "show":
-        edge += 0.01
+    elif cap <= 15000:
+        edge -= 0.015
+    # The building itself (arena studio): bowl steepness, ends, balcony, supporters, lighting.
+    try:
+        ar = arena_report(session, tid, ident or {})
+    except Exception:
+        ar = {"fx": {}}
+    edge += float(ar["fx"].get("home_edge") or 0.0)
     edge = max(-0.16, min(0.22, edge))
     gate = 1.0 + (score - 60) / 500.0
     if (ident or {}).get("use_custom_crest"):
@@ -1860,12 +2268,14 @@ def club_look_effects(ident: Dict[str, Any], rating: Optional[Dict[str, Any]] = 
         "gate_mult": round(gate, 3),
         "arena_name": str(arena.get("name") or "") if arena.get("customized") else "",
         "primary": str(((ident or {}).get("colors") or {}).get("primary") or ""),
+        "playoff_edge": float(ar["fx"].get("playoff_edge") or 0.0),
+        "arena_scores": ar.get("scores") or {},
     }
 
 
 def stamp_club_look(session: Any, tid: str, ident: Dict[str, Any], rating: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Write the applied design onto the franchise and the live team."""
-    look = club_look_effects(ident, rating)
+    look = club_look_effects(ident, rating, session, tid)
     lg = getattr(session, "legacy", None)
     fr = (lg.get("franchises") or {}).get(str(tid)) if isinstance(lg, dict) else None
     if isinstance(fr, dict):
@@ -1973,18 +2383,35 @@ def build_cpu_identity(ident: Dict[str, Any], rng: Any, kind: str, team: Any = N
             "capacity": int(rng.choice((15500, 17000, 18000, 18600, 19500, 21000))),
             "seat_color": colors.get("primary", "#1E3A8A"),
             "seat_accent": colors.get("secondary", "#FFFFFF"),
+            # CPU barns get character too: a footprint, end stands, a balcony, maybe a supporters' end.
+            "footprint": rng.choice(ARENA_FOOTPRINTS),
+            "end_w": rng.choice(("standard", "standard", "wall", "suites")),
+            "end_e": rng.choice(("standard", "standard", "suites", "open")),
+            "overhang": rng.choice((0.0, 0.2, 0.35, 0.5, 0.7)),
+            "supporters_spot": rng.choice(("none", "none", "w", "e")),
+            "board": rng.choice(("cube", "cube", "curved", "vintage")),
+            "redline_motif": rng.choice(("none", "none", "diamonds", "initials", "stars")),
+            "rail_color": colors.get("primary", "#1E3A8A"),
         })
+        if arena.get("roof") in ("dome", "barn"):
+            arena["roof"] = "modern" if arena["roof"] == "dome" else "timber"
         nxt["arena"] = arena
     return nxt
 
 
 def _wear_full_rebrand(team: Any, ident: Dict[str, Any]) -> None:
-    """A full rebrand is the name the league sees, not only a saved crest."""
+    """A full rebrand is the name the league sees, not only a saved crest.
+
+    ``team.name`` is the nickname ("Bruins") next to ``team.city`` ("Boston"). Writing the
+    full name there made every "city + name" label read "Boston Boston Bruins"."""
     name = str(ident.get("name") or "")
     city = str(ident.get("city") or "")
     abbr = str(ident.get("abbreviation") or "")
+    nick = str(ident.get("nickname") or "").strip()
+    if not nick and name:
+        nick = name[len(city):].strip() if city and name.lower().startswith(city.lower()) else name
     for attr, val in (
-        ("name", name), ("team_name", name), ("full_name", name),
+        ("name", nick), ("full_name", name),
         ("city", city), ("abbr", abbr), ("abbreviation", abbr),
     ):
         if not val:
@@ -2383,7 +2810,7 @@ def record_death(session: Any, player: Any, team: Any, obit: Optional[Dict[str, 
         memo.append({"player_id": pid, "name": pr["name"], "position": pr.get("position"), **pr["deceased"]})
     _record_event(lg, "death", sy, (pid,), player_ids=[pid], team_ids=[tid] if tid else [],
                   payload={"name": pr["name"], "age": pr["deceased"]["age"], "team": team_name})
-    _evaluate_hof(lg, pid, sy)
+
     return pr
 
 
@@ -2425,25 +2852,6 @@ def _backfill_deaths(session: Any, lg: Dict[str, Any]) -> None:
         have.add(pid)
 
 
-def _evaluate_hof(lg: Dict[str, Any], pid: str, sy: int) -> None:
-    pr = lg["players"].get(pid) or {}
-    if pid in lg["hof"]:
-        return
-    tot = _career_totals([s for s in pr.get("seasons") or [] if s.get("source") == "simulated"])
-    majors = len(pr.get("awards") or [])
-    goalie = str(pr.get("position") or "").startswith("G")
-    reasons = []
-    if goalie and tot.get("w", 0) >= HOF_RULES["goalie_w"]:
-        reasons.append(f"{tot['w']} wins")
-    if not goalie and tot.get("pts", 0) >= HOF_RULES["skater_pts"] and tot.get("gp", 0) >= HOF_RULES["skater_gp"]:
-        reasons.append(f"{tot['pts']} points in {tot['gp']} games")
-    if majors >= HOF_RULES["major_awards"]:
-        reasons.append(f"{majors} major awards")
-    if reasons:
-        lg["hof"][pid] = {"player_id": pid, "name": pr.get("name"), "inducted_season": sy, "reasons": reasons, "source": "rule"}
-        _record_event(lg, "hall_of_fame", sy, (pid,), player_ids=[pid], payload={"name": pr.get("name"), "reasons": reasons})
-
-
 def retire_number(session: Any, tid: str, pid: str, number: int) -> Dict[str, Any]:
     lg = ensure_legacy(session)
     tid, pid = str(tid), str(pid)
@@ -2455,6 +2863,8 @@ def retire_number(session: Any, tid: str, pid: str, number: int) -> Dict[str, An
     played = [s for s in pr.get("seasons") or [] if s.get("team_id") == tid]
     if not played:
         raise ValueError("Player never played for this franchise in this save")
+    from services.legacy_living import sync_numbers
+    sync_numbers(session, lg)
     book = lg["retired_numbers"].setdefault(tid, {})
     if str(number) in book:
         raise ValueError(f"#{number} is already retired by this franchise")
@@ -2463,6 +2873,8 @@ def retire_number(session: Any, tid: str, pid: str, number: int) -> Dict[str, An
                          "identity_version": int((lg["franchises"].get(tid) or {}).get("current_version") or 1),
                          "seasons_with_club": len(played)}
     _record_event(lg, "number_retired", sy, (tid, number), team_ids=[tid], player_ids=[pid], payload={"number": number, "name": pr.get("name")})
+    sync_numbers(session, lg)
+    session._brand_cache = {}
     return {"retired_numbers": book}
 
 
@@ -2549,18 +2961,18 @@ def trivia(session: Any, tid: str, n: int = 6) -> Dict[str, Any]:
             "draft records + season lines", players=[h["player_id"]], link={"type": "player", "player_id": h["player_id"]})
     if summ["longest_captain"]:
         c = summ["longest_captain"]
-        add("captain", "Captaincy Legacy", f"{c['name']} has the longest captaincy on record: {c['seasons']} season(s).",
+        add("captain", "Captaincy Legacy", f"{c['name']} has the longest captaincy on record: {c['seasons']} season{'s' if c['seasons'] != 1 else ''}.",
             "captaincy history", players=[c["player_id"]], link={"type": "player", "player_id": c["player_id"]})
     riv = rivalries(session, tid, limit=1)["rivalries"]
     if riv:
         r = riv[0]
         other = r["names"][1] if r["teams"][0] == tid else r["names"][0]
-        add("rival", "Rivalry", f"{poss} fiercest rival is {other}: {r['inputs']['series']} playoff series, {r['inputs']['one_goal']} one-goal games.",
+        add("rival", "Rivalry", f"{poss} fiercest rival is {other}: {r['inputs']['series']} playoff series, {r['inputs']['one_goal'] or 'no'} one-goal game{'s' if r['inputs']['one_goal'] != 1 else ''}.",
             "head-to-head ledger", link={"type": "rivalry", "teams": r["teams"]})
     if summ.get("longest_playoff_streak"):
-        add("po_streak", "Playoff Streak", f"Longest playoff streak: {summ['longest_playoff_streak']} straight season(s).", "franchise season standings")
+        add("po_streak", "Playoff Streak", f"Longest playoff streak: {summ['longest_playoff_streak']} straight season{'s' if summ['longest_playoff_streak'] != 1 else ''}.", "franchise season standings")
     if summ.get("current_playoff_drought"):
-        add("drought", "Drought", f"{name} have missed the playoffs {summ['current_playoff_drought']} straight season(s).", "franchise season standings")
+        add("drought", "Drought", f"{name} have missed the playoffs {summ['current_playoff_drought']} straight season{'s' if summ['current_playoff_drought'] != 1 else ''}.", "franchise season standings")
     late = None
     for c in draft_history(session, team_id=tid)["classes"]:
         for pk in c["picks"]:
@@ -2656,13 +3068,32 @@ def identity_payload(session: Any, tid: str) -> Dict[str, Any]:
                                          "current_playoff_drought", "best_season", "most_games", "top_homegrown", "longest_serving_active",
                                          "longest_captain", "recent_events", "coverage_note")},
         "eras": franchise_eras(session, tid)["eras"][-4:], "retired_numbers": lg["retired_numbers"].get(tid, {}),
+        "rivals": _rival_names(session, tid),
         "club_look": (fr.get("club_look") if isinstance(fr.get("club_look"), dict) else None),
         "presets": list((lg["presets"].get(tid) or {}).values()),
         "options": {"crest_shapes": CREST_SHAPES, "crest_symbols": CREST_SYMBOLS, "stripes": JERSEY_STRIPES,
-                    "number_fonts": NUMBER_FONTS, "nameplates": NAMEPLATES, "collars": COLLARS,
+                    "number_fonts": NUMBER_FONTS, "crest_fonts": CREST_FONTS, "text_warps": TEXT_WARPS, "nameplates": NAMEPLATES, "collars": COLLARS,
                     "uniform_slots": ["home", "away", *OPTIONAL_UNIFORM_SLOTS], "arena_shapes": ARENA_SHAPES,
-                    "arena_roofs": ARENA_ROOFS, "arena_lights": ARENA_LIGHTS},
+                    "arena_choices": {k: list(v) for k, v in _ARENA_CHOICES.items()}, "arena_cue_steps": ARENA_CUE_STEPS, "arena_plaza": ARENA_PLAZA,
+                    "arena_roofs": ARENA_ROOFS, "arena_lights": ARENA_LIGHTS,
+                    "patterns": JERSEY_PATTERNS, "shoulder_patches": SHOULDER_PATCHES,
+                    "number_styles": NUMBER_STYLES, "textures": JERSEY_TEXTURES, "pattern_zones": PATTERN_ZONES},
     }
+
+
+def _rival_names(session: Any, tid: str) -> List[Dict[str, Any]]:
+    try:
+        rows = rivalries(session, tid, limit=3).get("rivalries") or []
+    except Exception:
+        return []
+    out = []
+    for r in rows[:3]:
+        teams = [str(t) for t in r.get("teams") or []]
+        names = r.get("names") or []
+        other = next((names[i] for i, t in enumerate(teams) if t != str(tid) and i < len(names)), None)
+        if other:
+            out.append({"name": other, "score": r.get("score")})
+    return out
 
 
 def save_preset(session: Any, tid: str, name: str, uniform: Dict[str, Any]) -> Dict[str, Any]:
@@ -2679,3 +3110,984 @@ def save_preset(session: Any, tid: str, name: str, uniform: Dict[str, Any]) -> D
         return {"ok": False, "errors": ["preset limit is 24"]}
     book[nm] = {"name": nm, "uniform": clean["uniforms"]["home"], "at": _now_iso()}
     return {"ok": True, "presets": list(book.values())}
+
+
+# ---------------------------------------------------------------------------
+# Brand engine: what the look sells, and what the letters mean in the room.
+#
+# Every row brand_impact() lists is wired to something in the sim: a merch line in
+# team revenue (league_operations.calculate_team_revenue), the weekly fan baseline
+# (franchise_sim._decay_fan_heat_for_team), attendance, free-agent interest
+# (contract_economy.player_destination_factors) or player morale (world.morale).
+
+JERSEY_PATTERNS = ("none", "pinstripe", "chevron", "pixel", "diagonal", "gradient", "hoops", "checker", "dots", "camo",
+                   "waves", "sash", "split", "stars")
+SHOULDER_PATCHES = ("none", "crest", "pixel", "icon", "anniversary", "cup", "star")
+NUMBER_STYLES = ("solid", "double", "drop", "split", "felt", "hollow")
+JERSEY_TEXTURES = ("knit", "mesh", "satin", "sublimated")
+_PATH_D = re.compile(r"^[MmLlHhVvCcSsQqTtAaZz0-9eE.,\s+-]{1,20000}$")
+
+
+def _crest_nums(src: Dict[str, Any], spec) -> Dict[str, float]:
+    out: Dict[str, float] = {}
+    for k, lo, hi, d in spec:
+        try:
+            out[k] = max(lo, min(hi, float(src.get(k, d))))
+        except (TypeError, ValueError):
+            out[k] = d
+    return out
+
+
+def _hex_or_none(v: Any) -> Optional[str]:
+    return str(v).upper() if isinstance(v, str) and _HEX.match(v) else None
+
+
+def _crest_finish(L: Dict[str, Any]) -> Dict[str, Any]:
+    """Logo maker finishing: stretch/slant/flip, opacity, blend, gradient, extra outlines,
+    shadow / glow / bevel / inner shadow, clip-to-below, cut-out and lock. Only set keys survive."""
+    out: Dict[str, Any] = {}
+    for k, lo, hi, d in (("sx", 0.3, 2.5, 1), ("sy", 0.3, 2.5, 1), ("skew", -45, 45, 0), ("opacity", 0.05, 1, 1)):
+        if L.get(k) is not None:
+            out.update(_crest_nums(L, ((k, lo, hi, d),)))
+    for k in ("flip_x", "flip_y", "clip", "cut", "locked"):
+        if L.get(k):
+            out[k] = True
+    if out.get("clip") and out.get("cut"):
+        out.pop("clip")
+    if L.get("blend") in CREST_BLENDS and L.get("blend") != "normal":
+        out["blend"] = L["blend"]
+    g = L.get("grad")
+    if isinstance(g, dict) and _hex_or_none(g.get("to")):
+        gg: Dict[str, Any] = {"type": "radial" if g.get("type") == "radial" else "linear", "to": _hex_or_none(g.get("to"))}
+        gg.update(_crest_nums(g, (("angle", -180, 180, 90), ("cy", 0, 100, 40), ("mid", 0.05, 0.95, 0.5))))
+        if _hex_or_none(g.get("via")):
+            gg["via"] = _hex_or_none(g.get("via"))
+        out["grad"] = gg
+    outs = []
+    for o in (L.get("outlines") if isinstance(L.get("outlines"), list) else [])[:3]:
+        if isinstance(o, dict) and _hex_or_none(o.get("color")):
+            outs.append({"color": _hex_or_none(o.get("color")), **_crest_nums(o, (("width", 1, 12, 3),))})
+    if outs:
+        out["outlines"] = outs
+    fx_in = L.get("fx") if isinstance(L.get("fx"), dict) else {}
+    fx: Dict[str, Any] = {}
+    sh = fx_in.get("shadow")
+    if isinstance(sh, dict) and _hex_or_none(sh.get("color")):
+        fx["shadow"] = {"color": _hex_or_none(sh.get("color")), **_crest_nums(sh, (("dx", -12, 12, 3), ("dy", -12, 12, 4), ("blur", 0, 10, 2), ("opacity", 0, 1, 0.55)))}
+    gl = fx_in.get("glow")
+    if isinstance(gl, dict) and _hex_or_none(gl.get("color")):
+        fx["glow"] = {"color": _hex_or_none(gl.get("color")), **_crest_nums(gl, (("size", 1, 14, 5),))}
+    if fx_in.get("bevel"):
+        fx.update(_crest_nums(fx_in, (("bevel", 1, 8, 3),)))
+    inn = fx_in.get("inner")
+    if isinstance(inn, dict) and _hex_or_none(inn.get("color")):
+        fx["inner"] = {"color": _hex_or_none(inn.get("color")), **_crest_nums(inn, (("dx", -12, 12, 2), ("dy", -12, 12, 3), ("blur", 0.5, 8, 3), ("opacity", 0, 1, 0.55)))}
+    if fx:
+        out["fx"] = fx
+    return out
+
+
+def clean_icon(raw: Any) -> Optional[Dict[str, Any]]:
+    """An icon from the logo maker's library (Iconify path data): only path commands survive."""
+    if not isinstance(raw, dict):
+        return None
+    paths = [str(x) for x in (raw.get("paths") or []) if isinstance(x, str)][:24]
+    paths = [x.strip() for x in paths if _PATH_D.match(x.strip())]
+    if not paths or sum(len(x) for x in paths) > 30000:
+        return None
+    vb = raw.get("vb") if isinstance(raw.get("vb"), list) else [0, 0, 24, 24]
+    try:
+        vb = [float(v) for v in vb[:4]]
+    except (TypeError, ValueError):
+        vb = [0.0, 0.0, 24.0, 24.0]
+    if len(vb) != 4 or vb[2] <= 0 or vb[3] <= 0:
+        vb = [0.0, 0.0, 24.0, 24.0]
+    return {"icon": re.sub(r"[^a-z0-9:-]", "", str(raw.get("icon") or "").lower())[:64], "vb": vb, "paths": paths}
+_SPECIAL_SLOTS = ("heritage_classic", "winter_classic", "stadium_series")
+_MERCH_BASE_M = {"large": 14.0, "medium": 10.0, "small": 7.0}
+# What an average club's captain, kids and specials already sell (star jerseys are
+# shown but left out: stars already pay through the superstar revenue line). Revenue moves by
+# the difference, so a plain look in a plain market is a wash, not a free $10M.
+_BRAND_NEUTRAL_EXTRAS_M = 4.0
+_BRAND_NEUTRAL_SCORE = 65.0
+
+
+def _uni(ident: Dict[str, Any], slot: str) -> Optional[Dict[str, Any]]:
+    u = ((ident or {}).get("uniforms") or {}).get(slot)
+    return u if isinstance(u, dict) else None
+
+
+def _pixel_count(u: Dict[str, Any]) -> int:
+    px = str(u.get("patch_pixels") or "")
+    return sum(1 for ch in px if ch in "1234")
+
+
+def uniform_creativity(ident: Dict[str, Any]) -> Dict[str, Any]:
+    """Creative elements fans notice and buy. 0-100; a plain template kit is about 50."""
+    ident = ident or {}
+    state = {"pts": 40.0}
+    hits: List[Dict[str, Any]] = []
+
+    def hit(key: str, label: str, p: float) -> None:
+        state["pts"] += p
+        hits.append({"key": key, "label": label, "pts": round(p, 1)})
+
+    home, away, alt = _uni(ident, "home"), _uni(ident, "away"), _uni(ident, "alternate")
+    unis = [u for u in (home, away, alt, *(_uni(ident, s) for s in _SPECIAL_SLOTS)) if u]
+    if home and away:
+        if str(home.get("body")).upper() == str(away.get("body")).upper():
+            hit("copy_paste", "Home and away share a body colour", -8)
+        elif all(home.get(k) == away.get(k) for k in ("stripe", "collar", "number_font", "nameplate", "pattern")):
+            hit("mirror", "Away kit is a colour swap of the home", 2)
+        else:
+            hit("distinct", "Home and away each have their own details", 6)
+    stripes = {str(u.get("stripe") or "none") for u in unis}
+    if stripes & {"heritage", "triple"}:
+        hit("stripes", "Signature hem stripes", 5)
+    elif stripes - {"none"}:
+        hit("stripes", "Striped hem", 2)
+    else:
+        hit("stripes", "No stripes at all", -3)
+    if any(str(u.get("collar")) in ("lace", "laced-v") or u.get("laces") for u in unis):
+        hit("laces", "Laced collar", 3)
+    if any(u.get("vintage") for u in unis):
+        hit("vintage", "Vintage wash", 4)
+    if any(str(u.get("front_text") or "").strip() for u in unis):
+        hit("wordmark", "Front wordmark", 4)
+    if any(str(u.get("shoulder") or "").upper() not in ("", str(u.get("body") or "").upper()) for u in unis):
+        hit("yoke", "Contrast shoulder yoke", 3)
+    pats = {str(u.get("pattern") or "none") for u in unis} - {"none"}
+    if pats:
+        hit("pattern", "Body pattern: " + ", ".join(sorted(pats)), 4 if len(pats) == 1 else 5)
+    pixel_art = max([_pixel_count(u) for u in unis if str(u.get("shoulder_patch")) == "pixel"] or [0])
+    if pixel_art >= 10:
+        hit("pixel_patch", "Hand-drawn pixel shoulder patch", 5)
+    elif any(str(u.get("shoulder_patch") or "none") not in ("none", "pixel") for u in unis):
+        hit("patch", "Shoulder patch", 3)
+    if any(str(u.get("nameplate")) == "vertical-arch" for u in unis):
+        hit("nameplate", "Vertical-arch nameplate", 2)
+    if any(u.get("captain_letter") for u in unis):
+        hit("letters", "Captain letters stitched on", 2)
+    if any(str(u.get("shoulder_patch")) == "icon" and u.get("patch_icon") for u in unis):
+        hit("emblem", "Custom shoulder emblem", 4)
+    if any(str(u.get("number_style") or "solid") != "solid" for u in unis):
+        hit("numbers", "Signature number treatment", 2)
+    if any(u.get("chest_band") for u in unis):
+        hit("chest_band", "Chest band", 3)
+    if any(u.get("elbow_stripes") for u in unis):
+        hit("elbows", "Elbow stripes", 2)
+    if any(u.get("yoke_sleeves") for u in unis):
+        hit("yoke_sleeves", "Yoke carried onto the sleeves", 2)
+    n_groups = sum(len(u.get("stripe_groups") or []) for u in unis)
+    if n_groups:
+        hit("custom_stripes", "Custom stripe construction", 5 if n_groups >= 3 else 3)
+    n_art = sum(len(u.get("art") or []) for u in unis)
+    if n_art:
+        hit("artwork", f"{n_art} piece{'s' if n_art > 1 else ''} of placed artwork", min(8.0, 2.0 * n_art))
+    if any(a.get("kind") == "text" for u in unis for a in (u.get("art") or [])):
+        hit("lettering", "Custom lettering", 3)
+    if any(u.get("sleeve_link") is False or any(str(g.get("zone")) in ("sleeve_l", "sleeve_r", "front", "back") for g in (u.get("stripe_groups") or []))
+           or any(str(a.get("side")).startswith("sleeve") for a in (u.get("art") or [])) for u in unis):
+        hit("asymmetric", "Asymmetric details", 3)
+    if any(u.get("side_panels") or u.get("cuff_color") or u.get("hem_color") for u in unis):
+        hit("zones", "Contrast cuffs, hem or side panels", 2)
+    if any(u.get("piping") or str(u.get("yoke_shape") or "square") != "square" or str(u.get("elbow_patch") or "none") != "none"
+           or str(u.get("hem_shape") or "straight") != "straight" or u.get("back_body") for u in unis):
+        hit("construction", "Tailored construction (yoke, piping, elbows, hem)", 3)
+    if any(u.get("crest_outline_color") or str(u.get("crest_finish") or "printed") != "printed" or u.get("number_stitch")
+           or str(u.get("number_finish") or "matte") == "metallic" for u in unis):
+        hit("finish", "Premium application (twill, stitching, metallic)", 3)
+    if any(u.get("collar_inscription") for u in unis):
+        hit("hidden_detail", "Hidden collar inscription", 1)
+    if any(u.get("kit_name") for u in unis):
+        hit("kit_name", "Named uniform", 1)
+    if any(str(u.get("texture") or "knit") != "knit" for u in unis):
+        hit("texture", "Fabric: " + ", ".join(sorted({str(u.get("texture")) for u in unis} - {"knit", "None"})), 2)
+    if alt:
+        hit("alternate", "Third jersey in the rotation", 6)
+    specials = [s for s in _SPECIAL_SLOTS if _uni(ident, s)]
+    if specials:
+        hit("specials", f"{len(specials)} special-event kit" + ("s" if len(specials) > 1 else ""), 3.0 * len(specials))
+    if ident.get("use_custom_crest"):
+        hit("crest", "Original crest", 6)
+    layers = (ident.get("crest") or {}).get("layers") or []
+    if 4 <= len(layers) <= 9:
+        hit("crest_craft", "Crest has real craft (4-9 layers)", 3)
+    if any(isinstance(L, dict) and L.get("kind") == "icon" for L in layers):
+        hit("crest_icon", "Custom emblem in the crest", 4)
+    if any(isinstance(L, dict) and L.get("kind") == "arc" for L in layers):
+        hit("ring_text", "Ring lettering on the crest", 3)
+    colors = {str(v).upper() for v in ((ident.get("colors") or {}).values()) if v}
+    if 3 <= len(colors) <= 4:
+        hit("palette", "Disciplined colour palette", 3)
+    elif len(colors) >= 6:
+        hit("palette", "Too many brand colours", -3)
+    return {"score": int(round(max(10.0, min(99.0, state["pts"])))), "elements": hits}
+
+
+def brand_rating(ident: Dict[str, Any]) -> Dict[str, Any]:
+    """Fan design read (score_design) blended with the creative elements."""
+    slots = ["home", "away"] + [s for s in ("alternate", *_SPECIAL_SLOTS) if _uni(ident, s)]
+    design = score_design(ident or {}, slots)
+    crea = uniform_creativity(ident or {})
+    score = int(round(0.55 * design["score"] + 0.45 * crea["score"]))
+    grade = "A" if score >= 82 else "B" if score >= 70 else "C" if score >= 56 else "D"
+    return {"score": score, "grade": grade, "design": design, "creativity": crea}
+
+
+def _look_age(fr: Dict[str, Any], sy: int) -> Tuple[Optional[int], int]:
+    """Seasons since the look last changed, and how many look changes in the last three seasons."""
+    looks = [v for v in (fr.get("identity_versions") or [])[1:]
+             if set(v.get("changed") or []) & {"uniforms", "crest", "colors", "use_custom_crest"}]
+    if not looks:
+        return None, 0
+    last = int(looks[-1].get("effective_season") or sy or 0)
+    recent = sum(1 for v in looks if sy - int(v.get("effective_season") or sy or 0) <= 2)
+    return max(0, sy - last), recent
+
+
+def _fan_now(team: Any) -> float:
+    try:
+        v = float(getattr(team, "_fan_confidence", 55.0) or 55.0)
+    except (TypeError, ValueError):
+        v = 55.0
+    return v * 100.0 if v <= 1.5 else v
+
+
+def _brand_wire(session: Any, title: str, text: str, tid: str) -> None:
+    try:
+        wire = list(getattr(session, "storyline_wire", None) or [])
+        wire.append({"type": "identity", "headline": title, "body": text, "team_id": str(tid),
+                     "calendar_iso": _today_iso(session), "day": int(getattr(session, "calendar_cursor", 0) or 0)})
+        session.storyline_wire = wire[-300:]
+    except Exception:
+        log.debug("brand wire skipped", exc_info=True)
+
+
+def _player_country(p: Any) -> str:
+    ident = getattr(p, "identity", None)
+    return str(getattr(ident, "birth_country", "") or getattr(p, "birth_country", "") or "").upper()
+
+
+def jersey_sales(session: Any, tid: str, ident: Optional[Dict[str, Any]] = None, *, use_cache: bool = True) -> Dict[str, Any]:
+    """The club's jersey and merch book for the season, line by line.
+
+    ``ident`` previews a draft look (Studio); otherwise the live identity is used.
+    ``revenue_delta_m`` is what the look, the letters and the stories add to (or take
+    from) team revenue beyond the merch an average club already books.
+    """
+    tid = str(tid)
+    lg = ensure_legacy(session)
+    fr = lg["franchises"].get(tid) or {}
+    preview = ident is not None
+    cache_key = (int(getattr(session, "calendar_cursor", 0) or 0), fr.get("current_version"),
+                 str(getattr(session, "phase", "") or ""))
+    cache = getattr(session, "_brand_cache", None)
+    if not isinstance(cache, dict):
+        cache = {}
+        try:
+            session._brand_cache = cache
+        except Exception:
+            pass
+    if use_cache and not preview:
+        hitc = cache.get(tid)
+        if isinstance(hitc, dict) and hitc.get("_key") == cache_key:
+            return hitc
+    ident = ident if preview else current_identity(session, tid)
+    team = _team(session, tid)
+    sy = int(getattr(session, "season_calendar_year", 0) or 0)
+    from services.league_operations import (  # noqa: WPS433
+        _cap_index, _player_display_name, _team_market_tier, _team_player_ovr, _team_win_pct,
+    )
+
+    ci = float(_cap_index(session) or 1.0)
+    tier = _team_market_tier(team)[0] if team is not None else "medium"
+    tier = tier if tier in _MERCH_BASE_M else "medium"
+    core = _MERCH_BASE_M[tier] * ci
+    rating = brand_rating(ident)
+    bscore = rating["score"]
+    win = float(_team_win_pct(session, tid) or 0.5) if team is not None else 0.5
+    fan = _fan_now(team)
+    lines: List[Dict[str, Any]] = []
+
+    def line(key: str, area: str, label: str, m: float, note: str = "") -> None:
+        lines.append({"key": key, "area": area, "label": label, "m": round(float(m), 2), "note": note})
+
+    line("market_base", "Merch", f"{tier.title()}-market merch base", core, "what an average club sells here")
+    line("design_grade", "Merch", f"Look grade {rating['grade']} ({bscore}/100)", core * (0.006 * (bscore - _BRAND_NEUTRAL_SCORE)),
+         "design read blended with creative elements")
+    age, recent = (0, 1) if preview else _look_age(fr, sy)
+    fresh = {0: 0.22, 1: 0.10, 2: 0.04}.get(age if age is not None else 9, 0.0)
+    if fresh:
+        line("freshness", "Merch", "New-look launch" if age == 0 else f"New look, season {age + 1}", core * fresh, "fans buy the new sweater")
+    if recent >= 3:
+        line("fatigue", "Merch", "Rebrand fatigue", -0.8 * (recent - 2) * ci, f"{recent} look changes in three seasons")
+    line("winning", "Merch", "On-ice form", core * (win - 0.5) * 0.4, f"{win:.3f} points pace")
+    line("fan_mood", "Merch", "Fan mood", core * (fan - 55.0) / 100.0 * 0.27, f"fan confidence {fan:.0f}")
+    phase = str(getattr(session, "phase", "") or "").lower()
+    if phase in ("playoffs", "postseason") and team is not None:
+        try:
+            from services.league_operations import _playoff_revenue_bonus  # noqa: WPS433
+            if float(_playoff_revenue_bonus(session, tid) or 0) > 0:
+                line("playoff_run", "Merch", "Playoff run jerseys", core * 0.12)
+        except Exception:
+            pass
+    titles = [int(k) for k, s in (lg.get("seasons") or {}).items() if isinstance(s, dict) and str(s.get("champion_id") or "") == tid and str(k).isdigit()]
+    if any(t >= sy - 1 for t in titles):
+        line("champions", "Merch", "Defending champions", core * 0.15, "banner and parade merch")
+    if titles:
+        line("banners", "Merch", f"{len(titles)} title banner" + ("s" if len(titles) > 1 else "") + " in this save",
+             min(1.5, 0.35 * len(titles)) * ci)
+    if _uni(ident, "alternate"):
+        line("alternate_kit", "Merch", "Third jersey release", 1.1 * ci)
+    for s in _SPECIAL_SLOTS:
+        if _uni(ident, s):
+            line(s, "Merch", s.replace("_", " ").title() + " edition", 0.6 * ci, "limited drop")
+    unis = [u for u in (_uni(ident, s) for s in ("home", "away", "alternate", *_SPECIAL_SLOTS)) if u]
+    if any(u.get("vintage") for u in unis):
+        line("vintage", "Merch", "Throwback detailing", 0.3 * ci)
+    if ident.get("use_custom_crest"):
+        line("custom_crest", "Merch", "Original crest on caps and hoodies", 0.4 * ci)
+    if 4 <= len((ident.get("crest") or {}).get("layers") or []) <= 9:
+        line("crest_craft", "Merch", "Crest craft", 0.2 * ci)
+    if any(str(u.get("front_text") or "").strip() for u in unis):
+        line("wordmark", "Merch", "Wordmark tees", 0.25 * ci)
+    if any(str(u.get("collar")) in ("lace", "laced-v") or u.get("laces") for u in unis):
+        line("laces", "Merch", "Laced-collar retro run", 0.15 * ci)
+    if any(str(u.get("pattern") or "none") != "none" for u in unis):
+        line("pattern", "Merch", "Patterned body", 0.35 * ci)
+    det = (0.2 if any(u.get("chest_band") for u in unis) else 0.0) + (0.1 if any(u.get("elbow_stripes") for u in unis) else 0.0) \
+        + (0.15 if any(str(u.get("number_style") or "solid") != "solid" for u in unis) else 0.0) \
+        + (0.15 if any(str(u.get("texture") or "knit") != "knit" for u in unis) else 0.0) \
+        + (0.1 if any(u.get("yoke_sleeves") for u in unis) else 0.0)
+    if det:
+        line("custom_details", "Merch", "Custom detailing", det * ci, "bands, elbows, numbers, fabric")
+    n_art = sum(len(u.get("art") or []) for u in unis)
+    if n_art:
+        line("artwork", "Merch", "Placed artwork and lettering", min(0.6, 0.1 * n_art) * ci, "stars, marks, wordmarks")
+    if any(u.get("stripe_groups") for u in unis):
+        line("custom_stripes", "Merch", "Custom stripe set", 0.2 * ci)
+    crest_layers = (ident.get("crest") or {}).get("layers") or []
+    if ident.get("use_custom_crest") and any(isinstance(L, dict) and L.get("kind") in ("icon", "arc") for L in crest_layers):
+        line("custom_emblem", "Merch", "Custom emblem caps and pins", 0.35 * ci)
+    if any(str(u.get("shoulder_patch")) == "icon" and u.get("patch_icon") for u in unis):
+        line("emblem_patch", "Merch", "Shoulder emblem", 0.2 * ci)
+    if any(str(u.get("shoulder_patch")) == "pixel" and _pixel_count(u) >= 10 for u in unis):
+        line("pixel_patch", "Merch", "Pixel patch pins and stickers", 0.3 * ci)
+    elif any(str(u.get("shoulder_patch") or "none") not in ("none", "pixel") for u in unis):
+        line("patch", "Merch", "Shoulder patch", 0.15 * ci)
+    crea_keys = {h["key"] for h in rating["creativity"]["elements"]}
+    if "copy_paste" in crea_keys:
+        line("copy_paste", "Merch", "Copy-paste away kit", -0.6 * ci, "nobody buys both")
+    if not any(u.get("captain_letter") for u in unis):
+        line("no_letters", "Merch", "No captain letters on the sweater", -0.2 * ci)
+    ceremony_today = any(c.get("team_id") == tid and c.get("iso") == _today_iso(session) for c in lg.get("ceremonies", []))
+    if ceremony_today:
+        line("ceremony", "Merch", "Commemorative home game", 2.5 * ci)
+    retired = lg.get("retired_numbers", {}).get(tid) or {}
+    if retired:
+        line("retired_numbers", "Merch", f"{len(retired)} retired number" + ("s" if len(retired) > 1 else "") + ": throwback replicas",
+             min(1.2, 0.2 * len(retired)) * ci)
+    abbr = str(ident.get("abbreviation") or getattr(team, "abbreviation", "") or "").upper()
+    if abbr in ORIGINAL_SIX and str(ident.get("name") or "") == str((fr.get("original_identity") or {}).get("name") or ""):
+        line("original_six", "Merch", "Original Six heritage", 0.8 * ci)
+    for r in (fr.get("relocations") or [])[-1:]:
+        try:
+            if sy - int(r.get("season") or r.get("effective_season") or 0) <= 1:
+                line("new_market", "Merch", "New market novelty", 1.5 * ci)
+        except (TypeError, ValueError):
+            pass
+    arena = ident.get("arena") or {}
+    if arena.get("customized") and str(arena.get("name") or "").strip():
+        line("arena_name", "Merch", "Arena naming partner merch", 0.4 * ci)
+    if arena.get("lights") == "show":
+        line("light_show", "Merch", "Light-show nights", 0.2 * ci)
+
+    # People: who the fans buy.
+    caps = current_captains(session, tid)
+    cap_id = str((caps.get("captain") or {}).get("player_id") or "")
+    alt_ids = {str(a.get("player_id")) for a in caps.get("alternates") or []}
+    country = "CANADA" if tid and team is not None and _team_is_canadian_brand(team) else "USA"
+    sellers: List[Tuple[float, Any, float]] = []
+    star_m = rookie_m = home_m = local_m = 0.0
+    cap_p = None
+    for p in list(getattr(team, "roster", None) or []) if team is not None else []:
+        if getattr(p, "retired", False):
+            continue
+        ovr = float(_team_player_ovr(p) or 0)
+        ag = int(getattr(getattr(p, "identity", None), "age", 0) or getattr(p, "age", 0) or 0)
+        pid = _pid(p)
+        pr = lg["players"].get(pid) or {}
+        homegrown = str((pr.get("draft") or {}).get("team_id") or "") == tid
+        local = _player_country(p) in (country, "CAN" if country == "CANADA" else "US")
+        s = max(0.0, ovr - 70.0) ** 1.6
+        if pid == cap_id:
+            s += 18
+            cap_p = p
+        elif pid in alt_ids:
+            s += 6
+        if ag and ag <= 23 and ovr >= 75:
+            s += 8
+            rookie_m += 0.4
+        if homegrown and ovr >= 78:
+            s += 6
+            home_m += 0.5
+        if local and ovr >= 80:
+            s += 5
+            local_m += 0.3
+        if ovr >= 85:
+            star_m += (ovr - 84.0) * 0.15
+        if s > 0:
+            sellers.append((s, p, ovr))
+    if star_m:
+        line("star_jerseys", "People", "Star jerseys", min(3.0, star_m) * ci)
+    if rookie_m:
+        line("young_guns", "People", "Young guns", min(1.2, rookie_m) * ci)
+    if home_m:
+        line("homegrown", "People", "Homegrown stars", min(1.5, home_m) * ci, "drafted here")
+    if local_m:
+        line("local_heroes", "People", "Local heroes", min(1.0, local_m) * ci, "born in the country")
+    lead = None
+    if cap_p is not None:
+        lead = _leadership_score(leadership_evidence(cap_p, tid, lg))
+        cm = 0.35 + max(0.0, float(_team_player_ovr(cap_p) or 0) - 75.0) * 0.06 + (0.3 if (lead or 0) >= 75 else 0.0)
+        if not any(u.get("captain_letter") for u in unis):
+            cm *= 0.5
+        line("captain_jersey", "People", f"The C sells: {_pname(cap_p)}", min(2.0, cm) * ci)
+    elif team is not None:
+        line("no_captain", "People", "No captain to put on a poster", -0.3 * ci)
+
+    total = sum(l["m"] for l in lines)
+    extras = sum(l["m"] for l in lines if l["key"] not in ("market_base", "star_jerseys"))
+    delta = max(-7.0 * ci, min(14.0 * ci, extras - _BRAND_NEUTRAL_EXTRAS_M * ci))
+    sellers.sort(key=lambda x: -x[0])
+    tot_s = sum(x[0] for x in sellers) or 1.0
+    from services.sweater_numbers import shown_number
+
+    top = [{"player_id": _pid(p), "name": _player_display_name(p), "share": round(s / tot_s, 3),
+            "units_k": int(round(total * 1000 / 95.0 * s / tot_s * 0.55)),
+            "letter": "C" if _pid(p) == cap_id else "A" if _pid(p) in alt_ids else None,
+            "number": shown_number(p) or getattr(p, "number", None)}
+           for s, p, _o in sellers[:6]]
+    out = {
+        "team_id": tid, "preview": preview, "total_m": round(total, 1), "revenue_delta_m": round(delta, 2),
+        "lines": lines, "rating": rating, "top_sellers": top, "market_tier": tier,
+        "fan_lift": round(max(-1.5, min(2.5, (bscore - _BRAND_NEUTRAL_SCORE) / 10.0)) - (1.5 * (recent - 2) if recent >= 3 else 0.0), 2),
+        "attendance_bump": round(max(-0.02, min(0.02, (bscore - _BRAND_NEUTRAL_SCORE) * 0.0006)) + (.03 if ceremony_today else 0), 4),
+        "fa_pts": round(max(-1.5, min(3.0, (bscore - _BRAND_NEUTRAL_SCORE) / 8.0)), 2),
+        "tradition_pts": round(min(3.0, 1.0 * len(titles) + 0.3 * len(retired)), 2),
+        "captain_leadership": lead, "look_age": age, "look_changes_recent": recent,
+    }
+    if not preview:
+        out["_key"] = cache_key
+        cache[tid] = out
+    return out
+
+
+def _team_is_canadian_brand(team: Any) -> bool:
+    try:
+        from services.contract_economy import _team_is_canadian  # noqa: WPS433
+        return bool(_team_is_canadian(team))
+    except Exception:
+        return False
+
+
+def _room_buffer(lead: Optional[float], alt_leads: List[float]) -> float:
+    if lead is None:
+        return 0.0
+    # Captains are already the best leaders on their clubs (scores in the 80s-90s), so the
+    # spread that matters is 70-94: a solid C takes ~12% off a loss, a great one ~24%.
+    b = max(0.0, min(0.24, (float(lead) - 70.0) / 100.0))
+    b += 0.02 * sum(1 for a in alt_leads if a >= 70)
+    return round(min(0.28, b), 3)
+
+
+def apply_brand_week(session: Any, calendar_idx: Optional[int] = None) -> None:
+    """Weekly: stamp brand effects on every club and run the captaincy room effects.
+
+    - _brand_fx on the team (fan baseline, attendance, free-agent pull)
+    - _room_leader_buffer on each player: a respected captain takes the sting out of losses
+    - pride: the C, the As and the top-selling jersey get a small weekly morale lift
+    - a leaderless room (the user's club with no captain, in season) drifts down
+    """
+    lg = ensure_legacy(session)
+    idx = int(calendar_idx if calendar_idx is not None else getattr(session, "calendar_cursor", 0) or 0)
+    week = idx // 7
+    if lg.get("_brand_week") == week:
+        return
+    lg["_brand_week"] = week
+    try:
+        from app.sim_engine.world import morale as wm  # noqa: WPS433
+    except Exception:
+        wm = None
+    uid = str(getattr(session, "user_team_id", "") or "")
+    in_season = idx <= int(getattr(session, "nhl_regular_season_last_index", 192) or 192)
+    # Close tenures of captains who were traded or released this week (the room and the
+    # fans react in reconcile_captaincy) and let CPU clubs name a replacement. CPU clubs
+    # used to get their first C only at the first rollover. The user's club is never auto-named.
+    lg["_cpu_caps_seeded"] = True
+    try:
+        reconcile_captaincy(session, appoint_cpu=True)
+    except Exception:
+        log.debug("weekly captaincy reconcile skipped", exc_info=True)
+    # Weekly is the refresh point: rosters and letters move between weeks.
+    try:
+        session._brand_cache = {}
+    except Exception:
+        pass
+    for team in _teams(session):
+        tid = _tid(team)
+        try:
+            js = jersey_sales(session, tid)
+        except Exception:
+            log.debug("brand week skipped for %s", tid, exc_info=True)
+            continue
+        caps = current_captains(session, tid)
+        roster = {_pid(p): p for p in (getattr(team, "roster", None) or []) if not getattr(p, "retired", False)}
+        cap_id = str((caps.get("captain") or {}).get("player_id") or "")
+        alt_ids = [str(a.get("player_id")) for a in caps.get("alternates") or [] if str(a.get("player_id")) in roster]
+        lead = js.get("captain_leadership") if cap_id in roster else None
+        alt_leads = [x for x in (_leadership_score(leadership_evidence(roster[a], tid, lg)) for a in alt_ids) if x is not None]
+        buf = _room_buffer(lead, alt_leads)
+        fx = {k: js.get(k) for k in ("fan_lift", "attendance_bump", "fa_pts", "tradition_pts")}
+        try:
+            arx = arena_report(session, tid, current_identity(session, tid))["fx"]
+            fx["fan_lift"] = round(float(fx.get("fan_lift") or 0) + arx["fan_lift"], 2)
+            fx["attendance_bump"] = round(float(fx.get("attendance_bump") or 0) + arx["attendance"], 4)
+            fx["tradition_pts"] = round(float(fx.get("tradition_pts") or 0) + arx["tradition"], 2)
+            fx["arena"] = arx
+        except Exception:
+            log.debug("arena fx skipped for %s", tid, exc_info=True)
+        fx["legacy_chasers"] = {x["player_id"] for x in lg.get("chase", {}).get("watch", []) if x["team_id"] == tid and x["label"] == "club season record"}
+        fx.update({"brand_score": js["rating"]["score"], "room_buffer": buf, "captain_open": cap_id not in roster,
+                   # A respected C is worth a sliver on the scoresheet every night (engine reads it).
+                   "captain_edge": round(buf * 0.18, 3), "captain_lead": lead,
+                   "strong_leaders": bool(lead is not None and lead >= 86 and len(alt_leads) >= 1),
+                   "leaderless": bool(tid == uid and cap_id not in roster and in_season), "week": week})
+        try:
+            setattr(team, "_brand_fx", fx)
+        except Exception:
+            pass
+        top_id = str((js.get("top_sellers") or [{}])[0].get("player_id") or "") if js.get("top_sellers") else ""
+        lifted = mentored = 0
+        for pid, p in roster.items():
+            try:
+                setattr(p, "_room_leader_buffer", buf)
+            except Exception:
+                pass
+            if wm is None:
+                continue
+            try:
+                m = float(wm.get_morale_100(p))
+                d = 0.0
+                if pid == cap_id:
+                    d += 0.4
+                elif pid in alt_ids:
+                    d += 0.2
+                if pid == top_id:
+                    d += 0.3
+                if fx["leaderless"] and m > 35:
+                    d -= 0.6
+                # The C pulls struggling teammates back up; a great one mentors the kids.
+                if lead is not None and lead >= 80 and pid != cap_id and m < 40:
+                    d += 0.5
+                    lifted += 1
+                if lead is not None and lead >= 85 and pid != cap_id:
+                    ag = int(getattr(getattr(p, "identity", None), "age", 0) or getattr(p, "age", 0) or 0)
+                    if ag and ag <= 22:
+                        d += 0.2
+                        mentored += 1
+                if d > 0 and m >= 85:
+                    d = 0.0
+                if d:
+                    wm.push_to_psych(p, m + d)
+            except Exception:
+                continue
+        fx["lifted"], fx["mentored"] = lifted, mentored
+
+
+def captaincy_change_effects(session: Any, tid: str, ended: List[Tuple[str, str]], started: List[Tuple[str, str]], source: str) -> List[str]:
+    """Morale, fans and the wire react to a GM's captaincy call. Returns the notes."""
+    if source != "user":
+        return []
+    team = _team(session, tid)
+    roster = {_pid(p): p for p in (getattr(team, "roster", None) or []) if not getattr(p, "retired", False)}
+    lg = ensure_legacy(session)
+    notes: List[str] = []
+    fan_delta = 0.0
+    try:
+        from app.sim_engine.world import morale as wm  # noqa: WPS433
+    except Exception:
+        wm = None
+
+    def bump(p: Any, d: float) -> None:
+        if wm is not None and p is not None:
+            try:
+                wm.push_to_psych(p, float(wm.get_morale_100(p)) + d)
+            except Exception:
+                pass
+
+    started_ids = {pid for pid, _r in started}
+    for pid, role in ended:
+        p = roster.get(pid)
+        if p is None or pid in started_ids:
+            continue
+        if role == "C":
+            bump(p, -10.0)
+            ev = leadership_evidence(p, tid, lg)
+            try:
+                from services.league_operations import _team_player_ovr  # noqa: WPS433
+                povr = float(_team_player_ovr(p) or 0)
+            except Exception:
+                povr = 0.0
+            popular = povr >= 85 or ev.get("Seasons with club (in save)", 0) >= 3
+            if popular:
+                fan_delta -= 3.0
+            notes.append(f"{_pname(p)} stripped of the C (morale -10{', fans -3' if popular else ''})")
+            _brand_wire(session, f"{_pname(p)} loses the captaincy", "The GM took the C. The room noticed." + (" So did the fans." if popular else ""), tid)
+        else:
+            bump(p, -4.0)
+            notes.append(f"{_pname(p)} loses his A (morale -4)")
+    for pid, role in started:
+        p = roster.get(pid)
+        if p is None:
+            continue
+        if role == "C":
+            bump(p, 6.0)
+            pr = lg["players"].get(pid) or {}
+            if str((pr.get("draft") or {}).get("team_id") or "") == str(tid):
+                fan_delta += 1.5
+                notes.append(f"{_pname(p)} named captain: a homegrown C (morale +6, fans +1.5)")
+            else:
+                notes.append(f"{_pname(p)} named captain (morale +6)")
+            _brand_wire(session, f"{_pname(p)} named captain", "A new C is stitched on. Jersey orders spike at the team store.", tid)
+        else:
+            bump(p, 3.0)
+            notes.append(f"{_pname(p)} gets an A (morale +3)")
+    if fan_delta and team is not None:
+        cur = float(getattr(team, "_fan_confidence", 55.0) or 55.0)
+        team._fan_confidence = max(0.0, min(100.0, cur + fan_delta)) if cur > 1.5 else max(0.0, min(1.0, cur + fan_delta / 100.0))
+    try:
+        cache = getattr(session, "_brand_cache", None)
+        if isinstance(cache, dict):
+            cache.pop(str(tid), None)
+    except Exception:
+        pass
+    return notes
+
+
+_IMPACT_AREAS = ("Merch", "People", "Fans", "Gate", "Free agency", "Room")
+
+
+def brand_impact(session: Any, tid: str) -> Dict[str, Any]:
+    """Fifty ways the identity reaches the rest of the game, each with its live value."""
+    tid = str(tid)
+    js = jersey_sales(session, tid)
+    team = _team(session, tid)
+    fx = getattr(team, "_brand_fx", None) or {}
+    look = getattr(team, "_club_look", None) or {}
+    by = {l["key"]: l for l in js["lines"]}
+    rows: List[Dict[str, Any]] = []
+
+    def row(key: str, area: str, label: str, value: float, unit: str, how: str) -> None:
+        rows.append({"key": key, "area": area, "label": label, "value": round(float(value or 0.0), 2), "unit": unit,
+                     "active": abs(float(value or 0.0)) >= 0.005, "how": how})
+
+    merch_keys = (
+        ("market_base", "Market merch base"), ("design_grade", "Look grade"), ("freshness", "New-look launch"),
+        ("fatigue", "Rebrand fatigue"), ("winning", "On-ice form"), ("fan_mood", "Fan mood"),
+        ("playoff_run", "Playoff run jerseys"), ("champions", "Defending champions"), ("banners", "Title banners"),
+        ("alternate_kit", "Third jersey"), ("heritage_classic", "Heritage Classic edition"),
+        ("winter_classic", "Winter Classic edition"), ("stadium_series", "Stadium Series edition"),
+        ("vintage", "Throwback detailing"), ("custom_crest", "Original crest"), ("crest_craft", "Crest craft"),
+        ("wordmark", "Front wordmark"), ("laces", "Laced collar"), ("pattern", "Body pattern"),
+        ("pixel_patch", "Pixel shoulder patch"), ("patch", "Shoulder patch"), ("copy_paste", "Copy-paste away kit"),
+        ("no_letters", "Captain letters"), ("retired_numbers", "Retired-number replicas"),
+        ("original_six", "Original Six heritage"), ("new_market", "New market novelty"),
+        ("arena_name", "Arena naming partner"), ("light_show", "Light-show nights"),
+    )
+    for key, label in merch_keys:
+        row(key, "Merch", label, (by.get(key) or {}).get("m", 0.0), "$M", "jersey and merch revenue")
+    for key, label in (("star_jerseys", "Star jerseys"), ("young_guns", "Young guns"), ("homegrown", "Homegrown stars"),
+                       ("local_heroes", "Local heroes"), ("captain_jersey", "The C sells"), ("no_captain", "No captain")):
+        row(key, "People", label, (by.get(key) or {}).get("m", 0.0), "$M", "jersey and merch revenue")
+    row("revenue_delta", "Merch", "Net brand effect on team revenue", js["revenue_delta_m"], "$M", "added to League Operations revenue")
+    row("fan_lift", "Fans", "Weekly fan baseline", js["fan_lift"], "pts", "fan confidence target")
+    row("unveil_gate", "Gate", "Unveil buzz at the gate", (float(look.get("gate_mult") or 1.0) - 1.0) * 100.0, "%", "ticket revenue")
+    row("attendance", "Gate", "Attendance pull", js["attendance_bump"] * 100.0, "%", "arena attendance")
+    row("home_edge", "Gate", "Home-ice lift", float(look.get("home_edge") or 0.0), "goals", "home team scoring in the game engine")
+    row("fa_brand", "Free agency", "Players want the sweater", js["fa_pts"], "pts", "free-agent interest")
+    row("fa_tradition", "Free agency", "Winning tradition", js["tradition_pts"], "pts", "free-agent interest")
+    row("fa_captain", "Free agency", "Captain re-signs at home", 5.0 if not fx.get("captain_open", True) else 0.0, "pts", "own-club talks with the C")
+    row("fa_leaders", "Free agency", "Respected leadership group", 1.5 if fx.get("strong_leaders") else 0.0, "pts", "free-agent interest")
+    row("fa_open_c", "Free agency", "The C is open", 2.0 if fx.get("captain_open") else 0.0, "pts", "veteran free agents 27+, 80+ OVR")
+    fat = -(1.5 * (js["look_changes_recent"] - 2)) if js["look_changes_recent"] >= 3 else 0.0
+    row("fan_fatigue", "Fans", "Rebrand fatigue (inside the fan baseline)", fat, "pts", "fan confidence target")
+    row("unveil_fans", "Fans", "Unveil reaction", (float(look.get("score") or 60) - 60.0) / 6.0 if look else 0.0, "pts", "one-time fan swing when a look is unveiled")
+    row("room_buffer", "Room", "Captain takes the sting out of losses", float(fx.get("room_buffer") or 0.0) * 100.0, "%", "per-loss morale hit")
+    row("leaderless", "Room", "Leaderless room", -0.6 if fx.get("leaderless") else 0.0, "morale/wk", "every player, in season")
+    row("captain_pride", "Room", "Wearing the C / A", 0.4 if not fx.get("captain_open", True) else 0.0, "morale/wk", "captain +0.4, alternates +0.2")
+    row("jersey_pride", "Room", "Top-selling jersey pride", 0.3 if js.get("top_sellers") else 0.0, "morale/wk", "best-selling player")
+    row("captain_edge", "On ice", "Captain's edge every game", float(fx.get("captain_edge") or 0.0), "goals", "team scoring in the game engine")
+    row("captain_lift", "Room", "Struggling players the C pulled up", float(fx.get("lifted") or 0), "players", "+0.5 morale a week each (C leadership 80+)")
+    row("mentorship", "Room", "Kids mentored by the C", float(fx.get("mentored") or 0), "players", "+0.2 morale a week, 22 and under (C leadership 85+)")
+    areas = {a: round(sum(r["value"] for r in rows if r["area"] == a and r["unit"] == "$M" and r["key"] != "revenue_delta" and r["key"] != "market_base"), 2)
+             for a in _IMPACT_AREAS}
+    return {"team_id": tid, "rows": rows, "count": len(rows), "active": sum(1 for r in rows if r["active"]), "areas": areas}
+
+
+def brand_payload(session: Any, tid: str) -> Dict[str, Any]:
+    tid = str(tid)
+    js = jersey_sales(session, tid)
+    league = []
+    for team in _teams(session):
+        t = _tid(team)
+        try:
+            r = jersey_sales(session, t)
+        except Exception:
+            continue
+        league.append({"team_id": t, "name": str((current_identity(session, t) or {}).get("name") or getattr(team, "name", t)),
+                       "abbreviation": str(getattr(team, "abbreviation", "") or ""), "total_m": r["total_m"],
+                       "grade": r["rating"]["grade"], "score": r["rating"]["score"]})
+    league.sort(key=lambda r: -r["total_m"])
+    rank = next((i + 1 for i, r in enumerate(league) if r["team_id"] == tid), None)
+    clean = {k: v for k, v in js.items() if not k.startswith("_")}
+    return {"brand": clean, "impact": brand_impact(session, tid), "league": league[:10], "rank": rank, "of": len(league),
+            "captains": current_captains(session, tid), "arena": arena_report(session, tid, current_identity(session, tid))}
+
+
+def brand_preview(session: Any, tid: str, proposed: Dict[str, Any]) -> Dict[str, Any]:
+    clean, errs = validate_identity(proposed or {})
+    if errs:
+        clean = proposed or {}
+    js = jersey_sales(session, str(tid), clean)
+    live = jersey_sales(session, str(tid))
+    ar = arena_report(session, str(tid), clean)
+    live_ar = arena_report(session, str(tid), current_identity(session, str(tid)))
+    ar["delta_vs_live_m"] = round(ar["revenue_delta_m"] - live_ar["revenue_delta_m"], 2)
+    return {"brand": js, "live_total_m": live["total_m"], "delta_vs_live_m": round(js["total_m"] - live["total_m"], 2), "errors": errs[:3],
+            "arena": ar}
+
+
+def _captain_departure(session: Any, team: Any, tid: str, tenure: Dict[str, Any], uid: str) -> None:
+    """The captain was traded or released: the room loses its voice and the fans notice."""
+    mine = str(tid) == str(uid)
+    try:
+        from app.sim_engine.world import morale as wm  # noqa: WPS433
+        hit = 3.0 if mine else 1.5
+        for p in getattr(team, "roster", None) or []:
+            if getattr(p, "retired", False):
+                continue
+            try:
+                wm.push_to_psych(p, float(wm.get_morale_100(p)) - hit)
+            except Exception:
+                continue
+    except Exception:
+        log.debug("captain departure morale skipped", exc_info=True)
+    try:
+        delta = -4.0 if mine else -2.0
+        cur = float(getattr(team, "_fan_confidence", 55.0) or 55.0)
+        team._fan_confidence = max(0.0, min(100.0, cur + delta)) if cur > 1.5 else max(0.0, min(1.0, cur + delta / 100.0))
+    except Exception:
+        pass
+    if mine:
+        _brand_wire(session, f"{tenure.get('name') or 'The captain'} is gone, and the C with him",
+                    "The room lost its captain (every player -3 morale) and the fans are upset (-4). Name a new captain under Franchise Identity > Captaincy.", tid)
+
+
+# --------------------------------------------------------------------------- jersey construction
+# Design Studio v3: click-to-edit zones, custom stripe groups and movable artwork.
+STRIPE_ZONES = ("body", "front", "back", "body_sleeves", "sleeves", "sleeve_l", "sleeve_r")
+ART_KINDS = ("text", "star", "icon", "pixel", "crest", "panel", "mark")
+ART_SIDES = ("front", "back", "sleeve_l", "sleeve_r")
+PATTERN_ZONES = ("body", "upper", "lower", "hem", "sleeves", "all")
+
+
+def _hex_or(v: Any, default: str, allow_none: bool = False) -> str:
+    s = str(v or "")
+    if allow_none and s in ("", "none"):
+        return s
+    return s.upper() if _HEX.match(s) else default
+
+
+def _num(v: Any, lo: float, hi: float, d: float) -> float:
+    try:
+        return round(max(lo, min(hi, float(v))), 3)
+    except (TypeError, ValueError):
+        return d
+
+
+def _clean_construction(u: Dict[str, Any], cu: Dict[str, Any]) -> None:
+    """Zones, stripe groups, artwork and placement controls. Unknown or bad values fall back."""
+    cu["sleeve_link"] = bool(u.get("sleeve_link", True))
+    cu["sleeve2"] = _hex_or(u.get("sleeve2"), cu.get("sleeve") or "#FFFFFF")
+    cu["cuff_color"] = _hex_or(u.get("cuff_color"), "", allow_none=True) if u.get("cuff_color") not in (None, "none") else ""
+    cu["hem_color"] = _hex_or(u.get("hem_color"), "", allow_none=True) if u.get("hem_color") not in (None, "none") else ""
+    cu["side_panels"] = bool(u.get("side_panels", False))
+    cu["side_panel_color"] = _hex_or(u.get("side_panel_color"), cu.get("stripe_color") or "#FFFFFF")
+    cu["pattern_zone"] = u.get("pattern_zone") if u.get("pattern_zone") in PATTERN_ZONES else "body"
+    cu["pattern_scale"] = _num(u.get("pattern_scale", 1.0), 0.4, 2.5, 1.0)
+    cu["number_scale"] = _num(u.get("number_scale", 1.0), 0.5, 1.4, 1.0)
+    cu["number_y"] = _num(u.get("number_y", 0.0), -60, 60, 0.0)
+    cu["sleeve_number_scale"] = _num(u.get("sleeve_number_scale", 1.0), 0.5, 1.6, 1.0)
+    cu["crest_hidden"] = bool(u.get("crest_hidden", False))
+    _clean_pieces(u, cu)
+    groups = []
+    for g in (u.get("stripe_groups") or [])[:8]:
+        if not isinstance(g, dict):
+            continue
+        bands = []
+        for b in (g.get("bands") or [])[:6]:
+            if not isinstance(b, dict):
+                continue
+            bands.append({"color": _hex_or(b.get("color"), cu.get("stripe_color") or "#FFFFFF"),
+                          "width": _num(b.get("width", 8), 1, 60, 8), "gap": _num(b.get("gap", 0), 0, 40, 0)})
+        if not bands:
+            continue
+        groups.append({"id": re.sub(r"[^A-Za-z0-9_-]", "", str(g.get("id") or f"g{len(groups)}"))[:24] or f"g{len(groups)}",
+                       "zone": g.get("zone") if g.get("zone") in STRIPE_ZONES else "body",
+                       "pos": _num(g.get("pos", 0.8), 0, 1, 0.8), "angle": _num(g.get("angle", 0), -45, 45, 0), "bands": bands,
+                       "hidden": bool(g.get("hidden", False)), "locked": bool(g.get("locked", False))})
+    cu["stripe_groups"] = groups
+    art = []
+    for a in (u.get("art") or [])[:24]:
+        if not isinstance(a, dict) or a.get("kind") not in ART_KINDS:
+            continue
+        side = a.get("side") if a.get("side") in ART_SIDES else "front"
+        on_sleeve = side.startswith("sleeve")
+        it: Dict[str, Any] = {
+            "id": re.sub(r"[^A-Za-z0-9_-]", "", str(a.get("id") or f"a{len(art)}"))[:24] or f"a{len(art)}",
+            "kind": a["kind"], "side": side,
+            "x": _num(a.get("x", 0 if on_sleeve else 200), -90 if on_sleeve else 40, 90 if on_sleeve else 360, 0 if on_sleeve else 200),
+            "y": _num(a.get("y", -60 if on_sleeve else 200), -180 if on_sleeve else 10, 40 if on_sleeve else 430, -60 if on_sleeve else 200),
+            "scale": _num(a.get("scale", 1), 0.2, 4, 1), "rotation": _num(a.get("rotation", 0), -180, 180, 0), "flip": bool(a.get("flip", False)),
+            "fill": _hex_or(a.get("fill"), "#FFFFFF", allow_none=True) or "none",
+            "stroke": _hex_or(a.get("stroke"), "none", allow_none=True) or "none",
+            "stroke_width": _num(a.get("stroke_width", 2), 0, 10, 2),
+            "mode": a.get("mode") if a.get("mode") in ("normal", "cutout", "backing") else "normal",
+            "finish": "metallic" if a.get("finish") == "metallic" else "matte",
+            "locked": bool(a.get("locked", False)), "hidden": bool(a.get("hidden", False)),
+            "opacity": _num(a.get("opacity", 1), 0.1, 1, 1),
+        }
+        if it["mode"] == "backing":
+            it["backing_color"] = _hex_or(a.get("backing_color"), "#F3E9D2")
+            it["backing_shape"] = "rect" if a.get("backing_shape") == "rect" else "circle"
+            it["backing_pad"] = _num(a.get("backing_pad", 6), 0, 24, 6)
+        if a["kind"] == "panel":
+            pts = []
+            for pt in (a.get("points") or [])[:16]:
+                if isinstance(pt, (list, tuple)) and len(pt) == 2:
+                    pts.append([_num(pt[0], -400, 400, 0), _num(pt[1], -440, 440, 0)])
+            if len(pts) < 3:
+                continue
+            it["points"] = pts
+        if a["kind"] == "mark":
+            it["mark"] = int(_num(a.get("mark", 0), 0, 11, 0))
+        if a["kind"] == "text":
+            it["text"] = re.sub(r"[^A-Za-z0-9 .&'#\u2022-]", "", str(a.get("text") or ""))[:24] or "TEXT"
+            it["font"] = a.get("font") if a.get("font") in NUMBER_FONTS else "block"
+            it["size"] = _num(a.get("size", 34), 8, 80, 34)
+            it["spacing"] = _num(a.get("spacing", 0), -2, 20, 0)
+            it["curve"] = _num(a.get("curve", 0), -1, 1, 0)
+        if a["kind"] == "icon":
+            ic = clean_icon(a.get("icon"))
+            if ic is None:
+                continue
+            it["icon"] = ic
+        if a["kind"] == "pixel":
+            px = str(a.get("pixels") or "")
+            if not re.fullmatch(r"[0-4]{64}", px):
+                continue
+            it["pixels"] = px
+            it["color3"] = _hex_or(a.get("color3"), "#FFE23A")
+            it["color4"] = _hex_or(a.get("color4"), "#D3242C")
+        art.append(it)
+    cu["art"] = art
+
+
+_PIECE_CHOICES = {
+    "yoke_shape": ("square", "rounded", "pointed", "full", "raglan"), "hem_shape": ("straight", "curved", "droptail"),
+    "cut": ("player", "goalie"),
+    "elbow_patch": ("none", "oval", "diamond", "wrap"), "cuff_style": ("wide", "narrow", "split"),
+    "crest_finish": ("printed", "twill", "felt", "embroidered"), "number_finish": ("matte", "metallic"),
+    "vintage_scope": ("all", "stripes", "crest"), "gradient_dir": ("down", "up", "across", "diagonal"),
+}
+_PIECE_NUMS = {
+    "yoke_depth": (60, 170, 92), "piping_width": (1, 6, 2), "crest_outline_width": (0, 8, 2),
+    "front_number_x": (60, 340, 282), "front_number_y": (60, 380, 150), "front_number_size": (20, 80, 38),
+    "name_size": (12, 36, 22), "name_spacing": (0, 10, 2), "name_arc": (0, 1.6, 1), "name_y": (-30, 40, 0),
+    "sleeve_number_y": (-30, 30, 0), "letter_x": (60, 340, 262), "letter_y": (40, 400, 124),
+    # pattern placement: turn, slide and fade the body pattern
+    "pattern_rotation": (-90, 90, 0), "pattern_opacity": (0.1, 1, 1), "pattern_offset_x": (-0.5, 0.5, 0), "pattern_offset_y": (-0.5, 0.5, 0),
+}
+_PIECE_HEX = ("piping_color", "elbow_patch_color", "crest_outline_color", "number_outer_color", "number_shadow_color",
+              "number_stitch", "letter_outline", "back_body", "pattern_color2", "fight_strap_color", "collar_insert")
+
+
+def _clean_pieces(u: Dict[str, Any], cu: Dict[str, Any]) -> None:
+    """Per-piece controls from the jersey studio: yoke, hem, piping, elbows, cuffs, crest and number build."""
+    cu["kit_name"] = re.sub(r"[^A-Za-z0-9 .&'#-]", "", str(u.get("kit_name") or ""))[:24]
+    for k, opts in _PIECE_CHOICES.items():
+        cu[k] = u.get(k) if u.get(k) in opts else opts[0]
+    for k, (lo, hi, d) in _PIECE_NUMS.items():
+        cu[k] = _num(u.get(k, d), lo, hi, d)
+    for k in _PIECE_HEX:
+        v = u.get(k)
+        cu[k] = _hex_or(v, "") if v not in (None, "", "none") else ""
+    for k in ("piping", "front_number", "independent_colors", "fight_strap"):
+        cu[k] = bool(u.get(k, False))
+    cu["sleeve_texture"] = u.get("sleeve_texture") if u.get("sleeve_texture") in JERSEY_TEXTURES else ""
+    cu["chest_mark"] = int(_num(u.get("chest_mark", -1), -1, 11, -1))
+    cu["patch_text"] = re.sub(r"[^A-Za-z0-9 .'#-]", "", str(u.get("patch_text") or ""))[:6]
+    cu["collar_inscription"] = re.sub(r"[^A-Za-z0-9 .&'#\u2022-]", "", str(u.get("collar_inscription") or ""))[:24]
+    skip = []
+    for i in (u.get("pattern_skip") or [])[:24] if isinstance(u.get("pattern_skip"), list) else []:
+        try:
+            n = int(i)
+        except (TypeError, ValueError):
+            continue
+        if 0 <= n < 24 and n not in skip:
+            skip.append(n)
+    cu["pattern_skip"] = skip
+
+
+def _clean_named_colors(raw: Any) -> List[Dict[str, Any]]:
+    out: List[Dict[str, Any]] = []
+    for it in (raw or [])[:12] if isinstance(raw, list) else []:
+        if isinstance(it, dict) and _HEX.match(str(it.get("hex") or "")):
+            out.append({"name": re.sub(r"[^A-Za-z0-9 .&'-]", "", str(it.get("name") or "Colour"))[:20] or "Colour",
+                        "hex": str(it["hex"]).upper()})
+    return out
+
+
+def _clean_art_library(raw: Any) -> List[Dict[str, Any]]:
+    """The franchise's saved secondary marks (pixel badges, icons, lettering), reusable on any kit."""
+    out: List[Dict[str, Any]] = []
+    for it in (raw or [])[:12] if isinstance(raw, list) else []:
+        if not isinstance(it, dict):
+            continue
+        name = re.sub(r"[^A-Za-z0-9 .&'#-]", "", str(it.get("name") or "Mark"))[:24] or "Mark"
+        kind = it.get("kind")
+        if kind == "pixel" and re.fullmatch(r"[0-4]{64}", str(it.get("pixels") or "")):
+            out.append({"name": name, "kind": "pixel", "pixels": str(it["pixels"])})
+        elif kind == "icon" and clean_icon(it.get("icon")):
+            out.append({"name": name, "kind": "icon", "icon": clean_icon(it.get("icon"))})
+        elif kind == "text" and str(it.get("text") or "").strip():
+            out.append({"name": name, "kind": "text", "text": re.sub(r"[^A-Za-z0-9 .&'#-]", "", str(it["text"]))[:24],
+                        "font": it.get("font") if it.get("font") in NUMBER_FONTS else "block"})
+        elif kind == "stripes" and isinstance(it.get("group"), dict):
+            tmp: Dict[str, Any] = {"stripe_color": "#FFFFFF"}
+            _clean_construction({"stripe_groups": [it["group"]]}, tmp)
+            if tmp["stripe_groups"]:
+                out.append({"name": name, "kind": "stripes", "group": tmp["stripe_groups"][0]})
+        elif kind == "numbers" and isinstance(it.get("bundle"), dict):
+            b = it["bundle"]
+            bundle = {"number_style": b.get("number_style") if b.get("number_style") in NUMBER_STYLES else "solid",
+                      "number_font": b.get("number_font") if b.get("number_font") in NUMBER_FONTS else "block",
+                      "number_finish": "metallic" if b.get("number_finish") == "metallic" else "matte"}
+            for k in ("number_color", "number_outline", "number_outer_color", "number_shadow_color", "number_stitch"):
+                v = b.get(k)
+                bundle[k] = _hex_or(v, "") if v not in (None, "", "none") else ""
+            if bundle["number_color"]:
+                out.append({"name": name, "kind": "numbers", "bundle": bundle})
+    return out

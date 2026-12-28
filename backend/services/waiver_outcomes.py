@@ -67,26 +67,23 @@ def place_user_claim(session: Any, team: Any, player: Any, league: Any) -> Dict[
     """Called right after the claimed player was added to the user's NHL roster."""
     count = _active_count(team)
     if count <= ACTIVE_MAX:
-        return {"level": "NHL", "label": "NHL roster", "detail": f"Open roster spot ({count}/{ACTIVE_MAX})."}
+        return {"level": "NHL", "label": "NHL roster", "detail": "You had an open roster spot.", "count": count}
     try:
-        from app.sim_engine.trades.roster_balance import _assign_ahl, _waiver_exempt, send_down_candidates
+        # Nobody in the GM's lineup goes down for him, and never a player who needs waivers
+        # unless the staff run depth moves.
+        from services.roster_transactions import assign_down, lineup_regulars, pick_send_down, staff_handles_moves
 
-        cands = send_down_candidates(team, protect_ids=[str(getattr(player, "id", "") or "")], count=6)
-        exempt = [p for p in cands if _waiver_exempt(p)]
-        if exempt:
-            down = exempt[0]
-            _assign_ahl(team, down)
-            try:
-                from services.contract_economy import sync_team_cap_fields
-
-                sync_team_cap_fields(team, league)
-            except Exception:
-                _swallowed_log.debug("suppressed exception", exc_info=True)
+        keep = {*lineup_regulars(session, team), str(getattr(player, "id", "") or "")}
+        down = pick_send_down(session, team, protect=keep)
+        if down is None and staff_handles_moves(session):
+            down = pick_send_down(session, team, protect=keep, exempt_only=False, depth_only=True)
+        if down is not None and assign_down(session, team, down):
             return {
                 "level": "NHL",
                 "label": "NHL roster",
-                "detail": f"Roster was full — {_pname(down)} (waiver-exempt) was assigned to the AHL to open a spot.",
+                "detail": f"Your roster was full, so {_pname(down)} was sent down to open a spot.",
                 "sent_down": {"player_id": str(getattr(down, "id", "") or ""), "name": _pname(down)},
+                "count": _active_count(team),
             }
     except Exception:
         _swallowed_log.debug("suppressed exception", exc_info=True)
@@ -98,10 +95,11 @@ def place_user_claim(session: Any, team: Any, player: Any, league: Any) -> Dict[
         "level": "NHL",
         "label": "NHL roster",
         "detail": (
-            f"Your NHL roster is now {count}/{ACTIVE_MAX}. Nobody can go down without waivers — "
-            "send down or waive a player before the next game."
+            f"You are over the limit at {count} players. Nobody can go down without waivers, "
+            "so send down or waive someone before the next game."
         ),
         "needs_action": True,
+        "count": count,
     }
 
 
@@ -131,11 +129,17 @@ def build_result(
     facts: List[Dict[str, Any]] = []
     if success:
         status = "Claim Successful"
-        headline = f"Claim Successful: {name} is yours"
-        summary = f"You won the waiver claim on {name} from {from_team}."
+        headline = f"You claimed {name}"
+        summary = f"{name} joins your club from {from_team}."
         if assignment:
-            summary += f" Assigned to: {assignment.get('label')}. {assignment.get('detail') or ''}".rstrip()
-            facts.append({"label": "Assigned to", "value": assignment.get("label")})
+            summary += f" {assignment.get('detail') or ''}".rstrip()
+            facts.append({
+                "label": "Your roster", "value": f"{assignment.get('count') or _active_count(winner)} of {ACTIVE_MAX}",
+                "sub": "Over the limit" if assignment.get("needs_action") else "",
+            })
+            gone = (assignment.get("sent_down") or {}).get("name")
+            if gone:
+                facts.append({"label": "Sent down", "value": gone})
         facts.append({"label": "Your priority", "value": f"#{user_priority}" if user_priority else "—", "sub": f"{_ordinal(user_priority)} in the waiver order"})
     else:
         status = "Claim Unsuccessful"
@@ -176,17 +180,49 @@ def build_result(
 
 
 def popup_payload(result: Dict[str, Any], portrait: Dict[str, Any]) -> Dict[str, Any]:
-    actions = [{"id": "roster", "label": "Open roster", "primary": True}] if result.get("success") else []
+    over = bool((result.get("assignment") or {}).get("needs_action"))
+    actions = [{"id": "roster", "label": "Clear a spot" if over else "Open roster", "primary": over}] if result.get("success") else []
     return {
         "kind": "waiver",
         "source_label": "Waiver Wire",
-        "theme": "positive" if result.get("success") else "warning",
+        # His own move: the answer always pops up, whatever the alert settings.
+        "user_action_result": True,
+        "is_user_team": True,
+        "theme": "positive" if result.get("success") and not over else "warning",
         "headline": result["headline"],
         "summary": result["summary"],
         "body": result["summary"],
         "waiver_result": result,
         "actions": actions,
         **portrait,
+    }
+
+
+def claim_receipt(session: Any, team: Any, entry: Dict[str, Any], priority: Optional[int], teams: int) -> Dict[str, Any]:
+    """What the GM sees the moment he puts in a claim: his chances and his roster spot."""
+    from services.roster_transactions import roster_spot_plan
+
+    name = str(entry.get("name") or "Player")
+    plan = roster_spot_plan(session, team, entry.get("player_ref"))
+    if plan["must_clear"]:
+        spot = "If you win him you must send down or waive someone before the next game."
+    elif plan["goes_down"]:
+        spot = f"If you win him, {plan['goes_down']} goes to the AHL to make room."
+    else:
+        spot = "You have an open spot for him."
+    left = max(0, int(entry.get("expires_cursor") or 0) - int(getattr(session, "calendar_cursor", 0) or 0))
+    return {
+        "player_id": str(entry.get("player_id") or ""),
+        "player_name": name,
+        "headline": f"Claim in on {name}",
+        "summary": spot + " The highest club in the waiver order that claims him gets him.",
+        "must_clear": plan["must_clear"],
+        "facts": [
+            {"label": "Your roster", "value": f"{plan['now']} of {plan['max']}", "sub": f"{plan['after']} with him"},
+            {"label": "Waiver order", "value": f"#{priority} of {teams}" if priority else "Not set"},
+            {"label": "Answer", "value": "Next day" if left <= 1 else f"In {left} days"},
+            {"label": "Cap hit", "value": f"${float(entry.get('cap_hit_m') or 0):.2f}M"},
+        ],
     }
 
 

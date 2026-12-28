@@ -144,6 +144,19 @@ def place_on_waivers(session: Any, team: Any, player: Any, *, reason: str = "man
     for e in wire:
         if str(e.get("player_id")) == pid and not e.get("cleared") and not e.get("claimed_by"):
             return {"ok": False, "reason": "Already on waivers"}
+    if not manual and reason in ("cpu_roster_move", "trade_roster_room") and str(getattr(session, "phase", "") or "") in ("regular", "preseason"):
+        try:
+            from services.contract_economy import sell_before_waiving
+
+            verdict = sell_before_waiving(session, team, player)
+        except Exception:
+            _swallowed_log.debug("suppressed exception", exc_info=True)
+            verdict = ""
+        if verdict == "sold":
+            return {"ok": True, "traded": True}
+        # (after a trade he has already left the roster: no quiet stay in the minors)
+        if verdict == "keep" and reason == "cpu_roster_move":
+            return {"ok": False, "reason": "Too valuable to put on the wire"}
     now = _cursor(session)
     entry = {
         "player_id": pid,
@@ -162,6 +175,7 @@ def place_on_waivers(session: Any, team: Any, player: Any, *, reason: str = "man
         "cleared": False,
         "user_claim": False,
         "player_ref": player,
+        "seq": len(wire),
     }
     try:
         from app.sim_engine.progression.potential import read_player_potential99
@@ -189,6 +203,21 @@ def place_on_waivers(session: Any, team: Any, player: Any, *, reason: str = "man
     # A user send-down resolves on the spot: claimed or cleared. CPU placements
     # stay on the 24-hour wire so the user can still put in a claim.
     if _tid(team) == user_tid and manual:
+        # Two alerts for the GM's own move: "he's on waivers", then the outcome.
+        # Both always pop up (a muted Waivers category hid the result of his own move).
+        _popup(session, f"waiver_placed:{pid}:{now}:{entry['seq']}", {
+            "kind": "waiver", "source_label": "Waiver Wire", "theme": "info",
+            "user_action_result": True, "is_user_team": True,
+            "headline": f"{entry['name']} placed on waivers",
+            "summary": (
+                f"You sent {entry['name']} down. He needs waivers: {entry['position']} · {entry['overall']} OVR · "
+                f"${entry['cap_hit_m']:.2f}M × {entry['years_remaining']} yr. Any club can claim him in the 24-hour "
+                "window; if nobody does he reports to your AHL affiliate."
+            ),
+            "waiver_result": {"success": None, "status_label": "On waivers · 24-hour claim window",
+                              "facts": [{"label": "If unclaimed", "value": "Reports to your AHL club"}]},
+            **portrait,
+        })
         _resolve_entry(session, entry)
     elif entry["overall"] >= POPUP_MIN_OVR and _tid(team) != user_tid:
         # Clubs ahead of the user on the waiver list get first claim. If any of
@@ -215,9 +244,20 @@ def place_on_waivers(session: Any, team: Any, player: Any, *, reason: str = "man
                 )
                 keep = {"C": 4, "LW": 4, "RW": 4, "F": 12, "D": 6, "G": 2}.get(str(entry["position"]), 4)
                 bar = same[-keep] if len(same) >= keep else 0
-                upgrade = float(entry["overall"]) >= float(bar) + 1.0
+                upgrade = float(entry["overall"]) >= float(bar) + 3.0
         except Exception:
             upgrade = False
+        if upgrade:
+            # The same man on the wire again is not news: he pauses a sim once a season.
+            season = int(getattr(session, "season_calendar_year", 0) or 0)
+            seen = getattr(session, "_waiver_paused_for", None)
+            if not isinstance(seen, dict) or seen.get("season") != season:
+                seen = {"season": season, "ids": []}
+            if pid in seen["ids"]:
+                upgrade = False
+            else:
+                seen["ids"].append(pid)
+            session._waiver_paused_for = seen
         _popup(session, f"waiver_avail:{pid}:{now}", {
             "upgrade_for_user": bool(upgrade),
             "kind": "waiver",
@@ -244,11 +284,33 @@ def set_user_claim(session: Any, player_id: str, claim: bool = True) -> Dict[str
         return {"ok": False, "reason": "League not ready"}
     user_tid = str(getattr(session, "user_team_id", "") or "")
     for e in _ensure_waiver_wire(league):
+        if claim and str(e.get("player_id")) == str(player_id) and e.get("player_ref") is not None:
+            from services.challenges import block_signing
+
+            house = block_signing(league, (getattr(session, "team_by_id", None) or {}).get(user_tid), e["player_ref"],
+                                  float((getattr(e["player_ref"], "contract", None) or {}).get("cap_hit_m") or 0) if isinstance(getattr(e["player_ref"], "contract", None), dict) else 0.0)
+            if house:
+                return {"ok": False, "reason": house}
         if str(e.get("player_id")) == str(player_id) and not e.get("cleared") and not e.get("claimed_by"):
             if str(e.get("original_team_id")) == user_tid:
                 return {"ok": False, "reason": "You can't claim your own player"}
             e["user_claim"] = bool(claim)
-            return {"ok": True, "claimed": bool(claim), "entry": {k: v for k, v in e.items() if k != "player_ref"}}
+            out = {"ok": True, "claimed": bool(claim), "entry": {k: v for k, v in e.items() if k != "player_ref"}}
+            if claim:
+                try:
+                    from services import waiver_outcomes as _wo
+
+                    clubs = {_tid(t): t for t in list(getattr(league, "teams", None) or [])}
+                    order = sorted([t for t in clubs.values() if _tid(t) != str(e.get("original_team_id"))],
+                                   key=lambda t: _waiver_priority_key(session, t))
+                    me = clubs.get(user_tid)
+                    out["receipt"] = _wo.claim_receipt(session, me, e, _wo.priority_of(order, me), len(order))
+                    why = _wo.claim_invalid_reason(me, league, e)
+                    if why:
+                        out["receipt"]["warning"] = f"As it stands your claim won't count: {why}."
+                except Exception:
+                    _swallowed_log.exception("claim receipt failed")
+            return out
     # Say what actually happened instead of a bare "no longer on waivers".
     last = None
     for e in _ensure_waiver_wire(league):
@@ -308,7 +370,7 @@ def waiver_wire_payload(session: Any) -> Dict[str, Any]:
 
 def _club_ahead_would_claim(session: Any, league: Any, entry: Dict[str, Any], player: Any) -> bool:
     """True when a team with a better waiver priority than the user would claim him."""
-    from services.contract_economy import evaluate_team_position_needs, score_waiver_claim_fit
+    from services.contract_economy import CPU_WAIVER_CLAIM_MIN_FIT, evaluate_team_position_needs, score_waiver_claim_fit
 
     teams = {_tid(t): t for t in list(getattr(league, "teams", None) or [])}
     user_tid = str(getattr(session, "user_team_id", "") or "")
@@ -337,7 +399,7 @@ def _club_ahead_would_claim(session: Any, league: Any, entry: Dict[str, Any], pl
                 memo["ctx"][tid] = ctx
             if int(ctx.get("slots_remaining") or 0) <= 0 or not _claim_room(team, league, entry, memo["room"]):
                 continue
-            if score_waiver_claim_fit(team, player, ctx, league) >= 0.42:
+            if score_waiver_claim_fit(team, player, ctx, league) >= CPU_WAIVER_CLAIM_MIN_FIT:
                 return True
         except Exception:
             continue
@@ -375,6 +437,7 @@ def _resolve_entry(session: Any, entry: Dict[str, Any], cache: Optional[Dict[str
     from services.contract_economy import (
         _transfer_waiver_player,
         evaluate_team_position_needs,
+        CPU_WAIVER_CLAIM_MIN_FIT,
         score_waiver_claim_fit,
         sync_team_cap_fields,
     )
@@ -392,16 +455,6 @@ def _resolve_entry(session: Any, entry: Dict[str, Any], cache: Optional[Dict[str
         [t for tid, t in teams.items() if tid != str(entry.get("original_team_id"))],
         key=lambda t: _waiver_priority_key(session, t),
     )
-    # Players you put on the wire draw extra claims when the league has it in for you:
-    # nobody wants to make your waiver tricks easy.
-    claim_bar = 0.42
-    if str(entry.get("original_team_id") or "") == user_tid:
-        try:
-            from app.sim_engine.trades.trade_market_adaptive import league_heat
-
-            claim_bar -= 0.10 * float(league_heat(league, day=int(getattr(session, "calendar_cursor", 0) or 0)))
-        except Exception:
-            _swallowed_log.debug("suppressed exception", exc_info=True)
     winner = None
     user_invalid = ""
     user_team_obj = teams.get(user_tid)
@@ -428,7 +481,7 @@ def _resolve_entry(session: Any, entry: Dict[str, Any], cache: Optional[Dict[str
                     cache.setdefault(tid, {})["needs"] = ctx
             if int(ctx.get("slots_remaining") or 0) <= 0 or not _claim_room(team, league, entry, cache):
                 continue
-            if score_waiver_claim_fit(team, player, ctx, league) >= claim_bar:
+            if score_waiver_claim_fit(team, player, ctx, league) >= CPU_WAIVER_CLAIM_MIN_FIT:
                 winner = team
                 break
         except Exception:
@@ -444,6 +497,10 @@ def _resolve_entry(session: Any, entry: Dict[str, Any], cache: Optional[Dict[str
             cache.pop(str(entry.get("original_team_id") or ""), None)
         entry["claimed_by"] = _tid(winner)
         entry["waiver_status"] = "claimed"
+        from services.contract_economy import append_player_transaction as _log_tx
+
+        _log_tx(player, kind="waivers", summary=f"Claimed off waivers by {_team_name(winner)}", team_id=_tid(winner),
+                detail=f"From {entry.get('original_team_name') or 'his old club'}")
         from services import waiver_outcomes as _wo
 
         user_prio = _wo.priority_of(order, user_team_obj) if user_team_obj is not None else None
@@ -457,9 +514,9 @@ def _resolve_entry(session: Any, entry: Dict[str, Any], cache: Optional[Dict[str
                 _swallowed_log.debug("suppressed exception", exc_info=True)
         else:
             try:
-                from app.sim_engine.trades.roster_balance import auto_send_down_overflow
+                from app.sim_engine.trades.roster_balance import auto_send_down_overflow, queue_waivers_for
 
-                auto_send_down_overflow(winner, protect_ids=[str(entry.get("player_id"))])
+                queue_waivers_for(league, auto_send_down_overflow(winner, protect_ids=[str(entry.get("player_id"))]))
             except Exception:
                 _swallowed_log.debug("suppressed exception", exc_info=True)
         sync_team_cap_fields(winner, league)
@@ -470,8 +527,9 @@ def _resolve_entry(session: Any, entry: Dict[str, Any], cache: Optional[Dict[str
             _wo.record_result(session, res)
             _popup(session, f"waiver_won:{entry['player_id']}:{_cursor(session)}", _wo.popup_payload(res, portrait))
         elif str(entry.get("original_team_id")) == user_tid:
-            _popup(session, f"waiver_lost:{entry['player_id']}:{_cursor(session)}", {
+            _popup(session, f"waiver_lost:{entry['player_id']}:{_cursor(session)}:{entry.get('seq', '')}", {
                 "kind": "waiver", "source_label": "Waiver Wire", "theme": "warning",
+                "user_action_result": True, "is_user_team": True,
                 "waiver_result": {"success": False, "status_label": f"Claimed by {_team_name(winner)}",
                                   "facts": [{"label": "Now plays for", "value": _team_name(winner)}]},
                 "headline": f"{_team_name(winner)} claimed {name} off waivers",
@@ -488,6 +546,10 @@ def _resolve_entry(session: Any, entry: Dict[str, Any], cache: Optional[Dict[str
     # Cleared: report to the original club's AHL affiliate.
     entry["cleared"] = True
     entry["waiver_status"] = "cleared"
+    if player is not None:
+        from services.contract_economy import append_player_transaction as _log_tx
+
+        _log_tx(player, kind="waivers", summary="Cleared waivers", team_id=entry.get("original_team_id"))
     if orig is not None:
         ahl = [p for p in list(getattr(orig, "ahl_roster", None) or []) if p is not player]
         ahl.append(player)
@@ -506,8 +568,9 @@ def _resolve_entry(session: Any, entry: Dict[str, Any], cache: Optional[Dict[str
             _swallowed_log.debug("suppressed exception", exc_info=True)
         sync_team_cap_fields(orig, league)
     if str(entry.get("original_team_id")) == user_tid:
-        _popup(session, f"waiver_clear:{entry['player_id']}:{_cursor(session)}", {
+        _popup(session, f"waiver_clear:{entry['player_id']}:{_cursor(session)}:{entry.get('seq', '')}", {
             "kind": "waiver", "source_label": "Waiver Wire", "theme": "info",
+            "user_action_result": True, "is_user_team": True,
             "waiver_result": {"success": True, "status_label": "Cleared · reported to your AHL club", "facts": [{"label": "Now plays for", "value": "Your AHL affiliate"}]},
             "headline": f"{name} cleared waivers",
             "summary": f"No club claimed {name}. He has reported to your AHL affiliate.",
@@ -530,7 +593,9 @@ def _cpu_waiver_moves(session: Any, rng: random.Random) -> int:
         _position_bucket,
         is_core_player_protected,
         is_waiver_exempt,
+        uses_nhl_contract_slot,
     )
+    from services.lineup_integrity import is_injured
 
     league = _league(session)
     user_tid = str(getattr(session, "user_team_id", "") or "")
@@ -555,8 +620,11 @@ def _cpu_waiver_moves(session: Any, rng: random.Random) -> int:
         victim = max(tier, key=lambda p: (int(getattr(p, "age", 0) or 0), -_player_ovr(p)))
         bucket = _position_bucket(victim)
         ahl = list(getattr(team, "ahl_roster", None) or [])
-        # Call-ups never need waivers, so any AHL skater at the position qualifies.
-        callups = [p for p in ahl if _position_bucket(p) == bucket]
+        # Call-ups never need waivers, but he has to be healthy and on an NHL contract.
+        callups = [
+            p for p in ahl
+            if _position_bucket(p) == bucket and uses_nhl_contract_slot(p) and not is_injured(p)
+        ]
         if not callups:
             continue
         up = max(callups, key=_player_ovr)
@@ -596,6 +664,15 @@ def _cpu_waiver_moves(session: Any, rng: random.Random) -> int:
     return moves
 
 
+def _already_reassigned(team: Any, player: Any) -> bool:
+    if team is None or player is None:
+        return False
+    for attr in ("roster", "ahl_roster", "echl_roster"):
+        if any(p is player for p in list(getattr(team, attr, None) or [])):
+            return True
+    return False
+
+
 def process_waiver_wire(session: Any) -> Dict[str, Any]:
     """Daily: close expired claim windows; let CPU clubs make waiver moves."""
     from services.contract_economy import _ensure_waiver_wire
@@ -606,10 +683,22 @@ def process_waiver_wire(session: Any) -> Dict[str, Any]:
     now = _cursor(session)
     resolved = 0
     claim_cache: Dict[str, Any] = {}
+    teams_by_id = {_tid(t): t for t in list(getattr(league, "teams", None) or [])}
     for e in list(_ensure_waiver_wire(league)):
         if e.get("cleared") or e.get("claimed_by"):
             continue
         exp = e.get("expires_cursor")
+        if exp is None and _already_reassigned(teams_by_id.get(str(e.get("original_team_id") or "")), e.get("player_ref")):
+            # A summer entry (no claim window) whose player was already assigned to his
+            # club's farm team: closing it now used to hand him to a claimer from the
+            # GM's AHL roster months later. Close it as cleared and leave him there.
+            e["cleared"] = True
+            e["waiver_status"] = "cleared"
+            try:
+                e["player_ref"].on_waiver_wire = False
+            except Exception:
+                _swallowed_log.debug("suppressed exception", exc_info=True)
+            continue
         if exp is None or int(exp) <= now:
             try:
                 _resolve_entry(session, e, claim_cache)

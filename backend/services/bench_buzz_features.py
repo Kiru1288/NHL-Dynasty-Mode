@@ -15,10 +15,9 @@ from typing import Any, Dict, List, Optional, Tuple
 
 _log = logging.getLogger(__name__)
 
-FEATURES_VERSION = 1
+FEATURES_VERSION = 2
 WINDOW_DAYS = 7
 RUMOUR_MISS_DAYS = 30
-MAILBAG_KEEP = 80
 
 # Compact box line layout (team_id first) — mirrors serialization.BOX_LINE_KEYS.
 _KEYS = (
@@ -450,21 +449,6 @@ def _fan_voice(rng: random.Random, canadian: bool, used: set) -> Dict[str, str]:
     return {"author": f"{first} {rng.choice(_LAST_INITIAL)}.", "town": town}
 
 
-def _effects_preview(eff: Dict[str, float]) -> str:
-    labels = {"fan_confidence": "Fan confidence", "media_pressure": "Media pressure"}
-    parts = []
-    for k in ("fan_confidence", "media_pressure"):
-        v = eff.get(k)
-        if v:
-            parts.append(f"{labels[k]} {'+' if v > 0 else ''}{int(v) if float(v).is_integer() else v}")
-    return " · ".join(parts) or "No change"
-
-
-def _reply(rid: str, label: str, text: str, tone: str, fan: float, media: float) -> Dict[str, Any]:
-    eff = {"fan_confidence": fan, "media_pressure": media}
-    return {"id": rid, "label": label, "text": text, "tone": tone, "effects": eff, "effect_preview": _effects_preview(eff)}
-
-
 def _user_goalie(session: Any, utid: str) -> Optional[Dict[str, Any]]:
     best = None
     for pid, st in (getattr(session, "player_season_stats", None) or {}).items():
@@ -595,382 +579,11 @@ def _mailbag_store(session: Any) -> Dict[str, Any]:
     return st
 
 
-def _mailbag(session: Any, games: List[Dict[str, Any]], recs: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
-    fs = _fs()
-    utid = str(getattr(session, "user_team_id", "") or "")
-    tm = _team(session, utid)
-    season = int(getattr(session, "season_calendar_year", 0) or 0)
-    cur = int(getattr(session, "calendar_cursor", 0) or 0)
-    week = cur // 7
-    week_key = f"{season}w{week}"
-    rng = random.Random(zlib.crc32(f"mailbag|{week_key}|{utid}".encode()))
-    try:
-        canadian = bool(fs._is_canadian_franchise_team(tm))
-    except Exception:
-        canadian = False
-    nick = _nickname(session, utid)
-    used: set = set()
-    letters: List[Dict[str, Any]] = []
-
-    def _add(topic: str, subject: str, body: str, facts: List[str], replies: List[Dict[str, Any]], player_id: str = "", player_name: str = "") -> None:
-        v = _fan_voice(rng, canadian, used)
-        letters.append({
-            "id": f"{week_key}:{topic}",
-            "topic": topic,
-            "subject": subject,
-            "body": body,
-            "facts": facts,
-            "replies": replies,
-            "player_id": player_id,
-            "player_name": player_name,
-            **v,
-        })
-
-    rec = recs.get(utid) or {}
-    gp = int(rec.get("gp") or 0)
-    if gp > 0:
-        streak = int(rec.get("streak") or 0)
-        kind = rec.get("streak_kind")
-        record = rec.get("record")
-        pct = rec.get("pts_pct") or 0
-        exp_pts = float(getattr(tm, "expected_points", 0) or 0)
-        sched = int(getattr(session, "games_per_team_schedule", 82) or 82)
-        exp_pct = exp_pts / (2 * sched) if exp_pts > 0 else None
-        facts = [f"Record {record} ({rec.get('pts')} pts in {gp} GP)", f"Last 10: {rec.get('last10')}"]
-        if streak >= 2:
-            facts.append(f"{'Won' if kind == 'W' else 'Winless in'} {streak} straight")
-        if kind == "L" and streak >= 3:
-            body = (f"{_nw(streak).capitalize()} straight without a win and we're sitting at {record}. I've had season tickets through worse, "
-                    f"but I need to hear that somebody upstairs has a plan before this turns into another lost November. What changes this week?")
-            subj = f"{_nw(streak).capitalize()} in a row. Now what?"
-            replies = [
-                _reply("own", "Own it", "That's on me and the staff. We've looked hard at the details, and you'll see changes in how we play before you see changes in who plays.", "accountable", 3, -1),
-                _reply("patience", "Ask for patience", "Losing streaks feel endless from the stands. The underlying game is closer than the record, and I'm not going to panic-trade our way out of a week.", "measured", 1, 0),
-                _reply("shake", "Promise a shake-up", "Nobody's job is safe right now, including the comfortable ones. If it doesn't turn this week, moves are coming.", "fiery", 2, 2),
-            ]
-        elif kind == "W" and streak >= 3:
-            body = (f"{_nw(streak).capitalize()} straight wins! I'm {record} happy. My buddy says it's a hot goalie and a soft schedule. "
-                    f"Tell me he's wrong, and tell me we're not going to sit on our hands at the deadline with a team this good.")
-            subj = f"{_nw(streak).capitalize()} straight. Is this real?"
-            replies = [
-                _reply("real", "It's real", "It's real. The way we're winning — structure, not luck — is what makes me believe it'll hold.", "confident", 3, 1),
-                _reply("grounded", "Stay grounded", "Enjoy it, but it's a long year. We judge ourselves over 82, not over one good week.", "measured", 1, -1),
-                _reply("add", "Hint at adding", "If the group keeps earning it, we'll look at adding. I'd never rule that out for a team that's competing.", "bold", 2, 2),
-            ]
-        else:
-            ahead = exp_pct is not None and pct >= exp_pct + 0.05
-            behind = exp_pct is not None and pct <= exp_pct - 0.05
-            if behind:
-                subj = f"{record} isn't what we were sold"
-                pace = int(round(float(rec.get("pts") or 0) / gp * sched))
-                body = (f"Preseason everyone had us around {int(round(exp_pts))} points. At {record} we're on pace for about {pace}. "
-                        f"I'm not asking for miracles, just tell me whether this group is who we thought it was.")
-            elif ahead:
-                subj = f"Ahead of schedule at {record}?"
-                body = (f"Nobody picked us to start {record}. The pundits had us around {int(round(exp_pts))} points and we're well ahead of that pace. "
-                        f"Do we push our chips in, or is this the year we stay patient?")
-            else:
-                subj = f"{record} and I can't tell who we are"
-                body = (f"We're {record}, last ten {rec.get('last10')}. Some nights we look like a playoff team, some nights we don't. "
-                        f"What's the honest read from the man making the calls?")
-            replies = [
-                _reply("honest", "Give the honest read", "Honestly? We're in the mix and we're not finished. I like the effort; the consistency has to come.", "candid", 2, 0),
-                _reply("trust", "Ask for trust", "I see the full picture every day and I like where it's heading. Give the plan a few more weeks.", "measured", 1, -1),
-                _reply("demand", "Demand more", "I'm not satisfied either. Middle of the pack isn't the standard here and the players know it.", "fiery", 1, 2),
-            ]
-        _add("record", subj, body, facts, replies)
-
-    slump = _slumping_star(session, utid, games)
-    if slump:
-        last = slump["name"].split(" ")[-1]
-        facts = [f"{slump['last_pts']} pts in his last {slump['last_n']} games", f"{slump['season_pts']} pts in {slump['season_gp']} GP this season"]
-        if slump["aav"]:
-            facts.append(f"${slump['aav']:.2f}M cap hit")
-        drought = slump["drought"]
-        dtxt = f"no goals in {drought} straight" if drought >= 4 else f"{slump['last_pts']} points in his last {slump['last_n']}"
-        money = f" For ${slump['aav']:.1f} million a year" if slump["aav"] >= 3 else ""
-        _add(
-            "slump",
-            f"What's wrong with {last}?",
-            f"{slump['name']} has {dtxt}.{money} I expect more than that. Is he hurt, is he unhappy, or is he just in his own head? Be straight with us.",
-            facts,
-            [
-                _reply("back", "Back him", f"{last} is a big part of who we are. Slumps end, and his will. He has my full support.", "supportive", 1, -1),
-                _reply("details", "Point to the details", f"The chances are there for {last}, the finish isn't yet. We're tweaking his linemates and his power-play spot.", "analytical", 2, 0),
-                _reply("challenge", "Challenge him", f"{last} knows the standard. He's paid to produce and he'll be held to that like everyone else.", "tough", 2, 2),
-            ],
-            slump["player_id"],
-            slump["name"],
-        )
-
-    goalie = _user_goalie(session, utid)
-    lg_sv = _league_sv(session)
-    if goalie and goalie["gp"] >= 3 and goalie["sv"] is not None and lg_sv is not None:
-        gl = goalie["name"].split(" ")[-1]
-        diff = goalie["sv"] - lg_sv
-        facts = [f"{goalie['name']}: {_sv_str(goalie['sv'])} SV% in {goalie['gp']} GP", f"League average {_sv_str(lg_sv)}"]
-        if diff <= -0.008:
-            _add("goalie", f"Is {gl} the answer in net?",
-                 f"{goalie['name']} is stopping {_sv_str(goalie['sv'])} of the shots he faces. The league average is {_sv_str(lg_sv)}. "
-                 f"We can't keep chasing games from behind. Is it time to ride the backup?",
-                 facts,
-                 [
-                     _reply("starter", "He's our starter", f"{gl} is our guy. Goalies run hot and cold, and the team in front of him owes him more.", "loyal", 0, -1),
-                     _reply("compete", "Open the crease", "Starts are earned. If the backup gives us a better chance on a given night, he'll play.", "competitive", 2, 1),
-                     _reply("defence", "Blame the structure", "Look at the chances we're giving up. That's a team problem before it's a goalie problem.", "analytical", 1, 0),
-                 ], goalie["player_id"], goalie["name"])
-        elif diff >= 0.008:
-            _add("goalie", f"Pay {gl} whatever he wants",
-                 f"{goalie['name']} at {_sv_str(goalie['sv'])} while the league sits at {_sv_str(lg_sv)}. He's stealing us games. "
-                 f"Please tell me he isn't going to be overworked into the ground by February.",
-                 facts,
-                 [
-                     _reply("praise", "Praise him", f"{gl} has been outstanding. We'll manage his workload so he's fresh when it matters.", "warm", 2, -1),
-                     _reply("team", "Credit the team", "He's been great, and the guys in front of him are making his life easier too.", "measured", 1, 0),
-                     _reply("contract", "Talk contract", f"Players like {gl} get taken care of here. That's all I'll say publicly.", "bold", 2, 1),
-                 ], goalie["player_id"], goalie["name"])
-
-    try:
-        cap_space = float(getattr(tm, "cap_space_m", None) if getattr(tm, "cap_space_m", None) is not None else 0)
-    except (TypeError, ValueError):
-        cap_space = 0.0
-    if tm is not None and getattr(tm, "cap_space_m", None) is not None:
-        if cap_space >= 4.0:
-            _add("cap", f"${cap_space:.1f}M sitting there?",
-                 f"The cap sheet says we've got about ${cap_space:.1f} million in space. That's a real player. "
-                 f"Why are we saving it — for a rainy day, or for a big swing?",
-                 [f"Cap space ${cap_space:.2f}M"],
-                 [
-                     _reply("flex", "Keep the flexibility", "Space is a weapon at the deadline. When the right player is available, we'll be ready to use it.", "measured", 1, 0),
-                     _reply("swing", "Promise to spend", "That money isn't there to sit. We're actively looking to turn it into help.", "bold", 2, 2),
-                     _reply("future", "Point to the future", "Some of that is earmarked for our own guys' next contracts. Keeping the core together matters.", "prudent", 0, -1),
-                 ])
-        elif cap_space <= 1.0:
-            _add("cap", "We're capped out — now what?",
-                 f"We've got about ${max(0.0, cap_space):.1f} million in room. If someone gets hurt, can we even call anybody up? "
-                 f"How did we paint ourselves into this corner?",
-                 [f"Cap space ${cap_space:.2f}M"],
-                 [
-                     _reply("plan", "There's a plan", "Every dollar on that sheet was a choice. We've planned for injuries and we have options.", "confident", 1, 0),
-                     _reply("fair", "Admit it's tight", "It's tight, no argument. It's the price of keeping a competitive group together.", "candid", 2, -1),
-                     _reply("move", "Hint at a move", "Tight cap situations get solved one way or another. Stay tuned.", "bold", 1, 2),
-                 ])
-
-    prospect = _hot_prospect(session, utid)
-    if prospect:
-        pl = prospect["name"].split(" ")[-1]
-        _add("prospect", f"Call up {pl}!",
-             f"{prospect['name']} has {prospect['pts']} points ({prospect['g']}G, {prospect['a']}A) in {prospect['gp']} games with {prospect['affiliate']}, "
-             f"and he's only {prospect['age']}. What's he still doing down there? Give the kid a look.",
-             [f"{prospect['affiliate']}: {prospect['g']}G {prospect['a']}A in {prospect['gp']} GP", f"Age {prospect['age']}"],
-             [
-                 _reply("soon", "Soon", f"{pl}'s knocking on the door, and we hear him. When the opening's right, he'll get it.", "encouraging", 2, 1),
-                 _reply("develop", "Protect his development", f"We won't rush {pl}. Big minutes in the AHL now beat eight minutes a night up here.", "patient", 1, -1),
-                 _reply("earn", "Make him earn it", "Nobody gets promoted off a hot two weeks. Keep it up for a month and we'll talk.", "tough", 0, 0),
-             ], prospect["player_id"], prospect["name"])
-
-    rumour = _user_trade_rumour(session, utid)
-    if rumour:
-        pname = str(rumour.get("player_name") or "")
-        age = _days_between(str(rumour.get("calendar_iso") or ""), _today_iso(session))
-        selling = str(rumour.get("team_id") or rumour.get("from_team_id") or "") == utid
-        partner = str(rumour.get("to_team_id") or "") if selling else str(rumour.get("team_id") or rumour.get("from_team_id") or "")
-        pabbr = _abbr(session, partner) if partner else ""
-        when = "this week" if age is not None and age <= 7 else "recently"
-        if selling:
-            body = (f"I read {when} that {pabbr or 'other teams'} {'have' if pabbr else 'are'} been asking about {pname}. "
-                    f"He's one of the few guys who shows up every night. Please tell me we're not shopping him.")
-            subj = f"Don't you dare trade {pname.split(' ')[-1]}"
-        else:
-            body = (f"The insiders have us linked to {pname}{' of ' + pabbr if pabbr else ''}. Is that real? "
-                    f"Because I'd drive him to the rink myself.")
-            subj = f"Are we really after {pname.split(' ')[-1]}?"
-        _add("rumour", subj, body,
-             [str(rumour.get("headline") or ""), f"Filed {_pretty_date(str(rumour.get('calendar_iso') or ''))}"],
-             [
-                 _reply("deny", "Shut it down", "I don't comment on rumours, but I'll say this: nothing is close and nobody should lose sleep.", "firm", 1, -1),
-                 _reply("open", "Keep options open", "My job is to listen. Listening isn't the same as doing, and I'll only move if it makes us better.", "measured", 1, 1),
-                 _reply("tease", "Tease it", "Part of the job is being aggressive. If something makes sense, we'll act.", "bold", 0, 2),
-             ], str(rumour.get("player_id") or ""), pname)
-
-    roster = list(getattr(tm, "roster", None) or []) if tm is not None else []
-    stats = getattr(session, "player_season_stats", None) or {}
-
-    def _aav(pl: Any) -> float:
-        c = getattr(pl, "contract", None)
-        try:
-            return float((c or {}).get("aav_m") or getattr(pl, "aav_m", 0) or 0) if isinstance(c, dict) else float(getattr(pl, "aav_m", 0) or 0)
-        except (TypeError, ValueError):
-            return 0.0
-
-    topics = {lt["topic"] for lt in letters}
-    # Hot hand: club's leading scorer, when nobody is slumping.
-    if gp > 0 and "slump" not in topics and len(letters) < 5:
-        best = None
-        for pid, st in stats.items():
-            if str(st.get("team_id") or "") != utid or float(st.get("shots_against") or 0) > 0:
-                continue
-            pts = int(st.get("pts") or (int(st.get("g") or 0) + int(st.get("a") or 0)))
-            if best is None or pts > best[1]:
-                best = (str(pid), pts, st)
-        if best and best[1] >= 3:
-            pid, pts, st = best
-            nm = str(st.get("name") or "")
-            ln = nm.split(" ")[-1]
-            _add("hot_hand", f"{ln} for the Hart?",
-                 f"{nm} has {pts} points ({int(st.get('g') or 0)}G, {int(st.get('a') or 0)}A) in {int(st.get('gp') or 0)} games and leads the team. "
-                 f"Do the coaches know they're allowed to give him more ice time? Because I'd play him 30 minutes a night.",
-                 [f"{int(st.get('g') or 0)}G {int(st.get('a') or 0)}A in {int(st.get('gp') or 0)} GP", "Team scoring leader"],
-                 [
-                     _reply("praise", "Praise him", f"{ln} has been terrific. He sets the tone and the room follows.", "warm", 2, 0),
-                     _reply("manage", "Manage his minutes", f"We want {ln} at his best in April, not just October. His minutes are where they should be.", "measured", 1, -1),
-                     _reply("more", "Promise more", f"You're not wrong. {ln} will see more of the ice when games are on the line.", "bold", 2, 1),
-                 ], pid, nm)
-    # Big ticket: highest cap hit on the roster.
-    if roster and len(letters) < 4:
-        pl = max(roster, key=_aav)
-        aav = _aav(pl)
-        if aav >= 3.0:
-            fs_ = _fs()
-            nm = fs_._name_str(pl)
-            ln = nm.split(" ")[-1]
-            c = getattr(pl, "contract", None) or {}
-            exp_year = c.get("expiry_year") if isinstance(c, dict) else None
-            st = stats.get(str(getattr(pl, "id", "") or "")) or {}
-            line = ""
-            if int(st.get("gp") or 0) > 0:
-                line = f" He has {int(st.get('pts') or 0)} points in {int(st.get('gp') or 0)} games so far."
-            _add("big_ticket", f"Is {ln} worth ${aav:.1f}M?",
-                 f"{nm} carries the biggest cap hit on the team at ${aav:.2f} million" + (f", signed through {exp_year}" if exp_year else "") + f".{line} "
-                 f"I want to know what we're getting for that kind of money.",
-                 [f"${aav:.2f}M cap hit"] + ([f"Through {exp_year}"] if exp_year else []),
-                 [
-                     _reply("worth", "Every penny", f"{ln} drives our team on and off the ice. You pay for that.", "confident", 1, 0),
-                     _reply("more", "Expect more", f"We expect a lot from {ln}, and so does he. The standard comes with the contract.", "tough", 1, 1),
-                     _reply("whole", "Look at the whole picture", "Cap hits don't win games, players do. Judge the team, not one line on a spreadsheet.", "measured", 0, -1),
-                 ], str(getattr(pl, "id", "") or ""), nm)
-    # Kid on the roster: youngest NHL regular.
-    if roster and len(letters) < 4:
-        def _age(p: Any) -> int:
-            try:
-                return int(getattr(getattr(p, "identity", None), "age", 99) or 99)
-            except (TypeError, ValueError):
-                return 99
-        kid = min(roster, key=_age)
-        if _age(kid) <= 22:
-            nm = _fs()._name_str(kid)
-            ln = nm.split(" ")[-1]
-            st = stats.get(str(getattr(kid, "id", "") or "")) or {}
-            line = f" He's got {int(st.get('pts') or 0)} points in {int(st.get('gp') or 0)} games." if int(st.get("gp") or 0) > 0 else ""
-            _add("kid", f"Let {ln} play!",
-                 f"{nm} is {_age(kid)} and the youngest guy on our roster.{line} I love watching him play. "
-                 f"Please don't bury him on the fourth line to protect some veteran.",
-                 [f"Age {_age(kid)}", "Youngest on the roster"] + ([f"{int(st.get('pts') or 0)} pts in {int(st.get('gp') or 0)} GP"] if int(st.get("gp") or 0) > 0 else []),
-                 [
-                     _reply("earned", "He'll earn it", f"{ln}'s ice time grows as fast as his game does. That's how it works here.", "measured", 1, 0),
-                     _reply("believe", "Show belief", f"We think {ln} can be a big part of this. He'll get every chance.", "warm", 2, 1),
-                     _reply("patience", "Ask for patience", f"Young players have ups and downs. Our job is to protect {ln} from too much, too soon.", "patient", 0, -1),
-                 ], str(getattr(kid, "id", "") or ""), nm)
-
-    if gp == 0:
-        exp_pts = float(getattr(tm, "expected_points", 0) or 0) if tm is not None else 0
-        _add("preseason", f"What's the target for the {nick}?",
-             (f"The previews have us around {int(round(exp_pts))} points this year. " if exp_pts else "")
-             + "Before the puck drops, I want to hear it from you: what counts as a good season?",
-             ([f"Preseason projection {int(round(exp_pts))} pts"] if exp_pts else []),
-             [
-                 _reply("playoffs", "Playoffs or bust", "Playoffs. Anything less and we've fallen short.", "bold", 2, 2),
-                 _reply("growth", "Growth", "Steps forward from our young core, and meaningful games in March.", "measured", 1, -1),
-                 _reply("cup", "The Cup", "We're here to win the whole thing. That's always the target.", "fiery", 3, 3),
-             ])
-
-    letters = letters[:6]
-    store = _mailbag_store(session)
-    answered = store.get("answered") or {}
-    for lt in letters:
-        a = answered.get(lt["id"])
-        lt["answered"] = dict(a) if isinstance(a, dict) else None
-    faces = [lt for lt in letters if lt.get("player_id")]
-    _attach_faces(session, faces)
-    try:
-        prof = fs._get_team_fan_profile(session, utid)
-    except Exception:
-        prof = {}
-    history = [dict(v) for v in answered.values() if isinstance(v, dict) and v.get("week_key") != week_key]
-    history.sort(key=lambda r: -int(r.get("day") or 0))
-    return {
-        "week_key": week_key,
-        "week_label": f"Week of {_pretty_date(_today_iso(session))}" if _today_iso(session) else "This week",
-        "team_name": _team_name(session, utid),
-        "letters": letters,
-        "fan_confidence": round(float(prof.get("fan_confidence", 0) or 0), 1) if prof else None,
-        "fan_confidence_last_week": round(float(prof.get("fan_confidence_last_week", prof.get("fan_confidence", 0)) or 0), 1) if prof else None,
-        "fan_trust_in_gm": round(float(prof.get("fan_trust_in_gm", 0) or 0), 1) if prof and prof.get("fan_trust_in_gm") is not None else None,
-        "answered_count": sum(1 for lt in letters if lt.get("answered")),
-        "history": history[:6],
-        "effect_note": "Replies move fan confidence and media pressure through the same channel as Press Room answers, at story strength.",
-    }
-
-
 def answer_mailbag_letter(session: Any, letter_id: str, reply_id: str) -> Dict[str, Any]:
-    """Apply one mailbag reply. Each letter can be answered once."""
-    lid, rid = str(letter_id or ""), str(reply_id or "")
-    store = _mailbag_store(session)
-    if lid in (store.get("answered") or {}):
-        raise ValueError("You already answered that letter.")
-    games = _regular_games(session)
-    recs = _team_records(session, games)
-    bag = _mailbag(session, games, recs)
-    letter = next((lt for lt in bag["letters"] if lt["id"] == lid), None)
-    if letter is None:
-        raise ValueError("That letter is no longer in this week's mailbag.")
-    reply = next((r for r in letter["replies"] if r["id"] == rid), None)
-    if reply is None:
-        raise ValueError("Unknown reply.")
-    utid = str(getattr(session, "user_team_id", "") or "")
-    fs = _fs()
-    before = None
-    try:
-        before = float(fs._get_team_fan_profile(session, utid).get("fan_confidence", 0) or 0)
-    except Exception:
-        before = None
-    effects = {k: float(v) for k, v in (reply.get("effects") or {}).items() if v}
-    if effects and utid:
-        from app.sim_engine.franchise.storyline_engine import _apply_storyline_effects  # noqa: WPS433
+    """Send one fan-mail reply (see services.fan_mail)."""
+    from services import fan_mail
 
-        _apply_storyline_effects(session, utid, "", effects)
-    after = None
-    try:
-        after = float(fs._get_team_fan_profile(session, utid).get("fan_confidence", 0) or 0)
-    except Exception:
-        after = None
-    row = {
-        "letter_id": lid,
-        "week_key": bag["week_key"],
-        "reply_id": rid,
-        "label": reply["label"],
-        "text": reply["text"],
-        "tone": reply["tone"],
-        "subject": letter["subject"],
-        "author": letter["author"],
-        "town": letter["town"],
-        "day": int(getattr(session, "calendar_cursor", 0) or 0),
-        "iso": _today_iso(session),
-        "effect_preview": reply["effect_preview"],
-        "fan_confidence_before": round(before, 1) if before is not None else None,
-        "fan_confidence_after": round(after, 1) if after is not None else None,
-    }
-    answered = store["answered"]
-    answered[lid] = row
-    if len(answered) > MAILBAG_KEEP:
-        for k in sorted(answered, key=lambda k: int((answered[k] or {}).get("day") or 0))[: len(answered) - MAILBAG_KEEP]:
-            answered.pop(k, None)
-    session.bench_buzz_mailbag = store
-    try:
-        session._bench_buzz_cache = None
-    except Exception:
-        pass
-    return row
+    return fan_mail.answer(session, str(letter_id or ""), str(reply_id or ""))
 
 
 # ---------------------------------------------------------------------------
@@ -1385,6 +998,12 @@ def _rumour_ledger(session: Any) -> Dict[str, Any]:
 # entry point
 # ---------------------------------------------------------------------------
 
+def _fan_mail(session: Any) -> Dict[str, Any]:
+    from services import fan_mail
+
+    return fan_mail.mailbag(session)
+
+
 def build_bench_buzz_features(session: Any) -> Dict[str, Any]:
     """Cheap per-day build, cached on the session."""
     cur = int(getattr(session, "calendar_cursor", 0) or 0)
@@ -1407,7 +1026,7 @@ def build_bench_buzz_features(session: Any) -> Dict[str, Any]:
     recs = _team_records(session, games)
     for name, fn in (
         ("three_stars", lambda: _three_stars(session, games)),
-        ("mailbag", lambda: _mailbag(session, games, recs)),
+        ("mailbag", lambda: _fan_mail(session)),
         ("hot_seat", lambda: _hot_seat(session, recs)),
         ("rumour_ledger", lambda: _rumour_ledger(session)),
     ):

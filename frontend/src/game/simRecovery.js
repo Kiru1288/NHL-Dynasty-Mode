@@ -4,7 +4,7 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** True when the backend reports no sim running and no post-sim finalize. */
 function isIdle(p) {
-  return !p || (!p.active && !p.finalizing);
+  return !p || (!p.active && !p.finalizing && !p.unreachable && !p.job_id);
 }
 
 /**

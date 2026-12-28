@@ -1,0 +1,49 @@
+/* Playoff stats: the regular-season page's shell, plus leaders, bracket and season comparison */
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .po-page .scp-body { display: flex !important; flex-direction: column !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .po-page .scp-body > .sc-table-wrap { flex: 1 1 auto !important; min-height: 0 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .po-none { padding: 34px 24px !important; font-size: 21px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .po-leaders { display: grid !important; grid-template-columns: repeat(4, minmax(0, 1fr)) !important; gap: 0 !important; border-bottom: 3px solid #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .po-leader { display: grid !important; grid-template-columns: 62px minmax(0, 1fr) auto !important; align-items: center !important; gap: 12px !important; padding: 8px 14px 8px 8px !important; text-align: left !important; color: #15112b !important; background: #fff !important; border: 0 !important; border-right: 3px solid #15112b !important; box-shadow: none !important; cursor: pointer !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .po-leader:last-child { border-right: 0 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .po-leader:hover { background: #ffcf1f !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .po-leader__face { width: 62px; height: 62px; overflow: hidden !important; background: #cfe3ff !important; border: 2px solid #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .po-leader__face > * { width: 100%; height: 100%; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .po-leader__text { display: flex !important; flex-direction: column !important; min-width: 0 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .po-leader b { font-size: 19px !important; line-height: 1.05 !important; overflow-wrap: anywhere !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .po-leader small { font-size: 15px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .po-leader > strong { font-size: 34px !important; line-height: 1 !important; padding-top: 6px !important; color: #6b34dc !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .po-name { display: inline-flex !important; align-items: center !important; gap: 9px !important; white-space: nowrap !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .po-name img { width: 28px; height: 28px; object-fit: contain !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .po-name small { font-size: 14px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .po-shift { color: #57507a !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .po-shift.is-up { color: #157a33 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .po-shift.is-down { color: #c4271b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .po-rounds { display: grid !important; gap: 22px !important; padding: 22px 24px 26px !important; overflow: auto !important; min-height: 0 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .po-champ { display: flex !important; align-items: center !important; gap: 14px !important; padding: 12px 18px 8px !important; font-size: 24px !important; background: #ffcf1f !important; border: 3px solid #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .po-champ img { width: 56px; height: 56px; object-fit: contain !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .po-rounds h3 { font-size: 25px !important; padding-bottom: 6px !important; margin-bottom: 12px !important; border-bottom: 4px solid #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .po-round { display: grid !important; grid-template-columns: repeat(4, minmax(0, 1fr)) !important; gap: 12px !important; align-items: start !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .po-series { background: #fff !important; border: 3px solid #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .po-series.is-mine { box-shadow: 0 0 0 4px #ffcf1f !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .po-series button { display: block !important; width: 100%; padding: 6px 12px !important; color: #15112b !important; background: none !important; border: 0 !important; box-shadow: none !important; text-align: left !important; cursor: pointer !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .po-series button:hover { background: #fff3bf !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .po-series > button > span { display: grid !important; grid-template-columns: 40px 1fr auto !important; align-items: center !important; gap: 10px !important; padding: 5px 0 !important; font-size: 21px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .po-series > button img { width: 40px; height: 40px; object-fit: contain !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .po-series > button strong { font-size: 30px !important; line-height: 1 !important; padding-top: 5px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .po-series .is-win { color: #157a33 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .po-series .is-out { color: #57507a !important; opacity: .75; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .po-series ol { border-top: 3px solid #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .po-series ol button { display: grid !important; grid-template-columns: 1fr auto !important; gap: 2px 10px !important; padding: 9px 12px 5px !important; border-bottom: 2px solid #d6cfba !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .po-series ol small { grid-column: 1 / -1 !important; font-size: 14px !important; }
+@media (max-width: 1100px) {
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .po-leaders, html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .po-round { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; }
+}
+@media (max-width: 760px) {
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .po-leaders { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .po-leader { grid-template-columns: minmax(0, 1fr) auto !important; padding: 8px 10px !important; border-bottom: 2px solid #d6cfba !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .po-leader__face { display: none !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .po-leader b { font-size: 16px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .po-leader > strong { font-size: 24px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .po-round { grid-template-columns: minmax(0, 1fr) !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .po-rounds { padding: 16px !important; }
+}

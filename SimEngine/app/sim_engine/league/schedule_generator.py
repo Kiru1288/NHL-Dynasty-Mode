@@ -32,6 +32,7 @@ It also tries to protect each team from:
 from dataclasses import dataclass
 from collections import defaultdict
 from typing import Any, Dict, Iterable, List, Optional, Tuple
+from bisect import bisect_left, bisect_right
 import random
 
 
@@ -640,15 +641,15 @@ def _monthly_game_cap(games_per_team: int, month_bucket: int) -> int:
 
 
 def _recent_games_count(team_days: List[int], day: int, window: int) -> int:
-    start = int(day) - int(window) + 1
-    return sum(1 for d in team_days if start <= d <= day)
+    # ``team_days`` is kept sorted by _place_game, so count the window by bisection.
+    return bisect_right(team_days, day) - bisect_left(team_days, int(day) - int(window) + 1)
 
 
 def _last_game_gap(team_days: List[int], day: int) -> Optional[int]:
     if not team_days:
         return None
 
-    return int(day) - max(team_days)
+    return int(day) - team_days[-1]
 
 
 def _would_violate_cadence(
@@ -809,14 +810,15 @@ def _pack_games_into_slates(
 
             scan_limit = min(len(remaining), 180)
 
+            # Nothing is placed while the candidates are scanned.
+            teams_already_today = {
+                tid
+                for g in placed[day]
+                for tid in (g.home_id, g.away_id)
+            }
+
             for idx in range(scan_limit):
                 game = remaining[idx]
-
-                teams_already_today = {
-                    tid
-                    for g in placed[day]
-                    for tid in (g.home_id, g.away_id)
-                }
 
                 if game.home_id in teams_already_today or game.away_id in teams_already_today:
                     continue

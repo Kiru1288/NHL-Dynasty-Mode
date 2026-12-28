@@ -347,8 +347,14 @@ def simulate_bundle(session: Any, rng: random.Random) -> Dict[str, Any]:
     injured: set = set()
     injuries: List[Dict[str, Any]] = []
     built: List[Dict[str, Any]] = []
+    cities = host["city"].split(" & ")
+    slots = {}
     for g in games_in_order:
-        g["venue"] = host["city"]
+        day = g["game_day"]
+        slot = slots.get(day, 0)
+        slots[day] = slot + 1
+        g["venue"] = cities[slot % len(cities)]
+        g["start_time"] = ("10:00", "12:30", "15:00", "17:30", "20:00")[slot]
         fill = 0.62 + game_rng.random() * 0.28
         if host["code"] in (g["home"], g["away"]) or g.get("is_playoff"):
             fill = 0.9 + game_rng.random() * 0.1
@@ -356,6 +362,7 @@ def simulate_bundle(session: Any, rng: random.Random) -> Dict[str, Any]:
         pool = _pbc_for_game(pbc, g, injured, game_rng, host["code"])
         b = fs._build_wjc_game_box_score(game_rng, g, pool)
         _fix_shots(game_rng, b)
+        _record_game_details(b, pbc, injured)
         b["pog_home"] = _player_of_game(b, "home")
         b["pog_away"] = _player_of_game(b, "away")
         if game_rng.random() < 0.08:
@@ -552,8 +559,30 @@ def _known_by(g: Dict[str, Any], current_day: int) -> bool:
     return current_day >= SF_DAY and day == MEDAL_DAY
 
 
+def _record_game_details(game, rosters, injured):
+    """Allocate goals by period independently of the tournament random stream."""
+    rng = random.Random(f"{game['game_day']}:{game['home']}:{game['away']}")
+    extra = game.get("overtime") or game.get("shootout") or game.get("decided") in ("OT", "SO")
+    periods = []
+    for side in ("home", "away"):
+        count = game[f"{side}_goals"]
+        winner = int(bool(extra) and count == max(game["home_goals"], game["away_goals"]))
+        scores = [0, 0, 0]
+        for _ in range(count - winner):
+            scores[rng.randrange(3)] += 1
+        periods.append(scores + ([winner] if extra else []))
+        box = game["box_score"]
+        starter = (box.get(f"{side}_goalie") or {}).get("player_id")
+        reserves = [p for p in rosters.get(game[side], []) if p.get("position") == "G"
+                    and p.get("player_id") != starter and p.get("player_id") not in injured
+                    and not (game.get("is_playoff") and p.get("wjc_loan_mode") == "partial")]
+        backup = max(reserves, key=lambda p: float(p.get("ovr") or 0), default={})
+        box[f"{side}_backup"] = backup.get("player_id")
+    game["period_scores"] = list(zip(*periods))
+
+
 def _unplayed(g: Dict[str, Any]) -> Dict[str, Any]:
-    keep = ("home", "away", "home_label", "away_label", "round", "game_day", "is_playoff", "venue")
+    keep = ("home", "away", "home_label", "away_label", "round", "game_day", "is_playoff", "venue", "group", "start_time")
     return {k: g.get(k) for k in keep}
 
 
@@ -563,6 +592,10 @@ def extend_payload(session: Any, payload: Dict[str, Any], bundle: Dict[str, Any]
     payload["wjc_format"] = "groups" if bundle.get("groups") else "legacy"
     payload["groups"] = bundle.get("groups") or {}
     payload["host"] = bundle.get("host") or {}
+    payload["upcoming_groups"] = [
+        _unplayed(game) for game in bundle.get("rr_games") or []
+        if int(game.get("game_day") or 0) > current_day
+    ]
     payload["day_labels"] = bundle.get("day_labels") or DAY_LABELS
     payload["division_ia"] = bundle.get("division_ia") or []
     payload["all_countries"] = bundle.get("all_countries") or []
@@ -582,6 +615,7 @@ def extend_payload(session: Any, payload: Dict[str, Any], bundle: Dict[str, Any]
             rows.append({
                 "player_id": pid, "name": r.get("name"), "position": r.get("position"), "age": r.get("age"),
                 "ovr": round(float(r.get("ovr") or 0) * 100) if float(r.get("ovr") or 0) <= 1.5 else round(float(r.get("ovr") or 0)),
+                "rights": r.get("owner_team_abbr") or r.get("owner_team_id"),
                 "npc": npc, "captain": bool(r.get("captain")), "is_user_prospect": bool(r.get("is_user_prospect")),
                 "club": r.get("junior_team") or r.get("nhl_team") or r.get("org_abbr") or "",
                 "league": r.get("junior_league") or "", "draft": r.get("prospect_classification") or "",
@@ -681,6 +715,35 @@ def record_history(session: Any, bundle: Dict[str, Any], player_stats: List[Dict
     session.wjc_world_ranking = new
 
 
+#: Whole tournaments kept so an old bracket, roster or game sheet can be opened again.
+ARCHIVE_YEARS = 25
+_ARCHIVE_SKIP = ("round_robin_games", "games_today", "tournament_prospects", "camp_cuts", "user_loan_guidance",
+                 "upcoming_groups", "upcoming_playoffs", "history", "prospects_stock_snapshot")
+
+
+def archive_payload(session: Any, payload: Dict[str, Any]) -> None:
+    """Keep the finished tournament for good. The live copy is dropped when the season turns."""
+    import json
+    import zlib
+
+    year = int(getattr(session, "season_calendar_year", 2025) or 2025) + 1
+    book = dict(getattr(session, "wjc_archive", None) or {})
+    if year in book:
+        return
+    body = {k: v for k, v in payload.items() if k not in _ARCHIVE_SKIP}
+    body.update({"wjc_live": False, "wjc_phase": "complete", "medals_final": True, "year": year})
+    book[year] = zlib.compress(json.dumps(body, default=str).encode("utf-8"), 6)
+    session.wjc_archive = {y: book[y] for y in sorted(book)[-ARCHIVE_YEARS:]}
+
+
+def archived_tournament(session: Any, year: int) -> Optional[Dict[str, Any]]:
+    import json
+    import zlib
+
+    raw = (getattr(session, "wjc_archive", None) or {}).get(int(year))
+    return json.loads(zlib.decompress(raw).decode("utf-8")) if raw else None
+
+
 def history_payload(session: Any) -> Dict[str, Any]:
     fs = _fs()
     label = getattr(fs, "_wjc_country_label", lambda c: c)
@@ -697,4 +760,5 @@ def history_payload(session: Any) -> Dict[str, Any]:
         for tier in ("gold", "silver", "bronze", "host", "relegated", "promoted"):
             if h.get(tier):
                 h[f"{tier}_label"] = label(h[tier])
-    return {"tournaments": list(reversed(rows)), "medal_table": medal_table}
+    return {"tournaments": list(reversed(rows)), "medal_table": medal_table,
+            "saved_years": sorted((getattr(session, "wjc_archive", None) or {}), reverse=True)}

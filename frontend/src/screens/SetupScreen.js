@@ -19,6 +19,9 @@ import {
 import { resolveFranchiseTeamLogo } from "../utils/teamLogos";
 import { ClubBallBoard } from "./setupClubBalls";
 import CreationNotepad from "../components/setup/CreationNotepad";
+import NewClubPicker from "../components/setup/NewClubPicker";
+import { CrestSVG, crestToSvgString } from "../components/legacy/crest";
+import ChallengePicker from "../components/setup/ChallengePicker";
 
 const APP_STAGE = Object.freeze({
   CONFIGURE: "configure",
@@ -71,6 +74,8 @@ const DIVISION_BY_CODE = {
   VAN: ["Western", "Pacific"],
   VGK: ["Western", "Pacific"],
 };
+
+const crestSrc = (crest) => `data:image/svg+xml;charset=utf-8,${encodeURIComponent(crestToSvgString(crest, 384))}`;
 
 function clubConference(code) {
   return DIVISION_BY_CODE[code] || ["National", "Hockey League"];
@@ -316,6 +321,12 @@ function AppointmentDeedSheet({
   setPlayerUniverse,
   injuriesEnabled,
   setInjuriesEnabled,
+  fantasyDraft,
+  setFantasyDraft,
+  newClub,
+  setNewClub,
+  challenge,
+  setChallenge,
   onAccept,
   loading,
   error,
@@ -323,15 +334,17 @@ function AppointmentDeedSheet({
   signatureReady,
   setSignatureReady,
 }) {
+  const [building, setBuilding] = useState(false);
   const canContinue =
     Boolean(selected) && Boolean(gmName?.trim()) && signatureReady && !loading;
   const teamName = selected?.name || "National Hockey League Club";
   const teamCode = selected?.code || "NHL";
-  const [conference, division] = clubConference(teamCode);
+  const [conference, division] = newClub ? [newClub.conference, "New club"] : clubConference(teamCode);
   const logoSrc =
     selected?.logo ||
     resolveFranchiseTeamLogo(selected?.raw || selected, selected?.name || teamDisplayName(selected));
 
+  const closeBuilder = useCallback(() => setBuilding(false), []);
   const steps = [
     { key: "team", label: "Team", done: Boolean(selected) },
     { key: "name", label: "Name", done: Boolean(gmName?.trim()) },
@@ -344,7 +357,7 @@ function AppointmentDeedSheet({
         <h2 className="setup-deed-title">General Manager</h2>
 
         <div className="setup-deed-club">
-          {logoSrc ? <img src={logoSrc} alt="" /> : <em>{teamCode}</em>}
+          {newClub ? <CrestSVG crest={newClub.crest} size={64} /> : logoSrc ? <img src={logoSrc} alt="" /> : <em>{teamCode}</em>}
           <div>
             <strong>{teamName}</strong>
             <small>{teamCode} · {conference} · {division}</small>
@@ -418,6 +431,25 @@ function AppointmentDeedSheet({
               </button>
             </div>
           </fieldset>
+          <fieldset className="is-wide">
+            <legend>Rosters</legend>
+            <div>
+              <button type="button" className={!fantasyDraft && !newClub ? "setup-token is-on" : "setup-token"} aria-pressed={!fantasyDraft && !newClub} onClick={() => { setFantasyDraft(false); setNewClub(null); }}>
+                <span className="setup-token-orb" aria-hidden="true" />
+                <strong>As they are</strong>
+              </button>
+              <button type="button" className={fantasyDraft ? "setup-token is-on" : "setup-token"} aria-pressed={fantasyDraft} onClick={() => { setFantasyDraft(true); setChallenge(null); setNewClub(null); }}>
+                <span className="setup-token-orb" aria-hidden="true" />
+                <strong>Fantasy draft</strong>
+              </button>
+              <button type="button" className={newClub ? "setup-token is-on" : "setup-token"} aria-pressed={Boolean(newClub)} onClick={() => setBuilding(true)}>
+                <span className="setup-token-orb" aria-hidden="true" />
+                <strong>New club</strong>
+              </button>
+            </div>
+          </fieldset>
+          <ChallengePicker value={challenge} onPick={(c) => { setChallenge(c); if (c) { setFantasyDraft(false); setNewClub(null); } }} />
+          {building ? <NewClubPicker value={newClub} onClose={closeBuilder} onPick={(c) => { setNewClub(c); setFantasyDraft(false); setChallenge(null); setBuilding(false); }} /> : null}
         </div>
 
         <div className="setup-deed-sign">
@@ -552,6 +584,12 @@ export function SetupScreen() {
     setPlayerUniverse,
     injuriesEnabled,
     setInjuriesEnabled,
+    fantasyDraft,
+    setFantasyDraft,
+    newClub,
+    setNewClub,
+    challenge,
+    setChallenge,
     beginFranchise,
     loading,
     loadTeams,
@@ -589,7 +627,9 @@ export function SetupScreen() {
     return findOrderedIndexFromSetupIndex(orderedTeams, setupTeamIndex);
   }, [orderedTeams, pickedTeamCode, setupTeamIndex]);
 
-  const selected = orderedTeams[orderedIndex] || null;
+  const selected = newClub
+    ? { ...(orderedTeams[orderedIndex] || orderedTeams[0] || {}), name: `${newClub.city} ${newClub.nickname}`, code: newClub.abbr, logo: crestSrc(newClub.crest), raw: null }
+    : orderedTeams[orderedIndex] || null;
   const [accentPrimary, accentSecondary] = teamAccentForCode(selected?.code || "");
   const contractDate = useMemo(() => formatContractDate(), []);
 
@@ -608,10 +648,11 @@ export function SetupScreen() {
       const team = orderedTeams[safeIndex];
       if (!team) return;
       setPickedTeamCode(team.code || "");
+      setNewClub(null);
       setSetupTeamIndex(team.index);
       setStatusText(`${team.name} selected.`);
     },
-    [orderedTeams, setSetupTeamIndex]
+    [orderedTeams, setSetupTeamIndex, setNewClub]
   );
 
   const startFranchise = useCallback(async () => {
@@ -648,6 +689,12 @@ export function SetupScreen() {
               setPlayerUniverse={setPlayerUniverse}
               injuriesEnabled={injuriesEnabled}
               setInjuriesEnabled={setInjuriesEnabled}
+              fantasyDraft={fantasyDraft}
+              setFantasyDraft={setFantasyDraft}
+              newClub={newClub}
+              setNewClub={setNewClub}
+              challenge={challenge}
+              setChallenge={setChallenge}
               onAccept={startFranchise}
               loading={loading}
               error={error}

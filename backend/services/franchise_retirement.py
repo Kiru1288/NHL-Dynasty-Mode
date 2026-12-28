@@ -14,9 +14,9 @@ import logging as _logging_swallow
 _swallowed_log = _logging_swallow.getLogger(__name__)
 
 # NHL yearly retirement targets
-NHL_RETIREMENT_FLOOR = 10
-NHL_RETIREMENT_SOFT_CAP = 35
-NHL_RETIREMENT_HARD_CAP = 35
+NHL_RETIREMENT_FLOOR = 12
+NHL_RETIREMENT_SOFT_CAP = 42
+NHL_RETIREMENT_HARD_CAP = 48
 
 # Depth / non-NHL pools
 DEPTH_RETIREMENT_FLOOR = 25
@@ -595,14 +595,20 @@ def _compute_retirement_risk(
     elif age >= 39:
         risk = max(risk, 62.0)
     elif age >= 37:
-        risk = max(risk, 38.0)
+        risk = max(risk, 46.0)
     elif age >= 35:
-        risk = max(risk, 18.0)
+        risk = max(risk, 24.0)
 
-    if ovr < 0.55:
-        risk += 14.0
+    if ovr < 0.50:
+        risk += 22.0
+    elif ovr < 0.55:
+        risk += 16.0
     elif ovr < 0.65:
-        risk += 6.0
+        risk += 8.0
+    if age >= 36 and ovr < 0.62:
+        risk += 12.0
+    elif age >= 33 and ovr < 0.55:
+        risk += 8.0
     if wear > 0.5:
         risk += wear * 18.0
     if morale < 0.42:
@@ -819,14 +825,46 @@ def _legacy_tier(ovr: float, age: int, cups: int, pts: int) -> str:
     return "depth"
 
 
-def _hall_of_fame_score(ovr: float, pts: int, cups: int, gp: int, awards: int) -> int:
-    score = int(ovr * 42) + int(pts * 0.08) + cups * 18 + min(gp, 1200) * 0.02 + awards * 12
-    return int(_clamp(score, 0.0, 100.0) * 1.0)
+def _hall_of_fame_score(pos: str, pts: int, wins: int, cups: int, gp: int, awards: int) -> int:
+    """78 is a real candidate: about 1,000 points for a forward, 620 for a defenceman, 400 wins for a goalie,
+    with a Cup, a trophy or two, or a very long career on top."""
+    p = str(pos or "").upper()
+    share = wins / 400.0 if p == "G" else pts / (620.0 if "D" in p else 1000.0)
+    score = 66.0 * min(1.4, share) + min(gp, 1200) * 0.006 + min(18, cups * 6) + min(24, awards * 6)
+    return int(_clamp(score, 0.0, 100.0))
 
 
-def _jersey_retirement_score(ovr: float, gp: int, cups: int, tenure: int, captain: bool) -> int:
-    score = int(ovr * 35) + min(gp, 900) * 0.03 + cups * 22 + tenure * 4 + (15 if captain else 0)
-    return int(_clamp(score, 0.0, 100.0) * 1.0)
+def _jersey_retirement_score(pos: str, club_pts: int, club_wins: int, club_gp: int, cups: int, captain: bool) -> int:
+    """What he did for THIS club. Total seasons in the league used to count, so any 17-year veteran had his
+    number raised by whichever club he finished with."""
+    p = str(pos or "").upper()
+    share = club_wins / 270.0 if p == "G" else club_pts / (400.0 if "D" in p else 680.0)
+    score = 55.0 * min(1.4, share) + min(club_gp, 900) * 0.02 + (min(16, cups * 8) + (10 if captain else 0) if club_gp >= 300 else 0)
+    return int(_clamp(score, 0.0, 100.0))
+
+
+def _club_career(session: Any, player: Any, team: Any) -> Dict[str, int]:
+    """Games, points and wins with one club over his whole career, the season just played included."""
+    out = {"gp": 0, "pts": 0, "w": 0}
+    if team is None:
+        return out
+    names = {n.strip().lower() for n in (_team_abbrev(team), f"{getattr(team, 'city', '')} {getattr(team, 'name', '')}",
+                                         str(getattr(team, "full_name", "") or ""), str(getattr(team, "name", "") or "")) if n and n.strip()}
+    cs = getattr(player, "career_stats", None)
+    rows = [r for r in ((cs.get("seasons") if isinstance(cs, dict) else None) or []) if isinstance(r, dict)]
+    now = _season_label(int(getattr(session, "season_calendar_year", 0) or 0))
+    if not any(str(r.get("season") or "") == now for r in rows):
+        rows = rows + [dict(_season_stats(session, player), team_abbrev=_team_abbrev(team))]
+    for r in rows:
+        if str(r.get("league") or "NHL").strip().upper() not in ("", "NHL"):
+            continue
+        if not ({str(r.get("team") or "").strip().lower(), str(r.get("team_abbrev") or "").strip().lower()} - {""}) & names:
+            continue
+        out["gp"] += int(_num(r.get("gp")) or 0)
+        g, a = int(_num(r.get("g", r.get("goals"))) or 0), int(_num(r.get("a", r.get("assists"))) or 0)
+        out["pts"] += int(_num(r.get("pts", r.get("points"))) or (g + a))
+        out["w"] += int(_num(r.get("wins", r.get("w"))) or 0)
+    return out
 
 
 def _captaincy_status(player: Any, team: Any) -> str:
@@ -918,10 +956,10 @@ def _serialize_retirement_row(
     captain = _captaincy_status(player, team)
     legacy = _legacy_tier(ovr, _player_age(player), cups, career["points"])
     awards = list(getattr(player, "awards", None) or [])
-    hof = _hall_of_fame_score(ovr, career["points"], cups, career["games_played"], len(awards))
-    jersey = _jersey_retirement_score(
-        ovr, career["games_played"], cups, career["seasons_played"], captain == "captain"
-    )
+    pos = _player_position(player)
+    hof = _hall_of_fame_score(pos, career["points"], career["goalie_wins"], cups, career["games_played"], len(awards))
+    club = _club_career(session, player, team)
+    jersey = _jersey_retirement_score(pos, club["pts"], club["w"], club["gp"], cups, captain == "captain")
     team_name = _display_team(team) if team else tid
 
     row: Dict[str, Any] = {
@@ -1132,6 +1170,11 @@ def _apply_team_retirement_effects(session: FranchiseSession, team: Any, player:
 
 
 def _sweater_number(player: Any) -> Any:
+    from services.sweater_numbers import shown_number
+
+    worn = shown_number(player)
+    if worn:
+        return worn
     ident = getattr(player, "identity", None)
     for src in (player, ident):
         if src is None:
@@ -1633,16 +1676,22 @@ def _run_depth_retirement_pass(session: FranchiseSession, rng: Any) -> List[Dict
         ovr = _player_ovr_norm(p)
         prob = 0.0
         if age >= 38:
-            prob = 0.35
+            prob = 0.42
         elif age >= 35:
-            prob = 0.18
+            prob = 0.24
         elif age >= 33:
+            prob = 0.12
+        elif age >= 31 and ovr < 0.58:
             prob = 0.08
-        if ovr < 0.55:
+        if age >= 34 and ovr < 0.58:
+            prob += 0.08
+        if ovr < 0.50:
+            prob += 0.16
+        elif ovr < 0.55:
             prob += 0.12
         elif ovr < 0.62:
-            prob += 0.06
-        prob = _clamp(prob, 0.0, 0.55)
+            prob += 0.08
+        prob = _clamp(prob, 0.0, 0.72)
         candidates.append((prob, p, team, label))
 
     projected = sum(c[0] for c in candidates)
@@ -1680,7 +1729,7 @@ def _run_depth_retirement_pass(session: FranchiseSession, rng: Any) -> List[Dict
             "retirement_status": "confirmed",
             "retirement_risk": int(prob * 100),
             "confirmed": True,
-            "news_headline": f"{_player_name(p)} retires from {team_name}",
+            "news_headline": f"{_player_name(p)} retires" + ("" if str(team_name).lower() == "free agent" else f" from {team_name}"),
             "team_abbrev": _team_abbrev(team) or None,
             "level": label,
             "is_user_team": bool(team is not None and str(team_id) == str(getattr(session, "user_team_id", "") or "")),
@@ -1770,13 +1819,27 @@ def run_franchise_retirement_pass(session: FranchiseSession) -> Dict[str, Any]:
                 retire_chance = max(retire_chance, 0.55)
             risk = int(round(_clamp(retire_chance, 0.0, 1.0) * 100))
 
-            # Age gate: nobody under 32 retires without a real career-ending injury, and
-            # healthy 32-33s only rarely do. Unknown age (0) counts as young.
-            if age < 32 and not _true_career_ending(player):
+            # Useful players under 32 stay. A really poor one in his 30s can leave,
+            # and an old one leaves more often. Unknown age (0) counts as young.
+            if age < 30 and not _true_career_ending(player):
                 retire_chance = 0.0
                 risk = min(risk, 5)
+            elif age < 32 and not _true_career_ending(player):
+                if ovr < 0.52:
+                    cap_chance = 0.07
+                    if retire_chance > cap_chance:
+                        retire_chance = cap_chance
+                        risk = int(round(cap_chance * 100))
+                else:
+                    retire_chance = 0.0
+                    risk = min(risk, 5)
             elif age < 34 and not _true_career_ending(player):
-                cap_chance = 0.03 if ovr >= 0.62 else 0.08
+                if ovr < 0.55:
+                    cap_chance = 0.16
+                elif ovr < 0.62:
+                    cap_chance = 0.10
+                else:
+                    cap_chance = 0.04
                 if retire_chance > cap_chance:
                     retire_chance = cap_chance
                     risk = int(round(cap_chance * 100))
@@ -1799,6 +1862,10 @@ def run_franchise_retirement_pass(session: FranchiseSession) -> Dict[str, Any]:
             primary = str(getattr(decision, "primary_reason", "age") if decision else "age")
             locked = _is_locked_retirement(risk, age, ovr, wear) and (age >= 34 or _true_career_ending(player))
             borderline = _is_user_borderline(session, tid, risk, age, locked)
+            from services.last_dance import leaving
+
+            if leaving(session, player):          # he said so in September
+                retire_chance, risk, locked, borderline = 1.0, 100, True, False
 
             candidates.append(
                 {

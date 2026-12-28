@@ -267,12 +267,15 @@ def _add_infamy(session: Any, amount: float) -> None:
 
 
 def _sanction(session: Any, team_id: str, kind: str, fine: Tuple[float, float], cap: Tuple[float, float],
-              pick_round: Optional[int], rng: random.Random) -> Dict[str, Any]:
-    """League sanction via the storyline sanction ledger (fine, season cap penalty, forfeited pick)."""
+              pick_round: Optional[int], rng: random.Random, season: Optional[int] = None) -> Dict[str, Any]:
+    """League sanction via the storyline sanction ledger (fine, season cap penalty, forfeited pick).
+
+    ``season`` overrides the season it is charged to: in July the cap that matters is next season's.
+    """
     try:
         from app.sim_engine.franchise import storyline_engine as se
 
-        season = se._u_current_meta(session)[2]
+        season = int(season if season is not None else se._u_current_meta(session)[2])
         sid = f"sanction_esp_{hashlib.sha1(f'{team_id}|{_cur(session)}|{kind}'.encode()).hexdigest()[:10]}"
         san: Dict[str, Any] = {"id": sid, "source_event_id": sid, "team_id": str(team_id), "event_type": kind, "season": season,
                                "active": True, "fine_m": round(rng.uniform(*fine), 2), "cap_penalty_m": round(rng.uniform(*cap), 2),

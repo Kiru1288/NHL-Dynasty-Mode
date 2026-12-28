@@ -1897,6 +1897,8 @@ def selke_ballot_score(row: Mapping[str, Any]) -> float:
     elif _is_centre(row):
         fo_term = 4.0
     shg = _safe_float(row.get("shg"), _safe_float(row.get("sh_goals"), 0.0))
+    if not _is_centre(row):
+        fo_term -= 5.0  # a winger has not won it since 2003: voters look at the men who take the hard faceoffs
     pts_term = min(70.0, float(_pts(row))) * 0.05
     if pp > pk + 1.2:
         pts_term -= (pp - pk) * 3.5

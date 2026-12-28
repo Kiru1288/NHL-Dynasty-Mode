@@ -43,7 +43,7 @@ _BACKEND = Path(__file__).resolve().parents[1]
 _WORKER_DIR = _BACKEND / "tts_worker"
 CACHE_DIR = Path(os.environ.get("NHL_TTS_CACHE") or (_BACKEND / "data" / "tts_cache"))
 WORKER_URL = (os.environ.get("NHL_TTS_URL") or os.environ.get("LIVE_TTS_WORKER_URL")
-              or "http://127.0.0.1:8765").rstrip("/")
+              or "http://127.0.0.1:8766").rstrip("/")
 SETUP_HINT = "Run backend/start_tts.ps1"
 
 PROBE_TTL_S = 5.0
@@ -51,8 +51,8 @@ PROBE_TIMEOUT_S = 0.6
 SYNTH_TIMEOUT_S = 30.0
 MEM_CACHE_MAX = 300
 DISK_CACHE_MAX_FILES = 4000
-QUEUE_MAX = 32
-MAX_AGE_S = 90.0
+QUEUE_MAX = 64
+MAX_AGE_S = 40.0                 # a call older than this is about a play that is over
 FAILED_TTL_S = 60.0
 N_THREADS = 2
 
@@ -164,7 +164,8 @@ def _norm_lang(lang: Any) -> str:
 
 
 def _norm_speaker(speaker: Any) -> str:
-    return "color" if str(speaker or "").strip().lower() == "color" else "pbp"
+    s = str(speaker or "").strip().lower()
+    return s if s in ("color", "pa", "crowd") else "pbp"
 
 
 def _clean(text: Any) -> str:
@@ -270,16 +271,36 @@ def _enqueue(job: Dict[str, Any]) -> bool:
     return True
 
 
+def _turn(j: Dict[str, Any], now: float) -> Tuple[float, int]:
+    """Whose turn it is: the call that is needed first. A goal half a minute away must not leave the plays before it without
+    a voice; a big call only jumps ahead by a few seconds. A call no page has asked for yet (or never will: that part was
+    skipped) waits behind the next half minute."""
+    return j.get("due", now + 30.0) - j["prio"] / 25.0, j["seq"]
+
+
+def needed_in(key: str, secs: float) -> None:
+    """The page says how long it is until this call is spoken. One whose moment has passed is not made at all."""
+    with _lock:
+        job = _queued.get(key)
+        if job is None:
+            return
+        job["due"] = time.time() + max(-60.0, min(600.0, float(secs)))
+        if secs < -4.0 and job in _queue:
+            _queue.remove(job)
+            _fail(job, "stale")
+            _stats["stale"] += 1
+
+
 def _take() -> Dict[str, Any]:
     with _cv:
         while True:
             now = time.time()
-            for j in [j for j in _queue if now - j["t"] > MAX_AGE_S]:
+            for j in [j for j in _queue if (now - j["due"] > 6.0 if "due" in j else now - j["t"] > MAX_AGE_S)]:
                 _queue.remove(j)
                 _fail(j, "stale")
                 _stats["stale"] += 1
             if _queue:
-                job = max(_queue, key=lambda j: (j["prio"], -j["seq"]))
+                job = min(_queue, key=lambda j: _turn(j, now))
                 _queue.remove(job)
                 job["inflight"] = True
                 return job
@@ -348,12 +369,16 @@ def request_clip(text: Any, lang: Any = "en", speaker: Any = "pbp", profile: Any
     if not h or not h.get("ready"):
         return None
     lg, sp, prof = _norm_lang(lang), _norm_speaker(speaker), _norm_profile(profile)
-    v = ((h.get("voices") or {}).get(lg) or {}).get(sp)
+    if sp == "crowd" and (not h.get("crowd") or lg != "en"):
+        return None                                     # an older voice program: the page sings it itself
+    seats = (h.get("voices") or {}).get(lg) or {}
+    v = seats.get(sp) or seats.get("pbp")
     if lg not in (h.get("languages") or []) or not v:
         return None
     hint = hint if isinstance(hint, dict) else None
     speed = _speed(prof, hint, sp)
-    key = audio_key(str(v.get("engine")), str(v.get("voice")) + str(v.get("timbre_st", "")), t, speed, prof,
+    tone = _prosody.tone_for(prof, hint, sp) if _prosody is not None else 0.0
+    key = audio_key(str(v.get("engine")), f"{v.get('voice')}{v.get('timbre_st', '')}{sp if sp in ('pa', 'crowd') else ''}/{tone}", t, speed, prof,
                     str(h.get("pron_version", "")))
     with _lock:
         if key in _mem or key in _queued:
@@ -406,6 +431,16 @@ def clip_bytes(key: str) -> Optional[Tuple[bytes, str]]:
     return data, mime
 
 
+def pick_voices(picks: Dict[str, Any]) -> bool:
+    """Seat other announcers in the booth. The lines after this one come in the new voice."""
+    body = json.dumps({k: str(picks.get(k) or "") for k in ("pbp", "color")}).encode("utf-8")
+    req = urllib.request.Request(WORKER_URL + "/voices", data=body, method="POST", headers={"Content-Type": "application/json"})
+    with _opener.open(req, timeout=5.0) as r:
+        ok = r.status == 200
+    _probe(force=True)
+    return ok
+
+
 def status() -> Dict[str, Any]:
     h = _probe()
     up = bool(h and h.get("ready") and h.get("languages"))
@@ -427,6 +462,7 @@ def status() -> Dict[str, Any]:
         "engine": engine,
         "engines": {k: bool(v.get("loaded")) for k, v in ((h or {}).get("engines") or {}).items()},
         "voices": voices,
+        "choices": list((h or {}).get("choices") or []) if up else [],
         "languages": list((h or {}).get("languages") or []) if up else [],
         "format": (h or {}).get("format"),
         "queue": qn,

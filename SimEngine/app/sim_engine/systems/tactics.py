@@ -311,6 +311,13 @@ def system_match(team: Any, category: str, option: str) -> int:
     return int(round(max(20, min(95, 60 + (sel - mean) * 2.5 + (sel - 60) * 0.25))))
 
 
+def _option_edge(team: Any, category: str, option: str) -> float:
+    """Net effect on goals of one option for this roster (+ = better)."""
+    d = option_stat_deltas(team, category, option)
+    return (d.get("vol", 0.0) + d.get("xg", 0.0) - d.get("allow", 0.0)
+            + 0.19 * (d.get("pp", 0.0) - d.get("pk", 0.0) - d.get("pen", 0.0)))
+
+
 def team_systems(team: Any) -> Dict[str, str]:
     """The team's chosen systems. CPU clubs pick from their roster; categories added in
     later versions are filled from the roster for everyone."""
@@ -325,9 +332,14 @@ def team_systems(team: Any) -> Dict[str, str]:
             picked[cat] = cur[cat]
             continue
         fits = {opt: team_fit(team, cat, opt) for opt in SYSTEMS[cat]["options"]}
-        best = max(fits, key=fits.get)
-        # Most coaches play to the roster; some insist on their own system.
-        picked[cat] = best if (user or r.random() < 0.75) else r.choice(list(fits))
+        ranked = sorted(fits, key=lambda o: (-fits[o], -_option_edge(team, cat, o)))
+        # Coaches play to the roster and, between systems it runs about as well, to what wins.
+        close = [o for o in ranked if fits[o] >= fits[ranked[0]] - 3]
+        best = max(close, key=lambda o: _option_edge(team, cat, o))
+        # Some insist on their own system, but only when these players run it about as well.
+        # A random one cost a few clubs a quarter of a goal a night.
+        rest = [o for o in close if o != best]
+        picked[cat] = best if (user or not rest or r.random() < 0.75) else rest[0]
     try:
         team.tactical_systems = picked
     except Exception:
@@ -532,8 +544,9 @@ def apply_system_reps(team: Any, won: bool = False) -> None:
 
 
 def strength_mult(team: Any) -> float:
-    """Kept for old callers; the sim feels systems through stat_profile / chance_tilts."""
-    return 1.0
+    """The man behind the bench (services.coaching_staff): under 1% for his quality, a little more for a
+    new coach's first weeks. Systems themselves act through stat_profile / chance_tilts."""
+    return max(0.985, min(1.015, float(getattr(team, "_coach_edge", 1.0) or 1.0)))
 
 
 # ----------------------------------------------------------------------------- CPU trade value

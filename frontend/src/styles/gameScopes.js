@@ -34,7 +34,7 @@ const GAME_SCOPES = [
   ["gs28", ".sl-panel, .nhlcal-sl-root, .sl-pm-rel-panel, .sl-trade-board, .sl-spine__list, .sl-depts"],
   ["gs29", ".teamneeds-depth-layer, .teamneeds-root, .teamneeds-board-panel, .teamneeds-table-row, .teamneeds-target-row, .teamneeds-plan-card"],
   ["gs30", ".trade-hub-root, .trade-success-modal, .trade-analysis-panel, .trade-players-full-body, .trade-asset-hero-tile, .trade-review-icon-tile"],
-  ["gs31", ".nhlcal-modal, .nhlcal-event-modal, .is-modal, .nhlcal-special-event-tile, .nhlcal-month-grid, .nhlcal-day-cell"],
+  ["gs31", ".nhlcal-modal, .nhlcal-event-modal, .is-modal, .nhlcal-special-event-tile, .nhlcal-month-grid, .nhlcal-day-cell, .cld-root"],
   ["gs32", ".linebuilder-root, .lb-shell, .fm-card, .lb-btn, .fm-unit"]
 ];
 

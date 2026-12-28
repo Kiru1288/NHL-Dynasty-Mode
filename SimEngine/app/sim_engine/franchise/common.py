@@ -1386,8 +1386,8 @@ def start_franchise(
             notification_id=f"system:coach_hired:{uid}:{season_y}",
             notification_type="system",
             text=(
-                f"Hired {coach.name} ({coach_archetype}). NHL calendar {season_y}–{season_y + 1} ┬╖ "
-                f"{len(nhl_cal)} days ┬╖ {len(days_sorted)} game dates ┬╖ ~{gp} GP."
+                f"Hired {coach.name} ({coach_archetype}). NHL calendar {season_y}–{season_y + 1} · "
+                f"{len(nhl_cal)} days · {len(days_sorted)} game dates · ~{gp} GP."
             ),
             priority="LOW",
             calendar_day=0,

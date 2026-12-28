@@ -284,6 +284,13 @@ def prospect_in_season_tick(session: Any) -> Dict[str, int]:
                 nhl_ids.add(pid)
             nhl_ids.add(id(p))
 
+    try:
+        from services.ahl_league import note_ahl_room_growth, refresh_ahl_development
+
+        refresh_ahl_development(session)
+    except Exception:
+        note_ahl_room_growth = None  # type: ignore
+        _swallowed_log.debug("ahl room growth failed", exc_info=True)
     moved = 0
     pot_moved = 0
     for p in iter_growth_prospects(league):
@@ -301,6 +308,8 @@ def prospect_in_season_tick(session: Any) -> Dict[str, int]:
         try:
             rights = getattr(p, "nhl_rights_team_id", None)
             _apply_environment(p, teams.get(str(rights)) if rights is not None else None)
+            if note_ahl_room_growth is not None:
+                note_ahl_room_growth(session, p, fresh_env=True)
             changed = False
             if apply_prospect_in_season_pulse(p, rng, season_id) != 0.0:
                 moved += 1

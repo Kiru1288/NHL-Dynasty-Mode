@@ -91,7 +91,7 @@ def _last(name: str) -> str:
 
 def _team_rank(session: Any, player_id: str) -> Tuple[int, int]:
     """(rank by OVR on the user's NHL roster, roster size)."""
-    utid = str(getattr(session, "user_team_id", "") or "")
+    utid = str(getattr(session, "_meeting_club_id", None) or getattr(session, "user_team_id", "") or "")
     team = (getattr(session, "team_by_id", None) or {}).get(utid)
     roster = list(getattr(team, "roster", None) or [])
 
@@ -111,7 +111,7 @@ def _team_rank(session: Any, player_id: str) -> Tuple[int, int]:
 
 
 def _team_points_pct(session: Any) -> Optional[float]:
-    utid = str(getattr(session, "user_team_id", "") or "")
+    utid = str(getattr(session, "_meeting_club_id", None) or getattr(session, "user_team_id", "") or "")
     rec = (getattr(getattr(session, "standings", None), "records", None) or {})
     rr = rec.get(utid) if isinstance(rec, dict) else None
     if rr is None:
@@ -790,12 +790,13 @@ def _cast_label(mc: Dict[str, Any], choice: Dict[str, Any], approach: str) -> st
 
 def tailor_choices(mc: Dict[str, Any], choices: List[Dict[str, Any]], topic: str, seed: str) -> List[Dict[str, Any]]:
     out: List[Dict[str, Any]] = []
-    for c in list(choices or []) + _extra_choices(mc, topic, list(choices or [])):
+    extras = [] if any(c.get("scenario_reply") for c in choices or []) else _extra_choices(mc, topic, list(choices or []))
+    for c in list(choices or []) + extras:
         c2 = copy.deepcopy(c)
         approach = str(c2.get("approach") or classify_approach(c2))
         read, risk = _read_for(mc, approach)
         c2["approach"] = approach
-        if not str(c2.get("id") or "").startswith("ctx_"):
+        if not c2.get("scenario_reply") and not str(c2.get("id") or "").startswith("ctx_"):
             c2["label"] = _cast_label(mc, c2, approach)
         c2["read"] = read
         c2["risk"] = risk
@@ -878,7 +879,11 @@ def dress_opening(session: Any, ctx: Dict[str, Any], meeting: Dict[str, Any], to
         if isinstance(ln, dict) and str(ln.get("speaker") or "") not in ("GM", "You", name, "narration")
     ]
     narration = {"speaker": "narration", "text": _pick(_OPEN_NARRATION[bucket], seed, "open")}
-    if others:
+    if str(meeting.get("interaction_type") or meeting.get("kind")) in ("offer_pp_opportunity", "offer_pk_opportunity", "request_pp_time", "request_pk_time"):
+        meeting["dialogue"] = [narration] + dialogue
+    elif meeting.get("category") == "situations" or meeting.get("scripted"):
+        meeting["dialogue"] = [narration, dialogue[0], {**dialogue[1], "mood": mood_label(tension)}]
+    elif others:
         # Multi-party scene (two teammates, a reporter): keep every voice, set the mood first.
         meeting["dialogue"] = [narration] + [ln for ln in dialogue if isinstance(ln, dict)]
     else:
@@ -1053,6 +1058,21 @@ def _followups(mc: Dict[str, Any], base_choice: Dict[str, Any], reaction: str, t
             "tone": sid,
         }
 
+    if base_choice.get("scenario_reply"):
+        # Retraction drops the action entirely, including any promise or training order.
+        push = copy.deepcopy(base)
+        _add(push, "profile_changes", "state.focus", 2)
+        _add(push, "profile_changes", "state.personal_stress", 2)
+        commit = mk("lock", base_choice["label"], base_choice["detail"], base, -6, "Commit", "safe")
+        commit["say"] = "That's the plan. I'm behind you."
+        demand = mk("push", "Hold him accountable", base_choice["detail"] + " Expect more pressure.",
+                    push, 12 * sens, "Demand more", "uncertain")
+        demand["say"] = "I want you to take responsibility for this. I'll be checking in."
+        withdraw = mk("leave", "Reconsider", "Withdraw the plan without making a commitment.",
+                      {"relationship": {"communication": 2, "trust": -1}}, -12, "Back off", "safe")
+        withdraw["say"] = "Let's hold off. I want to hear you out first."
+        return [commit, demand, withdraw]
+
     if reaction in ("opens_up", "receptive"):
         lock = copy.deepcopy(base)
         push = scale_outcome(copy.deepcopy(base), 1.15, 1.2)
@@ -1135,9 +1155,9 @@ def react(session: Any, ctx: Dict[str, Any], meeting: Dict[str, Any], choice: Di
     said = str(choice.get("say") or _gm_say(mc, choice, approach, seed))
     dialogue.append({"speaker": "GM", "text": said})
     dialogue.append({"speaker": "narration", "text": _pick(_REACTION_NARRATION[reaction], seed, "rn")})
-    reply = _scripted_reply(mc, choice, reaction, seed, said=said)
+    reply = choice.get("scenario_reply") or _scripted_reply(mc, choice, reaction, seed, said=said)
     is_goal = str(mc.get("itype") or "") in GOAL_MEETINGS
-    spec = _ask_spec(mc) if (reaction in ("opens_up", "receptive", "guarded") or is_goal) else None
+    spec = _ask_spec(mc) if not choice.get("scenario_reply") and (reaction in ("opens_up", "receptive", "guarded") or is_goal) else None
     ask_pool = _ask_lines(spec, choice, approach, reaction, said)
     if not ask_pool:
         spec = None
@@ -1149,7 +1169,7 @@ def react(session: Any, ctx: Dict[str, Any], meeting: Dict[str, Any], choice: Di
         text = reply
         if spec:
             text = f"{reply} {_pick(ask_pool, seed, 'ask')}"
-        elif reaction == "bristles":
+        elif reaction == "bristles" and not choice.get("scenario_reply"):
             jab = _context_jab(mc, topic, reaction, seed, approach)
             text = f"{reply} {jab}".strip()
     else:
@@ -1201,6 +1221,10 @@ def finalize(session: Any, ctx: Dict[str, Any], meeting: Dict[str, Any], choice:
         _add(outcome, "profile_changes", "state.gm_trust", -4)
         _add(outcome, "relationship", "grievance", 5)
         outcome.pop("promise", None)
+        if meeting.get("category") == "situations":
+            outcome.pop("gm_directive", None)
+            outcome.pop("gm_program", None)
+        outcome.pop("meeting_plan", None)
         outcome["public"] = bool(mc["volatility"] >= 60 or mc["tier"] in ("franchise", "core"))
         reaction = "walked_out"
     else:

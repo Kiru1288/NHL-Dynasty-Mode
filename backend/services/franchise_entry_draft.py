@@ -11,9 +11,10 @@ from __future__ import annotations
 
 import hashlib
 import threading
+from contextlib import contextmanager
 from datetime import datetime, timezone
 import random
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 from services.franchise_session import FranchiseSession
 import logging as _logging_swallow
 _swallowed_log = _logging_swallow.getLogger(__name__)
@@ -784,7 +785,37 @@ def _prospect_base_score(entry: Dict[str, Any]) -> float:
     )
 
 
+_STEADY_BOARD = threading.local()
+
+
+@contextmanager
+def _steady_board() -> Iterator[None]:
+    """For a run of CPU picks: digest each board object once instead of on every pick.
+
+    Picks take names off the board; they don't change its ranks or grades. A rebuilt board
+    is a new object, so it is digested again.
+    """
+    outer = getattr(_STEADY_BOARD, "held", None)
+    if outer is None:
+        _STEADY_BOARD.held = {}
+    try:
+        yield
+    finally:
+        if outer is None:
+            _STEADY_BOARD.held = None
+
+
 def _board_revision(session: FranchiseSession, board: Dict[str, Any]) -> str:
+    held = getattr(_STEADY_BOARD, "held", None)
+    if held is None:
+        return _board_revision_uncached(session, board)
+    if held.get("board") is not board:
+        held["board"] = board
+        held["version"] = _board_revision_uncached(session, board)
+    return held["version"]
+
+
+def _board_revision_uncached(session: FranchiseSession, board: Dict[str, Any]) -> str:
     """Stable digest of the inputs that should invalidate the draft cache.
 
     Length alone is not enough — public ranks, scouting confidence, potential
@@ -2009,6 +2040,11 @@ def _draft_live_eligible(
     # scanned every development-league player — turning eligibility into an
     # O(available x pool) operation on every pick. Indexing once makes it O(pool
     # + available) while performing the exact same drafted / rights checks.
+    # Nobody new enters the pool while the draft is on, so one index serves every pick.
+    index_key = (str(state.get("draft_id") or ""), len(getattr(league, "players_by_id", None) or ()))
+    held = getattr(session, "_draft_player_index", None)
+    if index_key[0] and isinstance(held, tuple) and held[0] == index_key:
+        return _filter_live_eligible(session, available, held[1])
     player_index: Dict[str, Any] = {}
     for block in getattr(league, "development_leagues", None) or []:
         for tm in block.get("teams") or []:
@@ -2031,6 +2067,12 @@ def _draft_live_eligible(
     except Exception:
         _swallowed_log.debug("suppressed exception", exc_info=True)
 
+    if index_key[0] and player_index:
+        session._draft_player_index = (index_key, player_index)
+    return _filter_live_eligible(session, available, player_index)
+
+
+def _filter_live_eligible(session: FranchiseSession, available: List[Dict[str, Any]], player_index: Dict[str, Any]) -> List[Dict[str, Any]]:
     # Empty live pool (tests / early bootstrap): board availability is authoritative.
     if not player_index:
         return list(available)
@@ -2186,6 +2228,8 @@ def _recover_draft_pointer_from_registry(session: FranchiseSession) -> int:
     already resolved in the registry, so each CPU pick failed with "Pick already resolved".
     Walk forward past those slots and record them, so the draft resumes where it really is.
     """
+    from services.draft_pick_ownership import apply_registry_owner_to_slot
+
     state = getattr(session, "draft_state", None) or {}
     if not state.get("draft_started") or state.get("draft_completed"):
         return 0
@@ -2641,6 +2685,12 @@ def get_entry_draft_payload(
     except Exception:
         _swallowed_log.debug("suppressed exception", exc_info=True)
 
+    # The board and the picks each go out under two names: build the rows once.
+    public_board = _sanitize_board_for_client(board)
+    public_picks = [_strip_private_fields(p) for p in completed]
+    results = state.get("draft_results") or completed
+    same = len(results) == len(completed) and all(a is b for a, b in zip(results, completed))
+    public_results = list(public_picks) if same else [_strip_private_fields(r) for r in results]
     payload = {
         **_strip_private_fields(state),
         "current_pick": current_slot,
@@ -2654,14 +2704,14 @@ def get_entry_draft_payload(
         "original_owner_team_name": current_slot.get("original_owner_team_name") if current_slot else None,
         "picks_until_user": state.get("picks_until_user"),
         "available_prospects": enriched_available,
-        "public_draft_board": [_strip_private_fields(e) for e in (board.get("entries") or [])],
+        "public_draft_board": public_board["entries"],
         "team_board": [_strip_private_fields(r) for r in team_board[:60]],
         "team_needs": needs,
         "team_needs_snapshot": dict(state.get("team_needs_snapshot") or cache.get("team_needs") or {}),
         "team_philosophy": phil,
-        "draft_class_rankings": _sanitize_board_for_client(board),
-        "completed_picks": [_strip_private_fields(p) for p in completed],
-        "draft_results": [_strip_private_fields(r) for r in (state.get("draft_results") or completed)],
+        "draft_class_rankings": public_board,
+        "completed_picks": public_picks,
+        "draft_results": public_results,
         "total_picks": len(state.get("draft_order") or []) or TOTAL_PICKS,
         "picks_remaining": max(0, (len(state.get("draft_order") or []) or TOTAL_PICKS) - len(completed)),
         "forfeited_picks": list(((getattr(session, "draft_forfeited_slots", None) or {}).get("slots")) or [])
@@ -3429,7 +3479,8 @@ def _maybe_cpu_draft_day_pick_swap(session: FranchiseSession) -> Optional[Dict[s
     except Exception:
         _swallowed_log.debug("cpu floor offers failed", exc_info=True)
         return None
-    offers = [o for o in offers or [] if float(o.get("value_ratio") or 0) >= 1.0]
+    # Your picks only ever move when you say so.
+    offers = [o for o in offers or [] if float(o.get("value_ratio") or 0) >= 1.0 and str(o.get("from_team_id") or "") != user_id]
     if not offers:
         return None
     best = max(offers, key=lambda o: float(o.get("value_ratio") or 0) - 0.01 * int(o.get("slots_moved") or 0))
@@ -3553,6 +3604,10 @@ def _execute_cpu_floor_offer(
 
 def accept_draft_day_trade_offer(session: FranchiseSession, offer: Dict[str, Any]) -> Dict[str, Any]:
     """Execute a live draft-floor pick swap from a generated offer when the user is on the clock."""
+    from services.challenges import block_trade
+
+    if block_trade(session, {}):
+        raise ValueError(block_trade(session, {}))
     state = getattr(session, "draft_state", None) or {}
     if not state.get("draft_started") or state.get("draft_completed"):
         raise ValueError("Draft is not live")
@@ -3693,6 +3748,19 @@ def accept_draft_day_trade_offer(session: FranchiseSession, offer: Dict[str, Any
 
 
 def _batch_cpu_picks(
+    session: FranchiseSession,
+    *,
+    until_user: bool = True,
+    until_round_end: bool = False,
+    complete_all: bool = False,
+) -> List[Dict[str, Any]]:
+    with _steady_board():
+        return _batch_cpu_picks_impl(
+            session, until_user=until_user, until_round_end=until_round_end, complete_all=complete_all
+        )
+
+
+def _batch_cpu_picks_impl(
     session: FranchiseSession,
     *,
     until_user: bool = True,
@@ -3847,6 +3915,7 @@ def complete_entry_draft(session: FranchiseSession) -> Dict[str, Any]:
         session.draft_state = state
     session.draft_completed = bool(state.get("draft_completed"))
     if session.draft_completed:
+        session._draft_player_index = None
         _retire_draft_year_after_completion(session)
         try:
             from services.franchise_sim import invalidate_session_payload_caches
@@ -4473,9 +4542,19 @@ def quote_draft_pick_trade(session: FranchiseSession, target_overall: int) -> Di
         _swallowed_log.debug("suppressed exception", exc_info=True)
     team_by_id = dict(getattr(session, "team_by_id", None) or {})
     ctx = _draft_trade_ctx(session, league)
-    mine = [p for p in _user_tradeable_picks(session) if p["pick_id"] != target_pick_id][:10]
+    from app.sim_engine.trades.trade_value import round_average_value, slot_curve_value
+
+    def _worth(p: Dict[str, Any]) -> float:
+        n = int(p.get("overall_pick") or 0)
+        return float(slot_curve_value(n) if n else round_average_value(int(p.get("round") or 7)))
+
+    # Picks that could matter for this slot. The list used to be the ten worst picks you own
+    # (all 4th to 7th rounders), so nobody ever agreed to a trade-up.
+    ask = float(slot_curve_value(t))
+    mine = [p for p in _user_tradeable_picks(session) if p["pick_id"] != target_pick_id]
     if not mine:
         raise ValueError("You have no picks left to offer")
+    mine = sorted((p for p in mine if _worth(p) >= ask * 0.04), key=_worth, reverse=True)[:14] or mine[:10]
 
     # Several distinct packages, not just the first one that clears: group the
     # combos by shape (how many picks, this draft vs future years) and walk the
@@ -4495,12 +4574,21 @@ def quote_draft_pick_trade(session: FranchiseSession, target_overall: int) -> Di
             if k not in shapes:
                 shapes[k] = []
                 shape_order.append(k)
-            if len(shapes[k]) < 6:
-                shapes[k].append(combo)
+            shapes[k].append(combo)
+    # Cheapest package that could be fair first; hopeless and wildly rich ones last.
+    def _order(combo) -> float:
+        total = sum(_worth(p) for p in combo)
+        return total if total >= ask * 0.9 else 10.0 * ask + (ask - total)
+
+    for k in shape_order:
+        shapes[k] = sorted(shapes[k], key=_order)[:6]
     rng = _random.Random(f"tradeup|{t}|{overall}|{getattr(session, 'session_id', '')}")
     for k in shape_order:
         head = shapes[k][:3]
-        rng.shuffle(head)
+        if sum(_worth(p) for p in head[0]) >= ask * 0.9 and len(head) > 1:
+            tail = head[1:]
+            rng.shuffle(tail)
+            head = head[:1] + tail
         shapes[k] = head + shapes[k][3:]
 
     MAX_TRADEUP_EVALS = 40
@@ -4569,15 +4657,26 @@ def quote_draft_pick_trade(session: FranchiseSession, target_overall: int) -> Di
         "target_overall": t,
         "partner_abbr": _team_abbr(session, owner),
         "reason": f"{_team_abbr(session, owner)} won't move #{t} for the picks you have left"
-        + (f" — {reasons[0]}" if reasons else ""),
+        + (f". {_plain_refusal(reasons[0])}" if reasons else "."),
     }
+
+
+def _plain_refusal(reason: str) -> str:
+    """The evaluator's reason without its arithmetic."""
+    text = str(reason or "")
+    if "net value" in text.lower() or "unfavorable" in text.lower():
+        return "They want more than that."
+    return text if text.endswith(".") else f"{text}."
 
 
 def execute_draft_pick_trade(session: FranchiseSession, target_overall: int, give_pick_ids: List[str]) -> Dict[str, Any]:
     from app.sim_engine.trades.trade_evaluator import evaluate_trade_package
     from app.sim_engine.trades.trade_executor import execute_validated_trade
+    from services.challenges import block_trade
     from services.draft_pick_ownership import resolve_slot_owner, sync_draft_clock_after_trade
 
+    if block_trade(session, {}):
+        raise ValueError(block_trade(session, {}))
     state = getattr(session, "draft_state", None) or {}
     if not state.get("draft_started") or state.get("draft_completed"):
         raise ValueError("Draft is not live")
@@ -4595,11 +4694,15 @@ def execute_draft_pick_trade(session: FranchiseSession, target_overall: int, giv
     league = getattr(getattr(session, "sim", None), "league", None)
     team_by_id = dict(getattr(session, "team_by_id", None) or {})
     ctx = _draft_trade_ctx(session, league)
-    ctx["user_accepted_draft_floor_offer"] = True
     package = {
         uid: [{"type": "pick", "id": str(slot.get("pick_id")), "team": owner}],
         owner: [{"type": "pick", "id": pid, "team": uid} for pid in give],
     }
+    # The club has to want this exact package, not just any package the screen sends back.
+    asked = evaluate_trade_package(package, league=league, team_by_id=team_by_id, context=ctx, user_team_id=uid)
+    if not (asked.get("can_execute") and asked.get("accepted")):
+        raise ValueError("They won't take that package. Get a new quote")
+    ctx["user_accepted_draft_floor_offer"] = True
     ev = evaluate_trade_package(package, league=league, team_by_id=team_by_id, context=ctx, user_team_id=uid)
     if not ev.get("can_execute"):
         reasons = ev.get("blocking_reasons") or ev.get("rejection_reasons") or ["Trade failed validation"]
@@ -4625,3 +4728,36 @@ def execute_draft_pick_trade(session: FranchiseSession, target_overall: int, giv
     except Exception:
         _swallowed_log.debug("suppressed exception", exc_info=True)
     return {"ok": True, "trade": result, "draft": get_entry_draft_payload(session, refresh_ownership=True)}
+
+
+def live_draft_summary(session: FranchiseSession) -> Optional[Dict[str, Any]]:
+    """The one draft clock every screen reads: the draft floor, the trade desk and the finder."""
+    state = getattr(session, "draft_state", None) or {}
+    order = list(state.get("draft_order") or [])
+    if not state.get("draft_started") or state.get("draft_completed") or not order:
+        return None
+    from services.draft_pick_ownership import resolve_slot_owner
+
+    overall = int(state.get("overall_pick") or 1)
+    if overall > len(order):
+        return None
+    uid = str(getattr(session, "user_team_id", "") or "")
+
+    def row(n: int) -> Dict[str, Any]:
+        slot = order[n - 1]
+        tid = str(resolve_slot_owner(session, slot) or slot.get("team_id") or "")
+        return {"overall_pick": n, "round": int(slot.get("round") or 1), "team_id": tid,
+                "team": _team_abbr(session, tid), "pick_id": str(slot.get("pick_id") or ""), "user": tid == uid}
+
+    ahead = [row(n) for n in range(overall, len(order) + 1)]
+    mine = [r for r in ahead if r["user"]]
+    return {
+        "draft_year": int(state.get("draft_year") or 0),
+        "overall_pick": overall,
+        "total_picks": len(order),
+        "round": ahead[0]["round"],
+        "on_clock": ahead[0],
+        "up_next": ahead[1:6],
+        "user_picks": [r["overall_pick"] for r in mine],
+        "picks_until_user": mine[0]["overall_pick"] - overall if mine else None,
+    }

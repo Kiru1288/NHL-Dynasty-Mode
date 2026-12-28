@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useGameUI } from "../../game/GameUIContext";
 import { SCREENS } from "../../game/constants";
+import { setLegacyFocus } from "../legacy/legacyApi";
 import FranchiseEventOverlay, {
   getCurrentFranchiseEvent,
 } from "../../events/FranchiseEventOverlay";
@@ -22,6 +23,62 @@ function playoffsAreComplete(franchiseState) {
 function eventIdentity(event, phase, stage) {
   const key = event?.key || "";
   return `${key}|${phase}|${stage}`;
+}
+
+/** Summer coaching news that needs the GM. Ordinary alerts wait behind these screens, and by the draft it is too late. */
+function CoachingNudge({ popups }) {
+  const { setScreen, onDismissShowcasePopups } = useGameUI();
+  const rows = (Array.isArray(popups) ? popups : []).filter((p) => p && p.summer && p.event_type === "coaching");
+  const film = (Array.isArray(popups) ? popups : []).find((p) => p && p.summer && p.event_type === "season_film");
+  const job = (Array.isArray(popups) ? popups : []).find((p) => p && p.summer && p.event_type === "gm_job");
+  if (job) {
+    const go = () => {
+      try { sessionStorage.setItem("gmo-tab", "job"); } catch { /* storage off */ }
+      onDismissShowcasePopups?.([job.id]);
+      setScreen(SCREENS.GM_OFFICE);
+    };
+    return (
+      <aside className="coach-nudge" role="status">
+        <small>Your job</small>
+        <p><b>{job.headline}.</b> {job.body}</p>
+        <div><button type="button" className="is-go" onClick={go}>{job.actions?.[0]?.label || "Open"}</button></div>
+      </aside>
+    );
+  }
+  if (!rows.length && film) {
+    const done = () => onDismissShowcasePopups?.([film.id]);
+    return (
+      <aside className="coach-nudge" role="status">
+        <small>Film room</small>
+        <p><b>{film.headline}.</b> {film.body}</p>
+        <div>
+          <button type="button" onClick={done}>Later</button>
+          <button type="button" className="is-go" onClick={() => {
+            try { sessionStorage.setItem("film-open", "latest"); } catch { /* storage off */ }
+            setLegacyFocus({ section: "films" });
+            done();
+            setScreen(SCREENS.LEGACY_HALL);
+          }}>Watch</button>
+        </div>
+      </aside>
+    );
+  }
+  if (!rows.length) return null;
+  const clear = () => onDismissShowcasePopups?.(rows.map((p) => p.id));
+  return (
+    <aside className="coach-nudge" role="status">
+      <small>Behind the bench</small>
+      {rows.slice(0, 2).map((p) => <p key={p.id}><b>{p.headline}.</b> {p.body}</p>)}
+      <div>
+        <button type="button" onClick={clear}>Later</button>
+        <button type="button" className="is-go" onClick={() => {
+          try { sessionStorage.setItem("gmo-tab", "coaches"); } catch { /* storage off */ }
+          clear();
+          setScreen(SCREENS.GM_OFFICE);
+        }}>Open Coaches</button>
+      </div>
+    </aside>
+  );
 }
 
 /**
@@ -215,7 +272,7 @@ export function FranchiseEventLayer() {
   if (!shouldShow || !shownEvent) return null;
   // Screens opened from inside an event (a pick's "find a trade" in the draft room) sit on
   // top: the event waits underneath and comes back when you leave that screen.
-  if (screen === SCREENS.TRADE) return null;
+  if (screen === SCREENS.TRADE || screen === SCREENS.GM_OFFICE || screen === SCREENS.LEGACY_HALL || screen === SCREENS.SIM_TRACKER) return null;
 
   const motionClass =
     motion === "entering"
@@ -252,6 +309,7 @@ export function FranchiseEventLayer() {
             onAdvancePhase={onAdvanceSeasonPhase}
           />
         </div>
+        <CoachingNudge popups={franchiseState?.pending_ui_popups} />
         {phaseBlurActive ? (
           <div className="franchise-event-phase-blur" role="status" aria-live="polite">
             <div className="franchise-event-phase-blur__veil" aria-hidden />

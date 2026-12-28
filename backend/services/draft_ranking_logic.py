@@ -62,10 +62,10 @@ _LEAGUE_PARENT_MAP = {
     "USHL": ("USHL", None),
     "EU_J_SHL": (None, "J20 Nationell"),
     "EU_J_LIIGA": (None, "U20 SM-sarja"),
-    "EU_J_DEL": (None, "DEL"),
-    "EU_J_SWISS": (None, "NL"),
-    "EU_J_CZ": (None, "Czech Extraliga"),
-    "EU_J_SK": (None, "Slovak Extraliga"),
+    "EU_J_DEL": (None, "DNL U20"),
+    "EU_J_SWISS": (None, "U20 Elit"),
+    "EU_J_CZ": (None, "Czech U20"),
+    "EU_J_SK": (None, "Slovak U20"),
     "EU_J_KHL_JR": (None, "MHL"),
     "EU_J_NOR": (None, "Norway"),
     "EU_J_DEN": (None, "Denmark"),
@@ -332,12 +332,18 @@ _LEAGUE_PPG_SCALE: Dict[str, float] = {
     "OHL": 1.02,
     "WHL": 0.96,
     "QMJHL": 1.06,
-    "USHL": 0.74,
-    "NCAA": 0.66,
+    "USHL": 0.95,
+    "NCAA": 0.72,
     "SHL": 0.40,
-    "LIIGA": 0.44,
-    "EUROPE_JUNIOR": 0.46,
-    "JUNIOR": 0.88,
+    "LIIGA": 0.45,
+    "KHL": 0.36,
+    "NL": 0.42,
+    "DEL": 0.44,
+    "CZE": 0.43,
+    "SVK": 0.48,
+    "EUROPE_PRO": 0.52,
+    "EUROPE_JUNIOR": 0.86,
+    "JUNIOR": 1.0,
     "AHL": 0.52,
 }
 
@@ -1179,7 +1185,8 @@ def _role_expected_ppg(row: Mapping[str, Any], role: str) -> float:
     talent = max(0.55, min(1.18, (ovr / 99.0) * 0.65 + (pot / 99.0) * 0.45))
     age = int(row.get("age") or 18)
     age_mult = 1.06 if age >= 20 else (1.02 if age == 19 else (0.94 if age <= 17 else 1.0))
-    return base * scale * talent * age_mult
+    # Draft-year production runs hotter than it used to; expect more of it too.
+    return base * scale * talent * age_mult * (1.10 if age in (17, 18) else 1.0)
 
 
 def _league_difficulty(key: str) -> float:
@@ -1202,8 +1209,16 @@ def _ppg_to_production_score(ppg: float, row: Mapping[str, Any]) -> float:
     # Read the SAME source fields as _league_ppg_scale so a row with league_code
     # but no league_scoring_profile is normalized consistently by both functions.
     key = str(row.get("league_scoring_profile") or row.get("league_code") or "").upper()
-    diff = _league_difficulty(key)
-    adj = ppg * (1.0 - diff * 0.35)
+    # Read on the CHL's scale: a point is worth more where points are harder to get.
+    try:
+        from app.sim_engine.generation.prospect_league_scoring import (
+            LEAGUE_PPG_SCALE,
+            normalize_prospect_league_key,
+        )
+
+        adj = ppg / LEAGUE_PPG_SCALE.get(normalize_prospect_league_key(key or "JUNIOR"), 1.0) * 0.80
+    except Exception:
+        adj = ppg * 0.80
     if int(row.get("age") or 18) >= 20:
         adj *= 0.82
     return max(0.0, adj)
@@ -1514,7 +1529,11 @@ def compute_consensus_potential_evaluation(row: Dict[str, Any]) -> float:
     if age <= 18 and prod >= 1.15:
         market = max(market, ovr + min(8.0, prod * 3.0))
 
-    late = bool(row.get("is_gem") or str(row.get("public_miss_type") or "") == "late_bloomer")
+    late = bool(
+        row.get("is_gem")
+        or row.get("late_bloomer")
+        or str(row.get("public_miss_type") or "") == "late_bloomer"
+    )
     if age >= 21:
         market = min(market, ovr + (8.0 if late else 4.0))
     elif age >= 20:
@@ -1554,16 +1573,19 @@ def compute_enhanced_draft_score(row: Dict[str, Any]) -> float:
     def_bonus = compute_defensive_projection_bonus(row)
     row["defensive_projection_bonus"] = round(def_bonus, 2)
 
-    # Projection outweighs the junior overall. Current ability matters more
-    # once a player is closer to the NHL, which the age multiplier handles.
-    score = ovr * 0.30 + pot * 0.50 + prod_adj * 4.2 + def_bonus
+    # Projection still leads, but in-season production must be able to move the
+    # board (breakout years / cold stretches) instead of sitting under pot/ovr.
+    score = ovr * 0.28 + pot * 0.42 + prod_adj * 7.0 + def_bonus
     age = int(row.get("age") or 18)
+    # Overagers are discounted, not walled off: about one pick in five is a
+    # 19/20-year-old or an older European. A scouted late bloomer is discounted less.
+    _late = bool(row.get("late_bloomer"))
     if age == 19:
-        score *= 0.92
+        score *= 0.96 if _late else 0.93
     elif age == 20:
-        score *= 0.84
+        score *= 0.92 if _late else 0.86
     elif age >= 21:
-        score *= 0.75
+        score *= 0.86 if _late else 0.78
     if role == "goalie" and not (
         row.get("generational_goalie")
         or row.get("goalie_rank_reason") == "generational_goalie_exception"
@@ -2090,17 +2112,8 @@ def cap_public_peak_range_for_rank(
 def cap_reentry_dev_potential_on_player(player: Any, draft_year: int) -> None:
     """Persist the +2 re-entry potential cap on stored dev_potential, not just board rows."""
     try:
-        first_eligible = getattr(player, "first_draft_eligible_year", None)
-        prev_board_year = int(getattr(player, "_pot_board_year", 0) or 0)
         prev_pot = getattr(player, "_pot_entering_year", None)
-        dy = int(draft_year)
-        if not (
-            isinstance(first_eligible, int)
-            and first_eligible < dy
-            and prev_board_year
-            and prev_board_year != dy
-            and prev_pot is not None
-        ):
+        if not reentry_potential_cap_applies(player, int(draft_year)):
             return
         ratings = getattr(player, "ratings", None)
         if not isinstance(ratings, dict):
@@ -2691,35 +2704,100 @@ _REENTRY_LEAGUES = {
 }
 
 
-def player_on_draft_board(player: Any, league_code: str, age: int, draft_year: int = 0) -> bool:
-    """Sept-15 age 17–20 on the board; NCAA re-entries up to 21; not passed over.
+def dob_first_draft_eligible_year(player: Any, draft_year: int) -> Optional[int]:
+    """First draft he can go in: the year he is 18 on Sept 15 (from his birth date)."""
+    try:
+        from services.season_carryover import _age_on_sept15
 
-    An undrafted player stays eligible for his first draft plus two more, then he is a free agent.
+        age = _age_on_sept15(player, int(draft_year))
+    except Exception:
+        age = None
+    if age is None:
+        return None
+    return int(draft_year) - (int(age) - 18)
+
+
+def draft_day_age(player: Any, draft_year: int) -> Optional[int]:
+    """Age on draft day (late June). A late-birthday first-year reads 17 here."""
+    ident = getattr(player, "identity", None)
+    try:
+        by = int(getattr(ident, "birth_year", 0) or getattr(player, "birth_year", 0) or 0)
+        bm = int(getattr(ident, "birth_month", 0) or 0)
+        bd = int(getattr(ident, "birth_day", 0) or 0)
+    except (TypeError, ValueError):
+        return None
+    bdate = str(getattr(player, "birth_date", "") or "")
+    if bdate[:4].isdigit():
+        parts = [x for x in bdate.split("-")[:3] if x.isdigit()]
+        if len(parts) == 3:
+            by, bm, bd = int(parts[0]), int(parts[1]), int(parts[2])
+    if by <= 0:
+        return None
+    age = int(draft_year) - by
+    if bm and (bm, bd or 1) > (6, 27):
+        age -= 1
+    return age
+
+
+def reentry_potential_cap_applies(player: Any, draft_year: int) -> bool:
+    """He was on an earlier board while eligible, so his potential can only creep +2.
+
+    The year he was a 17-year-old (not yet eligible) does not count. Stamping that
+    year as his first eligible one capped every true first-year at last year's
+    unshaped ~45-60 potential once the class was shaped: the year-2 draft collapsed.
+    """
+    dy = int(draft_year)
+    if int(getattr(player, "_overage_bloom_year", 0) or 0) == dy:
+        return False
+    first = dob_first_draft_eligible_year(player, dy)
+    if first is None:
+        first = getattr(player, "first_draft_eligible_year", None)
+    prev_board_year = int(getattr(player, "_pot_board_year", 0) or 0)
+    return bool(
+        isinstance(first, int)
+        and first < dy
+        and prev_board_year
+        and prev_board_year != dy
+        and prev_board_year >= first
+        and getattr(player, "_pot_entering_year", None) is not None
+    )
+
+
+def player_on_draft_board(player: Any, league_code: str, age: int, draft_year: int = 0) -> bool:
+    """Sept-15 age 18–20 on the board; European / NCAA late bloomers up to 23; not passed over.
+
+    Eligibility is 18 by Sept 15 of the draft year (a June-born 17-year-old is in;
+    a 17-year-old on Sept 15 is next year's class). North American players get
+    their first draft plus two more; Europeans and NCAA players stay eligible
+    into their early 20s.
     """
     if bool(getattr(player, "passed_over_draft", False)):
         return False
-    if age < 17:
+    if age < 18:
         return False
     code = str(league_code or "").upper()
     reentry = code == "NCAA" or code in _REENTRY_LEAGUES or "EURO" in code or code.startswith("EU_J")
     if code == "NCAA":
-        if age > 21:
+        if age > 22:
+            return False
+    elif reentry:
+        if age > 23:
             return False
     elif age > 20:
         return False
-    elif age >= 20 and not reentry:
-        return False
     year = int(draft_year or 0)
     if year > 0:
-        first = getattr(player, "first_draft_eligible_year", None)
-        if not isinstance(first, int) or first <= 0:
+        first = dob_first_draft_eligible_year(player, year)
+        if first is None:
+            first = getattr(player, "first_draft_eligible_year", None)
+            if not isinstance(first, int) or first <= 0:
+                first = year
+        if getattr(player, "first_draft_eligible_year", None) != first:
             try:
-                setattr(player, "first_draft_eligible_year", year)
+                setattr(player, "first_draft_eligible_year", int(first))
             except Exception:
-                first = year
-            else:
-                first = year
-        if year - int(first) > 2:
+                pass
+        if year - int(first) > 2 and not reentry:
             return False
     return True
 
@@ -2879,7 +2957,9 @@ def calculate_prospect_eta(
         if rank <= 32 and pot >= 84:
             return {"label": "2Y", "years": 2, "confidence": 70.0}
 
-    if code.startswith("EU_") and "EU_J" not in code:
+    if (code.startswith("EU_") and "EU_J" not in code) or code in (
+        "SHL", "LIIGA", "KHL", "NL", "DEL", "CZE", "SVK", "EUROPE_PRO"
+    ):
         readiness += 3.0
     if age >= 20:
         readiness += 2.0

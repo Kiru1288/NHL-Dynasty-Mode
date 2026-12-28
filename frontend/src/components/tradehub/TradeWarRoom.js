@@ -7,14 +7,15 @@
  *   TradeAnalysisBoard   You Send / You Receive / Difference / Recommendation / Fans / Risk
  *   GmNegotiationPanel   partner GM reaction, interest, reasons, counter-offers, relationship
  *   MarketIntelPanel     recent league deals, market demand, most active clubs
- *   MarketableAssets     your most marketable assets (Trade Finder idle state)
  *
  * Presentation only: every number comes from the Trade Hub meta, the evaluator
  * response, trade history, or the asset-intel / counter endpoints.
  */
 import React, { useEffect, useMemo, useState } from "react";
 import { getTradeAssetIntel, getTradeCounter } from "../../services/franchiseService";
+import { Rating } from "../kit";
 import { teamPalette } from "../boxscore/BoxScoreArcade";
+import "./TradeWarRoom.css";
 
 const arr = (v) => (Array.isArray(v) ? v : []);
 const num = (v, d = 0) => {
@@ -303,6 +304,16 @@ export function comparableDeals(asset, meta, tradeHistory, limit = 4) {
     headline: t.headline || "Trade completed",
     when: t.calendar_iso || (t.season_year ? `${t.season_year}` : ""),
     teams: arr(t.participating_teams).map((id) => teamById(meta, id)).filter(Boolean),
+    sides: arr(t.participating_teams).map((id) => ({
+      abbr: teamById(meta, id)?.abbr || "",
+      got: [
+        ...arr(t.moved_players).filter((m) => String(m.acquiring_team_id) === String(id)).map((m) => {
+          const live = idx.get(String(m.asset_id || ""));
+          return { name: m.player_name || live?.name || "Player", ovr: m.ovr ?? live?.ovr, pot: m.pot ?? live?.pot ?? live?.potentialScore };
+        }),
+        ...arr(t.moved_picks).filter((m) => String(m.acquiring_team_id) === String(id)).map((m) => ({ name: m.display_name || "Draft pick" })),
+      ],
+    })),
     keyName: best?.name || "",
     keyValue: best?.value,
     keyPos: best?.pos || "",
@@ -324,11 +335,17 @@ function DealRow({ row, renderLogo }) {
         ))}
       </div>
       <div className="twr-deal-main">
-        <strong title={row.headline}>{row.headline}</strong>
+        {row.sides.map((s) => (
+          <p className="twr-deal-got" key={s.abbr}>
+            <b>{s.abbr} got</b>
+            {s.got.length ? s.got.map((g, i) => (
+              <span key={i}>{g.name}{g.ovr ? <> <Rating ovr={g.ovr} pot={g.pot} /></> : null}</span>
+            )) : <span>nothing back</span>}
+          </p>
+        ))}
         <span>
-          {row.keyName ? `${row.keyName}${row.keyPos ? ` (${row.keyPos})` : ""}` : "Package deal"}
-          {row.keyValue != null ? ` · Trade Value ${fmt1(row.keyValue)}` : ""}
-          {row.when ? ` · ${row.when}` : ""}
+          {row.when}
+          {row.keyValue != null ? `. Trade value ${Math.round(row.keyValue)}` : ""}
         </span>
       </div>
     </li>
@@ -347,7 +364,7 @@ export function AssetIntelPanel({
   renderLogo,
   onOpenTalks,
   title = "Asset Intel",
-  emptyText = "Click any player or pick to see who is calling about him.",
+  emptyText = "Click any player or pick to see who is interested.",
 }) {
   const intel = useAssetIntel(asset, teamId);
   const comps = useMemo(() => comparableDeals(asset, meta, tradeHistory, 4), [asset, meta, tradeHistory]);
@@ -434,7 +451,7 @@ export function PackageList({
   side,
   team,
   slots,
-  maxSlots = 5,
+  maxSlots = 10,
   totalValue = null,
   renderLogo,
   renderAsset,
@@ -481,10 +498,12 @@ export function PackageList({
             {filled.length && capSum > 0 ? ` · $${capSum.toFixed(2)}M cap` : ""}
           </span>
         </div>
-        <div className="kd-tray-total" title="Total trade value">
-          <em>TRADE VALUE</em>
-          <b>{filled.length && totalValue != null ? fmt1(totalValue) : "0.0"}</b>
-        </div>
+        {totalValue != null ? (
+          <div className="kd-tray-total" title="Total trade value">
+            <em>TRADE VALUE</em>
+            <b>{filled.length ? fmt1(totalValue) : "0.0"}</b>
+          </div>
+        ) : null}
       </header>
       <ol className="kd-tray-slots">
         {filled.map((row) => (
@@ -521,23 +540,12 @@ export function recommendationFor(userGive, partnerGive, bothSides) {
   return { label: "Even", tone: "even" };
 }
 
-function sumCap(list) {
-  return arr(list).filter(Boolean).reduce((a, p) => a + (p.type === "pick" ? 0 : num(p.capHit)), 0);
-}
-
-function longestTerm(list) {
-  return arr(list).filter(Boolean).reduce((a, p) => Math.max(a, p.type === "pick" ? 0 : num(p.years)), 0);
-}
-
 export function TradeAnalysisBoard({
   userGive,
   partnerGive,
   userOutgoing,
   partnerOutgoing,
   partnerAbbr,
-  userAbbr = "You",
-  userAfterCap = null,
-  partnerAfterCap = null,
   evaluation = null,
   hasProposed = false,
   onReviewClick,
@@ -553,8 +561,6 @@ export function TradeAnalysisBoard({
   const total = Math.max(give + get, 0.001);
   const tilt = clampN(((get - give) / Math.max(give, get, 1)) * 50, -50, 50); // + favours you
   const diff = get - give;
-  const capOut = sumCap(out);
-  const capIn = sumCap(inc);
   const verdict = hasProposed && evaluation
     ? evaluation.accepted && evaluation.can_execute
       ? { text: "Deal accepted", tone: "good" }
@@ -591,24 +597,6 @@ export function TradeAnalysisBoard({
         <span className="kd-tug-side is-get"><em>You get</em><b>{fmt1(get)}</b></span>
       </div>
       <p className={`kd-meter-line tone-${!bothSides ? "neutral" : diff >= 0 ? "good" : "warn"}`}>{balanceText}</p>
-      <div className="kd-meter-facts">
-        <div>
-          <em>Cap out / in</em>
-          <b>${capOut.toFixed(2)}M / ${capIn.toFixed(2)}M</b>
-        </div>
-        <div className={Number.isFinite(userAfterCap) && userAfterCap < 0 ? "tone-bad" : ""}>
-          <em>{userAbbr} cap after</em>
-          <b>{Number.isFinite(userAfterCap) ? `$${userAfterCap.toFixed(2)}M` : "—"}</b>
-        </div>
-        <div className={Number.isFinite(partnerAfterCap) && partnerAfterCap < 0 ? "tone-bad" : ""}>
-          <em>{partnerAbbr || "Them"} cap after</em>
-          <b>{Number.isFinite(partnerAfterCap) ? `$${partnerAfterCap.toFixed(2)}M` : "—"}</b>
-        </div>
-        <div>
-          <em>Longest term in</em>
-          <b>{longestTerm(inc) ? `${longestTerm(inc)} yrs` : "—"}</b>
-        </div>
-      </div>
     </section>
   );
 }
@@ -835,130 +823,38 @@ export function GmNegotiationPanel({
 /* MarketIntelPanel                                                    */
 /* ------------------------------------------------------------------ */
 
-function sideOf(team) {
-  const label = String(team?.tradeDirectionLabel || team?.direction || "").toUpperCase();
-  if (/SELL|REBUILD|RETOOL|TANK|DECLIN/.test(label)) return "seller";
-  if (/CONTEND|BUYER|WIN/.test(label)) return "buyer";
-  return "neutral";
-}
-
-export function MarketIntelPanel({ meta, tradeHistory = [], tradeMarket = null, renderLogo, onOpenTalks }) {
-  const teams = arr(meta?.teams).filter((t) => String(t.id) !== String(meta?.userTeamId));
-  const buyers = teams.filter((t) => sideOf(t) === "buyer").length;
-  const sellers = teams.filter((t) => sideOf(t) === "seller").length;
+export function MarketIntelPanel({ meta, tradeHistory = [], renderLogo, onOpenTalks }) {
   const hist = arr(tradeHistory);
+  // Nothing has happened yet: give the space to the clubs instead of three empty cards.
+  if (!hist.length) return null;
   const activity = {};
   hist.forEach((t) => arr(t.participating_teams).forEach((id) => { activity[String(id)] = (activity[String(id)] || 0) + 1; }));
   const active = Object.entries(activity)
     .sort((a, b) => b[1] - a[1])
-    .slice(0, 4)
+    .slice(0, 5)
     .map(([id, n]) => ({ team: teamById(meta, id), n }))
     .filter((r) => r.team);
-  const capLeaders = teams
-    .filter((t) => Number.isFinite(Number(t.capSpace)))
-    .sort((a, b) => num(b.capSpace) - num(a.capSpace))
-    .slice(0, 4);
-  const recent = comparableDeals(null, meta, hist, 6).rows;
-  const ratio = buyers + sellers > 0 ? buyers / (buyers + sellers) : 0.5;
-  const demand = ratio >= 0.62 ? "Seller's market" : ratio <= 0.38 ? "Buyer's market" : "Balanced market";
+  const recent = comparableDeals(null, meta, hist, 8).rows;
   return (
     <aside className="twr-market-intel">
       <section className="twr-panel">
-        <header className="twr-panel-head">
-          <span className="twr-kicker">Market Demand</span>
-          <strong>{demand}</strong>
-        </header>
-        <div className="twr-demand-split" aria-label={`${buyers} buyers, ${sellers} sellers`}>
-          <i className="is-buy" style={{ flexGrow: Math.max(1, buyers) }}><b>{buyers}</b> buyers</i>
-          <i className="is-sell" style={{ flexGrow: Math.max(1, sellers) }}><b>{sellers}</b> sellers</i>
-        </div>
-        <p className="twr-note">
-          {ratio >= 0.62
-            ? "More clubs are buying than selling — your veterans fetch a premium."
-            : ratio <= 0.38
-              ? "Sellers outnumber buyers — targets come cheaper right now."
-              : "Prices sit near market. Fit decides close deals."}
-          {tradeMarket?.market_temperature ? ` Market is ${String(tradeMarket.market_temperature).toLowerCase()}.` : ""}
-        </p>
+        <header className="twr-panel-head"><strong>Trades this season: {hist.length}</strong></header>
+        <ul className="twr-deals">{recent.map((r) => <DealRow key={r.id} row={r} renderLogo={renderLogo} />)}</ul>
       </section>
-      <section className="twr-panel">
-        <header className="twr-panel-head">
-          <span className="twr-kicker">Trade History</span>
-          <strong>{hist.length} deal{hist.length === 1 ? "" : "s"}</strong>
-        </header>
-        {recent.length ? (
-          <ul className="twr-deals">{recent.map((r) => <DealRow key={r.id} row={r} renderLogo={renderLogo} />)}</ul>
-        ) : (
-          <p className="twr-empty">No trades yet this season. Be the first mover.</p>
-        )}
-      </section>
-      <section className="twr-panel">
-        <header className="twr-panel-head">
-          <span className="twr-kicker">Who's Dealing</span>
-        </header>
-        <div className="twr-two-col">
-          <div>
-            <span className="twr-sub-title">Most active</span>
-            {active.length ? (
-              <ul className="twr-mini-list">
-                {active.map(({ team, n }) => (
-                  <li key={team.id}>
-                    <button type="button" onClick={onOpenTalks ? () => onOpenTalks(team.id) : undefined} disabled={!onOpenTalks}>
-                      {renderLogo ? renderLogo(team, 20) : null}<b>{team.abbr}</b><em>{n} deal{n === 1 ? "" : "s"}</em>
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            ) : <p className="twr-empty">Quiet so far.</p>}
-          </div>
-          <div>
-            <span className="twr-sub-title">Most cap room</span>
-            <ul className="twr-mini-list">
-              {capLeaders.map((team) => (
-                <li key={team.id}>
-                  <button type="button" onClick={onOpenTalks ? () => onOpenTalks(team.id) : undefined} disabled={!onOpenTalks}>
-                    {renderLogo ? renderLogo(team, 20) : null}<b>{team.abbr}</b><em>{money(team.capSpace)}</em>
-                  </button>
-                </li>
-              ))}
-            </ul>
-          </div>
-        </div>
-      </section>
+      {active.length ? (
+        <section className="twr-panel">
+          <header className="twr-panel-head"><strong>Most active clubs</strong></header>
+          <ul className="twr-mini-list">
+            {active.map(({ team, n }) => (
+              <li key={team.id}>
+                <button type="button" onClick={onOpenTalks ? () => onOpenTalks(team.id) : undefined} disabled={!onOpenTalks}>
+                  {renderLogo ? renderLogo(team, 20) : null}<b>{team.abbr}</b><em>{n} deal{n === 1 ? "" : "s"}</em>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
     </aside>
-  );
-}
-
-/* ------------------------------------------------------------------ */
-/* MarketableAssets — Trade Finder idle state                          */
-/* ------------------------------------------------------------------ */
-
-export function MarketableAssets({ meta, teamId, onPick, limit = 6 }) {
-  const tid = String(teamId || meta?.userTeamId || "");
-  const rows = [...arr(meta?.players?.[tid]), ...arr(meta?.affiliates?.[tid])]
-    .filter((p) => p && Number.isFinite(Number(p.tradeValue)))
-    .sort((a, b) => num(b.tradeValue) - num(a.tradeValue))
-    .slice(0, limit);
-  if (!rows.length) return null;
-  return (
-    <section className="twr-panel twr-marketable">
-      <header className="twr-panel-head">
-        <span className="twr-kicker">Your most marketable assets</span>
-      </header>
-      <ul className="twr-marketable-list">
-        {rows.map((p) => (
-          <li key={p.id}>
-            <button type="button" onClick={onPick ? () => onPick(p) : undefined} disabled={!onPick}>
-              <span className={`twr-tv-num tone-${tierTone(p.tradeValue)}`}>{fmt1(p.tradeValue)}</span>
-              <span className="twr-marketable-main">
-                <b>{p.name}</b>
-                <em>{p.pos} · {tradeValueTier(p.tradeValue, assetKind(p), meta)}</em>
-              </span>
-              <span className="twr-marketable-pct">{leaguePercentileLabel(p.tradeValue, meta, assetKind(p)).replace(" league-wide", "")}</span>
-            </button>
-          </li>
-        ))}
-      </ul>
-    </section>
   );
 }

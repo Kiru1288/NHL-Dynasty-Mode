@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { useGameUI } from "../game/GameUIContext";
-import { SCREENS } from "../game/constants";
+import { SCREENS, teamNameToNhlAbbr } from "../game/constants";
 import { resolveFranchiseTeamLogo } from "../utils/teamLogos";
 
 const LOTTERY_ODDS = [
@@ -33,6 +33,7 @@ function getTeamAbbreviation(team) {
     team?.team_abbr ||
     team?.teamAbbr ||
     team?.code ||
+    teamNameToNhlAbbr(getTeamName(team)) ||
     getTeamName(team).slice(0, 3).toUpperCase()
   );
 }
@@ -254,7 +255,7 @@ function mapBackendLotteryToBoard(payload, standingsBoard) {
     const base = byId.get(tid) || {
       id: tid,
       name: row.team_name || tid,
-      abbr: (row.team_name || tid || "").slice(0, 3).toUpperCase(),
+      abbr: teamNameToNhlAbbr(row.team_name) || (row.team_name || tid || "").slice(0, 3).toUpperCase(),
       logo: null,
       points: row.points ?? 0,
       wins: row.wins ?? 0,

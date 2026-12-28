@@ -48,9 +48,9 @@ def test_01_a_flat_nhl_year_gains_when_morale_is_high():
     assert season_growth_context(happy, bucket="nhl")["gain"] >= 0.8
 
 
-def test_02_a_big_surplus_is_worth_about_three_overall():
+def test_02_a_big_surplus_is_worth_about_two_overall():
     gain = season_growth_context(_nhl(2, 26, 33), bucket="nhl")["gain"]
-    assert 2.5 <= gain <= 4.0, gain
+    assert 1.5 <= gain <= 3.0, gain
 
 
 def test_03_a_bad_surplus_ticks_overall_down():
@@ -122,15 +122,15 @@ def test_11_morale_can_regress_a_player_under_his_peak():
     assert player.ratings["dev_potential"] == 90
 
 
-def test_12_a_good_year_earns_more_than_a_point_in_the_summer():
+def test_12_a_good_year_earns_up_to_a_point_in_the_summer():
     player = _nhl(12, 27, 30)
     extra = offseason_growth_points(player)
-    assert extra > 1.0
+    assert 0.5 <= extra <= 1.0
 
 
 def test_13_the_summer_is_not_paid_twice():
     player = _nhl(13, 27, 30)
-    assert offseason_growth_points(player) >= 1.0
+    assert offseason_growth_points(player) >= 0.5
     player._offseason_growth_season = 2026
     assert offseason_growth_points(player) == 0.0
 
@@ -141,13 +141,13 @@ def test_14_a_year_under_the_line_does_not_get_a_summer_raise():
     assert offseason_growth_points(player) == 0.0
 
 
-def test_15_a_young_player_who_met_the_line_gets_a_summer_point():
+def test_15_a_young_player_who_met_the_line_gets_half_a_summer_point():
     player = _nhl(15, 23, 0)
-    assert offseason_growth_points(player) == 1.0
+    assert offseason_growth_points(player) == 0.5
 
 
-def test_16_age_36_gets_a_summer_point_after_a_good_season():
-    assert offseason_growth_points(_nhl(16, 36, 40)) >= 1.0
+def test_16_nobody_past_28_gets_better_over_the_summer():
+    assert offseason_growth_points(_nhl(16, 36, 40)) == 0.0
 
 
 def test_17_an_empty_junior_season_does_not_grow():
@@ -216,7 +216,7 @@ def test_24_the_same_surplus_is_worth_less_at_96_overall():
     old_star.ovr = lambda: 0.97
     low = season_growth_context(young, bucket="nhl")["gain"]
     high = season_growth_context(old_star, bucket="nhl")["gain"]
-    assert high > low * 0.9
+    assert 0.0 < high < low * 0.5
 
 
 def test_25_a_historic_year_has_a_ceiling_and_a_bad_year_has_a_floor():

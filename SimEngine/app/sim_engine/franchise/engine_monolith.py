@@ -1884,8 +1884,8 @@ def start_franchise(
             notification_id=f"system:coach_hired:{uid}:{season_y}",
             notification_type="system",
             text=(
-                f"Hired {coach.name} ({coach_archetype}). NHL calendar {season_y}–{season_y + 1} ┬╖ "
-                f"{len(nhl_cal)} days ┬╖ {len(days_sorted)} game dates ┬╖ ~{gp} GP."
+                f"Hired {coach.name} ({coach_archetype}). NHL calendar {season_y}–{season_y + 1} · "
+                f"{len(nhl_cal)} days · {len(days_sorted)} game dates · ~{gp} GP."
             ),
             priority="LOW",
             calendar_day=0,
@@ -2179,7 +2179,7 @@ def _scoring_chunk(
                         if ap2:
                             _stat_add(session, ap2, tid, a=1)
         nm = _name_str(scorer)
-        high.append(f"{nm} ├ù{ng}" if ng > 1 else nm)
+        high.append(f"{nm} ×{ng}" if ng > 1 else nm)
     return high
 
 
@@ -3333,7 +3333,7 @@ def _team_abbr(team: Any, tid: str) -> str:
         "los angeles kings": "LAK",
         "minnesota wild": "MIN",
         "montreal canadiens": "MTL",
-        "montr├⌐al canadiens": "MTL",
+        "montréal canadiens": "MTL",
         "nashville predators": "NSH",
         "new jersey devils": "NJD",
         "new york islanders": "NYI",
@@ -3414,7 +3414,7 @@ def _is_canadian_franchise_team(team: Any) -> bool:
     if team is None:
         return False
     city = _city_lower(team)
-    hints = ("toronto", "montr├⌐al", "montreal", "ottawa", "winnipeg", "edmonton", "calgary", "vancouver")
+    hints = ("toronto", "montréal", "montreal", "ottawa", "winnipeg", "edmonton", "calgary", "vancouver")
     if any(h in city for h in hints):
         return True
     nm = str(getattr(team, "name", "") or "").lower()
@@ -3758,7 +3758,7 @@ def build_draft_class_rankings(session: FranchiseSession, sim: Any) -> Dict[str,
         )
     return {
         "entries": entries,
-        "subtitle": f"Draft-age (≤20) in dev leagues ┬╖ showing {len(entries)}",
+        "subtitle": f"Draft-age (≤20) in dev leagues · showing {len(entries)}",
         "total": len(prospects),
     }
 
@@ -3984,7 +3984,7 @@ def _build_active_injury_row(session: FranchiseSession, player: Any, team: Any, 
             cal_iso = str(calrows[cal_day].get("iso") or "")
     ret_est, ret_iso = _estimate_return_from_games_remaining(session, gr)
     inj_label = _tier_human_label(tier)
-    desc = f"{pname} ({ab}): {inj_label}, {gr} games remaining."
+    desc = f"{pname} ({ab}): {inj_label}, {gr} game{'' if gr == 1 else 's'} remaining."
     games_initial = int(meta.get("games_initial", meta.get("games", gr)) or gr)
     return {
         "id": stable_id,
@@ -4625,13 +4625,13 @@ def _finalize_regular_calendar_day(
     iso = str(day_meta.get("iso") or "")
     ui_phase = str(day_meta.get("ui_phase") or "")
     total_reg_days = int(getattr(session, "nhl_regular_season_last_index", 0) or 0) + 1
-    day_label = f"{iso} ┬╖ {ui_phase} ┬╖ league day {int(day_ordinal)} / {total_reg_days}"
+    day_label = f"{iso} · {ui_phase} · league day {int(day_ordinal)} / {total_reg_days}"
     session.timeline.append(day_label)
     if league_lines:
         cap = 10
         bits = league_lines[:cap]
         tail = len(league_lines) - len(bits)
-        slate = " ┬╖ ".join(bits)
+        slate = " · ".join(bits)
         if tail > 0:
             slate += f" … +{tail} more"
         session.timeline.append(f"League: {slate}")

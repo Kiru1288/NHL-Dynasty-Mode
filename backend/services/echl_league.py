@@ -20,6 +20,7 @@ import random
 import zlib
 from typing import Any, Dict, List, Optional, Tuple
 
+from services.foreground import one_at_a_time
 from services.lineup_integrity import empty_lines, player_key, player_name, player_ovr, position_bucket
 import logging as _logging_swallow
 _swallowed_log = _logging_swallow.getLogger(__name__)
@@ -828,15 +829,26 @@ def ensure_echl_rosters(session: Any, *, force: bool = False) -> Dict[str, int]:
     if not force and season_done and int(getattr(session, "_echl_fill_week", -1) or -1) == week:
         return {"skipped": 1}
     # Leave the summer market alone: weekly top-ups start once the new season is under way.
-    if not force and season_done and str(getattr(session, "phase", "") or "").lower() == "offseason":
+    # The whole summer (camp excepted): a save whose ECHL list was empty signed a full
+    # ECHL roster for the GM in the middle of the draft lottery.
+    if not force and str(getattr(session, "phase", "") or "").lower() in ("offseason", "post_cup") and str(
+        getattr(session, "offseason_stage", "") or ""
+    ) != "next_season_reveal":
         return {"skipped": 1}
     session._echl_rosters_season = sy
     session._echl_fill_week = week
     try:
-        from services.contract_economy import sign_minor_or_tryout_contract
+        from services.contract_economy import sign_minor_or_tryout_contract, sync_team_cap_fields
     except Exception:
         return {"skipped": 1}
-    rng = _rng("echl-fill", getattr(session, "session_id", ""), sy)
+    try:
+        from services.draft_player_registry import split_shared_player_ids
+
+        split_shared_player_ids(lg)
+    except Exception:
+        _swallowed_log.debug("shared player id repair failed", exc_info=True)
+    # The week is part of the seed: without it every top-up made the same players again.
+    rng = _rng("echl-fill", getattr(session, "session_id", ""), sy, week)
     fas = [p for p in list(getattr(lg, "free_agents", None) or []) if not getattr(p, "retired", False)
            and 46.0 <= player_ovr(p) <= 64.0 and int(getattr(getattr(p, "identity", None), "age", 0) or 0) >= 20]
     fas.sort(key=lambda p: -player_ovr(p))
@@ -844,6 +856,7 @@ def ensure_echl_rosters(session: Any, *, force: bool = False) -> Dict[str, int]:
     user_tid = str(getattr(session, "user_team_id", "") or "")
     user_new: List[str] = []
     for team in _teams(session):
+        signed_before = signed
         have = {"F": 0, "D": 0, "G": 0}
         for p in _ahl_players(team):
             if _injured(p) and int(getattr(p, "injury_games_remaining", 0) or getattr(p, "games_out", 0) or 0) > 20:
@@ -862,7 +875,7 @@ def ensure_echl_rosters(session: Any, *, force: bool = False) -> Dict[str, int]:
                     if p is None:
                         continue
                     spawned += 1
-                res = sign_minor_or_tryout_contract(p, team, lg, sy, {"contract_category": "echl", "years": 1})
+                res = sign_minor_or_tryout_contract(p, team, lg, sy, {"contract_category": "echl", "years": 1}, sync_cap=False)
                 if res.get("ok"):
                     signed += 1
                     if _tid(team) == user_tid:
@@ -873,13 +886,25 @@ def ensure_echl_rosters(session: Any, *, force: bool = False) -> Dict[str, int]:
                         _set_assignment(p, org_nhl_team_id=_tid(team), level="echl", club=_team_label(team))
                     except Exception:
                         pass
-    if user_new and season_done:
+        if signed > signed_before:
+            sync_team_cap_fields(team, lg)
+    if user_new:
+        # Every fill of the GM's ECHL club is announced, the season's first one included
+        # (that one used to be silent: a batch of ECHL contracts appeared from nowhere).
+        text = (
+            f"Your ECHL affiliate signed {len(user_new)} player{'s' if len(user_new) != 1 else ''} to ECHL-only deals "
+            f"to dress a lineup ({ECHL_SHAPE['F']} F / {ECHL_SHAPE['D']} D / {ECHL_SHAPE['G']} G): " + ", ".join(user_new[:10])
+            + (" …" if len(user_new) > 10 else "") + ". They don't use NHL contract slots."
+        )
         try:
             notes = list(getattr(session, "notifications", None) or [])
-            notes.append({"title": "ECHL auto-sign", "headline": "ECHL auto-sign",
-                          "text": f"Your ECHL club filled {len(user_new)} open spot{'s' if len(user_new) != 1 else ''}: " + ", ".join(user_new[:6]),
+            notes.append({"title": "ECHL auto-sign", "headline": "ECHL auto-sign", "text": text,
                           "source": "echl", "day": int(getattr(session, "calendar_cursor", 0) or 0)})
             session.notifications = notes[-180:]
+        except Exception:
+            pass
+        try:
+            session.timeline.append("STAFF (ECHL): " + text)
         except Exception:
             pass
     return {"signed": signed, "spawned": spawned, "user": len(user_new)}
@@ -987,6 +1012,7 @@ def _advance_echl_story(session: Any, st: Dict[str, Any], today: _dt.date) -> No
         st["news"] = news[-20:]
 
 
+@one_at_a_time
 def sync_echl_season(session: Any, iso: Optional[str] = None) -> int:
     """Daily entry point: CHL age rule, full ECHL rosters, games, and the season's ECHL story."""
     try:

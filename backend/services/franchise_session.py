@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import time
 import uuid
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Set
@@ -16,7 +17,7 @@ class FranchiseSession:
     head_coach_name: str
     coach_archetype: str
     season_calendar_year: int = 2025
-    games_per_team_schedule: int = 82
+    games_per_team_schedule: int = 84
     calendar_days_finished: int = 0
 
     schedule: List[Any] = field(default_factory=list)
@@ -188,6 +189,12 @@ class FranchiseSession:
     lines: Dict[str, Any] = field(default_factory=dict)
     # AHL lineups keyed by team id (user affiliate); see services/ahl_league.py
     ahl_lines: Dict[str, Any] = field(default_factory=dict)
+    # AHL captain and alternates keyed by team id. Good leaders raise prospect growth.
+    ahl_leadership: Dict[str, Any] = field(default_factory=dict)
+    # The user's AHL development choices: club style and which veteran mentors which kid.
+    ahl_dev_plan: Dict[str, Any] = field(default_factory=dict)
+    # This summer's farm-deal choices (services/farm_desk.py)
+    farm_desk: Dict[str, Any] = field(default_factory=dict)
     # AHL season ledger: schedule, team standings, per-player game-sim lines (services/ahl_league.py)
     ahl_league: Dict[str, Any] = field(default_factory=dict)
 
@@ -243,8 +250,13 @@ class FranchiseSession:
         for key in (
             "_waiver_ahead_memo",
             "_tf_pool_memo",
+            "_trends_cache",
             "_cached_roster_browser_json",
             "_cached_trade_assets_json",
+            # Serialized copies of payloads that are saved (or rebuilt) anyway.
+            "_cached_draft_class_rankings_json",
+            "_stats_central_json",
+            "_draft_class_detail_cache",
             "_screen_warm_running",
             "_screen_warm_again",
         ):
@@ -260,5 +272,17 @@ class FranchiseSession:
         clone = cls.__new__(cls)
         memo[id(self)] = clone
         for key, value in self.__getstate__().items():
-            setattr(clone, key, copy.deepcopy(value, memo))
+            # A background job (scouting, screen warm-up) may still be filling a list: wait for it and copy again.
+            for attempt in range(8):
+                seen = len(memo)
+                try:
+                    setattr(clone, key, copy.deepcopy(value, memo))
+                    break
+                except RuntimeError as exc:
+                    if "during iteration" not in str(exc) or attempt == 7:
+                        raise
+                    for stale in list(memo)[seen:]:
+                        if stale != id(memo):
+                            del memo[stale]
+                    time.sleep(0.15 * (attempt + 1))
         return clone

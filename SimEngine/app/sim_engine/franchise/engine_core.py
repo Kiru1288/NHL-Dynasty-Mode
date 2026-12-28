@@ -203,7 +203,7 @@ def _build_active_injury_row(session: FranchiseSession, player: Any, team: Any, 
             cal_iso = str(calrows[cal_day].get("iso") or "")
     ret_est, ret_iso = _estimate_return_from_games_remaining(session, gr)
     inj_label = _tier_human_label(tier)
-    desc = f"{pname} ({ab}): {inj_label}, {gr} games remaining."
+    desc = f"{pname} ({ab}): {inj_label}, {gr} game{'' if gr == 1 else 's'} remaining."
     games_initial = int(meta.get("games_initial", meta.get("games", gr)) or gr)
     return {
         "id": stable_id,

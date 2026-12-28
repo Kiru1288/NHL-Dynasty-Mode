@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from services.franchise_sim import start_franchise
-from services.trade_finder import NHL_ROSTER_MAX, _team_picks, find_trade_offers
+from services.trade_finder import NHL_ROSTER_MAX, _payload_asset, _team_picks, find_trade_offers
 from services.trade_service import _trade_context, build_trade_assets_payload, evaluate_franchise_trade
 
 
@@ -24,7 +24,7 @@ def session():
 
 def _assets_by_team(user_tid: str, offer: dict) -> dict:
     def payload(a):
-        return {"type": a["type"], "id": a["id"], "team": a["team"]}
+        return _payload_asset(a)  # with any salary the seller keeps: most clubs sit near the cap
 
     return {
         offer["partner_team_id"]: [payload(a) for a in offer["user_gives"]],
@@ -58,7 +58,8 @@ def test_sell_depth_player_finds_budget_returns(session):
     priced = [o for o in out["offers"] if not o.get("desperate")]
     assert priced, out.get("near_misses")
     for offer in priced:
-        assert offer["user_gets_value"] <= offer["user_gives_value"]
+        # Clubs give a little leeway (more for a real fit), never past the finder's 15% cap.
+        assert offer["user_gets_value"] <= offer["user_gives_value"] * 1.15 + 0.1
     _assert_all_accepted(session, out)
 
 
@@ -99,3 +100,20 @@ def test_no_desperate_pick_swap_before_the_draft(session):
 def test_rejects_unknown_asset(session):
     with pytest.raises(ValueError):
         find_trade_offers(session, asset_type="player", asset_id="nope", mode="sell")
+
+
+def test_structures_add_deals_where_both_sides_move_several_pieces(session):
+    star = _user_players_by_ovr(session)[4]
+    out = find_trade_offers(session, asset_type="player", asset_id=str(star.id), mode="sell", limit=12, structures=True)
+    shapes = {(len(o["user_gives"]), len(o["user_gets"])) for o in out["offers"]}
+    adds = [o for o in out["offers"] if len(o["user_gives"]) > 1]
+    assert len(shapes) >= 4, shapes
+    assert adds and len(adds) <= 6  # at most half the list asks for another piece
+    assert all(any(a["id"] == str(star.id) for a in o["user_gives"]) for o in out["offers"])
+    _assert_all_accepted(session, out)
+
+
+def test_plain_search_never_adds_other_user_assets(session):
+    star = _user_players_by_ovr(session)[4]
+    out = find_trade_offers(session, asset_type="player", asset_id=str(star.id), mode="sell")
+    assert all(len(o["user_gives"]) == 1 for o in out["offers"] if not o.get("desperate"))

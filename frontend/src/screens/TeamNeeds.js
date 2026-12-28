@@ -609,12 +609,24 @@ function normalizeFranchiseState(rootState, controlledTeamId) {
     rootState.draftBoard
   );
 
+  // Who is really on the NHL club, and which kids in the minors count as the pipeline.
+  const idOf = (p) => String(p?.player_id ?? p?.id ?? p?.key ?? "");
+  const nhlIds = new Set((Array.isArray(userOrg?.nhl) && userOrg.nhl.length ? userOrg.nhl : rootState.roster || []).map(idOf));
+  const onceEach = (list) => {
+    const seen = new Set();
+    return list.filter((p) => !seen.has(idOf(p)) && seen.add(idOf(p)));
+  };
+  const minors = normalizeArrayMerged(userOrg?.ahl, userOrg?.echl, userOrg?.rights);
+  const kids = minors.filter((p) => !nhlIds.has(idOf(p)) && Number(p?.age) > 0 && Number(p.age) <= 23);
+  const kidIds = new Set(kids.map(idOf));
+
   return {
     rootState,
     activeTeam,
     allTeams,
-    roster: filterTeamPlayers(roster, activeTeam),
-    prospects: filterTeamProspects(prospects, activeTeam),
+    nhlIds,
+    roster: onceEach(filterTeamPlayers(roster, activeTeam).filter((p) => !kidIds.has(idOf(p)))),
+    prospects: normalizeArrayMerged(filterTeamProspects(prospects, activeTeam).filter((p) => !kidIds.has(idOf(p))), kids),
     draftClass,
   };
 }
@@ -624,7 +636,8 @@ function buildTeamNeedsReport(normalized) {
   const prospects = normalized.prospects || EMPTY_ARRAY;
   const draftClass = normalized.draftClass || EMPTY_ARRAY;
 
-  const nhlRoster = roster.filter((player) => isLikelyNhlRosterPlayer(player));
+  const nhlIds = normalized.nhlIds;
+  const nhlRoster = roster.filter((player) => (nhlIds?.size ? nhlIds.has(String(player?.player_id ?? player?.id ?? player?.key ?? "")) : isLikelyNhlRosterPlayer(player)));
   const fullOrg = [...roster, ...prospects];
 
   const positionReports = Object.keys(POSITION_BUCKETS)
@@ -635,9 +648,9 @@ function buildTeamNeedsReport(normalized) {
       const orgPlayers = fullOrg.filter((player) => normalizePosition(getPlayerPosition(player)) === position);
       const pipelinePlayers = prospects.filter((player) => normalizePosition(getPlayerPosition(player)) === position);
 
-      const avgOverall = average(orgPlayers.map(getPlayerOverall).filter(isFiniteNumber));
-      const topOverall = Math.max(0, ...orgPlayers.map(getPlayerOverall).filter(isFiniteNumber));
-      const avgAge = average(orgPlayers.map(getPlayerAge).filter(isFiniteNumber));
+      const avgOverall = average(nhlPlayers.map(getPlayerOverall).filter(isFiniteNumber));
+      const topOverall = Math.max(0, ...nhlPlayers.map(getPlayerOverall).filter(isFiniteNumber));
+      const avgAge = average(nhlPlayers.map(getPlayerAge).filter(isFiniteNumber));
       const topProspectScore = Math.max(0, ...pipelinePlayers.map(getPotentialScore).filter(isFiniteNumber));
 
       const nhlCountGap = Math.max(0, config.minNhl - nhlPlayers.length);

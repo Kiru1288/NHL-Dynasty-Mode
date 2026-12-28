@@ -181,10 +181,30 @@ def _headline_pick(rng: random.Random, pool: List[str]) -> str:
     return str(rng.choice(pool)) if pool else "Story developing"
 
 
-def _effect_summary(effects: Dict[str, Any]) -> str:
+def real_story_effects(effects: Any, *, has_player: bool = True) -> Dict[str, float]:
+    """Only the effects the sim really applies (see _apply_storyline_effects).
+
+    Stories used to list numbers nothing read ("Lineup pressure +3", "Draft stock +6").
+    Those are dropped here, before a story is applied, saved or shown."""
+    out: Dict[str, float] = {}
+    for key, val in dict(effects or {}).items():
+        try:
+            fv = float(val)
+        except (TypeError, ValueError):
+            continue
+        key = str(key)
+        if key == "room_tension":  # tension around one player = he fits in less
+            key, fv = "belonging", -0.6 * fv
+        if abs(fv) < 0.01 or key not in _EFFECT_LABELS or (key in _PLAYER_EFFECTS and not has_player):
+            continue
+        out[key] = round(out.get(key, 0.0) + fv, 2)
+    return out
+
+
+def _effect_summary(effects: Dict[str, Any], *, has_player: bool = True) -> str:
     parts: List[str] = []
     label = _EFFECT_LABELS
-    for k, v in sorted(effects.items()):
+    for k, v in sorted(real_story_effects(effects, has_player=has_player).items()):
         try:
             fv = float(v)
         except (TypeError, ValueError):
@@ -193,7 +213,14 @@ def _effect_summary(effects: Dict[str, Any]) -> str:
             continue
         sign = "+" if fv > 0 else ""
         parts.append(f"{label.get(k, k.replace('_', ' ').title())} {sign}{fv:.0f}")
-    return " · ".join(parts) if parts else "Minor narrative ripple"
+    return " · ".join(parts)
+
+
+#: Effects that land on one player; a story without a player cannot have them.
+_PLAYER_EFFECTS = frozenset({
+    "player_confidence", "player_morale", "goalie_confidence", "development_confidence",
+    "coach_trust", "gm_trust", "belonging", "trade_market_heat",
+})
 
 
 _EFFECT_LABELS: Dict[str, str] = {
@@ -202,18 +229,14 @@ _EFFECT_LABELS: Dict[str, str] = {
         "team_morale": "Team morale",
         "media_pressure": "Media pressure",
         "fan_confidence": "Fan confidence",
-        "trade_market_heat": "Trade market heat",
-        "trade_value": "Trade value",
-        "room_tension": "Room tension",
-        "development_confidence": "Development confidence",
-        "draft_stock": "Draft stock",
-        "scouting_uncertainty": "Scouting uncertainty",
-        "coach_trust": "Coach trust",
-        "lineup_pressure": "Lineup pressure",
+        "trade_market_heat": "Trade talk",
+        "development_confidence": "Focus",
+        "belonging": "Fits in the room",
+        "gm_trust": "Trust in GM",
+        "coach_trust": "Trust in coach",
         "goalie_confidence": "Goalie confidence",
         "owner_patience": "Owner patience",
-        "coach_security": "Coach security",
-        "depth_pressure": "Depth pressure",
+        "coach_security": "Coach job security",
 }
 
 
@@ -745,7 +768,8 @@ def _can_fire(session: Any, stable_key: str, cur_day: int, severity: str) -> Tup
     window = COOLDOWN_MINOR_DAYS if severity == "minor" else COOLDOWN_MAJOR_DAYS
     if severity == "crisis":
         window = COOLDOWN_CRISIS_DAYS
-    if cur_day - last < window and prev_sev == severity:
+    # The day count starts again every season: a "last day" ahead of today is from last season.
+    if 0 <= cur_day - last < window and prev_sev == severity:
         return False, rep
     return True, rep
 
@@ -888,9 +912,21 @@ def _contract_years_left(player: Any) -> Optional[int]:
 
 
 def _apply_storyline_effects(session: Any, team_id: str, player_id: str, effects: Dict[str, Any]) -> None:
-    """Apply small narrative effects to player psych / team state when available."""
+    """Apply a story's effects to the player, the club and its fans.
+
+    Every key in _EFFECT_LABELS has a reader: add one here before adding a label."""
     scale = 0.01  # effects use integer-ish deltas; psych is 0..1
     player = _player_from_roster(session, player_id) if player_id else None
+    effects = real_story_effects(effects, has_player=bool(player_id))
+    if not effects:
+        return
+    profile = (getattr(session, "universe_players", None) or {}).get(str(player_id)) or {} if player_id else {}
+    if player is not None and "player_morale" in effects and profile.get("state"):
+        # He has a full profile: move that morale and push it to the player, so it can't be lost.
+        _u_reconcile_psych_morale(profile, player)
+        _u_apply_profile_delta(profile, "state.morale", float(effects["player_morale"]))
+        _u_push_morale_to_player(session, str(player_id), float(profile["state"].get("morale", 55)))
+        effects = {k: v for k, v in effects.items() if k != "player_morale"}
     if player is not None:
         psych = getattr(player, "psych", None)
         traits = getattr(player, "traits", None)
@@ -910,6 +946,13 @@ def _apply_storyline_effects(session: Any, team_id: str, player_id: str, effects
                         setattr(psych, attr, nxt)
                         if attr == "confidence_level" and hasattr(psych, "confidence"):
                             psych.confidence = nxt
+                        field = {"confidence_level": "confidence", "media_stress": "media_stress"}.get(attr)
+                        if field and profile.get("state"):
+                            # Same move on the profile now, marked so the daily refresh won't add it again.
+                            _u_apply_profile_delta(profile, f"state.{field}", (nxt - cur) * 100.0)
+                            seen = (getattr(player, "_u_psych_seen", None) or {}).get(field)
+                            if seen is not None:
+                                _u_mark_psych_seen(player, field, float(seen) + (nxt - cur) * 100.0)
                     except (TypeError, ValueError):
                         pass
             if hasattr(psych, "clamp_all"):
@@ -927,6 +970,10 @@ def _apply_storyline_effects(session: Any, team_id: str, player_id: str, effects
     if tm is not None:
         st = getattr(tm, "state", None)
         if st is not None:
+            if "owner_patience" in effects:
+                st.organizational_pressure = _clamp(
+                    float(getattr(st, "organizational_pressure", 0.5)) - float(effects["owner_patience"]) * scale
+                )
             if "team_morale" in effects:
                 try:
                     st.team_morale = _clamp(float(getattr(st, "team_morale", 0.5)) + float(effects["team_morale"]) * scale)
@@ -940,6 +987,11 @@ def _apply_storyline_effects(session: Any, team_id: str, player_id: str, effects
                     pass
             if hasattr(st, "clamp"):
                 st.clamp()
+        coach = getattr(tm, "coach", None)
+        if "coach_security" in effects and hasattr(coach, "job_security"):
+            coach.job_security = _clamp(float(getattr(coach, "job_security", 0.6) or 0.6) + float(effects["coach_security"]) * scale)
+        if "team_morale" in effects:
+            _story_room_morale(session, tm, float(effects["team_morale"]) * STORY_ROOM_MORALE_SHARE, skip=str(player_id or ""))
         if "fan_confidence" in effects:
             try:
                 # Stories ripple fan mood; results set it. At full strength the
@@ -953,14 +1005,35 @@ def _apply_storyline_effects(session: Any, team_id: str, player_id: str, effects
                 )
             except (TypeError, ValueError):
                 pass
-    if player_id and "gm_trust" in effects:
+    if player_id:
         entity = (getattr(session, "universe_players", None) or {}).get(str(player_id)) or {}
-        if entity:
-            try:
-                _u_apply_profile_delta(entity, "state.gm_trust", float(effects.get("gm_trust") or 0))
+        if entity.get("state"):
+            for key, field in (("gm_trust", "gm_trust"), ("coach_trust", "coach_trust"),
+                               ("belonging", "belonging"), ("development_confidence", "focus")):
+                if key in effects:
+                    _u_apply_profile_delta(entity, f"state.{field}", float(effects[key]))
+            if "gm_trust" in effects:
                 _sync_gm_trust_scales(session, str(player_id))
-            except (TypeError, ValueError):
-                pass
+        if player is not None and "trade_market_heat" in effects:
+            pst = _ensure_player_storyline_state(player)
+            pst["trade_rumor_heat"] = int(max(0, min(100, int(pst.get("trade_rumor_heat") or 0) + round(float(effects["trade_market_heat"])))))
+
+
+#: A "Team morale -3" story moves every other player on the club by this share of it.
+STORY_ROOM_MORALE_SHARE = 0.4
+
+
+def _story_room_morale(session: Any, team: Any, delta: float, *, skip: str = "") -> None:
+    """Games read player morale, so a room story has to reach the players in the room."""
+    entities = getattr(session, "universe_players", None) or {}
+    for p in list(getattr(team, "roster", None) or []):
+        pid = str(getattr(p, "id", "") or "")
+        entity = entities.get(pid)
+        if pid == skip or not isinstance(entity, dict) or not entity.get("state"):
+            continue
+        _u_reconcile_psych_morale(entity, p)
+        _u_apply_profile_delta(entity, "state.morale", float(delta))
+        _u_push_morale_to_player(session, pid, float(entity["state"]["morale"]))
 
 
 REDDIT_ENGAGEMENT_WEIGHT = 2.5
@@ -1113,7 +1186,7 @@ def _build_storyline(
         "cause": cause,
         "cause_type": cause_type,
         "cause_event_id": stable_key if cause_type else "",
-        "effect_summary": _effect_summary(fx),
+        "effect_summary": _effect_summary(fx, has_player=bool(player_id)),
         "calendar_iso": calendar_iso,
         "date": calendar_iso or cur_day,
         "calendar_day": cur_day,
@@ -1216,16 +1289,16 @@ def _underperform_actions() -> List[Dict[str, Any]]:
     return [
         {"id": "back_publicly", "label": "Publicly back the player", "effects": {"player_confidence": 3, "media_pressure": -1, "fan_confidence": -1}, "effect_summary": "Confidence +3 · Media -1"},
         {"id": "challenge_media", "label": "Challenge him through the media", "effects": {"player_confidence": -2, "media_pressure": 2}, "effect_summary": "Confidence -2 · Media +2"},
-        {"id": "reduce_toi", "label": "Reduce ice time", "effects": {"player_morale": -3, "lineup_pressure": 3, "room_tension": 1}, "effect_summary": "Morale -3 · Lineup pressure +3"},
-        {"id": "explore_trade", "label": "Explore trade market", "effects": {"trade_market_heat": 4, "room_tension": 2}, "effect_summary": "Trade heat +4"},
+        {"id": "reduce_toi", "label": "Tell him his ice time is on the line", "effects": {"player_morale": -3, "development_confidence": 4, "coach_trust": -2}, "effect_summary": "Morale -3 · Focus +4 · Trust in coach -2"},
+        {"id": "explore_trade", "label": "Explore trade market", "effects": {"trade_market_heat": 8, "player_morale": -2}, "effect_summary": "Trade talk +8 · Morale -2"},
     ]
 
 
 def _rookie_breakout_actions() -> List[Dict[str, Any]]:
     return [
-        {"id": "promote_role", "label": "Promote him (promise)", "effects": {"development_confidence": 4, "lineup_pressure": 2}, "effect_summary": "Dev confidence +4 · creates a promise: move him up the lineup within 6 games", "promise": {"type": "role_opportunity", "due_games": 6, "description": "Promotion up the lineup.", "success_readiness": 0.6, "failure_readiness": -2.0}},
-        {"id": "steady_plan", "label": "Keep development plan steady", "effects": {"development_confidence": 2, "fan_confidence": -1}, "effect_summary": "Dev confidence +2"},
-        {"id": "shelter_minutes", "label": "Shelter minutes", "effects": {"player_confidence": 2, "media_pressure": 1}, "effect_summary": "Stability focus"},
+        {"id": "promote_role", "label": "Promote him (promise)", "effects": {"development_confidence": 4}, "effect_summary": "Focus +4 · creates a promise: move him up the lineup within 6 games", "promise": {"type": "role_opportunity", "due_games": 6, "description": "Promotion up the lineup.", "success_readiness": 0.6, "failure_readiness": -2.0}},
+        {"id": "steady_plan", "label": "Keep development plan steady", "effects": {"development_confidence": 2, "fan_confidence": -1}, "effect_summary": "Focus +2 · Fan confidence -1"},
+        {"id": "shelter_minutes", "label": "Shelter minutes", "effects": {"player_confidence": 2, "media_pressure": -1}, "effect_summary": "Confidence +2 · Media -1"},
     ]
 
 
@@ -1233,7 +1306,7 @@ def _goalie_meltdown_actions() -> List[Dict[str, Any]]:
     return [
         {"id": "start_backup", "label": "Start the backup", "effects": {"goalie_confidence": -2, "fan_confidence": 1}, "promise_target": "backup_goalie", "promise": {"type": "goalie_start_opportunity", "due_games": 5, "description": "Give the backup a run of starts.", "success_readiness": 0.4, "failure_readiness": -1.5}, "effect_summary": "Promise: start the backup in 3 of the next 5 games · Starter confidence -2 · Fans +1"},
         {"id": "another_chance", "label": "Give starter another chance", "effects": {"goalie_confidence": 2, "media_pressure": 2}, "effect_summary": "Confidence +2 · Media +2"},
-        {"id": "call_up_ahl", "label": "Call up AHL goalie", "effects": {"depth_pressure": 1, "room_tension": 1}, "promise_target": "ahl_goalie", "promise": {"type": "call_up_opportunity", "due_games": 4, "description": "Call up the AHL goalie.", "success_readiness": 0.5, "failure_readiness": -1.0}, "effect_summary": "Promise: call up your best AHL goalie within 4 games · Depth pressure +1"},
+        {"id": "call_up_ahl", "label": "Call up AHL goalie", "effects": {"goalie_confidence": -1}, "promise_target": "ahl_goalie", "promise": {"type": "call_up_opportunity", "due_games": 4, "description": "Call up the AHL goalie.", "success_readiness": 0.5, "failure_readiness": -1.0}, "effect_summary": "Promise: call up your best AHL goalie within 4 games · Depth pressure +1"},
     ]
 
 
@@ -1416,7 +1489,7 @@ def _emit_draft_context_stories(
                 player_name=leader["name"],
                 player_position=leader["pos"],
                 evidence=base_evidence(leader),
-                effects={"draft_stock": 6},
+                effects={},
                 heat=78 if leader["myth"] else 74,
             ),
         })
@@ -1449,7 +1522,7 @@ def _emit_draft_context_stories(
                     player_name=best["name"],
                     player_position=best["pos"],
                     evidence=base_evidence(best),
-                    effects={"draft_stock": 4},
+                    effects={},
                     heat=70,
                 ),
             })
@@ -1471,7 +1544,7 @@ def _emit_draft_context_stories(
                 severity="minor",
                 priority="MEDIUM",
                 tone="mixed",
-                headline=f"The board has {pick['name']} at No. {pick['rank']}. The season line is {pick['points']} points in {pick['gp']} games.",
+                headline=f"The board has {pick['name']} at No. {pick['rank']}. The season line is {pick['points']} point{'' if pick['points'] == 1 else 's'} in {pick['gp']} games.",
                 description=f"{pick['name']} ({pick['pos']}, {pick['age']}) is still a top-{pick['rank']} name for {where(pick)}. {counting(pick).capitalize()}.",
                 short_summary=f"No. {pick['rank']} · {pick['ppg']:.2f} P/GP",
                 cause="Public rank is inside the top 15 and the season scoring rate is below that spot.",
@@ -1481,7 +1554,7 @@ def _emit_draft_context_stories(
                 player_name=pick["name"],
                 player_position=pick["pos"],
                 evidence=base_evidence(pick),
-                effects={"draft_stock": -3, "scouting_uncertainty": 2},
+                effects={},
                 heat=64,
             ),
         })
@@ -1546,7 +1619,7 @@ def _emit_draft_context_stories(
                 player_name=card["name"],
                 player_position=card["pos"],
                 evidence=ev,
-                effects={"draft_stock": 5 if loud else -4},
+                effects={},
                 heat=72 if loud else 66,
             ),
         })
@@ -1576,7 +1649,7 @@ def _emit_draft_context_stories(
                     player_name=net["name"],
                     player_position="G",
                     evidence=base_evidence(net),
-                    effects={"draft_stock": 3 if hot else -3},
+                    effects={},
                     heat=62,
                 ),
             })
@@ -1609,7 +1682,7 @@ def _emit_draft_context_stories(
                 player_name=yours["name"],
                 player_position=yours["pos"],
                 evidence={**base_evidence(yours), "rights_team_id": user_team_id},
-                effects={"draft_stock": 4},
+                effects={},
                 heat=76,
             ),
         })
@@ -1637,7 +1710,7 @@ def _emit_draft_context_stories(
                 player_name=worry["name"],
                 player_position=worry["pos"],
                 evidence={**base_evidence(worry), "character_concerns": True},
-                effects={"scouting_uncertainty": 3},
+                effects={},
                 heat=63,
             ),
         })
@@ -1658,7 +1731,7 @@ def _emit_draft_context_stories(
                 severity="minor",
                 priority="MEDIUM",
                 tone="positive",
-                headline=f"Public board has {find['name']} {find['rank']}th. The line is {find['ppg']:.2f} points a game.",
+                headline=f"Public board has {find['name']} {_ordinal(find['rank'])}. The line is {find['ppg']:.2f} points a game.",
                 description=f"{find['name']} ({find['pos']}, {find['age']}) for {where(find)} is a scout-favourite the public list still has at No. {find['rank']}. {counting(find).capitalize()}.",
                 short_summary=f"No. {find['rank']} · {find['ppg']:.2f} P/GP · scout favorite",
                 cause="A marked late-round find is producing like a much higher public rank.",
@@ -1668,7 +1741,7 @@ def _emit_draft_context_stories(
                 player_name=find["name"],
                 player_position=find["pos"],
                 evidence={**base_evidence(find), "is_gem": True},
-                effects={"draft_stock": 3},
+                effects={},
                 heat=67,
             ),
         })
@@ -1736,12 +1809,12 @@ def _emit_draft_context_stories(
                 severity="major",
                 priority="HIGH",
                 tone="mixed",
-                headline=f"{club_label} is {record}, {rank}th. No. 1 is {leader['name']} ({counting(leader)})",
+                headline=f"{club_label} sit {_ordinal(rank)} at {record}. Top draft prospect: {leader['name']} ({counting(leader)})",
                 description=(
-                    f"{club_label} has played {played} games and sits {rank}th at {record}. "
-                    f"The public No. 1 is {leader['name']} ({leader['pos']}, {leader['age']}) of {where(leader)}: {counting(leader)}."
+                    f"{club_label} have played {played} games and sit {_ordinal(rank)} at {record}. "
+                    f"The top prospect in the next draft is {leader['name']} ({leader['pos']}, {leader['age']}) of {where(leader)}: {counting(leader)}."
                 ),
-                short_summary=f"{record} · {rank}th · No. 1 {leader['name']}",
+                short_summary=f"{record} · {_ordinal(rank)} · Top prospect {leader['name']}",
                 cause="The club's standings place and the consensus No. 1's season line, in one story.",
                 team_id=user_team_id,
                 team_name=club_label,
@@ -1903,7 +1976,7 @@ def run_data_storyline_pass(
                     player_position=pos,
                     player_overall=round(ovr, 1),
                     evidence={"games_played": gp, "goals": g, "assists": a, "points": pts, "expected_points": exp_pts, "overall": round(ovr, 1), "cap_hit": round(cap, 2), "team_record": trec, "points_per_game": round(ppg, 3)},
-                    effects={"player_confidence": -6 if major else -3, "media_pressure": 5 if major else 3, "team_morale": -3 if major else -1, "trade_value": -2 if major else -1, "fan_confidence": -2 if major else -1},
+                    effects={"player_confidence": -6 if major else -3, "media_pressure": 5 if major else 3, "team_morale": -3 if major else -1, "fan_confidence": -2 if major else -1},
                     requires_action=major and tid == uid,
                     action_options=_underperform_actions() if major and tid == uid else None,
                     heat=78 if major else 55,
@@ -1931,7 +2004,7 @@ def run_data_storyline_pass(
                 player_position=pos,
                 player_overall=round(ovr, 1),
                 evidence={"games_played": gp, "points": pts, "expected_points": exp_pts, "overall": round(ovr, 1), "age": age},
-                effects={"fan_confidence": 3, "team_morale": 2, "development_confidence": 4, "lineup_pressure": 2},
+                effects={"fan_confidence": 3, "team_morale": 2, "development_confidence": 4},
                 requires_action=tid == uid,
                 action_options=_rookie_breakout_actions() if tid == uid else None,
                 heat=62,
@@ -1996,7 +2069,7 @@ def run_data_storyline_pass(
                 player_position=pos,
                 player_overall=round(ovr, 1),
                 evidence={"cap_hit": round(cap, 2), "points": pts, "expected_points": exp_pts, "games_played": gp},
-                effects={"fan_confidence": -2, "media_pressure": 4, "trade_value": -2, "owner_patience": -1},
+                effects={"fan_confidence": -2, "media_pressure": 4, "owner_patience": -1},
                 heat=64,
             )
 
@@ -2141,7 +2214,7 @@ def run_data_storyline_pass(
                     "backup_gp": backup["gp"],
                     "starter_gp": starter["gp"],
                 },
-                effects={"goalie_confidence": 3, "lineup_pressure": 2, "media_pressure": 2},
+                effects={"goalie_confidence": 3, "media_pressure": 2},
                 heat=57,
             )
 
@@ -2202,7 +2275,7 @@ def run_data_storyline_pass(
                 team_id=tid,
                 team_name=tname,
                 evidence={"team_record": trec, "win_pct": round(win_pct, 3), "strength_rating": round(strength, 3)},
-                effects={"media_pressure": 5, "coach_security": -3, "trade_market_heat": 4, "team_morale": -3, "fan_confidence": -4},
+                effects={"media_pressure": 5, "coach_security": -3, "team_morale": -3, "fan_confidence": -4},
                 heat=80,
             )
 
@@ -2243,7 +2316,7 @@ def run_data_storyline_pass(
                 team_id=tid,
                 team_name=tname,
                 evidence={"team_record": trec, "losses": l, "streak": slen, "streak_kind": "L"},
-                effects={"team_morale": -2, "media_pressure": 3, "room_tension": 2, "fan_confidence": -3},
+                effects={"team_morale": -2, "media_pressure": 3, "fan_confidence": -3},
                 heat=52,
             )
 
@@ -2342,7 +2415,7 @@ def run_data_storyline_pass(
                 player_name=pname,
                 player_position=ppos,
                 evidence=evidence,
-                effects={"draft_stock": min(12, delta)} if rising else {"draft_stock": -min(10, abs(delta))},
+                effects={},
                 heat=50 if rising else 48,
             )
 
@@ -2387,7 +2460,7 @@ def run_data_storyline_pass(
             player_id=pid,
             player_name=pname,
             evidence={"games_out": games, "injury_type": str(inj.get("tier") or inj.get("injury_type") or "")},
-            effects={"team_morale": -2, "depth_pressure": 4, "lineup_pressure": 3},
+            effects={"team_morale": -2},
             heat=75 if tid == uid else 55,
         )
 
@@ -3214,7 +3287,7 @@ def _build_lineup_fallout_storyline(
             f"{tname} left {player_name} out of the active lineup. "
             f"Teammates are reading into whether this is accountability or punishment."
         )
-        effects = {"player_morale": -6 if char < 50 else -3, "room_tension": 3, "lineup_pressure": 4}
+        effects = {"player_morale": -6 if char < 50 else -3, "room_tension": 3}
         ovr_mod = 2 if char < 45 else 1
         severity = "major" if char < 40 else "minor"
     elif cause_type == "PLAYER_DEMOTED":
@@ -3232,7 +3305,7 @@ def _build_lineup_fallout_storyline(
             f"{player_name} moved down one line (from {prev_rank} to {new_rank}). "
             f"Not a benching, but the usage change is being noticed."
         )
-        effects = {"player_morale": -4 if char < 55 else -2, "lineup_pressure": 2}
+        effects = {"player_morale": -4 if char < 55 else -2}
         ovr_mod = 1
         severity = "minor"
     elif cause_type == "PLAYER_PROMOTED":
@@ -3265,7 +3338,7 @@ def _build_lineup_fallout_storyline(
             return None
         try:
             last_s = getattr(player, "_scratch_story_last_day", None)
-            if last_s is not None and int(cur_day) - int(last_s) < 30:
+            if last_s is not None and 0 <= int(cur_day) - int(last_s) < 30:
                 return None
             setattr(player, "_scratch_story_last_day", int(cur_day))
         except (TypeError, ValueError, AttributeError):
@@ -3273,7 +3346,7 @@ def _build_lineup_fallout_storyline(
     if cause_type in _FALLOUT:
         try:
             last_day = getattr(player, "_lineup_fallout_last_day", None)
-            if last_day is not None and int(cur_day) - int(last_day) <= 10:
+            if last_day is not None and 0 <= int(cur_day) - int(last_day) <= 10:
                 return None
         except (TypeError, ValueError):
             pass
@@ -3291,7 +3364,7 @@ def _build_lineup_fallout_storyline(
         scale = 1.0 - tol_f
         scaled: Dict[str, Any] = {}
         for key, val in effects.items():
-            if key in ("player_morale", "coach_trust", "room_tension", "lineup_pressure") and isinstance(val, (int, float)) and float(val) < 0:
+            if key in ("player_morale", "coach_trust", "room_tension") and isinstance(val, (int, float)) and float(val) < 0:
                 scaled_val = round(float(val) * scale, 1)
                 if scaled_val != 0:
                     scaled[key] = scaled_val
@@ -3415,6 +3488,8 @@ def record_lineup_save_decisions(
     if not prev_ranks:
         prev_ranks = _previous_ranks_from_last_game(session, utid)
     _stamp_sheet_ranks(session, new_detail)
+    if str(getattr(session, "phase", "") or "") in ("offseason", "post_cup"):
+        return []  # nobody lost ice time: there are no games
 
     cur_day, iso = _lineup_calendar_meta(session)
     generated: List[Dict[str, Any]] = []
@@ -3843,7 +3918,7 @@ def resolve_culprit_traded_storylines(session: Any, moved_players: List[Dict[str
             "cause": f"{pname} was traded away, resolving an active locker-room storyline.",
             "tone": "positive",
             "priority": "MEDIUM",
-            "effects": {"team_morale": 6.0, "room_tension": -8.0, "coach_trust": 4.0, "media_pressure": -3.0},
+            "effects": {"team_morale": 6.0, "media_pressure": -3.0},
             "status": "resolved",
             "resolved": True,
             "resolution_reason": "culprit_traded",
@@ -3858,9 +3933,33 @@ def resolve_culprit_traded_storylines(session: Any, moved_players: List[Dict[str
 def tick_franchise_storyline_modifiers(session: Any) -> None:
     from app.sim_engine.franchise.storyline_conduct import tick_player_ovr_modifiers  # noqa: WPS433
 
-    for tm in (getattr(session, "team_by_id", None) or {}).values():
-        for pl in getattr(tm, "roster", None) or []:
-            tick_player_ovr_modifiers(pl)
+    # Durations are in games. This runs once per calendar day and used to take a game off
+    # every day, so "6 games" was over after about 3. Count what the club really played.
+    book = getattr(session, "_ovr_modifier_clock", None)
+    if not isinstance(book, dict):
+        book = {}
+    day, _iso, season = _u_current_meta(session)
+    regular = str(getattr(session, "phase", "") or "") == "regular"
+    for tid, tm in (getattr(session, "team_by_id", None) or {}).items():
+        gp = _team_games_played(session, str(tid))
+        prev = book.get(str(tid))
+        book[str(tid)] = row = [season, day, gp, 0.0, 0.0]
+        if not prev:
+            continue
+        days = max(0, day - prev[1]) if prev[0] == season else 1
+        # No standings to count outside the regular season, or in the AHL: about every other day.
+        nhl = max(0, gp - prev[2]) if regular and prev[0] == season else prev[3] + days * 0.5
+        ahl = prev[4] + days * 0.4
+        row[3], row[4] = (0.0 if regular else nhl % 1.0), ahl % 1.0
+        for bucket, games in (("roster", int(nhl)), ("ahl_roster", int(ahl))):
+            if games < 1:
+                continue
+            for pl in getattr(tm, bucket, None) or []:
+                # While he is suspended the incident clock does the counting.
+                if getattr(pl, "_conduct_incident_id", None) or int(getattr(pl, "_world_conduct_games_remaining", 0) or 0) > 0:
+                    continue
+                tick_player_ovr_modifiers(pl, games)
+    session._ovr_modifier_clock = book
 
 
 def _decay_trade_rumor_state(session: Any, calendar_idx: int) -> None:
@@ -4062,6 +4161,8 @@ def _pick_reporter_for_storyline(sl: Dict[str, Any], session: Any) -> Dict[str, 
 
 CONFLICT_STORY_COOLDOWN_DAYS = 18
 REPORTER_CONFRONTATION_COOLDOWN_DAYS = 21
+# A player going at a reporter is news because it is rare: one every ten days, league-wide.
+LEAGUE_REPORTER_CLASH_GAP_DAYS = 10
 
 
 def _u_player_story_character(session: Any, player_id: str, entity: Optional[Dict[str, Any]] = None) -> float:
@@ -4881,7 +4982,7 @@ PLAYER_AGENTS: List[Dict[str, Any]] = [
     {"id": "carter", "name": "Allan Carter", "agency": "Carter Hockey Group", "style": "leaker", "leak_tendency": 0.74, "negotiation": "aggressive"},
     {"id": "walsh", "name": "Patricia Walsh", "agency": "Walsh Sports", "style": "discreet", "leak_tendency": 0.09, "negotiation": "patient"},
     {"id": "kim", "name": "Daniel Kim", "agency": "Kim & Partners", "style": "leverage", "leak_tendency": 0.52, "negotiation": "competitive"},
-    {"id": "rossi", "name": "Marco Rossi", "agency": "Northline Athletes", "style": "media_savvy", "leak_tendency": 0.38, "negotiation": "stable"},
+    {"id": "rossi", "name": "Marco Bellini", "agency": "Northline Athletes", "style": "media_savvy", "leak_tendency": 0.38, "negotiation": "stable"},
     {"id": "blake", "name": "Jordan Blake", "agency": "Blake Advisory", "style": "disruptor", "leak_tendency": 0.61, "negotiation": "demanding"},
 ]
 
@@ -5718,7 +5819,7 @@ _PRESS_RESPONSE_SPECS: Dict[str, Dict[str, Any]] = {
         "heat_delta": -4,
     },
     "q_record_winning:raise_bar": {
-        "storyline_effects": {"media_pressure": 1, "team_morale": 1, "lineup_pressure": 2},
+        "storyline_effects": {"media_pressure": 1, "team_morale": 1},
         "entity": {"state.focus": 4},
         "team": {"accountability": 3},
         "heat_delta": -2,
@@ -6047,7 +6148,7 @@ def _build_press_effect_preview(spec: Dict[str, Any]) -> str:
     if heat_delta not in (None, 0):
         sign = "+" if int(heat_delta) > 0 else ""
         parts.append(f"Story heat {sign}{int(heat_delta)}")
-    return " · ".join(p for p in parts if p) or "Low-key media ripple"
+    return " · ".join(p for p in parts if p) or "No lasting effect"
 
 
 def _apply_press_response_effects(
@@ -7135,7 +7236,7 @@ def _u_reconcile_psych_morale(entity: Dict[str, Any], player: Any) -> None:
     if abs(drift) < 0.05:
         return
     state = entity.setdefault("state", {})
-    state["morale"] = _u_clip(float(state.get("morale", 55) or 55) + drift)
+    state["morale"] = _u_clip(float(state.get("morale", 80) or 80) + drift)
     try:
         from app.sim_engine.world import morale as world_morale  # noqa: WPS433
 
@@ -7183,7 +7284,7 @@ def nudge_roster_state(session: Any, team_id: str, *, morale: float = 0.0, belon
         try:
             if d_morale:
                 _u_apply_profile_delta(entity, "state.morale", d_morale)
-                _u_push_morale_to_player(session, str(pid), float((entity.get("state") or {}).get("morale") or 55))
+                _u_push_morale_to_player(session, str(pid), float((entity.get("state") or {}).get("morale") or 80))
             if d_belong:
                 _u_apply_profile_delta(entity, "state.belonging", d_belong)
             moved += 1
@@ -7650,7 +7751,8 @@ def _u_create_player_entity(session: Any, team_id: str, player: Any) -> Dict[str
     # Seeds sit above the meeting-issue thresholds (trust < 40, role <= 40, morale <= 45):
     # a player's grievances should come from what happens in the save, not the dice at creation.
     state = {
-        "morale": _u_psych_value(player, ("morale",), 55.0 + rng.uniform(-8, 15)),
+        # Content resting seed (~80). Grievances should come from the save, not dice.
+        "morale": _u_psych_value(player, ("morale",), 80.0 + rng.uniform(-6, 8)),
         "confidence": _u_psych_value(player, ("confidence_level", "confidence"), 40.0 + float(personality.get("competitiveness", 50)) * 0.22 + rng.uniform(-12, 12)),
         "coach_trust": _u_psych_value(player, ("coach_trust",), 38.0 + float(personality.get("coachability", 50)) * 0.35 + rng.uniform(-10, 10)),
         "gm_trust": _u_clip(54.0 + rng.uniform(-8, 12)),
@@ -8524,7 +8626,9 @@ def _u_attach_interaction_trigger(session: Any, interaction: Dict[str, Any], sco
             hard.append(f"{len(promises)} broken promise{'s' if len(promises) != 1 else ''} on record")
         reasons = hard + [r for r in reasons if r not in hard]
         if hard and interaction.get("summary"):
-            interaction["summary"] = f"{interaction['summary']} ({'; '.join(hard[:2])}.)"
+            told = str(interaction["summary"]).rstrip()
+            stop = "" if told[-1:] in ".!?\"'" else "."
+            interaction["summary"] = f"{told}{stop} {'. '.join(hard[:2])}."
     except Exception:
         _swallowed_log.debug("suppressed exception", exc_info=True)
     interaction["trigger_reasons"] = reasons
@@ -9142,8 +9246,8 @@ def _u_promise_snapshot(session: Any, player_id: str) -> Dict[str, Any]:
 def _u_promise_how_to(promise_type: str) -> str:
     return {
         "role_opportunity": "Move him up a line in Edit Lines and keep him there.",
-        "power_play_opportunity": "Put him on a power-play unit he was not already on.",
-        "penalty_kill_opportunity": "Put him on a penalty-kill unit he was not already on.",
+        "power_play_opportunity": "Play 30 seconds of PP in a game (60 on a promised PP1).",
+        "penalty_kill_opportunity": "Play 30 seconds of PK in a game (60 on a promised PK1).",
         "goalie_start_opportunity": "Make him the starter. Relief appearances do not count.",
         "call_up_opportunity": "Call him up to the NHL roster.",
         "mentor_assignment": "Dress him with the younger teammate assigned to his line.",
@@ -9166,7 +9270,11 @@ def create_universe_promise(session: Any, promise_spec: Dict[str, Any], default_
             existing["description"] = promise_spec.get("description") or existing.get("description")
             existing["how_to"] = _u_promise_how_to(ptype)
             existing["navigate"] = _promise_navigate(ptype, pid)
-            existing["required_progress"] = max(int(existing.get("required_progress") or 1), due_games)
+            if ptype in _st_roles.PROMISES:
+                existing["required_progress"] = 1
+                existing["target_unit"] = min(int(existing.get("target_unit") or 2), int(promise_spec.get("target_unit") or 2))
+            else:
+                existing["required_progress"] = max(int(existing.get("required_progress") or 1), due_games)
             _refresh_open_promise_types(session)
             return existing
     promise = {
@@ -9185,7 +9293,8 @@ def create_universe_promise(session: Any, promise_spec: Dict[str, Any], default_
         "failure_readiness": float(promise_spec.get("failure_readiness", 0) or 0),
         "success_attribute": promise_spec.get("success_attribute"),
         "success_attribute_delta": float(promise_spec.get("success_attribute_delta", 0) or 0),
-        "required_progress": max(1, due_games),
+        "required_progress": 1 if ptype in _st_roles.PROMISES else max(1, due_games),
+        "target_unit": promise_spec.get("target_unit"),
         "how_to": _u_promise_how_to(ptype),
         "navigate": _promise_navigate(ptype, pid),
         "games_paused": 0,
@@ -9297,10 +9406,8 @@ def _u_promise_progress_tick(session: Any, promise: Dict[str, Any]) -> bool:
             toi_up = False
         pp_up = _unit_improved(now.get("pp_unit"), base.get("pp_unit"))
         delivered = bool(dressed and (promoted or toi_up or pp_up))
-    elif ptype == "power_play_opportunity":
-        delivered = _unit_improved(now.get("pp_unit"), base.get("pp_unit"))
-    elif ptype == "penalty_kill_opportunity":
-        delivered = _unit_improved(now.get("pk_unit"), base.get("pk_unit"))
+    elif ptype in _st_roles.PROMISES:
+        return False  # Credited only by completed boxes.
     elif ptype == "goalie_start_opportunity":
         if now.get("starts") is not None:
             last = promise.get("_last_starts", base.get("starts"))
@@ -9395,7 +9502,7 @@ def _u_advance_game_based_state(session: Any, team_id: str) -> None:
         pid = str(promise.get("player_id") or "")
         entity = (getattr(session, "universe_players", None) or {}).get(pid) or {}
         on_club = pid in roster_ids or str(entity.get("team_id") or "") == str(team_id)
-        if not on_club:
+        if not on_club or promise.get("type") in _st_roles.PROMISES:
             continue
         baseline_only = False
         try:
@@ -9491,6 +9598,13 @@ def apply_universe_postgame(session: Any, team_id: str, game_result: Dict[str, A
             if sog >= 6 and pts == 0:
                 morale_delta -= 0.8
                 confidence_delta -= 0.6
+        # Franchise Command "Mood Swings": how hard one night moves a player's mood.
+        try:
+            from app.sim_engine.world.morale import morale_swing  # noqa: WPS433
+
+            morale_delta *= morale_swing()
+        except Exception:
+            _swallowed_log.debug("suppressed exception", exc_info=True)
         if pim >= 4:
             state["media_stress"] = _u_clip(float(state.get("media_stress", 25)) + 1.5)
         # Morale has a resting level set by his situation (role, trust in management,
@@ -9506,18 +9620,18 @@ def apply_universe_postgame(session: Any, team_id: str, game_result: Dict[str, A
             state["confidence"] = _u_clip(cur_c + confidence_delta * 0.7 + (anchor_c - cur_c) * 0.04)
         else:
             baseline = (
-                60.0
-                + team_form * 30.0
+                78.0
+                + team_form * 14.0
                 + (float(state.get("role_satisfaction", 58)) - 55.0) * 0.25
                 + (float(state.get("gm_trust", 60)) - 58.0) * 0.15
                 + (float(personality.get("resilience", 55)) - 55.0) * 0.12
             )
-            baseline = max(40.0, min(82.0, baseline))
-            cur_m = float(state.get("morale", 55))
+            baseline = max(55.0, min(92.0, baseline))
+            cur_m = float(state.get("morale", 80))
             if morale_delta > 0 and cur_m > baseline:
                 # Above his resting level, good nights add less.
-                morale_delta *= max(0.0, 1.0 - (cur_m - baseline) / 10.0)
-            pull = 0.12 if cur_m > baseline else 0.07
+                morale_delta *= max(0.0, 1.0 - (cur_m - baseline) / 12.0)
+            pull = 0.12 if cur_m > baseline else 0.08
             state["morale"] = _u_clip(cur_m + morale_delta + (baseline - cur_m) * pull)
             cur_c = float(state.get("confidence", 55))
             state["confidence"] = _u_clip(cur_c + confidence_delta + (55.0 - cur_c) * 0.06)
@@ -9819,9 +9933,32 @@ def narrative_universe_daily_pass(session: Any, calendar_idx: int, day_meta: Dic
 
 def enrich_storyline_for_narrative_universe(session: Any, event: Dict[str, Any]) -> Dict[str, Any]:
     migrate_session_storyline_state(session)
-    enriched = _UNIVERSE_LEGACY_ENRICH(session, event)
+    enriched = settle_story_effects(_UNIVERSE_LEGACY_ENRICH(session, event))
     _u_ingest_existing_storyline(session, enriched)
     return enriched
+
+
+def settle_story_effects(story: Dict[str, Any]) -> Dict[str, Any]:
+    """Keep only applied effects on a story, and mark the ones that are just news."""
+    has_player = bool(story.get("player_id"))
+    if story.get("effects"):
+        story["effects"] = real_story_effects(story["effects"], has_player=has_player)
+        if story["effects"] and not story.get("effect_summary"):
+            story["effect_summary"] = _effect_summary(story["effects"], has_player=has_player)
+        if story["effects"] and not story.get("effect_lines"):
+            story["effect_lines"] = [
+                {"key": k, "label": _EFFECT_LABELS[k], "value": v} for k, v in story["effects"].items() if k in _EFFECT_LABELS and v
+            ]
+    if isinstance(story.get("action_options"), list):
+        story["action_options"] = [
+            {**o, "effects": real_story_effects(o.get("effects"), has_player=has_player)} if isinstance(o, dict) else o
+            for o in story["action_options"]
+        ]
+    story["news_only"] = not (
+        story.get("effects") or story.get("effect_summary") or story.get("overall_delta") or story.get("ovr_modifier")
+        or story.get("action_options") or story.get("impact_lines") or story.get("games_remaining")
+    )
+    return story
 
 
 def build_narrative_universe_payload(session: Any) -> Dict[str, Any]:
@@ -11201,7 +11338,7 @@ def _u_record_storyline(session: Any, *, event: Dict[str, Any], headline: str, s
 
         if public and not claim_league_story_slot(session, row, user_club=bool(utid and team_id == utid)):
             return None
-        enriched = _UNIVERSE_LEGACY_ENRICH(session, row)
+        enriched = settle_story_effects(_UNIVERSE_LEGACY_ENRICH(session, row))
         existing = list(getattr(session, "storyline_events", None) or [])
         existing.append(enriched)
         session.storyline_events = _trim_storyline_events(
@@ -11251,7 +11388,7 @@ def _u_generate_minor_life_events(session: Any, rng: random.Random, days: int = 
             vol = float((entity.get("personality") or {}).get("volatility", 50))
             # Life beats are seasoning, not the meal: ~1 user-team beat every 2-3 days.
             cooldown = 4 if bulk_burst else (6 if vol >= 62 else 9)
-            if day - last < cooldown:
+            if 0 <= day - last < cooldown:
                 continue
             if bulk_burst and team_id != user_team_id:
                 continue
@@ -11535,20 +11672,19 @@ def _u_interaction_candidates(session: Any, team_id: str, rng: random.Random) ->
         niches = _u_niche_ids(entity)
         role_sat = _u_sync_role_from_deployment(session, player_id, team_id, entity) if entity else float(state.get("role_satisfaction", 60))
         pos = str(entity.get("position") or "F").upper()
-        offense_signal = max(
-            _u_read_numeric(_player_from_roster(session, player_id) or object(), ("offensive_awareness", "passing"), 50),
-            _u_read_numeric(_player_from_roster(session, player_id) or object(), ("shot_accuracy", "shooting_accuracy"), 50),
-        )
         _ambition = float(personality.get("ambition", 50))
         _age = int(entity.get("age", 28) or 28)
-        if role_sat < 45:
-            kind = "request_starting_role" if pos == "G" else "request_pp_time" if offense_signal >= 78 and _ambition >= 60 else "request_more_ice"
+        demand = _st_roles.request_for(session, player_id) if pos != "G" else ""
+        if demand:
+            candidates.append((92 + _st_roles.pressure(session, player_id), f"request_{demand}_time", player_id, ""))
+        elif role_sat < 45:
+            kind = "request_starting_role" if pos == "G" else "request_more_ice"
             candidates.append((80 - role_sat + _ambition * 0.24, kind, player_id, ""))
         elif role_sat < 58 and _age >= 25 and _ambition >= 62:
             # Not angry, but an ambitious veteran on fewer minutes than he thinks he's
             # earned knocks on the door before it becomes a problem. Role satisfaction
             # rarely goes under 45 on a sensible lineup, so this was a dead branch before.
-            kind = "request_starting_role" if pos == "G" else "request_pp_time" if offense_signal >= 78 else "request_more_ice"
+            kind = "request_starting_role" if pos == "G" else "request_more_ice"
             candidates.append((60 + (58 - role_sat) * 1.4 + (_ambition - 62) * 0.25, kind, player_id, ""))
         contract = concerns.get("contract") or {}
         # Contract / free-agency talk only from players in the final year of a deal
@@ -11580,7 +11716,11 @@ def _u_interaction_candidates(session: Any, team_id: str, rng: random.Random) ->
         char = _u_player_story_character(session, player_id, entity)
         vol = float(personality.get("volatility", 40))
         media_savvy = float(personality.get("media_savvy", 50))
-        if char < 68 and _u_player_conflict_story_allowed(entity, day, cooldown_days=REPORTER_CONFRONTATION_COOLDOWN_DAYS):
+        if (
+            char < 68
+            and int(day) - int(getattr(session, "_last_reporter_clash_day", -99) or -99) not in range(0, LEAGUE_REPORTER_CLASH_GAP_DAYS)
+            and _u_player_conflict_story_allowed(entity, day, cooldown_days=REPORTER_CONFRONTATION_COOLDOWN_DAYS)
+        ):
             reporter = _u_pick_reporter_for_player_confrontation(session, player_id, personality, rng, team_id=team_id)
             reporter_rel = _u_reporter_relationship(session, str(reporter["id"]), player_id)
             media_score = (
@@ -11680,7 +11820,7 @@ def _u_interaction_candidates(session: Any, team_id: str, rng: random.Random) ->
 
 def _u_make_extended_interaction(session: Any, team_id: str, kind: str, actor_id: str, target_id: str, rng: random.Random, score: float) -> Dict[str, Any]:
     """Build new specific meeting types; fall back to the existing V2 scene builder."""
-    if kind not in {"request_more_ice", "request_pp_time", "request_starting_role", "contract_clarity", "winning_concern_meeting", "development_meeting"}:
+    if kind not in {"request_more_ice", "request_pp_time", "request_pk_time", "request_starting_role", "contract_clarity", "winning_concern_meeting", "development_meeting"}:
         return _u_make_interaction(session, team_id, kind, actor_id, target_id, rng, score)
     entity = (getattr(session, "universe_players", None) or {}).get(actor_id) or {}
     name = str(entity.get("player_name") or "Player")
@@ -11719,15 +11859,20 @@ def _u_make_extended_interaction(session: Any, team_id: str, kind: str, actor_id
                 _u_choice("decline", "Tell him the role is earned", "Push back without offering a timetable.", {"profile_changes": {"actor": {"state.gm_trust": -6, "state.morale": -5, "state.focus": 2}}, "readiness_changes": [{"who": "actor", "ovr_delta": -1.0, "days": 10, "reason": "Frustration after role meeting", "stats": {"offensive_awareness": -0.35}}], "public": False}),
             ],
         })
-    elif kind == "request_pp_time":
+    elif kind in ("request_pp_time", "request_pk_time"):
+        key = kind.split("_")[1]
+        role = _st_roles.book(session).get(actor_id, {}).get("roles", {}).get(key, {})
+        rank = role.get("expected") or 2
+        unit = f"{key.upper()}{rank}"
+        seconds = 60 if rank == 1 else 30
         interaction.update({
-            "title": f"{name} wants a power-play opportunity",
-            "summary": f"{name} believes his offensive game deserves a larger special-teams role.",
-            "dialogue": [{"speaker": name, "text": "Give me a real look on the power play. I think I can help us there."}],
+            "title": f"{name} wants time on {unit}",
+            "summary": role.get("reason") or f"{name} wants a larger special-teams role.",
+            "dialogue": [{"speaker": name, "text": f"I want a shot on {unit}. Can you give me real minutes there?"}],
             "choices": [
-                _u_choice("honest", "Explain the current PP hierarchy", "Set expectations without making a promise.", {"profile_changes": {"actor": {"state.gm_trust": 3, "state.focus": 2}}, "public": False}),
-                _u_choice("promise", "Promise a PP look", "Create a development opportunity that can pay off if delivered.", {"profile_changes": {"actor": {"state.morale": 4, "state.confidence": 2}}, "promise": {"type": "power_play_opportunity", "player_id": actor_id, "due_games": 8, "description": "Give the player meaningful power-play usage within eight games.", "success_potential_delta": 0.5, "success_attribute": "offensive_awareness", "success_attribute_delta": 0.4, "failure_readiness": -2.0}, "public": False}),
-                _u_choice("decline", "Decline the request", "Keep the current units intact.", {"profile_changes": {"actor": {"state.morale": -3, "state.gm_trust": -3}}, "readiness_changes": [{"who": "actor", "ovr_delta": -0.6, "days": 7, "reason": "Power-play role frustration", "stats": {"shot_involvement": -0.015}}], "public": False}),
+                _u_choice("honest", f"Explain the {unit} decision", "Set expectations without making a promise.", {"profile_changes": {"actor": {"state.gm_trust": 3, "state.focus": 2}}, "public": False}),
+                _u_choice("promise", f"Promise a {unit} look", f"Play {seconds} seconds in one of eight games with opportunities.", {"profile_changes": {"actor": {"state.morale": 4, "state.confidence": 2}}, "promise": {"type": _st_roles.KINDS[key] + "_opportunity", "target_unit": rank, "player_id": actor_id, "due_games": 8, "description": f"Give him {seconds} seconds on {unit} in a game.", "success_potential_delta": 0.5, "success_attribute": "offensive_awareness" if key == "pp" else "defensive_awareness", "success_attribute_delta": 0.4, "failure_readiness": -2.0}, "public": False}),
+                _u_choice("decline", "Decline the request", "Keep the current units intact.", {"profile_changes": {"actor": {"state.morale": -3, "state.gm_trust": -3}}, "readiness_changes": [{"who": "actor", "ovr_delta": -0.6, "days": 7, "reason": f"{unit} role frustration", "stats": {"shot_involvement" if key == "pp" else "defensive_effort": -0.015}}], "public": False}),
             ],
         })
     elif kind == "request_starting_role":
@@ -11915,6 +12060,8 @@ def _u_apply_outcome(session: Any, interaction: Dict[str, Any], choice: Dict[str
         if actor_id and target_id and team_id:
             pair_rel = _u_relationship(session, team_id, actor_id, target_id)
             pair_rel["last_conflict_story_day"] = int(day)
+    if conflict_kind in ("reporter_confrontation", "reporter_altercation"):
+        session._last_reporter_clash_day = int(day)
     if storyline and conflict_kind in ("reporter_confrontation", "reporter_altercation"):
         _enqueue_storyline_followup(
             session,
@@ -12482,7 +12629,9 @@ def _u_set_player_availability(session: Any, player_id: str, *, status: str, rea
         if player is not None:
             served = max(0, int(games)) or (max(1, int(round(int(days) / 2.2))) if int(days) > 0 else 0)
             if str(status) == "banned":
-                served = max(served, 82)
+                served = max(served, 84)
+                setattr(player, "_unavailable_long", True)
+            setattr(player, "_unavailable_reason", str(reason))
             if served > 0:
                 try:
                     cur = int(getattr(player, "_world_conduct_games_remaining", 0) or 0)
@@ -12872,8 +13021,8 @@ def _u_run_major_league_event_pass(session: Any, rng: random.Random, days: int =
             foe = ""
         against = f" against {foe}" if foe else ""
         issued = iso or "today"
-        headline = f"{name} suspended {games} games for {cause}{against}"
-        summary = f"On {issued}, {name} was suspended {games} games for {cause}{against}."
+        headline = f"{name} suspended {games} game{'' if int(games) == 1 else 's'} for {cause}{against}"
+        summary = f"On {issued}, {name} was suspended {games} game{'' if int(games) == 1 else 's'} for {cause}{against}."
         availability = _u_set_player_availability(session, player_id, status="suspended", reason=cause, games=games)
         ovr_delta, days = -max(1, min(3, 1 + (58 - mental) * 0.04)), rng.randint(14, 28)
     elif event_type == "PLAYER_BANNED":
@@ -13091,6 +13240,14 @@ def narrative_universe_v2_daily_pass(session: Any, calendar_idx: int, day_meta: 
     except Exception:
         _swallowed_log.debug("suppressed exception", exc_info=True)
     interactions = _u_generate_daily_interactions(session, local_rng)
+    cpu_meetings = 0
+    try:
+        from app.sim_engine.franchise.cpu_meetings import run_cpu_meetings  # noqa: WPS433
+
+        _plans.tick_farm(session, elapsed_days)
+        cpu_meetings = run_cpu_meetings(session, local_rng, elapsed_days)
+    except Exception:
+        _swallowed_log.warning("CPU club meetings failed", exc_info=True)
     try:
         _u_teammate_chatter(session, local_rng, elapsed_days)
     except Exception:
@@ -13118,6 +13275,7 @@ def narrative_universe_v2_daily_pass(session: Any, calendar_idx: int, day_meta: 
         "player_entities": len(entities),
         "locker_rooms": len(getattr(session, "universe_locker_rooms", None) or {}),
         "generated_interactions": interactions,
+        "cpu_meetings": cpu_meetings,
         "minor_life_events": minor_life,
         "storyline_followups": followups,
         "major_league_events": major_events,
@@ -13495,8 +13653,8 @@ def _ensure_gm_meeting_state(session: Any) -> None:
 
 
 def _gm_user_org_players(session: Any) -> List[Tuple[str, Any, str]]:
-    """(player_id, player_obj, roster_bucket) for user NHL + AHL."""
-    utid = str(getattr(session, "user_team_id", "") or "")
+    """(player_id, player_obj, roster_bucket) for the meeting club's NHL + AHL."""
+    utid = _meeting_team_id(session)
     by_id = getattr(session, "team_by_id", None) or {}
     team = by_id.get(utid)
     if team is None:
@@ -13641,9 +13799,22 @@ _ICE_PROMISE_BY_TOPIC = {
 }
 
 
+def _meeting_team_id(session: Any) -> str:
+    """The club holding the meeting: yours, or a CPU club while cpu_meetings runs one."""
+    return str(getattr(session, "_meeting_club_id", None) or getattr(session, "user_team_id", "") or "")
+
+
+# Conversations that give a permanent gain: one a season, so repeating them is not a way to raise a player.
+GM_ONCE_PER_SEASON = frozenset({"set_development_priority", "discuss_development_plan"})
+
+
 def _gm_on_cooldown(entity: Dict[str, Any], interaction_type: str, day: int) -> bool:
     cooldowns = dict(entity.get("meeting_cooldowns") or {})
-    last = int(cooldowns.get(interaction_type) or -999)
+    last = int(cooldowns[interaction_type]) if cooldowns.get(interaction_type) is not None else -999
+    if last > day:
+        return False  # the calendar restarted: that was last season
+    if interaction_type in GM_ONCE_PER_SEASON and last >= 0:
+        return True
     extra = GM_MEETING_PRAISE_COOLDOWN_DAYS if interaction_type == "praise_performance" else GM_MEETING_NTC_COOLDOWN_DAYS if interaction_type == "ask_ntc_waiver" else GM_MEETING_DEFAULT_COOLDOWN_DAYS
     return day - last < extra
 
@@ -13897,7 +14068,7 @@ def _gm_build_context(session: Any, player_id: str) -> Dict[str, Any]:
     entity = _gm_entity(session, player_id)
     player = _player_from_roster(session, player_id)
     if entity:
-        _u_sync_role_from_deployment(session, player_id, str(getattr(session, "user_team_id", "") or ""), entity)
+        _u_sync_role_from_deployment(session, player_id, _meeting_team_id(session), entity)
     day, iso, season = _u_current_meta(session)
     state = dict(entity.get("state") or {})
     personality = dict(entity.get("personality") or {})
@@ -13922,7 +14093,7 @@ def _gm_build_context(session: Any, player_id: str) -> Dict[str, Any]:
         try:
             from app.sim_engine.franchise.trade_stability_engine import resolve_player_deployment
 
-            _team = (getattr(session, "team_by_id", None) or {}).get(str(getattr(session, "user_team_id", "") or ""))
+            _team = (getattr(session, "team_by_id", None) or {}).get(_meeting_team_id(session))
             deploy = resolve_player_deployment(session, player, _team) if _team is not None else None
         except Exception:
             deploy = None
@@ -13969,7 +14140,13 @@ def _gm_build_context(session: Any, player_id: str) -> Dict[str, Any]:
     }
 
 
+from app.sim_engine.franchise import special_teams_roles as _st_roles
+from app.sim_engine.franchise import meeting_situations as _situations  # noqa: E402
+from app.sim_engine.franchise import meeting_plans as _plans  # noqa: E402
+
+
 GM_MEETING_CATEGORIES = (
+    ("situations", "Game Situations"),
     ("role", "Role & Usage"),
     ("performance", "Performance"),
     ("development", "Development & OVR"),
@@ -13996,6 +14173,7 @@ _MEETING_RELATIONSHIP_STATE_MAP = {
 _PLAYER_MEETING_KINDS = frozenset({
     "request_more_ice",
     "request_pp_time",
+    "request_pk_time",
     "request_starting_role",
     "contract_clarity",
     "winning_concern_meeting",
@@ -14007,11 +14185,13 @@ _PLAYER_MEETING_KINDS = frozenset({
 def _meeting_harshness_score(outcome: Dict[str, Any]) -> float:
     harsh = 0.0
     for changes in (outcome.get("profile_changes") or {}).values():
-        for delta in (changes or {}).values():
+        for key, delta in (changes or {}).items():
             try:
                 d = float(delta)
             except (TypeError, ValueError):
                 continue
+            if str(key).endswith("_stress"):
+                d = -d  # less stress is good news: it used to count as a harsh answer
             if d < 0:
                 harsh += abs(d)
     for key, delta in (outcome.get("relationship") or {}).items():
@@ -14175,7 +14355,7 @@ def _u_player_fact_bits(session: Any, player_id: str) -> Dict[str, Any]:
         ga = float(st.get("goalie_ga") or st.get("ga") or 0)
         sv = (sa - ga) / sa if sa > 0 else 0.0
         out.update({"goalie": True, "sv": sv, "w": int(st.get("w") or 0), "l": int(st.get("l") or 0)})
-        out["line"] = f"{out['w']}-{out['l']} with a {sv:.3f} save percentage in {gp} games"
+        out["line"] = f"{out['w']}-{out['l']} with a {f'{sv:.3f}'.lstrip('0')} save percentage in {gp} game{'' if gp == 1 else 's'}"
         return out
     toi = float(st.get("toi_sec") or 0) / gp
     g, a, pts = int(st.get("g") or 0), int(st.get("a") or 0), int(st.get("pts") or 0)
@@ -14377,11 +14557,14 @@ def _gm_apply_meeting_outcome(session: Any, ctx: Dict[str, Any], interaction_typ
         believed = roll < belief_chance
         if not believed:
             outcome = _gm_unconvinced_outcome(outcome)
+    # Take in morale moves from games and chemistry first, so the meeting is not blamed for them.
+    if ctx.get("player") is not None:
+        _u_reconcile_psych_morale(entity, ctx["player"])
     morale_before = float((entity.get("state") or {}).get("morale", 55) or 55)
     fake_interaction = {
         "id": f"gm_{uuid.uuid4().hex[:10]}",
         "kind": interaction_type,
-        "team_id": str(getattr(session, "user_team_id", "") or ""),
+        "team_id": _meeting_team_id(session),
         "actor_id": player_id,
         "player_id": player_id,
         "player_name": str(entity.get("player_name") or "Player"),
@@ -14401,7 +14584,12 @@ def _gm_apply_meeting_outcome(session: Any, ctx: Dict[str, Any], interaction_typ
     morale_after = float((entity.get("state") or {}).get("morale", 55) or 55)
     _u_push_morale_to_player(session, player_id, morale_after)
     swing = morale_after - morale_before
-    if abs(swing) >= 3.5:
+    # A good talk lifts his game for a while, but not again for three weeks: repeated pep talks add nothing.
+    last_lift = int(entity.get("last_meeting_lift_day", -999) or -999)
+    lift_ready = not (0 <= int(day) - last_lift < 21)
+    if swing <= -3.5 or (swing >= 3.5 and lift_ready):
+        if swing > 0:
+            entity["last_meeting_lift_day"] = int(day)
         receipts.setdefault("readiness", []).append(
             _u_apply_readiness_modifier(
                 session, player_id, source_id=str(fake_interaction["id"]),
@@ -14482,17 +14670,18 @@ def _gm_apply_meeting_outcome(session: Any, ctx: Dict[str, Any], interaction_typ
                     player_id,
                     str(fake_interaction.get("id") or "gm_meeting"),
                 )
-    _apply_meeting_harsh_fallout(
-        session,
-        entity,
-        player_id,
-        str(fake_interaction.get("team_id") or ""),
-        outcome,
-        personality,
-        receipts,
-        source_id=str(fake_interaction.get("id") or "gm_meeting"),
-        is_public=bool(outcome.get("public")),
-    )
+    if scene_reaction not in ("opens_up", "receptive"):  # he took it well: no second penalty
+        _apply_meeting_harsh_fallout(
+            session,
+            entity,
+            player_id,
+            str(fake_interaction.get("team_id") or ""),
+            outcome,
+            personality,
+            receipts,
+            source_id=str(fake_interaction.get("id") or "gm_meeting"),
+            is_public=bool(outcome.get("public")),
+        )
     summary = _summarize_meeting_receipts(receipts, str(choice.get("label") or ""))
     net_feel = swing + float(sum(float(v) for v in (outcome.get("relationship") or {}).values() if isinstance(v, (int, float))) * 0.4)
     reaction = _u_meeting_reaction_line(
@@ -14513,9 +14702,10 @@ def _gm_apply_meeting_outcome(session: Any, ctx: Dict[str, Any], interaction_typ
         "relationship_snapshot": _gm_relationship_summary(entity, session, player_id),
         "receipts": receipts,
     }
-    hist = list(getattr(session, "gm_meeting_history", None) or [])
-    hist.append(history_row)
-    session.gm_meeting_history = hist[-GM_MEETING_HISTORY_MAX:]
+    if not getattr(session, "_meeting_club_id", None):  # CPU meetings keep their own log
+        hist = list(getattr(session, "gm_meeting_history", None) or [])
+        hist.append(history_row)
+        session.gm_meeting_history = hist[-GM_MEETING_HISTORY_MAX:]
     _u_add_memory(
         entity,
         kind="gm_meeting",
@@ -14591,6 +14781,29 @@ def _gm_build_interaction(session: Any, ctx: Dict[str, Any], interaction_type: s
     """Build one GM-initiated meeting template with player response + GM choices."""
     entity = ctx["entity"]
     name = str(entity.get("player_name") or "Player")
+    if interaction_type in _situations.SCENES:
+        scene = _situations.SCENES[interaction_type]
+        if not _situations.eligible(scene, ctx) or _gm_on_cooldown(entity, interaction_type, ctx["day"]):
+            return None
+        return {
+            **_situations.build_scene(scene, ctx, interaction_type, name),
+            "id": f"gmmeet_{uuid.uuid4().hex[:12]}", "initiator": "gm",
+            "player_id": ctx["player_id"], "player_name": name, "status": "pending",
+            "relationship": ctx["relationship"], "expires_day": ctx["day"] + 5,
+            "trigger_reasons": _gm_meeting_trigger_reasons(ctx, interaction_type),
+        }
+    if interaction_type in _plans.TOPICS:
+        plan = None if _gm_on_cooldown(entity, interaction_type, ctx["day"]) else _plans.build_template(session, ctx, interaction_type)
+        if plan is None:
+            return None
+        return {
+            "id": f"gmmeet_{uuid.uuid4().hex[:12]}", "interaction_type": interaction_type, "category": plan["category"],
+            "title": plan["title"], "initiator": "gm", "player_id": ctx["player_id"], "player_name": name, "status": "pending",
+            "scripted": True,
+            "dialogue": [{"speaker": "GM", "text": plan["gm_line"]}, {"speaker": name, "text": plan["player_line"]}],
+            "choices": plan["choices"], "relationship": ctx["relationship"], "expires_day": ctx["day"] + 5,
+            "trigger_reasons": _gm_meeting_trigger_reasons(ctx, interaction_type),
+        }
     p = ctx["personality"]
     rel = ctx["relationship"]
     ambitious = float(p.get("ambition", 50)) >= 70
@@ -14795,7 +15008,7 @@ def _gm_build_interaction(session: Any, ctx: Dict[str, Any], interaction_type: s
         try:
             from app.sim_engine.trades.clause_consent import preview_waiver_chance
 
-            _team_w = (getattr(session, "team_by_id", None) or {}).get(str(getattr(session, "user_team_id", "") or ""))
+            _team_w = (getattr(session, "team_by_id", None) or {}).get(_meeting_team_id(session))
             _pv = preview_waiver_chance(session, ctx["player"], _team_w)
             _waiver_hint = f"Odds he agrees: ~{round(float(_pv['chance']) * 100)}%"
             if _pv.get("notes"):
@@ -14886,6 +15099,17 @@ def _gm_build_interaction(session: Any, ctx: Dict[str, Any], interaction_type: s
         except Exception:
             _swallowed_log.debug("suppressed exception", exc_info=True)
     tpl = templates.get(interaction_type)
+    if interaction_type in ("offer_pp_opportunity", "offer_pk_opportunity") and ctx["on_nhl"] and not ctx["is_goalie"]:
+        key = interaction_type.split("_")[1]
+        role = _st_roles.book(session).get(ctx["player_id"], {}).get("roles", {}).get(key, {})
+        rank = role.get("expected") or 2
+        unit = key.upper() + str(rank)
+        seconds = 60 if rank == 1 else 30
+        tpl.update(title=f"Discuss {unit} minutes", available=True,
+                   player_line=f"I want real shifts on {unit}. What would it take to earn those minutes?")
+        choice = tpl["choices"][0]
+        choice.update(label=f"Commit to {unit}", detail=f"Play {seconds} seconds in one of eight games with opportunities.")
+        choice["outcome"]["promise"].update(target_unit=rank, description=f"Give him {seconds} seconds on {unit} in a game.")
     if tpl is None:
         return None
     if interaction_type == "discuss_call_up":
@@ -14926,7 +15150,7 @@ def _gm_build_interaction(session: Any, ctx: Dict[str, Any], interaction_type: s
 def get_available_gm_interactions(session: Any, player_id: str) -> List[Dict[str, Any]]:
     day, _, _ = _u_current_meta(session)
     cache = dict(getattr(session, "_gm_interactions_cache", None) or {})
-    cache_key = f"{player_id}:{day}"
+    cache_key = f"{player_id}:situ1:{day}"
     if cache_key in cache:
         return list(cache[cache_key])
     # Only today's entries are ever valid — don't let the cache grow inside the save.
@@ -14935,6 +15159,8 @@ def get_available_gm_interactions(session: Any, player_id: str) -> List[Dict[str
     if not ctx.get("entity"):
         return []
     catalog_ids = [
+        *_situations.SCENES,
+        *_plans.TOPIC_IDS,
         "address_social_post",
         "discuss_ice_time", "offer_increased_ice_time", "explain_reduced_ice_time", "discuss_line_assignment",
         "discuss_promotion", "discuss_demotion", "offer_pp_opportunity", "explain_pp_removal", "offer_pk_opportunity",
@@ -15335,6 +15561,13 @@ def resolve_gm_player_meeting(session: Any, meeting_id: str, choice_id: str) -> 
                 result["message"] = str(hd["message"])
         except Exception as exc:
             result["hometown_discount"] = {"error": str(exc)}
+    if outcome.get("meeting_plan"):
+        plan_res = _plans.apply_from_meeting(session, ctx, outcome, scene)
+        if plan_res:
+            result["plan"] = plan_res
+            result["message"] = str(plan_res["message"])
+            if isinstance(result.get("impact"), dict):
+                result["impact"].setdefault("notes", []).insert(0, str(plan_res["message"]))
     if outcome.get("gm_directive"):
         try:
             from app.sim_engine.franchise.player_directives import apply_from_meeting as _apply_directive  # noqa: WPS433
@@ -15571,7 +15804,7 @@ _MEETING_SEVERITY_RANK = {"critical": 3, "warning": 2, "watch": 1}
 
 _POSITIVE_REQUEST_TOKENS = ("mentor", "leader", "praise", "thank", "celebrat", "milestone", "bond", "captain", "community")
 _NEGATIVE_REQUEST_KINDS = frozenset({
-    "request_more_ice", "request_pp_time", "request_starting_role", "contract_clarity", "winning_concern_meeting",
+    "request_more_ice", "request_pp_time", "request_pk_time", "request_starting_role", "contract_clarity", "winning_concern_meeting",
 })
 
 
@@ -15826,7 +16059,7 @@ def _gm_player_issues_and_openings(
             "team",
             "A leader in the room",
             "Give him a bigger voice — mentoring or leadership recognition strengthens the room.",
-            ("ask_mentor_younger", "discuss_leadership"),
+            ("plan_mentor", "ask_mentor_younger", "discuss_leadership"),
         )
     if int(entity.get("age") or 30) <= 23 and ovr_trend.get("direction") != "down" and morale >= 55:
         opening(
@@ -15834,7 +16067,7 @@ def _gm_player_issues_and_openings(
             "development",
             "Young and ready to grow",
             "A clear development plan now pays off in his growth curve.",
-            ("discuss_development_plan", "set_development_priority", "program_skill_skating", "program_skill_shooting"),
+            ("plan_raise_overall", "plan_rookie", "discuss_development_plan", "set_development_priority", "program_skill_skating", "program_skill_shooting"),
         )
     # Known off-ice problems: rehab, AA, anger management.
     _iss = entity.get("issues") if isinstance(entity.get("issues"), dict) else {}
@@ -15853,8 +16086,36 @@ def _gm_player_issues_and_openings(
             _issue_fix.get(_k, ()),
         )
 
+    # Things a planned talk can actually change.
+    if "plan_mental" in titles and float(state.get("confidence") or 50) <= 25:
+        issue(
+            "confidence", "watch", "development",
+            "Low on confidence", "He's second-guessing himself, and it shows in his games.",
+            ("plan_mental",),
+        )
+    if "plan_rest" in titles and float(state.get("energy") or 60) <= 38:
+        issue(
+            "worn_down", "watch", "performance", "He's running on empty",
+            "Too much hockey, not enough rest. Tired players play worse and get hurt.", ("plan_rest",),
+        )
+    if "plan_settle_in" in titles:
+        issue(
+            "new_here", "watch", "personal", "Still finding his feet here",
+            "He's new to the club and hasn't settled in yet.", ("plan_settle_in",),
+        )
+
     issues.sort(key=lambda i: -_MEETING_SEVERITY_RANK.get(i["severity"], 0))
     return issues, openings
+
+
+def _league_meetings(session: Any) -> List[Dict[str, Any]]:
+    try:
+        from app.sim_engine.franchise.cpu_meetings import recent_meetings  # noqa: WPS433
+
+        return recent_meetings(session, 12)
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
+        return []
 
 
 def build_player_meetings_payload(session: Any) -> Dict[str, Any]:
@@ -15878,7 +16139,7 @@ def build_player_meetings_payload(session: Any) -> Dict[str, Any]:
     for r in pending_player:
         if str(r.get("status") or "") != "pending" or str(r.get("team_id") or "") != utid:
             continue
-        if str(r.get("kind") or "") not in ("request_more_ice", "request_pp_time", "request_starting_role"):
+        if str(r.get("kind") or "") not in ("request_more_ice", "request_pp_time", "request_pk_time", "request_starting_role"):
             continue
         rpid = str(r.get("player_id") or r.get("actor_id") or "")
         ent = _gm_entity(session, rpid) if rpid else {}
@@ -16024,6 +16285,7 @@ def build_player_meetings_payload(session: Any) -> Dict[str, Any]:
             "fulfilled": [p for p in (getattr(session, "universe_promises", None) or []) if str(p.get("status") or "") == "kept"][-20:],
         },
         "history": hist,
+        "league_meetings": _league_meetings(session),
         "categories": [{"id": cid, "label": lbl} for cid, lbl in GM_MEETING_CATEGORIES],
     }
 
@@ -16135,13 +16397,13 @@ def player_emotion(session: Any, player_id: str, entity: Optional[Dict[str, Any]
     elif injured > 0:
         feeling, tone = "Restless", "warn"
         why.insert(0, f"Out injured ({injured} game{'s' if injured != 1 else ''})")
-    elif morale >= 75 and confidence >= 60:
+    elif morale >= 90 and confidence >= 60:
         feeling, tone = "Fired up", "good"
-    elif morale >= 62:
+    elif morale >= 80:
         feeling, tone = "Happy", "good"
-    elif morale >= 50:
+    elif morale >= 68:
         feeling, tone = "Content", "neutral"
-    elif morale >= 40:
+    elif morale >= 52:
         feeling, tone = "Restless", "warn"
     elif pressure.get("drivers"):
         feeling, tone = "Frustrated", "bad"
@@ -16271,7 +16533,7 @@ def get_player_meeting_detail(session: Any, player_id: str) -> Dict[str, Any]:
     profile = player_universe_profile(session, player_id)
     day, _, _ = _u_current_meta(session)
     cache = dict(getattr(session, "_gm_interactions_cache", None) or {})
-    cache_key = f"{player_id}:{day}"
+    cache_key = f"{player_id}:situ1:{day}"
     if cache_key in cache:
         available = list(cache[cache_key])
     else:
@@ -16632,7 +16894,7 @@ def _sp_build_questions(session: Any, rng: Any, ctx: Dict[str, Any]) -> List[Dic
     if kids:
         k = max(kids, key=lambda l: (l["gp"], l["pts"]))
         bank.append(_sp_bank_q("q_sp_youth",
-                               f"{k['name']} is {k['age']} and has {k['pts']} points in {k['gp']} games. How hard do you push him from here?",
+                               f"{k['name']} is {k['age']} and has {k['pts']} point{'' if k['pts'] == 1 else 's'} in {k['gp']} games. How hard do you push him from here?",
                                player_id=k["id"], player_name=k["name"]))
     try:
         from app.sim_engine.trades.trade_deadline import days_to_deadline
@@ -16730,7 +16992,7 @@ def maybe_schedule_season_presser(session: Any) -> Optional[Dict[str, Any]]:
     if count == 0:
         if gp < 4:
             return None
-    elif last is not None and day - int(last) < PRESS_SEASON_INTERVAL_DAYS:
+    elif last is not None and 0 <= day - int(last) < PRESS_SEASON_INTERVAL_DAYS:
         return None
     import random as _random
 

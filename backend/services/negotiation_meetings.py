@@ -213,7 +213,13 @@ def _contract_expiry(player: Any) -> Optional[int]:
         return None
 
 
+def _dice() -> random.Random:
+    """Real chance. A player must not answer the same way in every save, or after a reload."""
+    return random.SystemRandom()
+
+
 def _rng(*parts: Any) -> random.Random:
+    """Repeatable roll, for things that must not change each time the screen is opened."""
     seed = int(hashlib.sha256("|".join(str(p) for p in parts).encode()).hexdigest()[:12], 16)
     return random.Random(seed)
 
@@ -305,7 +311,7 @@ def _goofy_demand_for(session: Any, player: Any) -> Optional[Dict[str, Any]]:
         return None
     from services.contract_economy import _player_id
 
-    rng = _rng("goofy_ask", _player_id(player), _window(session))
+    rng = _rng("goofy_ask", getattr(session, "session_id", ""), _player_id(player), _window(session))
     if rng.random() >= GOOFY_AGENT_ASK_CHANCE:
         return None
     gid, text, kind = rng.choice(GOOFY_AGENT_ASKS)
@@ -402,7 +408,7 @@ def _do_pitch(session: Any, player: Any, where: str, pitch: str) -> Dict[str, An
     traits = _traits(session, player)
     care = traits.get(pitch, 0.4)
     strength, fact = _offer_strength(session, player, pitch)
-    noise = _rng("pitch", _player_id(player), _window(session), pitch).uniform(-1.5, 1.5)
+    noise = _dice().uniform(-1.5, 1.5)
     # It lands when he cares AND you can back it up. Selling something you can't
     # deliver (a fourth-line role to an ambitious player) backfires.
     # Lands in proportion to how much he cares x how well you can back it up; a pitch
@@ -441,7 +447,7 @@ def _do_agent(session: Any, player: Any, where: str, approach: str) -> Dict[str,
     arel = get_agent_gm_relationship(session, str(agent.get("id") or ""))
     style = str(agent.get("style") or "")
     trust_before = float(arel.get("agent_gm_trust", 0.55))
-    rng = _rng("agent", _player_id(player), _window(session), approach)
+    rng = _dice()
     # (trust change, interest change, price intensity). Intensity is not a percent —
     # _price_swing_pct turns a full-strength 18 into a move worth real dollars.
     table = {
@@ -579,7 +585,7 @@ def ask_hometown_discount(session: Any, player_id: str) -> Dict[str, Any]:
     broken = _broken_promise_count(session, player_id)
     chance -= 0.12 * min(3, broken)
     chance = max(0.04, min(0.85, chance))
-    roll = _rng("hometown", player_id, _window(session)).random()
+    roll = _dice().random()
     name = _player_name(player)
     season = int(getattr(session, "season_calendar_year", 0) or 0)
     reasons = []
@@ -602,7 +608,7 @@ def ask_hometown_discount(session: Any, player_id: str) -> Dict[str, Any]:
             base_ask = float(compute_player_demand(player, team, league, context="re_sign").get("want_aav_m") or 0.0)
         except Exception:
             base_ask = 0.0
-        spread_roll = _rng("hometown_size", player_id, _window(session)).random()
+        spread_roll = _dice().random()
         amount = _hometown_cut_m(
             base_ask,
             loyalty=float(traits["loyalty"]),
@@ -835,17 +841,36 @@ def demand_multiplier(player: Any, team: Any, context: str) -> float:
     # Agent framing, a refused hometown ask, and lowballs all stack.
     # One hostile meeting plus a cheap offer can push the ask up about half.
     # A friendly meeting can take it down to about 55% before the dollar discount.
-    for attr in ("_agent_demand_shift", "_hometown_refusal_shift", "_lowball_ask_shift", "_goofy_ask_shift", "_tactic_ask_shift"):
+    for attr in ("_agent_demand_shift", "_hometown_refusal_shift", "_lowball_ask_shift", "_goofy_ask_shift", "_tactic_ask_shift", "_agent_favour_shift", "_exit_ask_shift"):
         shift = getattr(player, attr, None)
         if isinstance(shift, dict) and str(shift.get("team_id")) == tid and shift.get("expiry") == exp_now:
             mult *= 1.0 + float(shift.get("pct") or 0.0) / 100.0
+    # Talks move an ask between half and +65%. The league-wide slider sits on top:
+    # inside the clamp, everything past 165% did nothing.
+    return max(0.50, min(1.65, mult)) * league_ask_multiplier() * float(getattr(team, "_office_ask", None) or 1.0) * _family_ask(player, team)
+
+
+def _family_ask(player: Any, team: Any) -> float:
+    try:
+        from services.families import ask_multiplier
+        from services.hockey_schools import ask_multiplier as school_ask
+        from services.games_abroad import ask_multiplier as abroad_ask
+        from services.house_rules import ask_multiplier as house_ask
+        from services.the_room import ask_multiplier as friend_ask
+
+        return ask_multiplier(player, team) * friend_ask(player, team) * school_ask(player, team) * house_ask(player, team) * abroad_ask(player, team)
+    except Exception:
+        return 1.0
+
+
+def league_ask_multiplier() -> float:
+    """Franchise Command "Contract Asks" (1 = normal)."""
     try:
         from app.sim_engine.tuning.command_knobs import knob as _cmd_knob
 
-        mult *= max(0.20, min(3.5, float(_cmd_knob("contract_asks", 1.0))))
+        return max(0.20, min(3.5, float(_cmd_knob("contract_asks", 1.0))))
     except Exception:
-        pass
-    return max(0.50, min(1.65, mult))
+        return 1.0
 
 
 def demand_discount_m(player: Any, team: Any, context: str) -> float:

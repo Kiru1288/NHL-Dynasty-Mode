@@ -81,10 +81,14 @@ export async function resolveApiBaseUrl({ force = false } = {}) {
   }
 
   resolveInFlight = (async () => {
-    for (const origin of buildApiCandidates()) {
+    // With a franchise open, a slow answer means the backend is busy simulating, not gone.
+    // Giving up early moved the page to another port, which did not know the save, and the
+    // player was dropped on the start screen. A server that is off still refuses at once.
+    const inGame = Boolean(getFranchiseSessionId());
+    for (const [i, origin] of buildApiCandidates().entries()) {
       try {
         const controller = new AbortController();
-        const timer = window.setTimeout(() => controller.abort(), 1600);
+        const timer = window.setTimeout(() => controller.abort(), inGame && i === 0 ? 45000 : 1600);
         const res = await fetch(healthCheckUrl(origin), {
           method: "GET",
           cache: "no-store",
@@ -140,10 +144,95 @@ export const FRANCHISE_LINEUP_STORAGE_PREFIXES = [
   "nhl_franchise_penalty_kill_lines_",
 ];
 
+/**
+ * Big responses repeat the same lists under several names (the draft goes out as `draft` and
+ * again inside `state`). With `X-Compact: 1` the server sends each block once and lists the
+ * copies in `_aliases` as [copyPath, keptPath]; point each copy back at the kept block.
+ */
+export function expandAliases(data) {
+  if (!data || typeof data !== "object" || !Array.isArray(data._aliases)) return data;
+  const { _aliases: aliases, ...out } = data;
+  aliases.forEach(([copyPath, keptPath]) => {
+    const kept = keptPath.reduce((node, key) => node?.[key], out);
+    const parent = copyPath.slice(0, -1).reduce((node, key) => node?.[key], out);
+    if (parent && typeof parent === "object") parent[copyPath[copyPath.length - 1]] = kept;
+  });
+  return out;
+}
+
+/**
+ * Big blocks that rarely change (awards, World Juniors, the prospect board, finished picks).
+ * The server tags each one; we send the tags we hold in `X-Have` and it answers with the tag
+ * alone for any block that has not changed. Kept by place, newest copy only.
+ */
+const heldSections = new Map();
+
+export function heldSectionHeader() {
+  return [...heldSections.values()].map((s) => s.tag).join(",");
+}
+
+const nodeAt = (root, path) => path.reduce((node, key) => node?.[key], root);
+
+function withoutKeys(row, gone) {
+  if (!Array.isArray(gone)) return row;
+  gone.forEach((key) => delete row[key]);
+  return row;
+}
+
+function expandRow(row, base) {
+  const { _b: at, _x: gone, ...own } = row;
+  return withoutKeys({ ...base[at], ...own }, gone);
+}
+
+function expandPicks(node, picks, depth = 4) {
+  if (depth < 0 || !node || typeof node !== "object") return node;
+  if (Array.isArray(node)) return node.map((x) => expandPicks(x, picks, depth - 1));
+  if (node._p != null) {
+    const { _p: at, _x: gone, ...own } = node;
+    return withoutKeys({ ...picks[at], ...own }, gone);
+  }
+  const out = {};
+  Object.keys(node).forEach((key) => { out[key] = expandPicks(node[key], picks, depth - 1); });
+  return out;
+}
+
+/** Undo everything the server trimmed (backend services/payload_sections.py). */
+export function fillSections(data) {
+  if (!data || typeof data !== "object") return data;
+  const { _sent: sent, _held: held, _chunked: chunked, _root: root, ...out } = data;
+  (sent || []).forEach(([path, tag]) => heldSections.set(path.join("."), { tag, value: nodeAt(out, path) }));
+  (held || []).forEach(([path, tag]) => {
+    const kept = heldSections.get(path.join("."));
+    const hit = kept?.tag === tag ? kept : [...heldSections.values()].find((s) => s.tag === tag);
+    const parent = nodeAt(out, path.slice(0, -1));
+    if (parent && hit) parent[path[path.length - 1]] = hit.value;
+  });
+  (chunked || []).forEach((path) => {
+    const parent = nodeAt(out, path.slice(0, -1));
+    if (parent) parent[path[path.length - 1]] = parent[path[path.length - 1]].flat();
+  });
+  const board = out.draft?.public_draft_board;
+  if (Array.isArray(board)) {
+    ["available_prospects", "team_board", "completed_picks"].forEach((key) => {
+      if (Array.isArray(out.draft[key])) out.draft[key] = out.draft[key].map((r) => (r?._b != null ? expandRow(r, board) : r));
+    });
+  }
+  const picks = out.draft?.completed_picks;
+  if (Array.isArray(picks) && picks.length) {
+    [out.draft, out].forEach((holder) => {
+      ["draft_recap", "recap", "round_recaps", "simulated_picks", "pick_result", "batch_summary"].forEach((key) => {
+        if (holder[key] && typeof holder[key] === "object") holder[key] = expandPicks(holder[key], picks);
+      });
+    });
+  }
+  const full = expandAliases(out);
+  return root ? full[root] : full;
+}
+
 export const api = axios.create({
   baseURL,
   timeout: 0,
-  headers: { "Content-Type": "application/json" },
+  headers: { "Content-Type": "application/json", "X-Compact": "1" },
 });
 
 api.interceptors.request.use((config) => {
@@ -156,6 +245,8 @@ api.interceptors.request.use((config) => {
   if (sid) {
     config.headers = config.headers || {};
     config.headers["X-Franchise-Session"] = sid;
+    const have = heldSectionHeader();
+    if (have) config.headers["X-Have"] = have;
   }
   return config;
 });
@@ -298,8 +389,8 @@ export function isExpiredFranchiseSessionError(err) {
   const detail = String(err?.response?.data?.detail || err?.response?.data?.message || "");
   if (/unknown or expired franchise session/i.test(detail)) return true;
   if (status === 400 && /missing x-franchise-session/i.test(detail)) return true;
-  const url = String(err?.config?.url || "");
-  return status === 404 && url.includes("/api/franchise/") && !url.includes("/franchise/teams");
+  // Any other 404 is one missing thing (a box score, an old tournament), not a lost save.
+  return false;
 }
 
 function rememberBackendIdentity(instanceId, codeRevision) {
@@ -324,7 +415,8 @@ export async function pingFranchiseSession() {
     });
     return state.status === 200;
   } catch {
-    return false;
+    // No answer is not a "no": the backend may be mid-sim. Only a clear answer drops the save.
+    return true;
   }
 }
 
@@ -337,7 +429,7 @@ export async function pingFranchiseSession() {
 export async function syncFranchiseSessionWithBackend() {
   try {
     await resolveApiBaseUrl();
-    const { data } = await api.get("/api/health", { timeout: 8000 });
+    const { data } = await api.get("/api/health", { timeout: 45000 });
     const instanceId = String(data?.instance_id || "").trim();
     const codeRevision = String(data?.code_revision || data?.code?.revision || "").trim();
     rememberBackendIdentity(instanceId, codeRevision);
@@ -408,6 +500,19 @@ function _perfNoteAxios(config, error) {
   }
 }
 
+// Moves that change who is on a roster. The roster screen listens and refetches at once.
+const ROSTER_MOVES = /\/api\/franchise\/(contracts\/(offer|re-sign|sign-|qualify|release|buyout|waive|bury|match-|decline-|arbitration|submit-|prospect-rights|advance-day)|free-agency\/|roster\/move|trade$|entry-draft\/accept-trade|offseason\/continue)/;
+
+function announceRosterMove(response) {
+  const cfg = response?.config || {};
+  if (String(cfg.method || "").toLowerCase() !== "post" || !ROSTER_MOVES.test(String(cfg.url || ""))) return;
+  const d = response.data || {};
+  if (d.ok === false || d.accepted === false) return;
+  // The live free-agent day posts every beat; only a signing by you matters here.
+  if (/free-agency\/live/.test(cfg.url) && !d.roster_changed) return;
+  if (typeof window !== "undefined") window.dispatchEvent(new Event("nhl-roster-changed"));
+}
+
 api.interceptors.response.use(
   (response) => {
     noteBackendIdentityFromHeaders(response?.headers);
@@ -422,11 +527,23 @@ api.interceptors.response.use(
       // ignore
     }
     _perfNoteAxios(response?.config);
+    if (response) response.data = fillSections(response.data);
+    announceRosterMove(response);
     return response;
   },
   (error) => {
     noteBackendIdentityFromHeaders(error?.response?.headers);
     _perfNoteAxios(error?.config, error);
+    // A dropped connection on a read is asked once more before anyone sees an error.
+    // Anything that changes the save is never sent twice.
+    const cfg = error?.config;
+    if (
+      cfg && !cfg.__retried && !cfg.signal?.aborted && error?.code !== "ERR_CANCELED" &&
+      String(cfg.method || "get").toLowerCase() === "get" && isNetworkError(error) && !isTimeoutError(error)
+    ) {
+      cfg.__retried = true;
+      return new Promise((resolve) => setTimeout(resolve, 700)).then(() => api.request(cfg));
+    }
     if (isExpiredFranchiseSessionError(error)) {
       clearFranchiseClientCaches();
     }
@@ -446,15 +563,14 @@ export function getFranchiseSessionId() {
 export function formatFranchiseApiError(err) {
   if (isTimeoutError(err)) {
     return (
-      "The franchise API timed out on that request. The server is often still running — " +
-      "retry the action, or use Resume Offseason Timeline from Hub if you're past the Cup."
+      "The game server took too long to answer. It's usually still working: try that again, " +
+      "or use Resume Offseason Timeline from the Hub if you're past the Cup."
     );
   }
   if (isNetworkError(err)) {
     return (
-      `Lost connection to the franchise API (${formatApiDisplayUrl()}). ` +
-      "If the backend was just reloading code, refresh and try again. " +
-      "If health is down, start backend/start_api.ps1."
+      `Lost connection to the game server (${formatApiDisplayUrl()}). ` +
+      "Try that again. If it keeps happening, the server isn't running: start backend/start_api.ps1."
     );
   }
   if (err.response?.status === 404) {

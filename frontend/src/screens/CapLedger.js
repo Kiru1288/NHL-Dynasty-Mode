@@ -1,20 +1,23 @@
 import { gameConfirm } from "../components/common/gameConfirm";
+import { Honors } from "../components/legacy/LivingHall";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { useGameUI } from "../game/GameUIContext";
 import { SCREENS } from "../game/constants";
+import ArbitrationRoom from "../components/game/ArbitrationRoom";
 import CapPlotRoom from "../components/contracts/CapPlotRoom";
-import { getContractOffice, qualifyRfa, releaseRfaRights, buyoutContract, waiveContract, buryContract, submitOfferSheet, matchOfferSheet, declineOfferSheet, fileArbitration, settleArbitration, getRosterMoves, moveRosterPlayer } from "../services/franchiseService";
+import { getUpcomingFreeAgents, getContractOffice, qualifyRfa, releaseRfaRights, buyoutContract, waiveContract, buryContract, submitOfferSheet, matchOfferSheet, declineOfferSheet, fileArbitration, settleArbitration, getRosterMoves, moveRosterPlayer } from "../services/franchiseService";
 import { resolveFranchiseTeamLogo } from "../utils/teamLogos";
 import PlayerHeadshot from "../components/PlayerHeadshot";
 import { ensurePlayerHeadshotFields } from "../utils/playerHeadshots";
-import { flagApiUrl, resolveCountryCode } from "../utils/countryFlags";
 import CapContractNegotiation from "../components/contracts/CapContractNegotiation";
 import NegotiationRoom from "../components/contracts/NegotiationRoom";
+import LeagueContracts from "./LeagueContracts";
 import CapGrowthPanel from "../components/contracts/CapGrowthPanel";
 
 const NHL_ROSTER_LIMIT = 23;
-const AHL_ROSTER_LIMIT = 24;
-const ECHL_ROSTER_LIMIT = 18;
+// The numbers the game itself fills the farm clubs to.
+const AHL_ROSTER_LIMIT = 28;
+const ECHL_ROSTER_LIMIT = 21;
 
 function resolveUserOrganization(franchiseState, teamId) {
   const orgs = safeArray(franchiseState?.roster_browser?.organizations);
@@ -22,12 +25,15 @@ function resolveUserOrganization(franchiseState, teamId) {
   return orgs.find((org) => String(org.team_id) === tid) || orgs[0] || null;
 }
 
+export function activeRosterCount(rows, fallback) {
+  if (!Array.isArray(rows)) return safeNum(fallback, 0);
+  if (rows.length && rows.every(p => p.counts_active == null) && fallback != null) return safeNum(fallback, rows.length);
+  return rows.filter(p => p.counts_active ?? !(p.retired || p.in_minors || p.is_buried || p.on_ir || p.on_ltir || /^(IR|LTIR)$/i.test(p.status))).length;
+}
+
 function buildRosterSlotSummary(franchiseState, snap, teamId) {
   const org = resolveUserOrganization(franchiseState, teamId);
-  const nhlUsed = safeNum(
-    snap?.active_roster_count,
-    Array.isArray(org?.nhl) ? org.nhl.length : 0,
-  );
+  const nhlUsed = activeRosterCount(org?.nhl, snap?.active_roster_count);
   const ahlUsed = Array.isArray(org?.ahl) ? org.ahl.length : 0;
   const echlUsed = Array.isArray(org?.echl) ? org.echl.length : 0;
   // Backend org SPC total (assignment-agnostic). Prefer nhl_spcs_used alias, then contract_slots_used.
@@ -63,21 +69,333 @@ function buildRosterSlotSummary(franchiseState, snap, teamId) {
 }
 
 const TABS = [
-  { id: "ledger", label: "Contracts" },
-  { id: "assignments", label: "Waivers & call-ups" },
-  { id: "rfa", label: "RFAs & offer sheets" },
-  { id: "cap", label: "Cap breakdown" },
+  { id: "ledger", label: "My contracts" },
+  { id: "clubs", label: "Other clubs" },
+  { id: "upcoming", label: "Free agents" },
+  { id: "assignments", label: "Call-ups" },
+  { id: "rfa", label: "RFA offers" },
+  { id: "cap", label: "Cap" },
 ];
 
-const FILTERS = [
-  { id: "all", label: "All" },
-  { id: "expiring", label: "Expiring" },
-  { id: "rfa", label: "RFA" },
-  { id: "core", label: "Core 85+" },
-  { id: "bargain", label: "Bargains" },
-  { id: "bad", label: "Overpaid" },
-  { id: "clause", label: "Clauses" },
+// Player file from the free-agent list (lazy: the roster dossier is a big module).
+const AnyPlayerDossierLazy = React.lazy(() =>
+  import("./RosterScreen").then((m) => ({ default: m.AnyPlayerDossier }))
+);
+
+const YEARS_SHOWN = 7;
+const POSITION_GROUPS = [
+  { id: "F", label: "Forwards" },
+  { id: "D", label: "Defence" },
+  { id: "G", label: "Goalies" },
 ];
+
+function positionGroup(row) {
+  const pos = String(row?.position || "").toUpperCase();
+  return pos.startsWith("G") ? "G" : pos.startsWith("D") ? "D" : "F";
+}
+
+function playerKey(row) {
+  return String(row?.player_id || row?.id || "");
+}
+
+function moneyShort(value) {
+  const n = safeNum(value);
+  return n <= 0 ? "$0" : `$${n >= 100 ? n.toFixed(0) : n.toFixed(1)}M`;
+}
+
+function seasonName(year) {
+  return `${year}-${String((year + 1) % 100).padStart(2, "0")}`;
+}
+
+function yearsWord(n) {
+  return `${n} year${n === 1 ? "" : "s"}`;
+}
+
+function Pix({ name }) {
+  return <i className={`pxa is-${name}`} aria-hidden="true" />;
+}
+
+/** Everything the board needs about one deal, in one place. */
+function dealOf(row, rosterById) {
+  const live = rosterById?.get(playerKey(row)) || {};
+  const left = Math.max(0, safeNum(row.years_left ?? row.years_remaining ?? row.yearsRemaining));
+  const extYears = row.extension_signed ? safeNum(row.extension_years ?? row.extension_years_remaining) : 0;
+  const clause = [live.contract?.clause_display, live.contract?.clause, clauseOf(row)]
+    .map((c) => safeText(c, ""))
+    .find((c) => c && c !== "None" && c !== "—") || "";
+  const label = getValueLabel(row);
+  return {
+    left,
+    extYears,
+    extHit: safeNum(row.extension_aav_m),
+    hit: safeNum(row.aav_m ?? row.aav),
+    charge: safeNum(row.cap_charge_m ?? row.aav_m ?? row.aav),
+    onIr: Boolean(row.on_ir),
+    ovr: Math.round(safeNum(row.overall ?? row.ovr)),
+    clause,
+    // Unsigned RFA rights have no NHL deal, so they take no cap space and no NHL spot.
+    level: String(row.roster_level || (left > 0 || extYears > 0 ? "NHL" : "RIGHTS")).toUpperCase(),
+    rights: String(row.expiry_status || "").toUpperCase().includes("RFA") ? "RFA" : "UFA",
+    ending: isExpiringRow(row),
+    value: valueKey(label) === "bargain" ? "good" : valueKey(label) === "bad" ? "bad" : "",
+    season: assignStatLine(live),
+    live,
+  };
+}
+
+function clauseWords(clause) {
+  const c = String(clause || "").toUpperCase();
+  if (!c) return "";
+  if (c.includes("NMC")) return "No-move clause. He can't be traded, waived or sent down unless he agrees.";
+  if (c.startsWith("M") || c.includes("MOD")) return "Limited no-trade clause. He can block a trade to some clubs.";
+  return "No-trade clause. He has to agree to any trade.";
+}
+
+const LEDGER_FILTERS = [
+  { id: "all", label: "Everyone", test: () => true },
+  { id: "nhl", label: "NHL", test: (d) => d.level === "NHL" },
+  { id: "minors", label: "Minors", test: (d) => d.level !== "NHL" && d.level !== "RIGHTS" },
+  { id: "ending", label: "Ends this year", test: (d) => d.ending },
+  { id: "good", label: "Good value", test: (d) => d.value === "good" },
+  { id: "bad", label: "Overpaid", test: (d) => d.value === "bad" },
+  { id: "clause", label: "Has a clause", test: (d) => Boolean(d.clause) },
+];
+
+const LEDGER_SORTS = {
+  hit: { label: "Cap hit", fn: (a, b) => b.deal.hit - a.deal.hit },
+  ovr: { label: "Overall", fn: (a, b) => b.deal.ovr - a.deal.ovr },
+  term: { label: "Ends soonest", fn: (a, b) => a.deal.left - b.deal.left },
+  age: { label: "Youngest", fn: (a, b) => safeNum(a.row.age, 99) - safeNum(b.row.age, 99) },
+  name: { label: "Name", fn: (a, b) => safeText(a.row.name, "").localeCompare(safeText(b.row.name, "")) },
+};
+
+function Choices({ label, items, value, onPick }) {
+  return (
+    <div className="ctr-seg" role="group" aria-label={label}>
+      {items.map((item) => (
+        <button
+          key={item.id}
+          type="button"
+          className={value === item.id ? "is-on" : ""}
+          aria-pressed={value === item.id}
+          disabled={item.count === 0 && value !== item.id}
+          onClick={() => onPick(item.id)}
+        >
+          {item.label}{item.count == null ? null : <small>{item.count}</small>}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** One square per season: what he is signed for now, the extension after it, and what he becomes. */
+function YearTrack({ deal, startYear }) {
+  const end = deal.left + deal.extYears;
+  return (
+    <span className="ctr-track" title={`Signed through ${startYear + end}`}>
+      {Array.from({ length: YEARS_SHOWN }, (_, i) => (
+        <i key={i} className={i < deal.left ? "is-now" : i < end ? "is-next" : i === end ? `is-${deal.rights.toLowerCase()}` : ""}>
+          {i === end ? deal.rights : null}
+        </i>
+      ))}
+    </span>
+  );
+}
+
+function ContractRow({ row, deal, startYear, ceiling, isPicked, onPick }) {
+  const player = buildHeadshotPlayer(row);
+  return (
+    <button type="button" className={`ctr-row${isPicked ? " is-picked" : ""}`} aria-pressed={isPicked} onClick={() => onPick(row)}>
+      <span className="ctr-who">
+        <PlayerHeadshot player={player} size="sm" className="ctr-face" />
+        <span>
+          <b>{safeText(row.name, "Player")}</b>
+          <small>{[safeText(row.position, ""), row.age ? `age ${row.age}` : "", deal.level === "RIGHTS" ? "not signed" : deal.level !== "NHL" ? deal.level : ""].filter(Boolean).join(", ")}</small>
+        </span>
+      </span>
+      <b className={`ctr-ovr tone-${ovrPopTone(deal.ovr)}`}>{deal.ovr || ""}</b>
+      <span className="ctr-hit">
+        <b>{formatMoneyM(deal.hit)}</b>
+        {ceiling > 0 && deal.hit > 0 ? <small>{((deal.hit / ceiling) * 100).toFixed(1)}% of cap</small> : null}
+      </span>
+      <span className="ctr-form">
+        <b>{deal.season.line}</b>
+        {deal.season.war != null ? <small>{deal.season.war > 0 ? "+" : ""}{deal.season.war.toFixed(1)} wins added</small> : null}
+      </span>
+      <YearTrack deal={deal} startYear={startYear} />
+      <span className="ctr-end">{deal.left > 0 ? `to ${startYear + deal.left + deal.extYears}` : "Ending"}</span>
+      <span className="ctr-notes">
+        {deal.value ? <b className={`is-${deal.value}`}>{deal.value === "good" ? "Good value" : "Overpaid"}</b> : null}
+        {deal.extYears ? <small>Then {formatMoneyM(deal.extHit)} for {yearsWord(deal.extYears)}</small> : null}
+        {deal.clause ? <small>{deal.clause}</small> : null}
+      </span>
+    </button>
+  );
+}
+
+function LedgerTab({ entries, committed, startYear, ceiling, onPick, pickedId }) {
+  const [filter, setFilter] = useState("all");
+  const [search, setSearch] = useState("");
+  const [sort, setSort] = useState("hit");
+
+  const filters = useMemo(
+    () => LEDGER_FILTERS.map((f) => ({ id: f.id, label: f.label, count: entries.filter((e) => f.test(e.deal)).length })),
+    [entries],
+  );
+  const groups = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    const test = LEDGER_FILTERS.find((f) => f.id === filter)?.test || (() => true);
+    const rows = entries
+      .filter((e) => test(e.deal))
+      .filter((e) => !q || `${e.row.name} ${e.row.position}`.toLowerCase().includes(q))
+      .sort((a, b) => LEDGER_SORTS[sort].fn(a, b) || b.deal.ovr - a.deal.ovr);
+    return [
+      ...POSITION_GROUPS.map((g) => ({ ...g, rows: rows.filter((e) => e.deal.level === "NHL" && positionGroup(e.row) === g.id) })),
+      { id: "rights", label: "Not signed, you hold his rights", rows: rows.filter((e) => e.deal.level === "RIGHTS") },
+      { id: "minors", label: "In the minors", rows: rows.filter((e) => e.deal.level !== "NHL" && e.deal.level !== "RIGHTS") },
+    ].filter((g) => g.rows.length);
+  }, [entries, filter, search, sort]);
+
+  return (
+    <section className="ctr-sheet" aria-label="My contracts">
+      <div className="ctr-tools">
+        <Choices label="Show" items={filters} value={filter} onPick={setFilter} />
+        <label className="ctr-pick"><span>Sort by</span>
+          <select value={sort} onChange={(e) => setSort(e.target.value)}>
+            {Object.entries(LEDGER_SORTS).map(([id, s]) => <option key={id} value={id}>{s.label}</option>)}
+          </select>
+        </label>
+        <input type="search" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Find a player" aria-label="Find a player" />
+      </div>
+      <div className="ctr-board">
+        <div className="ctr-row ctr-cols" aria-hidden="true">
+          <span>Player</span><span>OVR</span><span>Cap hit</span><span>This season</span>
+          <span className="ctr-track">
+            {committed.map((total, i) => <i key={i}>{seasonName(startYear + i).slice(2)}<small>{moneyShort(total)}</small></i>)}
+          </span>
+          <span>Notes</span>
+        </div>
+        {groups.map((g) => (
+          <React.Fragment key={g.id}>
+            <h3 className={`ctr-band is-${g.id}`}>
+              <span>{g.label}</span>
+              <small>{g.rows.length} player{g.rows.length === 1 ? "" : "s"}, {formatMoneyM(g.rows.reduce((sum, e) => sum + e.deal.hit, 0))}</small>
+            </h3>
+            {g.rows.map(({ row, deal }) => (
+              <ContractRow key={playerKey(row)} row={row} deal={deal} startYear={startYear} ceiling={ceiling} isPicked={pickedId === playerKey(row)} onPick={onPick} />
+            ))}
+          </React.Fragment>
+        ))}
+        {!groups.length ? <p className="ctr-none">Nobody matches that.</p> : null}
+      </div>
+    </section>
+  );
+}
+
+const FA_SORTS = {
+  ovr: { label: "Best first", fn: (a, b) => safeNum(b.overall) - safeNum(a.overall) },
+  young: { label: "Youngest", fn: (a, b) => safeNum(a.age, 99) - safeNum(b.age, 99) },
+  cheap: { label: "Cheapest ask", fn: (a, b) => safeNum(a.projected_ask_m, 99) - safeNum(b.projected_ask_m, 99) },
+  dear: { label: "Biggest ask", fn: (a, b) => safeNum(b.projected_ask_m) - safeNum(a.projected_ask_m) },
+};
+const FA_PAGE = 60;
+
+/** Everyone still unsigned for next July. A player who signs drops off the list. */
+function UpcomingFreeAgentsTab({ franchiseState, statsRevision, startRights = "all" }) {
+  const [data, setData] = useState(null);
+  const [err, setErr] = useState("");
+  const [scope, setScope] = useState("league");
+  const [rights, setRights] = useState(startRights);
+  const [pos, setPos] = useState("all");
+  const [sort, setSort] = useState("ovr");
+  const [search, setSearch] = useState("");
+  const [shown, setShown] = useState(FA_PAGE);
+  const [dossierId, setDossierId] = useState("");
+
+  useEffect(() => {
+    let alive = true;
+    setErr("");
+    getUpcomingFreeAgents()
+      .then((d) => alive && setData(d || { rows: [] }))
+      .catch((e) => alive && setErr(String(e?.message || "Could not load the free agents")));
+    return () => {
+      alive = false;
+    };
+  }, [statsRevision]);
+
+  useEffect(() => { setShown(FA_PAGE); }, [scope, rights, pos, sort, search]);
+
+  const scoped = useMemo(
+    () => safeArray(data?.rows).filter((r) => r.status === "expiring" && (scope === "team" ? r.is_user_team : true)),
+    [data, scope],
+  );
+  const isRfa = (r) => String(r.rights || "").toUpperCase() === "RFA";
+  const rows = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return scoped
+      .filter((r) => rights === "all" || (rights === "rfa") === isRfa(r))
+      .filter((r) => pos === "all" || positionGroup(r) === pos)
+      .filter((r) => !q || [r.name, r.team_abbrev, r.position].join(" ").toLowerCase().includes(q))
+      .sort((a, b) => FA_SORTS[sort].fn(a, b) || FA_SORTS.ovr.fn(a, b));
+  }, [scoped, rights, pos, sort, search]);
+  const rfaCount = scoped.filter(isRfa).length;
+  const july = data?.fa_year ? `July ${data.fa_year}` : "next July";
+
+  return (
+    <section className="ctr-sheet" aria-label="Free agents next July">
+      <div className="ctr-tools">
+        <Choices label="Whose players" items={[{ id: "league", label: "Whole league" }, { id: "team", label: "My club" }]} value={scope} onPick={setScope} />
+        <Choices
+          label="Kind"
+          items={[{ id: "all", label: "All", count: scoped.length }, { id: "ufa", label: "UFA", count: scoped.length - rfaCount }, { id: "rfa", label: "RFA", count: rfaCount }]}
+          value={rights}
+          onPick={setRights}
+        />
+        <Choices label="Position" items={[{ id: "all", label: "Any" }, ...POSITION_GROUPS]} value={pos} onPick={setPos} />
+        <label className="ctr-pick"><span>Sort by</span>
+          <select value={sort} onChange={(e) => setSort(e.target.value)}>
+            {Object.entries(FA_SORTS).map(([id, s]) => <option key={id} value={id}>{s.label}</option>)}
+          </select>
+        </label>
+        <input type="search" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Find a player or club" aria-label="Find a player or club" />
+      </div>
+      <p className="ctr-lede">
+        <b>Their deals end in {july} and nobody has re-signed them.</b> UFA: any club can sign him. RFA: his club can keep him by matching your offer.
+      </p>
+      {err ? <p className="ctr-none">{err}</p> : null}
+      {!data && !err ? <p className="ctr-none">Loading...</p> : null}
+      {data && !rows.length ? <p className="ctr-none">Nobody matches that.</p> : null}
+      <div className="ctr-cards">
+        {rows.slice(0, shown).map((r) => {
+          const now = safeNum(r.cap_hit_m);
+          const ask = safeNum(r.projected_ask_m);
+          const logo = resolveFranchiseTeamLogo({ abbreviation: r.team_abbrev, team_id: r.team_id });
+          return (
+            <button key={r.player_id} type="button" className={`ctr-fa is-${isRfa(r) ? "rfa" : "ufa"}${r.is_user_team ? " is-mine" : ""}`} onClick={() => setDossierId(r.player_id)}>
+              <PlayerHeadshot player={ensurePlayerHeadshotFields({ ...r, id: r.player_id, ovr: safeNum(r.overall) / 99 })} size="md" className="ctr-face" />
+              <span className="ctr-fa__who">
+                <b>{safeText(r.name, "Player")}</b>
+                <small>{logo ? <img src={logo} alt="" /> : null}{[r.team_abbrev, r.position, r.age ? `age ${r.age}` : ""].filter(Boolean).join(", ")}</small>
+              </span>
+              <b className={`ctr-ovr tone-${ovrPopTone(r.overall)}`}>{r.overall ?? ""}</b>
+              <span className="ctr-fa__deal">
+                <span><small>Now</small><b>{now > 0 ? formatMoneyM(now) : "None"}</b></span>
+                <span className={ask > now ? "is-up" : "is-down"}><small>{r.unsigned_rights ? "Qualifying offer" : "Will want"}</small><b>{ask > 0 ? formatMoneyM(ask) : "Minimum"}</b></span>
+                <em>{isRfa(r) ? "RFA" : "UFA"}</em>
+              </span>
+            </button>
+          );
+        })}
+      </div>
+      {rows.length > shown ? <button type="button" className="ctr-more" onClick={() => setShown((n) => n + FA_PAGE)}>Show {Math.min(FA_PAGE, rows.length - shown)} more of {rows.length - shown}</button> : null}
+      {dossierId ? (
+        <React.Suspense fallback={null}>
+          <AnyPlayerDossierLazy playerId={dossierId} seed={null} franchiseState={franchiseState} onClose={() => setDossierId("")} />
+        </React.Suspense>
+      ) : null}
+    </section>
+  );
+}
 
 function safeArray(v) {
   return Array.isArray(v) ? v : [];
@@ -130,20 +448,6 @@ function valueKey(value, tags = []) {
   return "neutral";
 }
 
-function getStatusLabel(row) {
-  const clause = safeText(row?.clause_label, "");
-  const years = safeNum(row?.years_remaining ?? row?.yearsRemaining, 0);
-
-  if (row?.extension_signed) return "EXT";
-  if (years > 1) {
-    if (clause && clause !== "None" && clause !== "—") return clause;
-    return "Signed";
-  }
-  const expiry = safeText(row?.expiry_status, "");
-  if (expiry && expiry !== "—") return expiry;
-  if (clause && clause !== "None" && clause !== "—") return clause;
-  return "Exp";
-}
 
 function getValueLabel(row) {
   const tags = safeArray(row?.tags);
@@ -175,24 +479,6 @@ function ovrPopTone(ovr) {
   return "muted";
 }
 
-function contractEndLabel(row) {
-  const yrs = safeNum(row?.years_remaining ?? row?.yearsRemaining, 0);
-  const endYear = row?.expiry_year ?? row?.expiryYear;
-  if (yrs <= 0) return "—";
-  return endYear ? `${yrs} yr${yrs === 1 ? "" : "s"} · thru ${endYear}` : `${yrs} yr${yrs === 1 ? "" : "s"}`;
-}
-
-function contractStatusTone(row) {
-  const status = getStatusLabel(row);
-  const expiry = String(row?.expiry_status || "").toUpperCase();
-  const tags = safeArray(row?.tags);
-  if (/UFA/.test(expiry) || /UFA/.test(status)) return "ufa";
-  if (/RFA/.test(expiry) || /RFA/.test(status)) return "rfa";
-  if (/ELC|ENTRY/.test(status) || tags.some((t) => /elc/i.test(String(t)))) return "elc";
-  if (/NTC|NMC/.test(status)) return "ntc";
-  return "neutral";
-}
-
 function isExpiringRow(row) {
   const yrs = safeNum(row?.years_remaining ?? row?.yearsRemaining, 99);
   return !row?.extension_signed && (yrs <= 1 || row?.contract_status === "expiring" || row?.pending_july1_expiry);
@@ -201,181 +487,6 @@ function isExpiringRow(row) {
 function clauseOf(row) {
   const c = safeText(row?.clause_label, "");
   return c && c !== "None" && c !== "—" ? c : "";
-}
-
-function ContractBoardRow({ row, onSelect, isSelected = false }) {
-  const ovr = safeNum(row.overall ?? row.ovr);
-  const aav = safeNum(row.aav_m ?? row.aav);
-  const value = getValueLabel(row);
-  // Tone follows the label shown, not the raw tag soup (which can say "Bad Deal" and "Bargain" at once).
-  const valueTone = valueKey(value);
-  const player = buildHeadshotPlayer(row);
-  const expiring = isExpiringRow(row);
-  const expiry = String(row?.expiry_status || "").toUpperCase();
-  const daysLeft = Number(row?.days_to_expiry ?? row?.daysToExpiry ?? row?.ufa_days);
-  const clause = clauseOf(row);
-  const tone = contractStatusTone(row);
-
-  // One row, no boxes: who · rating · money · how long · what happens next.
-  return (
-    <button
-      type="button"
-      className={`cl-row${isSelected ? " is-selected" : ""}${expiring ? " is-expiring" : ""}`}
-      onClick={() => onSelect(row)}
-      aria-pressed={isSelected}
-    >
-      <span className="cl-row__who">
-        <PlayerHeadshot player={player} size="sm" className="cl-row__face" />
-        <span className="cl-row__name">
-          <strong>{safeText(row.name, "Unnamed Player")}</strong>
-          <em>{safeText(row.position)} · {row.age ? `${row.age}` : "—"}</em>
-        </span>
-      </span>
-      <span className={`cl-row__ovr tone-${ovrPopTone(ovr)}`}>{ovr || "—"}</span>
-      <span className="cl-row__aav">{formatMoneyM(aav)}</span>
-      <span className="cl-row__term">
-        {row.extension_signed && row.extension_aav_m ? (
-          <>
-            <b>{contractEndLabel(row)}</b>
-            <small>Ext. {formatMoneyM(row.extension_aav_m)}{row.extension_years ? ` × ${row.extension_years}` : ""}</small>
-          </>
-        ) : (
-          <b>{contractEndLabel(row)}</b>
-        )}
-      </span>
-      <span className="cl-row__status">
-        {expiring ? (
-          <span className={`cl-tag is-${tone}`}>
-            {expiry || (Number(row?.age) > 0 && Number(row?.age) < 27 ? "RFA" : "UFA")}{Number.isFinite(daysLeft) ? ` in ${Math.max(0, Math.round(daysLeft))}d` : ""}
-          </span>
-        ) : tone === "elc" ? (
-          <span className="cl-tag is-elc">ELC</span>
-        ) : null}
-        {clause ? <span className="cl-tag is-ntc">{clause}</span> : null}
-        {valueTone !== "neutral" ? <span className={`cl-tag is-${valueTone}`}>{value}</span> : null}
-      </span>
-    </button>
-  );
-}
-
-const SORTS = {
-  aav: { label: "Cap hit", fn: (a, b) => safeNum(b.aav_m ?? b.aav) - safeNum(a.aav_m ?? a.aav) },
-  ovr: { label: "OVR", fn: (a, b) => safeNum(b.overall ?? b.ovr) - safeNum(a.overall ?? a.ovr) },
-  term: { label: "Term", fn: (a, b) => safeNum(a.years_remaining ?? a.yearsRemaining, 99) - safeNum(b.years_remaining ?? b.yearsRemaining, 99) },
-  name: { label: "Player", fn: (a, b) => safeText(a.name, "").localeCompare(safeText(b.name, "")) },
-};
-
-function ContractBoardHeader({ sort, onSort }) {
-  const col = (key, className) => (
-    <button
-      type="button"
-      className={`cl-head__col ${className}${sort === key ? " is-sorted" : ""}`}
-      onClick={() => onSort(key)}
-      aria-pressed={sort === key}
-    >
-      {SORTS[key].label}
-    </button>
-  );
-  return (
-    <div className="cl-head" role="row">
-      {col("name", "cl-head__who")}
-      {col("ovr", "cl-head__ovr")}
-      {col("aav", "cl-head__aav")}
-      {col("term", "cl-head__term")}
-      <span className="cl-head__col cl-head__status">Flags</span>
-    </div>
-  );
-}
-
-function matchesFilter(r, filter) {
-  const text = `${r.contract_value_score || ""} ${safeArray(r.tags).join(" ")}`.toLowerCase();
-  if (filter === "expiring") return !r.extension_signed && safeNum(r.years_remaining ?? r.yearsRemaining, 99) <= 1;
-  if (filter === "rfa") return String(r.expiry_status || "").toUpperCase().includes("RFA");
-  if (filter === "bad") return /bad|casualty|heavy|overpaid|risk/.test(text);
-  if (filter === "bargain") return /bargain|deal|elc/.test(text);
-  if (filter === "clause") return Boolean(r.clause_label && r.clause_label !== "None");
-  if (filter === "core") return safeNum(r.overall ?? r.ovr) >= 85;
-  return true;
-}
-
-function LedgerTab({ data, onSelect, selectedId }) {
-  const [filter, setFilter] = useState("all");
-  const [search, setSearch] = useState("");
-  const [sort, setSort] = useState("aav");
-  // RFA rights (qualified or not) are still your players: list them with the signed deals
-  // so tendering a qualifying offer doesn't make him vanish from the ledger.
-  const all = useMemo(() => {
-    const signed = safeArray(data.contracts);
-    const seen = new Set(signed.map((r) => String(r.player_id || r.id || "")));
-    const rights = safeArray(data.rfa_rights).filter((r) => !seen.has(String(r.player_id || r.id || "")));
-    return [...signed, ...rights];
-  }, [data.contracts, data.rfa_rights]);
-
-  const counts = useMemo(
-    () => Object.fromEntries(FILTERS.map((f) => [f.id, all.filter((r) => matchesFilter(r, f.id)).length])),
-    [all],
-  );
-
-  const rows = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return all
-      .filter((r) => matchesFilter(r, filter))
-      .filter((r) => {
-        if (!q) return true;
-        return [r.name, r.position, r.expiry_status, r.contract_value_score, r.clause_label, ...safeArray(r.tags)]
-          .map((v) => safeText(v, "").toLowerCase())
-          .join(" ")
-          .includes(q);
-      })
-      .sort((a, b) => SORTS[sort].fn(a, b) || SORTS.ovr.fn(a, b));
-  }, [all, filter, search, sort]);
-
-  return (
-    <section className="cl-board" aria-label="Contracts">
-      <div className="cl-board__toolbar">
-        <div className="cl-filters" role="tablist" aria-label="Filter contracts">
-          {FILTERS.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              role="tab"
-              aria-selected={filter === item.id}
-              className={`cl-filter${filter === item.id ? " is-active" : ""}`}
-              onClick={() => setFilter(item.id)}
-              disabled={item.id !== "all" && !counts[item.id]}
-            >
-              {item.label} <span>{counts[item.id] ?? 0}</span>
-            </button>
-          ))}
-        </div>
-        <input
-          className="cl-search"
-          type="search"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          placeholder="Search players"
-          aria-label="Search players"
-        />
-      </div>
-
-      <ContractBoardHeader sort={sort} onSort={setSort} />
-
-      <div className="cl-board__list">
-        {rows.length ? (
-          rows.map((row) => (
-            <ContractBoardRow
-              key={row.player_id || row.id || `${row.name}-${row.position}`}
-              row={row}
-              onSelect={onSelect}
-              isSelected={selectedId === (row.player_id || row.id)}
-            />
-          ))
-        ) : (
-          <p className="cl-empty">No contracts match{search ? ` “${search}”` : " this filter"}.</p>
-        )}
-      </div>
-    </section>
-  );
 }
 
 function ContractRosterMoves({ row, onMoved }) {
@@ -449,34 +560,22 @@ function ContractRosterMoves({ row, onMoved }) {
   };
 
   return (
-    <div className="cl-moves">
-      <h4>Assignment</h4>
-      <p className="cl-moves__meta">
-        Location: {meta.location || "—"}
-        {meta.nhl_gp != null ? ` · NHL GP ${meta.nhl_gp}` : ""}
-        {meta.waiver_exempt ? " · Waiver exempt" : ""}
-      </p>
-      <div className="cl-panel__actions">
-        {moves.length ? (
-          moves.map((m) => (
-            <button
-              key={m.id}
-              type="button"
-              className="cl-btn"
-              disabled={Boolean(busy) || m.enabled === false}
-              title={m.reason || m.note || ""}
-              onClick={() => runMove(m.id)}
-            >
-              {busy === m.id ? "…" : m.label}
-              {m.requires_waivers ? " (waivers)" : ""}
-            </button>
-          ))
-        ) : (
-          <p className="cl-panel__note">{error || "No assignment moves for this player."}</p>
-        )}
-      </div>
-      {note ? <p className="cl-moves__note">{note}</p> : null}
-      {error && moves.length ? <p className="cl-moves__error">{error}</p> : null}
+    <div className="ctr-acts">
+      <h3>{meta.location ? `He's in the ${String(meta.location).toUpperCase()}` : "Where he plays"}</h3>
+      {meta.offseason_locked ? (
+        <p>{meta.locked_reason || "It's the offseason. Moves open at training camp."}</p>
+      ) : moves.length ? (
+        moves.map((m) => (
+          <div key={m.id}>
+            <button type="button" className="ctr-alt" disabled={Boolean(busy) || m.enabled === false} onClick={() => runMove(m.id)}>{busy === m.id ? "Moving..." : m.label}</button>
+            {m.requires_waivers || m.reason || m.note ? <small>{m.requires_waivers ? "Another club can claim him on waivers." : m.reason || m.note}</small> : null}
+          </div>
+        ))
+      ) : (
+        <p>{error || "He can't be moved right now."}</p>
+      )}
+      {note ? <p className="ctr-note">{note}</p> : null}
+      {error && moves.length ? <p className="ctr-note is-bad">{error}</p> : null}
     </div>
   );
 }
@@ -537,8 +636,8 @@ function buildContractPanelActions(row) {
   if (row.can_file_arbitration || (row.arbitration_eligible && !row.arbitration_filed)) {
     actions.push({ id: "arbitration-file", label: "File Arbitration" });
   }
-  if (row.arbitration_filed && !row.award_aav_m) {
-    actions.push({ id: "arbitration-settle", label: "Settle Arbitration" });
+  if (row.arbitration_filed) {
+    actions.push({ id: "arbitration-settle", label: row.award_aav_m ? "See the Ruling" : "Go to the Hearing" });
   }
   if (row.offer_sheet_pending || row.pending_offer_sheet) {
     actions.push({ id: "match-offer-sheet", label: "Match Offer Sheet" });
@@ -555,16 +654,7 @@ function buildContractPanelActions(row) {
   return actions;
 }
 
-function RfaSheetsTab({
-  data,
-  onSelect,
-  selectedId,
-  sheetDraft,
-  setSheetDraft,
-  onFileSheet,
-  onResolveSheet,
-  busy,
-}) {
+function RfaSheetsTab({ data, onSelect, selectedId, sheetDraft, setSheetDraft, onFileSheet, onResolveSheet, busy }) {
   const ownRfa = safeArray(data?.rfa_rights);
   const targets = safeArray(data?.offer_sheet_targets);
   const pending = safeArray(data?.pending_offer_sheets);
@@ -572,352 +662,318 @@ function RfaSheetsTab({
     targets.find((r) => String(r.player_id) === String(selectedId)) ||
     ownRfa.find((r) => String(r.player_id) === String(selectedId)) ||
     null;
+  const face = (row) => <PlayerHeadshot player={buildHeadshotPlayer(row)} size="md" className="ctr-face" />;
 
   return (
-    <section className="cl-board cl-rfa" aria-label="RFAs and offer sheets">
+    <section className="ctr-sheet" aria-label="RFA offers">
       {pending.length ? (
-        <div className="cl-rfa__group is-urgent">
-          <h3>Offer sheets on your players <span>{pending.length}</span></h3>
+        <div className="ctr-block is-urgent">
+          <h2>Another club made your player an offer</h2>
           {pending.map((sheet) => (
-            <div key={`${sheet.player_id}-${sheet.offering_team_id}`} className="cl-rfa__sheet">
-              <strong>{safeText(sheet.name || sheet.player_id)}</strong>
-              <span>{formatMoneyM(sheet.aav_m)} × {sheet.years || 1} yrs</span>
-              <span>{safeText(sheet.compensation_label || sheet.compensation_tier)}</span>
-              {sheet.days_remaining != null || sheet.expires_day != null ? (
-                <span className="cl-tag is-rfa">Match in {Math.max(0, Number(sheet.days_remaining ?? 0))}d</span>
-              ) : null}
-              <button type="button" className="cl-btn cl-btn--primary" disabled={busy} onClick={() => onResolveSheet("match", sheet)}>
-                Match
-              </button>
-              <button type="button" className="cl-btn cl-btn--danger" disabled={busy} onClick={() => onResolveSheet("decline", sheet)}>
-                Decline
-              </button>
+            <div key={`${sheet.player_id}-${sheet.offering_team_id}`} className="ctr-sheetoffer">
+              <span>
+                <b>{safeText(sheet.name || sheet.player_id)}</b>
+                <small>{formatMoneyM(sheet.aav_m)} for {yearsWord(safeNum(sheet.years, 1))}. If you let him go you get: {safeText(sheet.compensation_label || sheet.compensation_tier, "nothing")}.</small>
+                {sheet.days_remaining != null || sheet.expires_day != null ? <small>{Math.max(0, Number(sheet.days_remaining ?? 0))} days left to decide</small> : null}
+              </span>
+              <button type="button" className="ctr-go" disabled={busy} onClick={() => onResolveSheet("match", sheet)}>Match and keep him</button>
+              <button type="button" className="ctr-alt" disabled={busy} onClick={() => onResolveSheet("decline", sheet)}>Let him go</button>
             </div>
           ))}
         </div>
       ) : null}
 
-      <div className="cl-rfa__group">
-        <h3>Your RFA rights <span>{ownRfa.length}</span></h3>
-        <div className="cl-rfa__head"><span>Player</span><span>OVR</span><span>Qualifying offer</span><span>Status</span></div>
-        <div className="cl-rfa__list">
-          {ownRfa.length ? (
-            ownRfa.map((row) => (
-              <button
-                key={row.player_id}
-                type="button"
-                className={`cl-rfa__row${selectedId === row.player_id ? " is-selected" : ""}`}
-                aria-pressed={selectedId === row.player_id}
-                onClick={() => onSelect(row)}
-              >
-                <span className="cl-rfa__name"><strong>{safeText(row.name)}</strong><em>{safeText(row.position)}</em></span>
-                <span>{safeNum(row.overall) || "—"}</span>
-                <span>{formatMoneyM(row.qualifying_offer_aav_m)}</span>
-                <span>{row.arbitration_filed ? "Arbitration filed" : row.offer_sheet_pending ? "Sheet pending" : "Rights held"}</span>
+      {ownRfa.length ? (
+        <div className="ctr-block">
+          <h2>Your RFAs</h2>
+          <p>You hold their rights. Pick one to make a qualifying offer or let him go.</p>
+          <div className="ctr-cards">
+            {ownRfa.map((row) => (
+              <button key={row.player_id} type="button" className={`ctr-fa is-rfa${selectedId === row.player_id ? " is-picked" : ""}`} aria-pressed={selectedId === row.player_id} onClick={() => onSelect(row)}>
+                {face(row)}
+                <span className="ctr-fa__who"><b>{safeText(row.name)}</b><small>{[row.position, row.age ? `age ${row.age}` : ""].filter(Boolean).join(", ")}</small></span>
+                <b className={`ctr-ovr tone-${ovrPopTone(row.overall)}`}>{safeNum(row.overall) || ""}</b>
+                <span className="ctr-fa__deal">
+                  <span><small>Qualifying offer</small><b>{formatMoneyM(row.qualifying_offer_aav_m)}</b></span>
+                  <span><small>Where it stands</small><b>{row.arbitration_filed ? "In arbitration" : row.offer_sheet_pending ? "Has an offer" : "Yours to sign"}</b></span>
+                </span>
               </button>
-            ))
-          ) : (
-            <p className="cl-empty">No RFA rights on file.</p>
-          )}
+            ))}
+          </div>
         </div>
-      </div>
+      ) : null}
 
-      <div className="cl-rfa__group">
-        <h3>Offer-sheet targets <span>{targets.length}</span></h3>
-        <div className="cl-rfa__head"><span>Player</span><span>OVR</span><span>Qualifying offer</span><span>Compensation</span></div>
-        <div className="cl-rfa__list">
-          {targets.length ? (
-            targets.map((row) => (
-              <button
-                key={`${row.rights_team_id}-${row.player_id}`}
-                type="button"
-                className={`cl-rfa__row${selectedId === row.player_id ? " is-selected" : ""}`}
-                aria-pressed={selectedId === row.player_id}
-                onClick={() => {
-                  onSelect(row);
-                  setSheetDraft({
-                    aav_m: String(row.suggested_aav_m || row.qualifying_offer_aav_m || 1),
-                    years: "4",
-                  });
-                }}
-              >
-                <span className="cl-rfa__name"><strong>{safeText(row.name)}</strong><em>{safeText(row.position)} · {safeText(row.rights_team_id)}</em></span>
-                <span>{safeNum(row.overall) || "—"}</span>
-                <span>{formatMoneyM(row.qualifying_offer_aav_m)}</span>
-                <span>{safeText(row.compensation_preview?.label)}</span>
-              </button>
-            ))
-          ) : (
-            <p className="cl-empty">No other-club RFAs are open to offer sheets.</p>
-          )}
+      {targets.length ? (
+        <div className="ctr-block">
+          <h2>RFAs you can go after</h2>
+          <p>Make an offer. If his club won't match it, he's yours and you send them draft picks.</p>
+          <div className="ctr-cards">
+            {targets.map((row) => {
+              const on = selectedId === row.player_id;
+              return (
+                <button
+                  key={`${row.rights_team_id}-${row.player_id}`}
+                  type="button"
+                  className={`ctr-fa is-rfa${on ? " is-picked" : ""}`}
+                  aria-pressed={on}
+                  onClick={() => {
+                    onSelect(row);
+                    setSheetDraft({ aav_m: String(row.suggested_aav_m || row.qualifying_offer_aav_m || 1), years: "4" });
+                  }}
+                >
+                  {face(row)}
+                  <span className="ctr-fa__who"><b>{safeText(row.name)}</b><small>{[row.rights_team_abbrev, row.position].filter(Boolean).join(", ")}</small></span>
+                  <b className={`ctr-ovr tone-${ovrPopTone(row.overall)}`}>{safeNum(row.overall) || ""}</b>
+                  <span className="ctr-fa__deal">
+                    <span><small>Offer it takes</small><b>{formatMoneyM(row.suggested_aav_m)}</b></span>
+                    <span><small>Picks you send</small><b>{safeText(row.compensation_preview?.label, "No picks")}</b></span>
+                  </span>
+                </button>
+              );
+            })}
+          </div>
         </div>
-      </div>
+      ) : null}
 
       {selected?.offer_sheet_eligible && selected?.rights_team_id ? (
-        <form
-          className="cl-rfa__form"
-          onSubmit={(e) => {
-            e.preventDefault();
-            onFileSheet(selected, sheetDraft);
-          }}
-        >
-          <h3>Offer sheet · {safeText(selected.name)}</h3>
-          <label>
-            <span>Cap hit ($M)</span>
-            <input
-              type="number"
-              step="0.025"
-              min="0"
-              value={sheetDraft.aav_m}
-              onChange={(e) => setSheetDraft((d) => ({ ...d, aav_m: e.target.value }))}
-            />
+        <form className="ctr-offer" onSubmit={(e) => { e.preventDefault(); onFileSheet(selected, sheetDraft); }}>
+          <h2>Offer for {safeText(selected.name)}</h2>
+          <label><span>Cap hit, in millions</span>
+            <input type="number" step="0.025" min="0" value={sheetDraft.aav_m} onChange={(e) => setSheetDraft((d) => ({ ...d, aav_m: e.target.value }))} />
           </label>
-          <label>
-            <span>Years</span>
-            <input
-              type="number"
-              min="1"
-              max={Math.max(1, Number(data?.signing_bonus?.max_term_ufa || 6))}
-              value={sheetDraft.years}
-              onChange={(e) => setSheetDraft((d) => ({ ...d, years: e.target.value }))}
-            />
+          <label><span>Years</span>
+            <input type="number" min="1" max={Math.max(1, Number(data?.signing_bonus?.max_term_ufa || 6))} value={sheetDraft.years} onChange={(e) => setSheetDraft((d) => ({ ...d, years: e.target.value }))} />
           </label>
-          <button type="submit" className="cl-btn cl-btn--primary" disabled={busy}>
-            Submit offer sheet
-          </button>
+          <button type="submit" className="ctr-go" disabled={busy}>Send the offer</button>
         </form>
       ) : null}
+      {!pending.length && !ownRfa.length && !targets.length ? <p className="ctr-none">No RFA offers to make or answer right now.</p> : null}
     </section>
   );
 }
 
-function ContractActionPanel({
-  row,
-  onClose,
-  onAction,
-  busy,
-  onRosterMoved,
-  onOpenNegotiate,
-  summary = null,
-}) {
-  if (!row) {
-    return (
-      <aside className="cl-panel cl-panel--empty">
-        <h3>Pick a contract</h3>
-        <p>Select a player to re-sign, buy out, waive, or call up / send down.</p>
-        {summary ? (
-          <dl className="cl-facts">
-            <div><dt>Expiring this year</dt><dd>{summary.expiring}</dd></div>
-            <div><dt>Pending RFAs</dt><dd>{summary.rfa}</dd></div>
-            <div><dt>With a clause</dt><dd>{summary.clause}</dd></div>
-          </dl>
-        ) : null}
-      </aside>
-    );
-  }
-
-  const ext = row.extension_estimate || {};
+function actionHint(id, row) {
   const buy = row.buyout_estimate || {};
-  const ovr = safeNum(row.overall ?? row.ovr);
+  if (id === "buyout" && buy.years) {
+    return `He leaves. You pay ${formatMoneyM(buy.annualPenalty)} of cap for ${yearsWord(safeNum(buy.years))}${safeNum(buy.capSavings) > 0 ? ` and save ${formatMoneyM(buy.capSavings)} this season` : ""}.`;
+  }
+  if (id === "waive") return "Any club can claim him for free. If nobody does, he goes to the minors.";
+  if (id === "bury") return safeNum(row.bury_savings_m) > 0 ? `Sends him to the minors and saves ${formatMoneyM(row.bury_savings_m)} of cap.` : "Sends him to the minors.";
+  if (id === "qualify-rfa") return `Keeps his rights for ${formatMoneyM(row.qualifying_offer_aav_m)}.`;
+  if (id === "release-rights") return "He becomes a free agent and you get nothing back.";
+  if (id === "arbitration-file") return "A judge sets his salary.";
+  return "";
+}
+
+function ContractActionPanel({ row, deal, startYear, ceiling, onClose, onAction, busy, onRosterMoved, onOpenNegotiate }) {
+  const buy = row.buyout_estimate || {};
   const pot = safeNum(row.potential ?? row.pot);
-  const aav = safeNum(row.aav_m ?? row.aav);
-  const valueScore = safeText(row.contract_value_score, "—");
-  const player = buildHeadshotPlayer(row);
-  const clause = clauseOf(row);
-  const displayTags = safeArray(row.tags).filter(
-    (tag) => !/casualty|cap casualty|trade pressure/i.test(String(tag)) && String(tag) !== clause,
-  );
+  const ovr = Math.round(safeNum(row.overall ?? row.ovr));
+  const fair = safeNum(row.extension_estimate?.likelyAav) / 1.02;
+  const gap = deal.hit - fair;
   const actions = buildContractPanelActions(row);
   const primary = actions.find((a) => isNegotiateAction(a.id)) || null;
-  const secondary = actions.filter((a) => a !== primary);
-  const ineligible = safeText(row.ineligible_reason, "");
-
+  const dirty = actions.filter((a) => a.id === "cap-plot" || a.id === "cap-frame");
+  const others = actions.filter((a) => a !== primary && !dirty.includes(a));
+  const run = (a) => (isNegotiateAction(a.id) ? onOpenNegotiate?.(row) : onAction(a.id, row));
   const facts = [
-    ["Status", getStatusLabel(row)],
-    ["Value", valueScore],
-    clause ? ["Clause", clause] : null,
-    ext.likelyAav ? ["Projected deal", `${formatMoneyM(ext.likelyAav)} × ${ext.likelyTerm} yrs`] : null,
-    row.extension_aav_m
-      ? ["Extension", `${formatMoneyM(row.extension_aav_m)}${row.extension_years_remaining ? ` × ${row.extension_years_remaining} yrs` : ""}`]
-      : null,
-    buy.totalCost != null ? ["Buyout cost", formatMoneyM(buy.totalCost)] : null,
-  ].filter(Boolean);
-
-  const runAction = (a) => {
-    if (isNegotiateAction(a.id)) {
-      onOpenNegotiate?.(row);
-      return;
-    }
-    onAction(a.id, row);
-  };
+    ["Share of the cap", ceiling > 0 && deal.hit > 0 ? `${((deal.hit / ceiling) * 100).toFixed(1)}%` : ""],
+    ["Signed through", deal.left > 0 ? String(startYear + deal.left) : "This summer"],
+    ["Then he is", deal.extYears ? `Yours for ${yearsWord(deal.extYears)} at ${formatMoneyM(deal.extHit)}` : deal.rights === "RFA" ? "An RFA. You keep his rights" : "A UFA. Free to leave"],
+    ["Deal type", row.entry_level ? "Entry-level" : row.two_way ? "Two-way" : "One-way"],
+    ["Fair price", fair > 0 ? formatMoneyM(fair) : ""],
+    ["He wants", safeNum(row.player_ask_aav_m) > 0 && !deal.extYears ? `${formatMoneyM(row.player_ask_aav_m)} for ${yearsWord(safeNum(row.requested_term, 1))}` : ""],
+    ["This season", deal.season.line],
+    ["Agent", [row.agent?.name, row.agent?.deal_difficulty_label].filter(Boolean).join(", ")],
+  ].filter(([, v]) => v);
 
   return (
-    <aside className="cl-panel" aria-label={`${safeText(row.name, "Player")} contract`}>
-      <button type="button" className="cl-panel__close" onClick={onClose} aria-label="Clear selection">×</button>
-
-      <header className="cl-panel__who">
-        <PlayerHeadshot player={player} size="md" className="cl-panel__face" />
-        <div>
-          <h3>{safeText(row.name, "Unnamed Player")}</h3>
+    <aside className="ctr-side" aria-label={`${safeText(row.name, "Player")} contract`}>
+      <section className="ctr-file">
+        <header>
+          <PlayerHeadshot player={buildHeadshotPlayer(row)} size="lg" className="ctr-face" />
+          <div>
+            <h2>{safeText(row.name, "Player")}</h2>
+            <p>{[row.position, row.age ? `age ${row.age}` : "", deal.level === "RIGHTS" ? "not signed" : deal.level].filter(Boolean).join(", ")}</p>
+            <p><b className={`ctr-ovr tone-${ovrPopTone(ovr)}`}>{ovr || ""}</b>{pot > ovr ? <span>could reach {pot}</span> : <span>overall</span>}</p>
+            <Honors pid={playerKey(row)} compact />
+          </div>
+          <button type="button" onClick={onClose} aria-label="Close">✕</button>
+        </header>
+        <div className="ctr-file__price">
+          <strong>{formatMoneyM(deal.hit)}</strong>
           <p>
-            {safeText(row.position)} · Age {row.age || "—"}
-            {row.sweater_number || row.jersey ? ` · #${row.sweater_number || row.jersey}` : ""}
-          </p>
-          <p className="cl-panel__ratings">
-            <span className={`tone-${ovrPopTone(ovr)}`}>{ovr || "—"} <small>OVR</small></span>
-            {pot ? <span className={pot >= 88 ? "tone-gold" : ""}>{pot} <small>POT</small></span> : null}
+            {deal.left > 0 ? `a year, ${yearsWord(deal.left)} left` : "deal is ending"}
+            {fair > 0 && Math.abs(gap) >= 0.4 ? <b className={gap > 0 ? "is-bad" : "is-good"}>{formatMoneyM(Math.abs(gap))} {gap > 0 ? "more" : "less"} than he's worth</b> : null}
           </p>
         </div>
-      </header>
+        <YearTrack deal={deal} startYear={startYear} />
+        <dl>{facts.map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>
+        {deal.clause ? <p className="ctr-file__clause">{clauseWords(deal.clause)}</p> : null}
 
-      <div className="cl-panel__deal">
-        <strong>{formatMoneyM(aav)}</strong>
-        <span>{contractEndLabel(row)}</span>
-      </div>
-
-      <dl className="cl-facts">
-        {facts.map(([k, v]) => (
-          <div key={k}><dt>{k}</dt><dd>{v}</dd></div>
-        ))}
-      </dl>
-
-      {displayTags.length ? (
-        <div className="cl-panel__tags">
-          {displayTags.map((tag) => (
-            <span key={tag} className={`cl-tag is-${valueKey(tag, [tag])}`}>{tag}</span>
+        <div className="ctr-acts">
+          {primary ? <button type="button" className="ctr-go" disabled={busy} onClick={() => run(primary)}>{primary.label}</button> : null}
+          {others.map((a) => (
+            <div key={a.id}>
+              <button type="button" className="ctr-alt" disabled={busy} onClick={() => run(a)}>{a.label}</button>
+              {actionHint(a.id, row) ? <small>{actionHint(a.id, row)}</small> : null}
+            </div>
           ))}
+          {!primary && !others.length ? <p>{safeText(row.ineligible_reason, "") || "Nothing to do with this deal right now."}</p> : null}
         </div>
-      ) : null}
-
-      <div className="cl-panel__actions">
-        {primary ? (
-          <button type="button" className="cl-btn cl-btn--primary" disabled={busy} onClick={() => runAction(primary)}>
-            {primary.label}
-          </button>
+        <ContractRosterMoves row={row} onMoved={onRosterMoved} />
+        {safeArray(buy.schedule).length > 1 ? (
+          <details>
+            <summary>Buyout, year by year</summary>
+            <dl>{buy.schedule.map((s, i) => <div key={s.season || i}><dt>{s.season || seasonName(startYear + i)}</dt><dd>{formatMoneyM(s.buyout_cap_hit_m ?? s.cap_hit_m ?? s.charge_m)}</dd></div>)}</dl>
+          </details>
         ) : null}
-        {secondary.map((a) => (
-          <button
-            key={a.id}
-            type="button"
-            className={`cl-btn${a.id === "buyout" || a.id === "release-rights" ? " cl-btn--danger" : ""}${a.id === "cap-plot" || a.id === "cap-frame" ? " cl-btn--plot" : ""}`}
-            disabled={busy}
-            onClick={() => runAction(a)}
-          >
-            {a.label}
-          </button>
-        ))}
-        {!actions.length ? (
-          <p className="cl-panel__note">{ineligible || "No contract actions for this player right now."}</p>
+        {dirty.length ? (
+          <details>
+            <summary>Dirty tricks</summary>
+            <div className="ctr-acts">{dirty.map((a) => <button key={a.id} type="button" className="ctr-alt" disabled={busy} onClick={() => run(a)}>{a.label}</button>)}</div>
+          </details>
         ) : null}
-      </div>
-
-      <ContractRosterMoves row={row} onMoved={onRosterMoved} />
+      </section>
     </aside>
   );
 }
 
-function CapTab({ data, slotSummary }) {
-  const snap = getCapSnap(data);
-  const slots = slotSummary || buildRosterSlotSummary(null, snap, data?.team_id);
-  const groups = [
-    {
-      title: "Dead money",
-      rows: [
-        ["Buyouts", formatMoneyM(snap.buyout_cap_hit_m)],
-        ["Other dead cap", formatMoneyM(snap.other_dead_cap_m || 0)],
-        ["Buried in minors", formatMoneyM(snap.buried_cap_hit_m)],
-        ["Retained salary", formatMoneyM(snap.retained_salary_m)],
-      ],
-    },
-    {
-      title: "Roster limits",
-      rows: [
-        ["NHL contracts", slots.spc ? `${slots.spc.used} / ${slots.spc.limit}` : "—"],
-        ["NHL roster", `${slots.nhl.used} / ${slots.nhl.limit}`],
-        ["AHL roster", `${slots.ahl.used} / ${slots.ahl.limit}`],
-        ["ECHL roster", `${slots.echl.used} / ${slots.echl.limit}`],
-      ],
-    },
-    {
-      title: "Next season",
-      rows: [["Projected ceiling", formatMoneyM(snap.projected_next_year_upper_limit_m)]],
-    },
-  ];
-  const warnings = safeArray(snap.warnings).slice(0, 5);
-
-  return (
-    <section className="cl-cap" aria-label="Cap breakdown">
-      {groups.map((g) => (
-        <div key={g.title} className="cl-cap__group">
-          <h3>{g.title}</h3>
-          <dl className="cl-facts">
-            {g.rows.map(([k, v]) => (
-              <div key={k}><dt>{k}</dt><dd>{v}</dd></div>
-            ))}
-          </dl>
-        </div>
+/** Nobody picked yet: show the deals that need a decision instead of an empty box. */
+function ContractToDo({ entries, onPick }) {
+  const ending = entries.filter((e) => e.deal.ending && e.deal.level === "NHL").sort((a, b) => b.deal.ovr - a.deal.ovr);
+  const heavy = entries.filter((e) => e.deal.value === "bad").sort((a, b) => b.deal.hit - a.deal.hit).slice(0, 5);
+  const good = entries.filter((e) => e.deal.value === "good" && e.deal.level === "NHL" && !e.deal.ending).sort((a, b) => b.deal.ovr - a.deal.ovr).slice(0, 5);
+  const list = (rows, line) => (
+    <ul>
+      {rows.map((e) => (
+        <li key={playerKey(e.row)}>
+          <button type="button" onClick={() => onPick(e.row)}>
+            <PlayerHeadshot player={buildHeadshotPlayer(e.row)} size="sm" className="ctr-face" />
+            <span><b>{e.row.name}</b><small>{line(e)}</small></span>
+            <b className={`ctr-ovr tone-${ovrPopTone(e.deal.ovr)}`}>{e.deal.ovr}</b>
+          </button>
+        </li>
       ))}
-      <div className="cl-cap__group">
-        <h3>Warnings</h3>
-        {warnings.length ? (
-          <div className="cl-panel__tags">
-            {warnings.map((w) => <span key={w} className="cl-tag is-bad">{w}</span>)}
-          </div>
-        ) : (
-          <p className="cl-panel__note">No cap warnings. The books are clean.</p>
-        )}
-      </div>
-    </section>
+    </ul>
+  );
+  return (
+    <aside className="ctr-side">
+      <section className="ctr-todo">
+        <h2>Deals ending this year</h2>
+        <p>{ending.length ? "Sign them before July or you can lose them." : "Nobody on the NHL roster. Nice work."}</p>
+        {list(ending.slice(0, 8), (e) => (safeNum(e.row.player_ask_aav_m) > 0 ? `${e.deal.rights}. Wants ${formatMoneyM(e.row.player_ask_aav_m)} for ${yearsWord(safeNum(e.row.requested_term, 1))}` : `${e.deal.rights}. Makes ${formatMoneyM(e.deal.hit)}`))}
+      </section>
+      {heavy.length ? (
+        <section className="ctr-todo is-heavy">
+          <h2>Paid too much</h2>
+          {list(heavy, (e) => `${formatMoneyM(e.deal.hit)} for ${yearsWord(Math.max(1, e.deal.left))} more`)}
+        </section>
+      ) : null}
+      {good.length ? (
+        <section className="ctr-todo is-deals">
+          <h2>Your best bargains</h2>
+          {list(good, (e) => `${formatMoneyM(e.deal.hit)} for ${yearsWord(e.deal.left)} more`)}
+        </section>
+      ) : null}
+    </aside>
   );
 }
 
-function OfficeTopBar({ team, snap, slotSummary, teamLogo, onBack }) {
+function CapTab({ snap, entries, committed, startYear }) {
+  const next = safeNum(snap.projected_next_year_upper_limit_m);
+  const ceiling = safeNum(snap.upper_limit_m);
+  const top = entries.filter((e) => e.deal.level === "NHL").sort((a, b) => b.deal.hit - a.deal.hit).slice(0, 8);
+  const scale = Math.max(ceiling, next, ...committed, 1);
+  const dead = [
+    ["Buyouts", snap.buyout_cap_hit_m],
+    ["Salary kept in trades", snap.retained_salary_m],
+    ["Players buried in the minors", snap.buried_cap_hit_m],
+    ["Other", snap.other_dead_cap_m],
+  ];
+  const deadTotal = dead.reduce((sum, [, v]) => sum + safeNum(v), 0);
+  const warnings = safeArray(snap.warnings).slice(0, 5);
+  return (
+    <div className="ctr-cap">
+      <section className="ctr-sheet ctr-years">
+        <h2>Money already promised</h2>
+        <p>What your NHL deals cost in each season, next to the cap ceiling.</p>
+        <ol>
+          {committed.map((total, i) => {
+            const limit = i === 0 ? ceiling : next || ceiling;
+            return (
+              <li key={i}>
+                <b>{formatMoneyM(total)}</b>
+                <span style={{ "--full": `${(limit / scale) * 100}%` }}><i style={{ height: `${Math.min(100, (total / scale) * 100)}%` }} className={total > limit ? "is-over" : ""} /></span>
+                <strong>{seasonName(startYear + i)}</strong>
+                <small>{total > limit ? `${formatMoneyM(total - limit)} over` : `${formatMoneyM(limit - total)} free`}</small>
+              </li>
+            );
+          })}
+        </ol>
+        {next ? <p>Next season's ceiling is {formatMoneyM(next)}. Later seasons use the same number until the league sets them.</p> : null}
+      </section>
+      <section className="ctr-sheet">
+        <h2>Biggest cap hits</h2>
+        <ul className="ctr-top8">
+          {top.map(({ row, deal }) => (
+            <li key={playerKey(row)}>
+              <PlayerHeadshot player={buildHeadshotPlayer(row)} size="sm" className="ctr-face" />
+              <span><b>{row.name}</b><i style={{ width: `${(deal.hit / Math.max(0.1, top[0].deal.hit)) * 100}%` }} /></span>
+              <b>{formatMoneyM(deal.hit)}</b>
+            </li>
+          ))}
+        </ul>
+      </section>
+      <section className="ctr-sheet">
+        <h2>Dead money</h2>
+        <p>{deadTotal > 0 ? `${formatMoneyM(deadTotal)} of cap goes to players who aren't helping you.` : "None. Every dollar is on the ice."}</p>
+        <dl className="ctr-facts">{dead.map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{formatMoneyM(safeNum(v))}</dd></div>)}</dl>
+        {warnings.length ? <><h2>Watch out</h2><ul className="ctr-warn">{warnings.map((w) => <li key={w}>{w}</li>)}</ul></> : null}
+      </section>
+      <div className="ctr-sheet ctr-growth"><CapGrowthPanel /></div>
+    </div>
+  );
+}
+
+/** The strip under the top bar: how much is left, where it went, and how full each roster is. */
+function CapStrip({ snap, team, entries, slots, teamLogo }) {
   const space = safeNum(snap.usable_cap_space_m ?? team.cap_space);
   const hit = safeNum(snap.total_cap_hit_m ?? team.cap_hit);
   const limit = safeNum(snap.upper_limit_m, hit + Math.max(space, 0));
-  const pct = limit > 0 ? Math.min(100, Math.max(0, (hit / limit) * 100)) : 0;
-  const tone = space < 0 ? "over" : pct >= 97 ? "tight" : pct >= 90 ? "warm" : "ok";
-  const slots = slotSummary || null;
-
-  // The page's one hero number is cap space; hit and ceiling explain it.
+  const spent = POSITION_GROUPS.map((g) => ({
+    ...g,
+    total: entries.filter((e) => e.deal.level === "NHL" && !e.deal.onIr && positionGroup(e.row) === g.id).reduce((sum, e) => sum + e.deal.charge, 0),
+  }));
+  const other = Math.max(0, hit - spent.reduce((sum, g) => sum + g.total, 0));
+  const parts = [...spent, { id: "other", label: "Other", total: other }, { id: "free", label: "Free", total: Math.max(0, limit - hit) }].filter((g) => g.total > 0.05);
+  const whole = Math.max(limit, hit, 1);
+  const hurt = entries.filter((e) => e.deal.level === "NHL" && e.deal.onIr).reduce((sum, e) => sum + e.deal.charge, 0);
+  const gauges = slots ? [["Contracts", slots.spc], ["NHL", slots.nhl], ["AHL", slots.ahl], ["ECHL", slots.echl]].filter(([, s]) => s) : [];
   return (
-    <header className="cl-top">
-      <div className="cl-top__team">
-        <button type="button" className="cl-back" onClick={onBack} aria-label="Back to hub">←</button>
-        {teamLogo ? (
-          <img className="cl-top__logo" src={teamLogo} alt="" />
-        ) : (
-          <span className="cl-top__logo cl-top__logo--text">{safeText(team.abbr || team.abbreviation || team.name, "TM").slice(0, 3)}</span>
-        )}
-        <div>
-          <h1>Contracts</h1>
-          <p>{team.name || "Franchise"}</p>
-        </div>
+    <section className="ctr-strip" aria-label="Salary cap">
+      {teamLogo ? <img className="ctr-strip__logo" src={teamLogo} alt="" /> : null}
+      <div className={`ctr-strip__space${space < 0 ? " is-over" : ""}`}>
+        <Pix name="coins" />
+        <div><strong>{formatMoneyM(Math.abs(space))}</strong><span>{space < 0 ? "over the cap" : "to spend"}</span></div>
       </div>
-
-      <div className={`cl-meter is-${tone}`}>
-        <div className="cl-meter__space">
-          <strong>{formatMoneyM(Math.abs(space))}</strong>
-          <span>{space < 0 ? "over the cap" : "cap space"}</span>
+      <div className="ctr-strip__bar">
+        <p>{formatMoneyM(hit)} spent of {formatMoneyM(limit)}</p>
+        <div role="img" aria-label={parts.map((g) => `${g.label} ${formatMoneyM(g.total)}`).join(", ")}>
+          {parts.map((g) => <i key={g.id} className={`is-${g.id}`} style={{ width: `${(g.total / whole) * 100}%` }} />)}
         </div>
-        <div className="cl-meter__bar" role="meter" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(pct)} aria-label="Cap used">
-          <i style={{ width: `${pct}%` }} />
-        </div>
-        <div className="cl-meter__scale">
-          <span>Hit <b>{formatMoneyM(hit)}</b></span>
-          <span>Ceiling <b>{formatMoneyM(limit)}</b></span>
-        </div>
+        <ul>{parts.map((g) => <li key={g.id} className={`is-${g.id}`}>{g.label} <b>{moneyShort(g.total)}</b></li>)}</ul>
+        {hurt > 0.05 ? <small>{moneyShort(hurt)} on injured reserve doesn't count right now.</small> : null}
       </div>
-
-      {slots ? (
-        <dl className="cl-top__slots">
-          {slots.spc ? <div><dt>Contracts</dt><dd>{slots.spc.used}/{slots.spc.limit}</dd></div> : null}
-          <div><dt>NHL</dt><dd>{slots.nhl.used}/{slots.nhl.limit}</dd></div>
-          <div><dt>AHL</dt><dd>{slots.ahl.used}/{slots.ahl.limit}</dd></div>
-          <div><dt>ECHL</dt><dd>{slots.echl.used}/{slots.echl.limit}</dd></div>
-        </dl>
-      ) : null}
-    </header>
+      <dl className="ctr-strip__slots">
+        {gauges.map(([name, s]) => (
+          <div key={name} className={s.used > s.limit ? "is-over" : s.used === s.limit ? "is-full" : ""}>
+            <dt>{name}</dt><dd>{s.used}<small>/{s.limit}</small></dd>
+            <small>{s.used > s.limit ? `${s.used - s.limit} too many` : s.used === s.limit ? "Full" : `${s.limit - s.used} open`}</small>
+          </div>
+        ))}
+      </dl>
+    </section>
   );
 }
 
@@ -967,13 +1023,13 @@ function patchRosterBrowser(browser, teamId, moves) {
     moves.forEach((m) => {
       const player = held[String(m.id)];
       if (!player || !m.dest || !Array.isArray(org[m.dest])) return;
-      org[m.dest] = [...org[m.dest], player];
+      org[m.dest] = [...org[m.dest], { ...player, counts_active: m.dest === "nhl" }];
     });
   }
   return { ...browser, organizations };
 }
 
-function AssignmentDesk({ franchiseState, teamId, onMoved, setFranchiseState, hydrateFranchiseHeavyState }) {
+export function AssignmentDesk({ franchiseState, teamId, onMoved, setFranchiseState, hydrateFranchiseHeavyState }) {
   const org = resolveUserOrganization(franchiseState, teamId);
   const nhl = safeArray(org?.nhl);
   const ahl = safeArray(org?.ahl);
@@ -995,12 +1051,12 @@ function AssignmentDesk({ franchiseState, teamId, onMoved, setFranchiseState, hy
 
   const toggle = (id) => setPicked((prev) => ({ ...prev, [id]: !prev[id] }));
   const chosenOf = (rows) => rows.filter((p) => picked[String(p.id || p.player_id)]);
-  const nhlCount = nhl.length;
+  const nhlCount = activeRosterCount(nhl, org?.cap_summary?.active_roster_count);
   const overLimit = nhlCount > NHL_ROSTER_LIMIT;
   const rosterFull = nhlCount >= NHL_ROSTER_LIMIT;
   const downPicked = chosenOf(nhl);
   const upPicked = chosenOf(ahl);
-  const waiverBlocked = overLimit && downPicked.some((p) => p.waiver_exempt !== true);
+  const tooMany = nhlCount + upPicked.length > NHL_ROSTER_LIMIT;
 
   const applyMoves = async (players, action) => {
     const failed = [];
@@ -1014,9 +1070,6 @@ function AssignmentDesk({ franchiseState, teamId, onMoved, setFranchiseState, hy
       else done.push({ player: p, result });
     }
     if (needWaivers.length) {
-      if (overLimit) {
-        failed.push("Waiver moves are locked while the NHL roster is over 23. Send an exempt player down first.");
-      } else {
         const names = needWaivers.map((p) => p.name || "Player").join(", ");
         const ok = await gameConfirm(
           `${names} ${needWaivers.length === 1 ? "is" : "are"} waiver eligible. Sending ${needWaivers.length === 1 ? "him" : "them"} down puts ${needWaivers.length === 1 ? "him" : "them"} on waivers. Another club can claim ${needWaivers.length === 1 ? "him" : "them"}.`,
@@ -1030,13 +1083,12 @@ function AssignmentDesk({ franchiseState, teamId, onMoved, setFranchiseState, hy
             else done.push({ player: p, result });
           }
         }
-      }
     }
     return { failed, done };
   };
 
   const publish = (entries) => {
-    const moves = entries.map(({ player, result }) => {
+    const moves = entries.filter(({result}) => result?.moved !== "on_waivers").map(({ player, result }) => {
       const id = String(player.id || player.player_id);
       const moved = String(result?.moved || "");
       const dest = moved.includes("to_nhl") ? "nhl" : moved.includes("to_ahl") ? "ahl" : null;
@@ -1061,12 +1113,8 @@ function AssignmentDesk({ franchiseState, teamId, onMoved, setFranchiseState, hy
   const run = async (rows, action, doneLabel) => {
     const chosen = chosenOf(rows);
     if (!chosen.length) return;
-    if (action === "call_up_ahl" && rosterFull) {
-      setError("NHL roster is full (23). Send someone down, or swap, before calling anyone up.");
-      return;
-    }
-    if (action === "send_down_ahl" && waiverBlocked) {
-      setError("NHL roster is over 23. Waiver moves are locked until an exempt player is sent down.");
+    if (action === "call_up_ahl" && tooMany) {
+      setError("Too few active spots. Select fewer players, send someone down or swap.");
       return;
     }
     setBusy(true);
@@ -1087,12 +1135,8 @@ function AssignmentDesk({ franchiseState, teamId, onMoved, setFranchiseState, hy
   };
 
   const swapSelected = async () => {
-    if (overLimit) {
-      setError("NHL roster is over 23. Send a player down before swapping.");
-      return;
-    }
-    if (!downPicked.length || downPicked.length !== upPicked.length) {
-      setError("Select the same number of NHL and AHL players to swap.");
+    if (!downPicked.length || !upPicked.length || nhlCount - downPicked.length + upPicked.length > NHL_ROSTER_LIMIT) {
+      setError("That would put you over 23. Send down one more or call up one fewer.");
       return;
     }
     setBusy(true);
@@ -1100,7 +1144,8 @@ function AssignmentDesk({ franchiseState, teamId, onMoved, setFranchiseState, hy
     setNote("");
     try {
       const sent = await applyMoves(downPicked, "send_down_ahl");
-      const room = sent.done.length;
+      const gone = sent.done.filter(({result}) => result?.moved !== "on_waivers").length;
+      const room = Math.max(0, NHL_ROSTER_LIMIT - nhlCount + gone);
       const callUps = upPicked.slice(0, room);
       const called = room ? await applyMoves(callUps, "call_up_ahl") : { failed: [], done: [] };
       const failed = [...sent.failed, ...called.failed];
@@ -1116,137 +1161,95 @@ function AssignmentDesk({ franchiseState, teamId, onMoved, setFranchiseState, hy
     }
   };
 
-  const column = (title, rows) => (
-    <section className="cl-panel">
-      <header className="cl-panel__head">
-        <h3>{title}</h3>
-        <span className="cl-assign-count">{rows.length}</span>
-      </header>
-      <div className="cl-head cl-assign-head">
-        <span />
-        <span>Player</span>
-        <span>OVR</span>
-        <span>AAV</span>
-        <span>Term</span>
-        <span>Season</span>
-      </div>
-      {rows.map((p) => {
-        const id = String(p.id || p.player_id);
-        const on = Boolean(picked[id]);
-        const contract = p.contract || {};
-        const aav = safeNum(contract.aav ?? contract.cap_hit ?? p.aav_m ?? p.aav);
-        const years = safeNum(contract.years_remaining ?? p.years_remaining, 0);
-        const clause = safeText(contract.clause_display || contract.clause, "");
-        const showClause = clause && clause !== "None" && clause !== "—";
-        const iso = resolveCountryCode(p.nationality || p.nationality_code || p.country);
-        const flag = iso ? flagApiUrl(iso, 32) : "";
-        const stats = assignStatLine(p);
-        const ovr = Math.round(safeNum(p.ovr ?? p.overall));
+  const canSwap = downPicked.length > 0 && upPicked.length > 0;
+  const after = nhlCount - downPicked.length + upPicked.length;
+  const go = canSwap
+    ? { label: `Swap ${downPicked.length === 1 && upPicked.length === 1 ? "them" : "players"}`, title: "Swap the checked NHL and AHL players", off: after > NHL_ROSTER_LIMIT, run: swapSelected }
+    : upPicked.length
+      ? { label: `Call up ${upPicked.length}`, title: "Call the checked AHL players up", off: tooMany, run: () => run(ahl, "call_up_ahl", "Call up") }
+      : { label: downPicked.length ? `Send down ${downPicked.length}` : "Pick players first", title: "Send the checked NHL players to the AHL", off: !downPicked.length, run: () => run(nhl, "send_down_ahl", "Send down") };
+  const namesOf = (rows) => rows.map((p) => p.name || "Player").join(", ");
+
+  const column = (title, sub, rows, tone) => (
+    <section className={`ctr-sheet ctr-list is-${tone}`}>
+      <header><h2>{title}</h2><p>{sub}</p></header>
+      {POSITION_GROUPS.map((g) => {
+        const group = rows.filter((p) => positionGroup(p) === g.id).sort((a, b) => safeNum(b.ovr ?? b.overall) - safeNum(a.ovr ?? a.overall));
+        if (!group.length) return null;
         return (
-          <div key={id} className={`cl-row cl-assign-row${on ? " is-on" : ""}`}>
-            <button
-              type="button"
-              className="dkb-check cl-assign-check"
-              role="checkbox"
-              aria-checked={on}
-              aria-label={on ? `Remove ${p.name || "player"}` : `Select ${p.name || "player"}`}
-              onClick={() => toggle(id)}
-            >
-              <i>{on ? "✓" : ""}</i>
-            </button>
-            <span className="cl-row__who">
-              <PlayerHeadshot player={buildHeadshotPlayer(p)} size="sm" className="cl-row__face" showFlag={false} />
-              <span className="cl-row__name">
-                <strong>
-                  {flag ? <img className="cl-assign-flag" src={flag} alt="" /> : null}
-                  {p.name || "Player"}
-                </strong>
-                <em>
-                  {p.position || "—"}
-                  {p.age ? ` · ${p.age}` : ""}
-                  {p.waiver_exempt ? " · exempt" : ""}
-                </em>
-              </span>
-            </span>
-            <span className={`cl-row__ovr tone-${ovrPopTone(ovr)}`}>{ovr || "—"}</span>
-            <span className="cl-row__aav">{aav ? formatMoneyM(aav) : "—"}</span>
-            <span className="cl-row__term">
-              <b>{years > 0 ? `${years} yr${years === 1 ? "" : "s"}` : "—"}</b>
-              {showClause ? <small>{clause}</small> : null}
-            </span>
-            <span className="cl-assign-stats">
-              <b>{stats.line}</b>
-              {stats.war != null ? <small>WAR {stats.war > 0 ? "+" : ""}{stats.war.toFixed(1)}</small> : <small>WAR —</small>}
-            </span>
-          </div>
+          <React.Fragment key={g.id}>
+            <h3 className={`ctr-band is-${g.id}`}><span>{g.label}</span><small>{group.length}</small></h3>
+            <div className="ctr-mini">
+              {group.map((p) => {
+                const id = String(p.id || p.player_id);
+                const on = Boolean(picked[id]);
+                const contract = p.contract || {};
+                const hit = safeNum(contract.aav ?? contract.cap_hit ?? p.aav_m ?? p.aav);
+                const stats = assignStatLine(p);
+                const ovr = Math.round(safeNum(p.ovr ?? p.overall));
+                const hurt = /^(IR|LTIR)$/i.test(String(p.status || "")) || p.on_ir || p.on_ltir;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    role="checkbox"
+                    aria-checked={on}
+                    aria-label={on ? `Remove ${p.name || "player"}` : `Select ${p.name || "player"}`}
+                    className={`ctr-man${on ? " is-on" : ""}`}
+                    onClick={() => toggle(id)}
+                  >
+                    <PlayerHeadshot player={buildHeadshotPlayer(p)} size="sm" className="ctr-face" />
+                    <span>
+                      <b>{p.name || "Player"}</b>
+                      <small>{[p.position, p.age ? `age ${p.age}` : "", hit ? formatMoneyM(hit) : "", hurt ? "injured" : ""].filter(Boolean).join(", ")}</small>
+                      <small>{stats.line}</small>
+                    </span>
+                    <b className={`ctr-ovr tone-${ovrPopTone(ovr)}`}>{ovr || ""}</b>
+                    <em className={p.waiver_exempt === false ? "is-risk" : ""}>{on ? (tone === "nhl" ? "Going down" : "Coming up") : tone === "nhl" ? (p.waiver_exempt ? "Safe to send" : p.waiver_exempt === false ? "Needs waivers" : "") : ""}</em>
+                  </button>
+                );
+              })}
+            </div>
+          </React.Fragment>
         );
       })}
-      {!rows.length ? <p className="cl-empty">Nobody on this list.</p> : null}
+      {!rows.length ? <p className="ctr-none">Nobody here.</p> : null}
     </section>
   );
 
   return (
-    <div className="cl-assign">
-      {note ? <p className="cl-banner is-note" role="status">{note}</p> : null}
-      {error ? <p className="cl-banner is-error" role="alert">{error}</p> : null}
-      <div className="cl-assign-bar">
-        <span className={`cl-assign-limit${overLimit ? " is-over" : rosterFull ? " is-full" : ""}`} title={overLimit ? "Over the 23-man roster. Waiver moves and call-ups are locked." : rosterFull ? "NHL roster is full." : "Room on the NHL roster."}>
-          <i aria-hidden="true">{overLimit ? "!" : rosterFull ? "23" : "OK"}</i>
-          <span>
-            <strong>{nhlCount}/{NHL_ROSTER_LIMIT}</strong>
-            {overLimit ? " Over the roster limit" : rosterFull ? " Roster full" : " Under the limit"}
-          </span>
-        </span>
-        <button
-          type="button"
-          className="cl-assign-act is-down"
-          disabled={busy || !downPicked.length || waiverBlocked}
-          title={waiverBlocked ? "Over 23. Waiver moves are locked. Send an exempt player down." : "Send the checked NHL players to the AHL"}
-          onClick={(e) => { e.preventDefault(); e.stopPropagation(); run(nhl, "send_down_ahl", "Send down"); }}
-        >
-          <span className="pdx-move-card__arrow" aria-hidden="true">▼</span>
-          Send down{downPicked.length ? ` (${downPicked.length})` : ""}
-        </button>
-        <button
-          type="button"
-          className="cl-assign-swap"
-          disabled={busy || overLimit || !downPicked.length || downPicked.length !== upPicked.length}
-          title={overLimit ? "Send someone down before swapping." : "Swap the checked NHL and AHL players"}
-          aria-label="Swap"
-          onClick={(e) => { e.preventDefault(); e.stopPropagation(); swapSelected(); }}
-        >
-          <span>⇄</span>
-        </button>
-        <button
-          type="button"
-          className="cl-assign-act is-up"
-          disabled={busy || rosterFull || !upPicked.length}
-          title={rosterFull ? "NHL roster is full (23). Send someone down or swap." : "Call the checked AHL players up"}
-          onClick={(e) => { e.preventDefault(); e.stopPropagation(); run(ahl, "call_up_ahl", "Call up"); }}
-        >
-          <span className="pdx-move-card__arrow" aria-hidden="true">▲</span>
-          Call up{upPicked.length ? ` (${upPicked.length})` : ""}
-        </button>
+    <div className="ctr-moves">
+      <div className={`ctr-dock${overLimit ? " is-over" : ""}`}>
+        <Pix name="bus" />
+        <div>
+          <b>
+            {!downPicked.length && !upPicked.length
+              ? overLimit ? `Send down ${nhlCount - NHL_ROSTER_LIMIT}. You're over the limit of ${NHL_ROSTER_LIMIT}.` : "Click the players you want to move"
+              : [downPicked.length ? `Down: ${namesOf(downPicked)}` : "", upPicked.length ? `Up: ${namesOf(upPicked)}` : ""].filter(Boolean).join(". ")}
+          </b>
+          <small>
+            NHL roster {nhlCount} of {NHL_ROSTER_LIMIT}
+            {downPicked.length || upPicked.length ? `, ${after} after this move` : rosterFull && !overLimit ? ". Send someone down to call someone up" : ""}
+            {after > NHL_ROSTER_LIMIT && upPicked.length ? ". That's too many" : ""}
+          </small>
+        </div>
+        {downPicked.length || upPicked.length ? <button type="button" className="ctr-alt" disabled={busy} onClick={() => setPicked({})}>Clear</button> : null}
+        <button type="button" className="ctr-go" title={go.title} disabled={busy || go.off} onClick={go.run}>{busy ? "Moving..." : go.label}</button>
       </div>
-      {overLimit ? (
-        <p className="cl-banner is-error" role="alert">
-          The NHL roster is over 23. Call-ups, swaps, and waiver send-downs are locked. Send an exempt player down to get back under the limit.
-        </p>
-      ) : null}
-      <p className="cl-moves__meta">
-        Check players, then use the send-down, swap, or call-up icons. A swap needs the same number from each list. Waiver-eligible players stop for a warning, unless the roster is over 23, in which case those moves stay locked.
-      </p>
-      {column("NHL roster", nhl)}
-      {column("AHL roster", ahl)}
-      {!franchiseState?.roster_browser?.organizations?.length ? (
-        <p className="cl-empty">Pulling the NHL and AHL lists.</p>
-      ) : null}
+      {note ? <p className="ctr-note" role="status">{note}</p> : null}
+      {error ? <p className="ctr-note is-bad" role="alert">{error}</p> : null}
+      <div className="ctr-two">
+        {column("NHL", "\"Needs waivers\" means another club can claim him on the way down.", nhl, "nhl")}
+        {column("AHL", "Click a player to call him up.", ahl, "ahl")}
+      </div>
+      {!franchiseState?.roster_browser?.organizations?.length ? <p className="ctr-none">Loading the rosters...</p> : null}
     </div>
   );
 }
 
 export default function CapLedger() {
   const [plotPid, setPlotPid] = useState("");
+  const [hearing, setHearing] = useState("");
   const [plotMode, setPlotMode] = useState("");
   const {
     franchiseState,
@@ -1291,6 +1294,9 @@ export default function CapLedger() {
         : capLedgerTab === "cap"
           ? "cap"
           : capLedgerTab || "ledger";
+  // RFA offers only exist in the summer. The rest of the year the tab stays away.
+  const rfaCount = safeArray(data?.rfa_rights).length + safeArray(data?.offer_sheet_targets).length + safeArray(data?.pending_offer_sheets).length;
+  const view = tab === "rfa" && data && !rfaCount ? "upcoming" : tab;
 
   const loadData = useCallback(async (opts = {}) => {
     const silent = Boolean(opts.silent);
@@ -1338,6 +1344,16 @@ export default function CapLedger() {
   const snap = getCapSnap(data || {});
   const team = data?.team || franchiseState?.team || {};
   const seasonLabel = data?.season ? String(data.season) : "";
+  const orgTeamId = data?.team_id || team?.id || franchiseState?.team?.id || franchiseState?.user_team_id;
+  const rosterById = useMemo(() => {
+    const org = resolveUserOrganization(franchiseState, orgTeamId);
+    return new Map(["nhl", "ahl", "echl"].flatMap((key) => safeArray(org?.[key]).map((p) => [playerKey(p), p])));
+  }, [franchiseState, orgTeamId]);
+  const hasRosters = Boolean(franchiseState?.roster_browser?.organizations?.length);
+  useEffect(() => {
+    if (hasRosters) return;
+    hydrateFranchiseHeavyState?.({ includeRosterBrowser: true, includeDraftClassRankings: false, includeDraftClassHud: false, forceRosterBrowser: true });
+  }, [hasRosters, hydrateFranchiseHeavyState]);
 
   useEffect(() => {
     if (!selected && !negotiateRow) return;
@@ -1351,16 +1367,30 @@ export default function CapLedger() {
     [franchiseState, snap, data?.team_id, team?.id],
   );
 
-  const boardSummary = useMemo(() => {
+  // RFA rights (qualified or not) are still your players, so they sit with the signed deals.
+  const entries = useMemo(() => {
     const signed = safeArray(data?.contracts);
-    const seen = new Set(signed.map((r) => String(r.player_id || r.id || "")));
-    const list = [...signed, ...safeArray(data?.rfa_rights).filter((r) => !seen.has(String(r.player_id || r.id || "")))];
-    return {
-      expiring: list.filter(isExpiringRow).length,
-      rfa: list.filter((r) => String(r.expiry_status || "").toUpperCase().includes("RFA")).length,
-      clause: list.filter((r) => clauseOf(r)).length,
-    };
-  }, [data?.contracts, data?.rfa_rights]);
+    const seen = new Set(signed.map(playerKey));
+    return [...signed, ...safeArray(data?.rfa_rights).filter((r) => !seen.has(playerKey(r)))].map((row) => ({ row, deal: dealOf(row, rosterById) }));
+  }, [data?.contracts, data?.rfa_rights, rosterById]);
+  const startYear = useMemo(() => {
+    const votes = {};
+    entries.forEach(({ row, deal }) => {
+      const year = safeNum(row.expiry_year ?? row.expiryYear) - deal.left;
+      if (deal.left > 0 && year > 2000) votes[year] = (votes[year] || 0) + 1;
+    });
+    const best = Object.entries(votes).sort((a, b) => b[1] - a[1])[0];
+    return best ? Number(best[0]) : parseInt(seasonLabel, 10) || new Date().getFullYear();
+  }, [entries, seasonLabel]);
+  const committed = useMemo(
+    () => Array.from({ length: YEARS_SHOWN }, (_, i) => entries
+      .filter(({ deal }) => deal.level === "NHL")
+      .reduce((sum, { deal }) => sum + (i < deal.left ? (i === 0 && deal.onIr ? 0 : deal.charge) : i < deal.left + deal.extYears ? deal.extHit : 0), 0)),
+    [entries],
+  );
+  const ceiling = safeNum(snap.upper_limit_m);
+  const pickedId = selected ? playerKey(selected) : "";
+  const pickedEntry = entries.find((e) => playerKey(e.row) === pickedId) || (selected ? { row: selected, deal: dealOf(selected, rosterById) } : null);
 
   const handleAction = async (action, row) => {
     const pid = row.player_id || row.id;
@@ -1369,12 +1399,23 @@ export default function CapLedger() {
       setError("Missing player id");
       return;
     }
+    if (action === "arbitration-settle") {
+      setHearing(String(pid));
+      return;
+    }
     if (action === "cap-plot" || action === "cap-frame") {
       setPlotMode(action === "cap-frame" ? "frame" : "");
       setPlotPid(String(pid));
       return;
     }
 
+    if (action === "buyout" || action === "release-rights" || action === "waive") {
+      const sure = await gameConfirm(`${row.name || "Player"}: ${actionHint(action, row) || "This can't be undone."}`, {
+        title: action === "buyout" ? "Buy him out?" : action === "waive" ? "Put him on waivers?" : "Let him go?",
+        confirmLabel: action === "buyout" ? "Buy him out" : action === "waive" ? "Waive him" : "Let him go",
+      });
+      if (!sure) return;
+    }
     setBusy(true);
     setError("");
 
@@ -1401,8 +1442,6 @@ export default function CapLedger() {
           ...base,
           player_ask_m: safeNum(row.player_ask_m || row.requested_cap_hit || row.qualifying_offer_aav_m, 1) * 1.15,
         });
-      } else if (action === "arbitration-settle") {
-        result = await settleArbitration(base);
       } else if (action === "match-offer-sheet") {
         result = await matchOfferSheet(base);
       } else if (action === "decline-offer-sheet") {
@@ -1476,6 +1515,7 @@ export default function CapLedger() {
   };
 
 
+  const [clubFile, setClubFile] = useState("");
   const selectTab = (id) => {
     setSelected(null);
     setCapLedgerTab(id);
@@ -1487,90 +1527,106 @@ export default function CapLedger() {
     }
   };
 
+  const tabs = TABS.filter((t) => t.id !== "rfa" || rfaCount).map((t) => (t.id === "rfa" ? { ...t, count: rfaCount } : t));
+
   return (
-    <div className="game-screen cap-ledger-screen cap-office-screen cl-screen">
-      {plotPid ? (
-        <CapPlotRoom
-          key={`${plotPid}:${plotMode}`}
-          playerId={plotPid}
-          mode={plotMode}
-          onClose={() => setPlotPid("")}
-          onDone={() => {
-            if (typeof refreshFranchise === "function") refreshFranchise();
-          }}
-        />
-      ) : null}
-      <OfficeTopBar
-        team={team}
-        snap={snap}
-        slotSummary={slotSummary}
-        teamLogo={teamLogo}
-        onBack={handleBack}
-      />
+    <>
+    <div className="ctr-root">
+      <header className="ctr-top">
+        <button type="button" className="ctr-hub" onClick={handleBack}>◀ Hub</button>
+        <h1>Contracts</h1>
+        <nav aria-label="Contract pages">
+          {tabs.map((t) => (
+            <button key={t.id} type="button" className={view === t.id ? "is-on" : ""} aria-current={view === t.id ? "page" : undefined} onClick={() => selectTab(t.id)}>
+              {t.label}{t.count ? <i>{t.count}</i> : null}
+            </button>
+          ))}
+        </nav>
+      </header>
 
-      {pendingPromiseNav?.screen === "cap_ledger" ? (
-        <p className="cl-banner is-promise">
-          {pendingPromiseNav.label || "The contract talk is waiting on this desk."}
-          <button type="button" onClick={() => setPendingPromiseNav?.(null)}>Dismiss</button>
-        </p>
-      ) : null}
+      <main className="ctr-page">
+        {pendingPromiseNav?.screen === "cap_ledger" ? (
+          <p className="ctr-note">{pendingPromiseNav.label || "You promised someone a contract talk."}<button type="button" onClick={() => setPendingPromiseNav?.(null)}>Got it</button></p>
+        ) : null}
+        {note ? <p className="ctr-note" role="status">{note}<button type="button" onClick={() => setNote("")}>Got it</button></p> : null}
+        {error ? <p className="ctr-note is-bad" role="alert">{error}<button type="button" onClick={() => setError("")}>Got it</button></p> : null}
 
-      {note ? (
-        <p className="cl-banner is-note" role="status">
-          {note}
-          <button type="button" onClick={() => setNote("")} aria-label="Dismiss">×</button>
-        </p>
-      ) : null}
+        {data && view !== "clubs" ? <CapStrip snap={snap} team={team} entries={entries} slots={slotSummary} teamLogo={teamLogo} /> : null}
+        {loading && !data ? <p className="ctr-none">Loading contracts...</p> : null}
 
-      {error ? (
-        <p className="cl-banner is-error" role="alert">
-          {error}
-          <button type="button" onClick={() => setError("")} aria-label="Dismiss">×</button>
-        </p>
-      ) : null}
+        {data && view === "ledger" ? (
+          <div className="ctr-split">
+            <LedgerTab entries={entries} committed={committed} startYear={startYear} ceiling={ceiling} pickedId={pickedId} onPick={(row) => { setSelected(row); setNegotiateRow(null); }} />
+            {pickedEntry ? (
+                <ContractActionPanel
+                  row={pickedEntry.row}
+                  deal={pickedEntry.deal}
+                  startYear={startYear}
+                  ceiling={ceiling}
+                  onClose={() => setSelected(null)}
+                  onAction={handleAction}
+                  busy={busy}
+                  onOpenNegotiate={setNegotiateRow}
+                  onRosterMoved={() => loadData()}
+                />
+            ) : <ContractToDo entries={entries} onPick={setSelected} />}
+          </div>
+        ) : null}
+        {data && view === "clubs" ? (
+          <>
+            <LeagueContracts rev={franchiseState?.stats_revision} onOpen={setClubFile} />
+            {clubFile ? (
+              <React.Suspense fallback={null}>
+                <AnyPlayerDossierLazy playerId={clubFile} seed={null} franchiseState={franchiseState} onClose={() => setClubFile("")} />
+              </React.Suspense>
+            ) : null}
+          </>
+        ) : null}
+        {data && view === "upcoming" ? (
+          <UpcomingFreeAgentsTab key={tab} franchiseState={franchiseState} statsRevision={franchiseState?.stats_revision} startRights={tab === "rfa" ? "rfa" : "all"} />
+        ) : null}
+        {data && view === "assignments" ? (
+          <AssignmentDesk
+            franchiseState={franchiseState}
+            teamId={orgTeamId}
+            setFranchiseState={setFranchiseState}
+            hydrateFranchiseHeavyState={hydrateFranchiseHeavyState}
+            onMoved={() => loadData({ silent: true })}
+          />
+        ) : null}
+        {data && view === "rfa" ? (
+          <div className={pickedEntry && !pickedEntry.row.rights_team_id ? "ctr-split" : ""}>
+            <RfaSheetsTab data={data} onSelect={setSelected} selectedId={selected?.player_id || selected?.id} sheetDraft={sheetDraft} setSheetDraft={setSheetDraft} onFileSheet={handleFileOfferSheet} onResolveSheet={handleResolveSheet} busy={busy} />
+            {pickedEntry && !pickedEntry.row.rights_team_id ? (
+                <ContractActionPanel
+                  row={pickedEntry.row}
+                  deal={pickedEntry.deal}
+                  startYear={startYear}
+                  ceiling={ceiling}
+                  onClose={() => setSelected(null)}
+                  onAction={handleAction}
+                  busy={busy}
+                  onOpenNegotiate={setNegotiateRow}
+                  onRosterMoved={() => loadData()}
+                />
+            ) : null}
+          </div>
+        ) : null}
+        {data && view === "cap" ? <CapTab snap={snap} entries={entries} committed={committed} startYear={startYear} /> : null}
+      </main>
+    </div>
 
-      <nav className="cl-tabs" aria-label="Contract office sections">
-        {TABS.map((t) => (
-          <button
-            key={t.id}
-            type="button"
-            className={tab === t.id ? "is-active" : ""}
-            aria-current={tab === t.id ? "page" : undefined}
-            onClick={() => selectTab(t.id)}
-          >
-            {t.label}
-          </button>
-        ))}
-        {/* Free agency is its own screen (the wire); say so instead of posing as a tab. */}
-        <button
-          type="button"
-          className="cl-tabs__link"
-          onClick={() => typeof setScreen === "function" && setScreen(SCREENS.FREE_AGENCY)}
-        >
-          Free agency wire →
-        </button>
-      </nav>
-
-      {loading && !negotiateRow ? (
-        <p className="cl-empty">Loading contracts…</p>
-      ) : null}
-
-      {data && (!loading || negotiateRow) ? (
-        <main className="cl-main">
-          {tab === "ledger" ? (
-            <div className="cl-split">
-              <LedgerTab
-                data={data}
-                onSelect={(row) => {
-                  setSelected(row);
-                  setNegotiateRow(null);
-                }}
-                selectedId={selected?.player_id || selected?.id}
-              />
-              {negotiateRow ? (
+    {/* Talks and the plot room keep their own look, so they sit outside .ctr-root. */}
+    {hearing ? <ArbitrationRoom playerId={hearing} onClose={() => { setHearing(""); loadData(); }} onDone={() => { setHearing(""); setSelected(null); loadData(); refreshFranchise?.(); }} /> : null}
+    {plotPid || negotiateRow ? (
+      <div className="game-screen cap-ledger-screen cap-office-screen cl-screen ctr-host">
+        {plotPid ? (
+          <CapPlotRoom key={`${plotPid}:${plotMode}`} playerId={plotPid} mode={plotMode} onClose={() => setPlotPid("")} onDone={() => refreshFranchise?.()} />
+        ) : null}
+        {negotiateRow ? (
                 <NegotiationRoom
                   kicker={`Extension · ${seasonLabel || "Contracts"}`}
-                  title={`Contract talks · ${String(negotiateRow.name || "Player")}`}
+                  title="Contract talks"
                   onClose={() => !busy && closeNegotiation()}
                 >
                   <CapContractNegotiation
@@ -1639,59 +1695,9 @@ export default function CapLedger() {
                     }}
                   />
                 </NegotiationRoom>
-              ) : null}
-              <ContractActionPanel
-                row={selected}
-                onClose={() => setSelected(null)}
-                onAction={handleAction}
-                busy={busy}
-                onOpenNegotiate={setNegotiateRow}
-                onRosterMoved={() => loadData()}
-                summary={boardSummary}
-              />
-            </div>
-          ) : null}
-
-          {tab === "assignments" ? (
-            <AssignmentDesk
-              franchiseState={franchiseState}
-              teamId={data?.team_id || team?.id || franchiseState?.team?.id || franchiseState?.user_team_id}
-              setFranchiseState={setFranchiseState}
-              hydrateFranchiseHeavyState={hydrateFranchiseHeavyState}
-              onMoved={() => loadData({ silent: true })}
-            />
-          ) : null}
-
-          {tab === "rfa" ? (
-            <div className="cl-split">
-              <RfaSheetsTab
-                data={data}
-                onSelect={setSelected}
-                selectedId={selected?.player_id || selected?.id}
-                sheetDraft={sheetDraft}
-                setSheetDraft={setSheetDraft}
-                onFileSheet={handleFileOfferSheet}
-                onResolveSheet={handleResolveSheet}
-                busy={busy}
-              />
-              <ContractActionPanel
-                row={selected && !selected.rights_team_id ? selected : null}
-                onClose={() => setSelected(null)}
-                onAction={handleAction}
-                busy={busy}
-                onRosterMoved={() => loadData()}
-              />
-            </div>
-          ) : null}
-
-          {tab === "cap" ? (
-            <>
-              <CapTab data={data} slotSummary={slotSummary} />
-              <CapGrowthPanel />
-            </>
-          ) : null}
-        </main>
-      ) : null}
-    </div>
+        ) : null}
+      </div>
+    ) : null}
+    </>
   );
 }

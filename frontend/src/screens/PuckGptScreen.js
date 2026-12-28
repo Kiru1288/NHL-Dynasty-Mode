@@ -104,7 +104,7 @@ function ResultTable({ table, onOpenPlayer }) {
     <div className="pg2-table-wrap">
       <table className="pg2-table">
         <thead>
-          <tr>{(table.cols || []).map((c) => <th key={c}>{c}</th>)}</tr>
+          <tr>{(table.cols || []).map((c, ci) => <th key={`${c}-${ci}`}>{c}</th>)}</tr>
         </thead>
         <tbody>
           {table.rows.map((row, i) => {
@@ -190,6 +190,7 @@ function Turn({ turn, onAsk, onOpenPlayer, model }) {
   const showInstant = instant && (confident || classicOnly);
   const aiTable = aiRes?.table && !(showInstant && instant?.table) ? aiRes.table : null;
   const followups = (aiRes?.followups?.length ? aiRes.followups : (fallback || instant)?.followups) || [];
+  const nextUp = [...new Set(followups)].slice(0, 4);
 
   return (
     <article className={`pg2-turn is-${stage}`}>
@@ -250,7 +251,7 @@ function Turn({ turn, onAsk, onOpenPlayer, model }) {
       {!live && followups.length ? (
         <div className="pg2-chips pg2-follow">
           <span>Next up:</span>
-          {followups.slice(0, 4).map((f) => <button key={f} type="button" className="pg2-chip" onClick={() => onAsk(f)}>{f}</button>)}
+          {nextUp.map((f) => <button key={f} type="button" className="pg2-chip" onClick={() => onAsk(f)}>{f}</button>)}
         </div>
       ) : null}
     </article>
@@ -274,6 +275,9 @@ function ModelSwitch({ llm, onStatus }) {
         warmPuckGpt().catch(() => {});
       }
       onStatus(st);
+    } catch {
+      // The server was too busy to answer: show what is really set instead of failing silently.
+      await getPuckGptLlmStatus().then(onStatus).catch(() => {});
     } finally {
       setBusy("");
     }
@@ -385,6 +389,7 @@ export default function PuckGptScreen() {
   }, []);
 
   useEffect(() => {
+    if (!turns.length) return;
     endRef.current?.scrollIntoView?.({ behavior: "smooth", block: "end" });
   }, [turns]);
 
@@ -485,7 +490,7 @@ export default function PuckGptScreen() {
             <>
               <h4>Replay</h4>
               <div className="pg2-recent">
-                {recent.map((t) => <button key={t.id} type="button" disabled={busy} onClick={() => ask(t.query)}>↻ {t.query}</button>)}
+                {recent.map((t) => <button key={`${t.id}-${t.query}`} type="button" disabled={busy} onClick={() => ask(t.query)}>↻ {t.query}</button>)}
               </div>
             </>
           ) : null}

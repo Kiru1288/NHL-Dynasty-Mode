@@ -5,6 +5,7 @@ CPU-CPU trade proposer — routes ambient trades through the full trade engine.
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any, Dict, List, Optional, Tuple
 
 from app.sim_engine.trades.trade_asset import team_id_of
@@ -62,6 +63,21 @@ CPU_SEASON_MOTIVE_CAPS_EARLY = {
     "seller_futures": 3,
     "tank_selloff": 2,
 }
+
+# Bigger packages (see multi_piece.py). A share of ordinary deals is widened to 4-6 pieces;
+# a few times a season one built around a real difference-maker becomes a 7-11 piece blockbuster.
+CPU_MULTI_PIECE_SHARE = 0.22
+CPU_MULTI_PIECE_MOTIVES = (
+    "hockey_swap", "surplus_sale", "upgrade_buy", "star_acquisition", "all_in_push", "panic_buy",
+    "seller_futures", "tank_selloff", "late_selloff", "rental_purchase",
+)
+CPU_BLOCKBUSTERS_PER_SEASON = 1  # some years none: a franchise-changing deal is rare
+CPU_BLOCKBUSTER_CHANCE = 0.004  # per market pass
+CPU_BLOCKBUSTER_CHANCE_DEADLINE = 0.05
+CPU_BLOCKBUSTER_CHANCE_SUMMER = 0.08
+#: A player this good only moves when his club has a reason to lose him (see _star_move_makes_sense).
+CPU_STAR_OVR = 88.0
+CPU_BLOCKBUSTER_MIN_VALUE = 150.0
 
 # Motives produced by the needs matcher (+ demand path).
 PACKAGE_MOTIVES = (
@@ -196,15 +212,11 @@ def _is_rental(player: Any) -> bool:
             years = max(years, _safe_int(_cfield(obj, key, 0), 0))
     if years > 1:
         return False
-    for obj in (player, c):
-        if obj is None:
-            continue
-        for key in ("expiry_status", "ufa_rfa_status", "rights_status", "rights"):
-            val = str(_cfield(obj, key, "") or "").strip().upper()
-            if val == "UFA":
-                return True
-    age = _player_age(player)
-    return years <= 1 and age >= 28
+    # One rule for who walks July 1: read raw, the label called every kid on his last year a
+    # rental, and a losing club could sell a 24-year-old 88 at the deadline as an expiring deal.
+    from app.sim_engine.trades.trade_value import _expiry_status
+
+    return _expiry_status(player) == "UFA"
 
 
 def _seller_must_protect(player: Any, *, window: str, deadline: float) -> bool:
@@ -287,6 +299,27 @@ def _needs_fit_score(team: Any, player: Any, *, selling: bool) -> float:
     return score
 
 
+def _fill_partial_clause_lists(league: Any) -> int:
+    """Give every man with a partial no-trade clause his list of clubs before the CPU market runs.
+
+    Only the user's trade screens filled it. For CPU clubs an empty list read as a full no-trade
+    clause: 218 of 219 such players were untouchable to them and open to the user.
+    """
+    try:
+        from services.trade_demand_engine import seed_mntc_destinations  # noqa: WPS433
+    except ImportError:
+        return 0  # the engine running without the backend
+    from app.sim_engine.trades.trade_rules import _clause_summary
+
+    n = 0
+    for team in list(getattr(league, "teams", None) or []):
+        for p in list(getattr(team, "roster", None) or []) + list(getattr(team, "ahl_roster", None) or []):
+            clause = _clause_summary(p)
+            if clause.get("mntc", 0) > 0 and not clause.get("nmc") and not clause.get("approved_destinations"):
+                n += bool(seed_mntc_destinations(p, league))
+    return n
+
+
 def _tradeable_player(player: Any, acquiring_team_id: str, *, ctx: Optional[Dict[str, Any]] = None) -> bool:
     from app.sim_engine.trades.trade_rules import _clause_summary, _player_recently_acquired
 
@@ -324,6 +357,168 @@ def _tradeable_player(player: Any, acquiring_team_id: str, *, ctx: Optional[Dict
                 if sum(1 for s in seasons if sy - int(s) <= 1) >= CPU_PLAYER_TRADES_2_SEASONS:
                     return False
     return True
+
+
+def _star_move_makes_sense(plan: Any) -> bool:
+    """Does each club have a hockey reason to do this, or is it activity for its own sake?
+
+    * A club that is winning keeps its stars, unless he walks for nothing this summer.
+    * A club that is rebuilding does not spend on a veteran.
+    * Nobody deals a star under 26 who is signed past this season.
+    """
+    player = plan.target
+    if _player_ovr(player) < CPU_STAR_OVR or plan.motive in ("demand_resolution", "locker_room"):
+        return True
+    seller, buyer = _team_window(plan.seller), _team_window(plan.buyer)
+    age, walking = _player_age(player), _is_rental(player)
+    if seller in ("contender", "contend", "win_now") and not walking:
+        return False
+    if _playoff_odds(plan.seller) >= 0.55 and not walking:
+        return False
+    if buyer in ("rebuild", "declining") and age >= 27:
+        return False
+    return walking or age >= 26
+
+
+def cpu_trade_veto(
+    package: Dict[str, Any], team_by_id: Dict[str, Any], *, motive: str = "", offseason: bool = False, skip_team_id: str = "",
+) -> str:
+    """Last look at a CPU deal: is there a club here that no real GM would be running?
+
+    The value model prices each asset; this asks what the club has left afterwards.
+    Returns the reason to walk away, or "" when the deal makes hockey sense.
+    """
+    from app.sim_engine.trades.needs_matcher import is_rental
+    from app.sim_engine.trades.trade_asset import find_player_in_organization
+
+    # A club moving a man who wants out takes what it can get; the club buying him
+    # still has to have a use for him.
+    forced = motive in ("demand_resolution", "locker_room")
+    ins: Dict[str, List[Any]] = {str(t): [] for t in package}
+    outs: Dict[str, List[Any]] = {str(t): [] for t in package}
+    first_out: Dict[str, bool] = {}
+    for acq, assets in package.items():
+        for a in assets or []:
+            src = str(a.get("team") or a.get("source_team_id") or "")
+            if str(a.get("type") or "") == "pick":
+                rnd = _safe_int(a.get("round"), 0) or _safe_int(re.sub(r".*(?:round|_r|-r)(\d).*", r"\1", str(a.get("id") or "").lower()), 0)
+                if rnd == 1:
+                    first_out[src] = True
+                continue
+            p = find_player_in_organization(team_by_id.get(src), str(a.get("id") or ""))[0]
+            if p is not None:
+                ins.setdefault(str(acq), []).append(p)
+                outs.setdefault(src, []).append(p)
+    for tid in ins:
+        if skip_team_id and tid == str(skip_team_id):
+            continue  # the user runs his own club
+        team = team_by_id.get(tid)
+        got, sent = ins.get(tid) or [], outs.get(tid) or []
+        window, odds = _team_window(team), _playoff_odds(team)
+        nhl = list(getattr(team, "roster", None) or [])
+        # -- goalies: never sell the starter with nobody behind him, never stack three
+        g_in = [p for p in got if _player_pos_bucket(p) == "goalie"]
+        g_out = [p for p in sent if _player_pos_bucket(p) == "goalie"]
+        if g_in or g_out:
+            before = sorted((_player_ovr(p) for p in nhl if _player_pos_bucket(p) == "goalie"), reverse=True)
+            org = [p for p in nhl + list(getattr(team, "ahl_roster", None) or []) if _player_pos_bucket(p) == "goalie"]
+            left = sorted((_player_ovr(p) for p in [q for q in org if not any(q is o for o in g_out)] + g_in), reverse=True)
+            if not forced and g_out and before and max(_player_ovr(p) for p in g_out) >= before[0] - 0.5:
+                if not left or (left[0] < before[0] - 4.0 and window != "rebuild") or left[0] < 78.0:
+                    return "sells its starter with no replacement"
+            if g_in and not g_out and len([o for o in before if o >= 80.0]) >= 2 and max(_player_ovr(p) for p in g_in) >= 78.0:
+                return "already has two NHL goalies"
+        if forced:
+            continue
+        # -- age and direction
+        young_out = [p for p in sent if _player_age(p) <= 22 and _player_potential_ovr(p) >= 84.0]
+        old_in = [p for p in got if _player_age(p) >= (30 if window == "rebuild" else 33)]
+        best_in = max(got, key=_player_ovr, default=None)
+        if old_in and best_in is not None and any(best_in is p for p in old_in) and (young_out or first_out.get(tid)):
+            if window == "rebuild":
+                return "rebuilding club buys an older player with its future"
+            if window != "contender" and (is_rental(best_in) or _player_age(best_in) >= 35):
+                return "club on the bubble spends its future on a short-term veteran"
+        # -- a 1st or a top prospect has to bring back somebody who matters
+        if (young_out or first_out.get(tid)) and got:
+            ceiling = max(max(_player_ovr(p), _player_potential_ovr(p) if _player_age(p) <= 24 else 0.0) for p in got)
+            if ceiling < 84.0:
+                return "spends its future on a depth player"
+        if any(_player_age(p) <= 21 and _player_potential_ovr(p) >= 88.0 for p in sent):
+            if not any(_player_ovr(p) >= 86.0 or (_player_age(p) <= 23 and _player_potential_ovr(p) >= 88.0) for p in got):
+                return "sells a franchise prospect without getting a star"
+        # -- the face of the franchise goes only for his equal, close to his own age
+        for p in sent:
+            ceiling = max(_player_ovr(p), _player_potential_ovr(p))
+            if _player_age(p) > 23 or ceiling < 94.0 or _player_ovr(p) < 84.0:
+                continue
+            if not any(_player_age(q) <= 27 and _player_ovr(q) >= _player_ovr(p) - 1.0
+                       and max(_player_ovr(q), _player_potential_ovr(q)) >= ceiling - 3.0 for q in got):
+                return "sells the face of the franchise"
+        # -- ten years of a good young player for two or three of an old one
+        core_out = [p for p in sent if _player_age(p) <= 25 and max(_player_ovr(p), _player_potential_ovr(p)) >= 86.0 and _player_ovr(p) >= 82.0]
+        gems = [p for p in sent if _player_age(p) <= 22 and _player_potential_ovr(p) >= 92.0]
+        if gems and best_in is not None and _player_age(best_in) >= 33 and not any(
+            _player_age(q) <= 24 and _player_potential_ovr(q) >= 90.0 for q in got
+        ):
+            return "trades its young core for a player near the end"
+        if core_out and best_in is not None and _player_age(best_in) >= 33:
+            top = max(core_out, key=_player_ovr)
+            heir = any(_player_age(q) <= 27 and max(_player_ovr(q), _player_potential_ovr(q)) >= max(_player_ovr(top), _player_potential_ovr(top)) - 3.0 for q in got)
+            if not heir and (window != "contender" or _player_ovr(best_in) < _player_ovr(top) + 6.0):
+                return "trades its young core for a player near the end"
+        # -- a club headed for the playoffs doesn't make itself worse in season
+        if not offseason and (odds >= 0.70 or (window == "contender" and odds >= 0.50)) and sent:
+            best_out = max(sent, key=_player_ovr)
+            bucket = _player_pos_bucket(best_out)
+            better = sum(1 for p in nhl if p is not best_out and _player_pos_bucket(p) == bucket and _player_ovr(p) > _player_ovr(best_out))
+            regular = better < {"goalie": 1, "defense": 4}.get(bucket, 9)
+            if _player_ovr(best_out) >= 80.0 and regular and any(best_out is p for p in nhl):
+                if best_in is None or _player_ovr(best_in) < _player_ovr(best_out) - 3.0:
+                    return "playoff club sells a key player for futures"
+    return ""
+
+
+FLOOR_SLACK_M = 3.0  # the weekly floor pass closes a small gap; it can't close a fire sale
+FLOOR_SLACK_RENTALS_M = 8.0
+
+
+def _drops_under_floor(package: Dict[str, Any], team_by_id: Dict[str, Any], league: Any, *, skip_team_id: str = "") -> bool:
+    """Does selling here leave a club well short of the salary floor?
+
+    Rentals get more rope (a losing club sells expiring deals at the deadline), not endless
+    rope: one club sold itself $17M under.
+    """
+    from app.sim_engine.economy.cap_engine import calculate_team_cap_snapshot, player_cap_hit_millions
+    from app.sim_engine.trades.needs_matcher import is_rental
+    from app.sim_engine.trades.trade_asset import find_player_in_organization
+
+    change: Dict[str, float] = {}
+    with_rentals: Dict[str, float] = {}
+    for acq, assets in package.items():
+        for a in assets or []:
+            if str(a.get("type") or "") == "pick":
+                continue
+            src = str(a.get("team") or a.get("source_team_id") or "")
+            p = find_player_in_organization(team_by_id.get(src), str(a.get("id") or ""))[0]
+            if p is None:
+                continue
+            hit = float(player_cap_hit_millions(p) or 0.0)
+            with_rentals[src] = with_rentals.get(src, 0.0) - hit
+            with_rentals[str(acq)] = with_rentals.get(str(acq), 0.0) + hit
+            if not is_rental(p):
+                change[src] = change.get(src, 0.0) - hit
+            change[str(acq)] = change.get(str(acq), 0.0) + hit
+    for tid, total in with_rentals.items():
+        moved = change.get(tid, 0.0)
+        if min(moved, total) < -0.5 and tid != str(skip_team_id or "") and team_by_id.get(tid) is not None:
+            room = float(calculate_team_cap_snapshot(team_by_id[tid], league).get("floorSpace") or 0.0)
+            if (moved < -0.5 and room + moved < -FLOOR_SLACK_M) or (
+                # (a club $25M+ short has no real payroll on file: nothing to protect)
+                total < -0.5 and room > -25.0 and room + total < -FLOOR_SLACK_RENTALS_M
+            ):
+                return True
+    return False
 
 
 def build_team_by_id(league: Any) -> Dict[str, Any]:
@@ -765,6 +960,24 @@ def _build_package(
     return {bid: buyer_payload, sid: seller_payload}
 
 
+def _bundle_package(
+    seller: Any, buyer: Any, bundle: Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]
+) -> Dict[str, List[Dict[str, Any]]]:
+    sid, bid = team_id_of(seller), team_id_of(buyer)
+
+    def rows(side: List[Dict[str, Any]], tid: str) -> List[Dict[str, Any]]:
+        return [{"type": "pick" if a["kind"] == "pick" else "player", "id": a["id"], "team": tid} for a in side]
+
+    return {bid: rows(bundle[0], sid), sid: rows(bundle[1], bid)}
+
+
+def _bundle_label(asset: Dict[str, Any]) -> str:
+    obj = asset["obj"]
+    if asset["kind"] == "pick":
+        return f"{obj.get('year')} Round {obj.get('round')}"
+    return str(getattr(obj, "name", None) or getattr(getattr(obj, "identity", None), "name", None) or "Player")
+
+
 _REASON_COPY = {
     "TOP_SIX_SCORING_NEED": "Added top-six scoring for the playoff push.",
     "MIDDLE_SIX_SCORING_NEED": "Added middle-six scoring depth.",
@@ -1076,6 +1289,10 @@ def propose_and_execute_cpu_trades(
         draft_year=draft_year,
     )
     ctx["cpu_ambient_trade"] = True
+    try:
+        _fill_partial_clause_lists(league)
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
     if offseason:
         ctx["deadline_phase"] = 0.0
         ctx["days_to_deadline"] = 99
@@ -1148,6 +1365,7 @@ def propose_and_execute_cpu_trades(
         # Per-buyer panic budget is per season; it was never reset, so after a few
         # seasons no club could ever go all-in again.
         partner_memory["season_panic_buys"] = {}
+        partner_memory["season_blockbusters"] = 0
         partner_memory["counts_season"] = _season_key
     season_pair_counts = partner_memory.get("season_pair_counts")
     if not isinstance(season_pair_counts, dict):
@@ -1234,8 +1452,13 @@ def propose_and_execute_cpu_trades(
         attempt_gap_max: float,
         min_interest: float,
         extra: Optional[Dict[str, Any]] = None,
+        bundle: Optional[Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]] = None,
     ) -> bool:
-        """Evaluate → execute → classify → record. Returns True when the trade executed."""
+        """Evaluate → execute → classify → record. Returns True when the trade executed.
+
+        ``bundle`` is a complete (seller sends, buyer sends) multi-piece package. It is
+        already balanced for rosters and cap, so no filler, ballast or retention is added.
+        """
         sid = team_id_of(seller)
         bid = team_id_of(buyer)
         pair_key = tuple(sorted((sid, bid)))
@@ -1244,88 +1467,97 @@ def propose_and_execute_cpu_trades(
         seller_window = _team_window(seller)
         buyer_window = _team_window(buyer)
         sold_ovr = _player_ovr(s_offer)
-        buyer_assets: List[Any] = [] if pick_only else [b_return]
-        b_return_2 = (extra or {}).get("return_player_2")
-        if extra is not None and "return_player_2" in extra:
-            # History rows are serialised — keep the id, not the object.
-            extra = dict(extra)
-            extra["return_player_2"] = _player_id(b_return_2) if b_return_2 is not None else ""
-        if b_return_2 is not None and not pick_only:
-            buyer_assets.append(b_return_2)  # 2-for-1 (C4)
         filler = None
-        if b_return_2 is None:
-            filler = _roster_filler(
-                seller, buyer, s_offer, None if pick_only else b_return, ctx=ctx, exclude=used_players,
-            )
-        if filler is not None:
-            buyer_assets.append(filler)
-        # Deadline deals routinely need the seller to retain salary to fit the buyer's cap,
-        # and when that's not enough, salary goes back the other way.
-        buyer_nhl_ids = {_player_id(p) for p in list(getattr(buyer, "roster", None) or [])}
-        outgoing_nhl = [a for a in buyer_assets if a is not None and _player_id(a) in buyer_nhl_ids]
-        retain = _retention_to_fit_cap(buyer, s_offer, outgoing_nhl, league=league, ctx=ctx)
-        if retain is None:
-            taken = {_player_id(a) for a in buyer_assets if a is not None} | set(used_players)
-            for ballast in _salary_ballast(buyer, taken, ctx=ctx, seller_id=team_id_of(seller)):
-                retain = _retention_to_fit_cap(buyer, s_offer, outgoing_nhl + [ballast], league=league, ctx=ctx)
-                if retain is not None:
-                    buyer_assets.append(ballast)
-                    if filler is None:
-                        filler = ballast  # counted/labelled with the deal
-                    break
-        if retain is None:
-            _funnel(motive, "cap_no_fit")
-            return False
-        planned_retain = float((extra or {}).get("planned_retention") or 0.0)
-        cap_retain = float(retain)
-        if planned_retain > retain:
-            retain = planned_retain  # seller retains on a rental to lift the return (C4)
-        if retain > 0 and _player_id(s_offer) not in {_player_id(p) for p in list(getattr(seller, "roster", None) or [])}:
-            retain = 0.0  # only NHL contracts carry retention
-        # Seller already at the roster max → the buyer sends its extra body to the AHL
-        # instead of shipping it to the seller.
-        from app.sim_engine.trades.trade_rules import ROSTER_MAX as _RMAX
-
         send_down = None
-        seller_nhl_ids = {_player_id(p) for p in list(getattr(seller, "roster", None) or [])}
-        to_seller = sum(1 for a in buyer_assets if a is not None and _player_id(a) in buyer_nhl_ids)
-        from_seller = 1 if _player_id(s_offer) in seller_nhl_ids else 0
-        # Sell-offs are futures deals: the buyer's extra body goes to its own AHL club
-        # rather than to a rebuilding seller that doesn't want a depth vet (C4).
-        from app.sim_engine.trades.needs_matcher import SELLOFF_MOTIVES as _SELLOFFS
-
-        if filler is not None and (
-            motive in _SELLOFFS or _active_count(seller, league) + to_seller - from_seller > _RMAX
-        ):
-            buyer_assets = [a for a in buyer_assets if a is not filler]
-            send_down, filler = filler, None
-        # Player coming back in a swap may not fit the SELLER's cap — the buyer retains.
-        return_retained: Dict[str, float] = {}
-        if b_return is not None and _player_id(b_return) in buyer_nhl_ids:
-            r2 = _retention_to_fit_cap(
-                seller, b_return, [s_offer] if from_seller else [], league=league, ctx=ctx,
-            )
-            if r2 is None:
-                _funnel(motive, "seller_cap_no_fit")
+        if bundle is not None:
+            retain = cap_retain = 0.0
+            package = _bundle_package(seller, buyer, bundle)
+        else:
+            buyer_assets: List[Any] = [] if pick_only else [b_return]
+            b_return_2 = (extra or {}).get("return_player_2")
+            if extra is not None and "return_player_2" in extra:
+                # History rows are serialised — keep the id, not the object.
+                extra = dict(extra)
+                extra["return_player_2"] = _player_id(b_return_2) if b_return_2 is not None else ""
+            if b_return_2 is not None and not pick_only:
+                buyer_assets.append(b_return_2)  # 2-for-1 (C4)
+            if b_return_2 is None:
+                filler = _roster_filler(
+                    seller, buyer, s_offer, None if pick_only else b_return, ctx=ctx, exclude=used_players,
+                )
+            if filler is not None:
+                buyer_assets.append(filler)
+            # Deadline deals routinely need the seller to retain salary to fit the buyer's cap,
+            # and when that's not enough, salary goes back the other way.
+            buyer_nhl_ids = {_player_id(p) for p in list(getattr(buyer, "roster", None) or [])}
+            outgoing_nhl = [a for a in buyer_assets if a is not None and _player_id(a) in buyer_nhl_ids]
+            retain = _retention_to_fit_cap(buyer, s_offer, outgoing_nhl, league=league, ctx=ctx)
+            if retain is None:
+                taken = {_player_id(a) for a in buyer_assets if a is not None} | set(used_players)
+                for ballast in _salary_ballast(buyer, taken, ctx=ctx, seller_id=team_id_of(seller)):
+                    retain = _retention_to_fit_cap(buyer, s_offer, outgoing_nhl + [ballast], league=league, ctx=ctx)
+                    if retain is not None:
+                        buyer_assets.append(ballast)
+                        if filler is None:
+                            filler = ballast  # counted/labelled with the deal
+                        break
+            if retain is None:
+                _funnel(motive, "cap_no_fit")
                 return False
-            if r2 > 0:
-                return_retained[_player_id(b_return)] = float(r2)
-        package = _build_package(
-            seller,
-            buyer,
-            s_offer,
-            buyer_assets,
-            return_retained=return_retained,
-            retained_pct=float(retain),
-            seller_pick=seller_pick,
-            buyer_pick=buyer_pick,
-            buyer_pick_2=buyer_pick_2,
-        )
-        if not package:
-            _funnel(motive, "empty_package")
-            return False
+            planned_retain = float((extra or {}).get("planned_retention") or 0.0)
+            cap_retain = float(retain)
+            if planned_retain > retain:
+                retain = planned_retain  # seller retains on a rental to lift the return (C4)
+            if retain > 0 and _player_id(s_offer) not in {_player_id(p) for p in list(getattr(seller, "roster", None) or [])}:
+                retain = 0.0  # only NHL contracts carry retention
+            # Seller already at the roster max → the buyer sends its extra body to the AHL
+            # instead of shipping it to the seller.
+            from app.sim_engine.trades.trade_rules import ROSTER_MAX as _RMAX
+
+            seller_nhl_ids = {_player_id(p) for p in list(getattr(seller, "roster", None) or [])}
+            to_seller = sum(1 for a in buyer_assets if a is not None and _player_id(a) in buyer_nhl_ids)
+            from_seller = 1 if _player_id(s_offer) in seller_nhl_ids else 0
+            # Sell-offs are futures deals: the buyer's extra body goes to its own AHL club
+            # rather than to a rebuilding seller that doesn't want a depth vet (C4).
+            from app.sim_engine.trades.needs_matcher import SELLOFF_MOTIVES as _SELLOFFS
+
+            if filler is not None and (
+                motive in _SELLOFFS or _active_count(seller, league) + to_seller - from_seller > _RMAX
+            ):
+                buyer_assets = [a for a in buyer_assets if a is not filler]
+                send_down, filler = filler, None
+            # Player coming back in a swap may not fit the SELLER's cap — the buyer retains.
+            return_retained: Dict[str, float] = {}
+            if b_return is not None and _player_id(b_return) in buyer_nhl_ids:
+                r2 = _retention_to_fit_cap(
+                    seller, b_return, [s_offer] if from_seller else [], league=league, ctx=ctx,
+                )
+                if r2 is None:
+                    _funnel(motive, "seller_cap_no_fit")
+                    return False
+                if r2 > 0:
+                    return_retained[_player_id(b_return)] = float(r2)
+            package = _build_package(
+                seller,
+                buyer,
+                s_offer,
+                buyer_assets,
+                return_retained=return_retained,
+                retained_pct=float(retain),
+                seller_pick=seller_pick,
+                buyer_pick=buyer_pick,
+                buyer_pick_2=buyer_pick_2,
+            )
+            if not package:
+                _funnel(motive, "empty_package")
+                return False
 
         def _eval_exec() -> Optional[Tuple[Dict[str, Any], float]]:
+            why_not = cpu_trade_veto(package, team_by_id, motive=str(motive or ""), offseason=bool(offseason))
+            if why_not:
+                _funnel(motive, "no_hockey_reason")
+                _funnel_reason(motive, [why_not])
+                return None
             try:
                 from app.sim_engine.trades.trade_evaluator import evaluate_trade_package
 
@@ -1360,6 +1592,21 @@ def propose_and_execute_cpu_trades(
                 gkey = f"gap_{int(gap // 10) * 10}s_{side}"
                 row = funnel_reasons.setdefault(str(motive), {})
                 row[gkey] = int(row.get(gkey, 0) or 0) + 1
+                return None
+            # The league-wide gap grows with the size of the deal; no single club should
+            # still hand over far more than it gets.
+            for t_id, row in (evaluation.get("value_breakdown") or {}).items():
+                sent_v = _safe_float((row or {}).get("outgoing_total"), 0.0)
+                lost = -_safe_float((row or {}).get("net"), 0.0)
+                share = 0.40 if motive in ("desperation", "demand_resolution", "locker_room") else 0.28
+                # sent_v <= 0: it trades one bad contract for a far worse one.
+                if lost > 15.0 and lost > share * max(0.0, sent_v):
+                    _funnel(motive, "fairness_gap")
+                    _funnel_reason(motive, ["one club gives up far more than it gets"])
+                    return None
+            if evaluation.get("accepted") and _drops_under_floor(package, team_by_id, league):
+                _funnel(motive, "cap_floor")
+                _funnel_reason(motive, ["a club would end up well under the salary floor"])
                 return None
             if not evaluation.get("accepted"):
                 _funnel(motive, "not_accepted")
@@ -1466,6 +1713,10 @@ def propose_and_execute_cpu_trades(
                 reason_text = str(extra["reason_text"])
             if motive in ("panic_buy", "tank_selloff") or float(extra.get("premium") or 0.0) >= 0.2:
                 importance = "major"
+        bundle_players = [
+            a["obj"] for side in (bundle or ()) for a in side if a["kind"] != "pick"
+        ]
+        used_players.update(_player_id(p) for p in bundle_players)
         used_players.add(_player_id(s_offer))
         if b_return is not None:
             used_players.add(_player_id(b_return))
@@ -1494,7 +1745,7 @@ def propose_and_execute_cpu_trades(
             season_team_trades[_t] = int(season_team_trades.get(_t, 0) or 0) + 1
             team_last_trade_day[_t] = int(calendar_cursor)
         _sy = int(ctx.get("season_year") or 0)
-        for _moved in (s_offer, b_return, filler):
+        for _moved in (bundle_players or (s_offer, b_return, filler)):
             if _moved is None:
                 continue
             _mid = _player_id(_moved)
@@ -1540,6 +1791,9 @@ def propose_and_execute_cpu_trades(
             yr2 = buyer_pick_2.get("year")
             rnd2 = buyer_pick_2.get("round")
             incoming_labels.append(f"{yr2} Round {rnd2}" if yr2 and rnd2 else "a draft pick")
+        if bundle is not None:
+            outgoing_labels = [_bundle_label(a) for a in bundle[0]]
+            incoming_labels = [_bundle_label(a) for a in bundle[1]]
         if not incoming_labels:
             incoming_labels = ["draft capital"]
         to_bits = ", ".join(outgoing_labels)
@@ -1742,19 +1996,6 @@ def propose_and_execute_cpu_trades(
             league, teams=teams, assessments=assessments, ctx=ctx, tools=tools, rng=pair_rng, used_players=used_players,
         )
         telemetry["last_plan_count"] = len(plans)
-        # Rubber banding: when the user's club is running away with the league, the
-        # user's rivals/contenders get first call on upgrades (some days, not every day).
-        try:
-            from app.sim_engine.trades.trade_market_adaptive import is_user_rival, user_dominance
-
-            _dom = user_dominance(league)
-            if _dom > 0.0 and plans and pair_rng.random() < 0.35 + 0.5 * _dom:
-                for _p in plans:
-                    if is_user_rival(league, team_id_of(_p.buyer)):
-                        _p.score = round(_p.score + 0.15 * _dom, 3)
-                plans.sort(key=lambda _p: -_p.score)
-        except Exception:
-            _swallowed_log.debug("suppressed exception", exc_info=True)
         # Fatigue: clubs that already traded a lot this season drop down the list, so one
         # surplus-heavy club isn't the first call for every buyer.
         if season_team_trades:
@@ -1770,7 +2011,7 @@ def propose_and_execute_cpu_trades(
         seller_deals: Dict[str, int] = {}
         days_left_ctx = int(ctx.get("days_to_deadline", 99) if ctx.get("days_to_deadline") is not None else 99)
         deadline_week = 0 <= days_left_ctx <= 7
-        per_buyer_cap = 8 if days_left_ctx == 0 else (6 if 0 <= days_left_ctx <= 2 else (4 if deadline_week else 1))
+        per_buyer_cap = 3 if days_left_ctx == 0 else (2 if deadline_week else 1)
         per_seller_cap = per_buyer_cap
         team_cooldown = 0 if deadline_week else CPU_TEAM_COOLDOWN_DAYS
         # Sellers wait ~20 games to judge the season, then mostly hold vets for the deadline.
@@ -1786,11 +2027,11 @@ def propose_and_execute_cpu_trades(
         elif deadline < 0.3:
             selloff_cap = 1
         elif days_left_ctx == 0:
-            selloff_cap = 99  # deadline day: everything left is for sale
+            selloff_cap = 8  # deadline day: the last rentals go
         elif days_left_ctx <= 2:
-            selloff_cap = 30
+            selloff_cap = 4
         elif days_left_ctx <= 7:
-            selloff_cap = 20  # the deadline week is when the rentals actually move
+            selloff_cap = 3  # the deadline week is when the rentals actually move
         else:
             selloff_cap = 1  # sellers hold inventory for deadline day
         if getattr(league, "transcendent_active", False) and league_gp >= 15 and selloff_cap < 6:
@@ -1800,12 +2041,13 @@ def propose_and_execute_cpu_trades(
         season_motive_counts = partner_memory.setdefault("season_motive_counts", {})
 
         def _motive_budget_spent(motive: str) -> bool:
-            # Season budgets save deals for the deadline. Once that week starts, they stop.
-            if deadline_week:
-                return False
+            # Season budgets save deals for the deadline. That week gets twice the budget, not
+            # an open bar: with no limit at all, 20 "surplus sales" landed in seven days.
             cap = CPU_SEASON_MOTIVE_CAPS.get(motive)
             if cap is None:
                 return False
+            if deadline_week:
+                return int(season_motive_counts.get(motive, 0) or 0) >= cap * 2
             if not (0 <= days_left_ctx <= 7) and not ctx.get("cpu_offseason_market"):
                 cap = min(cap, CPU_SEASON_MOTIVE_CAPS_EARLY.get(motive, cap))
             if getattr(league, "transcendent_active", False) and motive in (
@@ -1813,6 +2055,199 @@ def propose_and_execute_cpu_trades(
             ):
                 cap = max(int(cap or 0), 48)
             return int(season_motive_counts.get(motive, 0) or 0) >= cap
+        rebuild_dirs = ("SELLER", "REBUILDING", "DEEP_REBUILD")
+
+        def _wants_futures(team: Any) -> bool:
+            return _team_window(team) in ("rebuild", "declining") or _direction_of(team) in rebuild_dirs
+
+        def _bundle_pool(team: Any, other: Any) -> List[Dict[str, Any]]:
+            """What ``team`` could put in a bigger deal, priced the way ``other`` sees it."""
+            from app.sim_engine.trades.trade_asset import player_holds_nhl_spc
+            from app.sim_engine.trades.trade_pick_registry import draft_year_from_context
+
+            other_id = team_id_of(other)
+            window = _team_window(team)
+            rows: List[Dict[str, Any]] = []
+            for attr, kind in (("roster", "nhl"), ("ahl_roster", "kid")):
+                for p in list(getattr(team, attr, None) or []):
+                    pos = _player_pos_bucket(p)
+                    if (
+                        pos == "goalie"  # never leave a club short in net
+                        or _player_id(p) in used_players
+                        or bool(getattr(p, "_trade_demand_active", False))
+                        or (kind == "kid" and not player_holds_nhl_spc(p))
+                        or _seller_must_protect(p, window=window, deadline=deadline)
+                        or not _tradeable_player(p, other_id, ctx=ctx)
+                    ):
+                        continue
+                    v = _pv(p, team, other)
+                    if v > 1.0:
+                        rows.append({"kind": kind, "obj": p, "id": _player_id(p), "value": v, "pos": pos})
+            try:
+                dy = int(draft_year_from_context(ctx, league=league))
+            except Exception:
+                dy = 0
+            tid = team_id_of(team)
+            keep_first = window == "rebuild"
+            for row in get_team_owned_picks(league, tid):
+                rnd = _safe_int(row.get("round"), 7)
+                if bool(row.get("resolved")) or (dy and not dy <= _safe_int(row.get("year"), 0) <= dy + 2):
+                    continue
+                if keep_first and rnd == 1 and str(row.get("original_team_id") or "") == tid:
+                    continue
+                pick_id = str(row.get("pick_id") or "")
+                ck = (pick_id, other_id)
+                if ck not in pick_cache:
+                    try:
+                        pick_cache[ck] = float(
+                            evaluate_pick_asset_value(row, other, team, league, context=ctx).get("total", 0.0)
+                        )
+                    except Exception:
+                        continue
+                if pick_id and pick_cache[ck] > 1.0:
+                    rows.append({
+                        "kind": "pick", "obj": row, "id": pick_id, "value": pick_cache[ck], "pos": "", "late": rnd >= 4,
+                    })
+            return rows
+
+        def _try_bundle(plan: Any, *, blockbuster: bool) -> bool:
+            """Widen ``plan`` into a multi-piece deal around the same target."""
+            from app.sim_engine.economy.cap_engine import can_trade_cap_fit
+            from app.sim_engine.trades.multi_piece import build_bundles
+            from app.sim_engine.trades.trade_rules import ROSTER_MAX
+
+            seller, buyer = plan.seller, plan.buyer
+            sid, bid = team_id_of(seller), team_id_of(buyer)
+            label = "blockbuster" if blockbuster else "multi_piece"
+            pos = _player_pos_bucket(plan.target)
+            if pos == "goalie" or not _tradeable_player(plan.target, bid, ctx=ctx):
+                return False
+            seller_nhl = {_player_id(p) for p in list(getattr(seller, "roster", None) or [])}
+            headline = {
+                "kind": "nhl" if _player_id(plan.target) in seller_nhl else "kid",
+                "obj": plan.target, "id": _player_id(plan.target), "value": _pv(plan.target, seller, buyer), "pos": pos,
+            }
+            if headline["value"] < (CPU_BLOCKBUSTER_MIN_VALUE if blockbuster else 12.0):
+                return False
+
+            def have(team: Any) -> Dict[str, int]:
+                out: Dict[str, int] = {}
+                for p in list(getattr(team, "roster", None) or []):
+                    k = _player_pos_bucket(p)
+                    out[k] = out.get(k, 0) + 1
+                return out
+
+            def legal(sends: List[Dict[str, Any]], gets: List[Dict[str, Any]]) -> bool:
+                out_s = [a["obj"] for a in sends if a["kind"] == "nhl"]
+                out_b = [a["obj"] for a in gets if a["kind"] == "nhl"]
+                for team, leaving, arriving in ((buyer, out_b, out_s), (seller, out_s, out_b)):
+                    chk = can_trade_cap_fit(
+                        team, leaving, arriving, league=league,
+                        calendar_cursor=int(ctx.get("calendar_cursor", 0) or 0),
+                        regular_season_last_index=int(ctx.get("regular_season_last_index", 192) or 192),
+                        deadline_phase=float(ctx.get("deadline_phase", 0.0) or 0.0),
+                    )
+                    if not (chk.get("ok") or chk.get("reason") in ("ok_with_ltir", "ok_with_accrual")):
+                        return False
+                return True
+
+            _funnel(label, "attempt")
+            bundles = build_bundles(
+                headline=headline,
+                seller_pool=_bundle_pool(seller, buyer),
+                buyer_pool=_bundle_pool(buyer, seller),
+                seller_room=ROSTER_MAX - _active_count(seller, league),
+                buyer_room=ROSTER_MAX - _active_count(buyer, league),
+                seller_have=have(seller),
+                buyer_have=have(buyer),
+                seller_wants_futures=_wants_futures(seller),
+                buyer_wants_futures=_wants_futures(buyer),
+                pay_ratio=1.0 + min(0.15, max(0.0, float(plan.premium or 0.0))),
+                blockbuster=blockbuster,
+                rng=pair_rng,
+                legal=legal,
+                limit=5 if blockbuster else 3,
+            )
+            if not bundles:
+                _funnel(label, "no_bundle")
+                return False
+            ctx["cpu_package_motive"] = plan.motive
+            premium_value = round(max(0.0, float(plan.premium or 0.0)) * headline["value"], 2)
+            ctx["cpu_intent"] = {
+                "buyer_team_id": bid, "seller_team_id": sid, "premium_value": premium_value,
+                "seller_discount_value": 0.0, "motivated_seller": bool(plan.motivated_seller),
+                "spend_first_ok": blockbuster or plan.motive == "panic_buy" or plan.premium >= 0.2,
+            }
+            try:
+                for sends, gets in bundles:
+                    count = len(sends) + len(gets)
+                    back = [a for a in gets if a["kind"] != "pick"]
+                    lead = max(back, key=lambda a: a["value"])["obj"] if back else None
+                    first_pick = lambda side: next((a["obj"] for a in side if a["kind"] == "pick"), None)  # noqa: E731
+                    extra: Dict[str, Any] = {
+                        "need_slot": plan.need_slot, "premium": plan.premium, "plan_score": plan.score,
+                        "asset_count": count, "deal_shape": f"{len(sends)}-for-{len(gets)}",
+                    }
+                    if blockbuster:
+                        extra["trade_category"] = "major_trade"
+                        extra["reason_codes"] = ["STAR_ACQUISITION"]
+                        extra["reason_text"] = (
+                            f"{'An' if count in (8, 11) else 'A'} {count}-piece blockbuster built around {_bundle_label(headline)}."
+                        )
+                    if _finalize_trade(
+                        seller=seller, buyer=buyer, s_offer=plan.target, b_return=lead, pick_only=lead is None,
+                        seller_pick=first_pick(sends), buyer_pick=first_pick(gets), buyer_pick_2=None,
+                        motive=plan.motive,
+                        attempt_gap_max=CPU_AMBIENT_FAIRNESS_GAP_MAX + 2.0 * premium_value,
+                        min_interest=0.30 if (plan.motivated_seller or plan.premium > 0.0) else CPU_AMBIENT_MIN_INTEREST,
+                        extra=extra, bundle=(sends, gets),
+                    ):
+                        _funnel(label, "executed")
+                        if blockbuster and executed:
+                            executed[-1]["importance"] = "major"
+                        return True
+            finally:
+                ctx.pop("cpu_intent", None)
+                ctx.pop("cpu_package_motive", None)
+            _funnel(label, "refused")
+            return False
+
+        def _record_plan_deal(plan: Any) -> None:
+            nonlocal selloffs_done
+            sid, bid = team_id_of(plan.seller), team_id_of(plan.buyer)
+            buyer_deals[bid] = buyer_deals.get(bid, 0) + 1
+            seller_deals[sid] = seller_deals.get(sid, 0) + 1
+            if plan.motive in SELLOFF_MOTIVES:
+                selloffs_done += 1
+            if plan.motive == "panic_buy":
+                panic_counts[bid] = int(panic_counts.get(bid, 0) or 0) + 1
+            if plan.motive in CPU_SEASON_MOTIVE_CAPS:
+                season_motive_counts[plan.motive] = int(season_motive_counts.get(plan.motive, 0) or 0) + 1
+            used_pairs.add((sid, bid))
+            if plan.need_slot:
+                filled_needs.add((bid, plan.need_slot))
+
+        # A few times a season the biggest name on the board moves in a real blockbuster.
+        if ctx.get("cpu_offseason_market"):
+            block_chance = CPU_BLOCKBUSTER_CHANCE_SUMMER
+        elif deadline_week:
+            block_chance = CPU_BLOCKBUSTER_CHANCE_DEADLINE
+        else:
+            block_chance = CPU_BLOCKBUSTER_CHANCE if league_gp >= 10 else 0.0
+        if (
+            int(partner_memory.get("season_blockbusters", 0) or 0) < CPU_BLOCKBUSTERS_PER_SEASON
+            and pair_rng.random() < block_chance
+        ):
+            big = [
+                p for p in plans
+                if p.motive in CPU_MULTI_PIECE_MOTIVES and _player_id(p.target) not in used_players and _star_move_makes_sense(p)
+            ]
+            big.sort(key=lambda p: -_pv(p.target, p.seller, p.buyer))
+            for plan in big[:8]:
+                if _try_bundle(plan, blockbuster=True):
+                    partner_memory["season_blockbusters"] = int(partner_memory.get("season_blockbusters", 0) or 0) + 1
+                    _record_plan_deal(plan)
+                    break
         # GMs who just dealt with each other talk again quickly in the deadline crunch.
         pair_cooldown = 0 if deadline_week else CPU_PAIR_COOLDOWN_DAYS
         for plan in plans:
@@ -1822,6 +2257,9 @@ def propose_and_execute_cpu_trades(
             if _player_id(plan.target) in used_players or (bid, plan.need_slot) in filled_needs:
                 continue
             if (sid, bid) in used_pairs or (bid, sid) in used_pairs:
+                continue
+            if not _star_move_makes_sense(plan):
+                _funnel(plan.motive, "no_hockey_reason")
                 continue
             if buyer_deals.get(bid, 0) >= per_buyer_cap:
                 _funnel(plan.motive, "buyer_already_dealt")
@@ -1871,6 +2309,14 @@ def propose_and_execute_cpu_trades(
             _funnel(plan.motive, "attempt")
             attempt_budget -= 1
             if plan.return_player is not None and _player_id(plan.return_player) in used_players:
+                continue
+            if (
+                plan.motive in CPU_MULTI_PIECE_MOTIVES
+                and not plan.lopsided_loser
+                and pair_rng.random() < CPU_MULTI_PIECE_SHARE
+                and _try_bundle(plan, blockbuster=False)
+            ):
+                _record_plan_deal(plan)
                 continue
             tv = max(0.0, plan.target_value)
             buyer_over = plan.lopsided_swing if plan.lopsided_loser == "buyer" else 0.0
@@ -1926,8 +2372,7 @@ def propose_and_execute_cpu_trades(
                 ctx.pop("cpu_intent", None)
                 ctx.pop("cpu_package_motive", None)
             if ok:
-                buyer_deals[bid] = buyer_deals.get(bid, 0) + 1
-                seller_deals[sid] = seller_deals.get(sid, 0) + 1
+                _record_plan_deal(plan)
                 if plan.lopsided_loser:
                     telemetry["lopsided"] = int(telemetry.get("lopsided", 0) or 0) + 1
                     _loser_id = bid if plan.lopsided_loser == "buyer" else sid
@@ -1935,15 +2380,6 @@ def propose_and_execute_cpu_trades(
                     _ll[_loser_id] = int(_ll.get(_loser_id, 0) or 0) + 1
                 if plan.return_player_2 is not None:
                     used_players.add(_player_id(plan.return_player_2))
-                if plan.motive in SELLOFF_MOTIVES:
-                    selloffs_done += 1
-                if plan.motive == "panic_buy":
-                    panic_counts[bid] = int(panic_counts.get(bid, 0) or 0) + 1
-                if plan.motive in CPU_SEASON_MOTIVE_CAPS:
-                    season_motive_counts[plan.motive] = int(season_motive_counts.get(plan.motive, 0) or 0) + 1
-                used_pairs.add((sid, bid))
-                if plan.need_slot:
-                    filled_needs.add((bid, plan.need_slot))
 
     # Formal trade demands first — these are the storylines, not ambient filler.
     for d_seller, d_player, d_days in collect_cpu_trade_demands(teams, calendar_cursor=int(calendar_cursor)):
@@ -2003,6 +2439,8 @@ def propose_ahl_depth_trades(
             return []
         team_a, pa, team_b, pb = plan
         tried.update({_player_id(pa), _player_id(pb)})
+        if max(_player_ovr(pa), _player_ovr(pb)) < 65.0 and _player_pos_bucket(pa) == _player_pos_bucket(pb):
+            continue  # one filler body for another helps nobody
         aid, bid = team_id_of(team_a), team_id_of(team_b)
         package = {
             bid: [{"type": "player", "id": _player_id(pa), "team": aid}],

@@ -139,6 +139,7 @@ export function normalizeWjcFields(raw) {
     promoted: source.promoted || null,
     history: source.history && typeof source.history === "object" ? source.history : {},
     world_ranking: asArray(source.world_ranking),
+    upcoming_groups: asArray(source.upcoming_groups),
     upcoming_playoffs: asArray(source.upcoming_playoffs),
   };
 }
@@ -228,15 +229,14 @@ export function resolveWorldJuniorsPayload(franchiseState, eventData) {
       ? franchiseState.wjc_tournament
       : null;
 
-  if (activePopup) {
-    source = "live";
-    rawPayload = activePopup;
-  } else if (eventData && isWjcPayload(eventData) && wjcPayloadHasTournamentData(eventData)) {
-    source = "eventData";
-    rawPayload = eventData;
-  } else if (stateTournament && wjcPayloadHasTournamentData(stateTournament)) {
-    source = "state";
-    rawPayload = stateTournament;
+  // A popup or a snapshot can be days old: whichever copy is furthest along wins.
+  const season = (raw) => parseInt(String(raw.season_label || ""), 10) || 0;
+  const newest = [["state", stateTournament], ["live", activePopup], ["eventData", isWjcPayload(eventData) ? eventData : null]]
+    .filter(([, raw]) => raw && wjcPayloadHasTournamentData(raw))
+    .sort((x, y) => season(y[1]) - season(x[1]) || (Number(y[1].wjc_day) || 0) - (Number(x[1].wjc_day) || 0))[0];
+
+  if (newest) {
+    [source, rawPayload] = newest;
   } else {
     const archivedPayload = findArchivedWjc(franchiseState);
 

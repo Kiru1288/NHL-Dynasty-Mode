@@ -1,4 +1,5 @@
 import React from "react";
+import "./dossier/Attributes.css";
 import {
   chapterAttributeRows,
   chapterNumericValue,
@@ -51,10 +52,29 @@ function SubRow({ row }) {
       <i className="chapter-sub__track" aria-hidden="true">
         <s className={`is-${subTone(v)}`} style={{ width: `${pct}%` }} />
       </i>
-      <b>{Number.isFinite(v) ? Math.round(v) : "—"}</b>
+      <b className={`is-${subTone(v)}`}>{Number.isFinite(v) ? Math.round(v) : "—"}</b>
     </div>
   );
 }
+
+/** What each trade does once the puck drops. */
+const USED_FOR = {
+  Shooting: "Who shoots, from where, and how often it goes in",
+  Playmaking: "Assists, passing lanes and power-play movement",
+  "Puck Skills": "Keeping the puck, beating a man, giveaways",
+  "Reads & Positioning": "How good the shots against him are",
+  "Stick & Battles": "Takeaways, blocked shots and board wins",
+  "Special Teams & Draws": "Penalty-kill minutes. Faceoffs decide who starts with the puck and count in no other number",
+  Speed: "Rushes, races and backchecks",
+  "Edges & Agility": "Turning defenders and holding gaps",
+  "Carrying the Puck": "Zone entries and exits",
+  "Hockey Sense": "Choosing the right play under pressure",
+  Poise: "Late-game and big-moment play",
+  "Strength & Contact": "Hits, net-front and board battles",
+  Engine: "How much ice time he can take before fading",
+  Leadership: "Room mood, captaincy and meetings",
+  Habits: "How fast he grows, and penalties taken",
+};
 
 function SubCard({ title, value, sections, tone = "" }) {
   return (
@@ -71,6 +91,7 @@ function SubCard({ title, value, sections, tone = "" }) {
               {sec.value != null ? <b>{sec.value}</b> : null}
             </div>
           ) : null}
+          {USED_FOR[sec.title] ? <p className="chapter-sub__use">{USED_FOR[sec.title]}</p> : null}
           {(sec.rows || []).map((r) => <SubRow key={r.id} row={r} />)}
         </div>
       ))}
@@ -119,7 +140,7 @@ export default function ChapterAttributeProfile({ player, compact = false, class
       {core}
       <div className="chapter-attr-v2__label">
         <span>Sub-ratings</span>
-        <em>Every headline rating is the weighted average of the ratings listed under it.</em>
+        <em>Each headline number is the average of what is listed under it.</em>
       </div>
       <div className="chapter-subgrid">
         {cards.map((c) => (

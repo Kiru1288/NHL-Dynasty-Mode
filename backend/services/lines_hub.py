@@ -169,6 +169,8 @@ def build_lines_hub(session: Any) -> Dict[str, Any]:
         return {"ok": False}
     out: Dict[str, Any] = {"ok": True, "season": int(getattr(session, "season_calendar_year", 0) or 0)}
     out["players"] = _player_lines(session, team)
+    from app.sim_engine.franchise.special_teams_roles import profiles
+    out["special_teams_roles"] = profiles(session, team)
     book = unit_book_for_season(session, create=False) or {}
     out["units"] = {k: _unit_row(v) for k, v in book.items() if isinstance(v, dict) and int(v.get("gp") or 0) > 0}
     try:

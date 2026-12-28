@@ -158,18 +158,40 @@ function Overview({ data, onOpen }) {
   const watch = list(relocation.watchlist).slice(0, 4);
   const teamsAll = list(data.teams);
   const userRow = teamsAll.find((team) => team.is_user) || {};
+  const me = { ...userRow, ...club };
   return <>
-    <header className="league-ops__lead">
-      <div><small>{data.financial_period}</small><h2>{headline}</h2></div>
-      {urgentLabour && <button onClick={() => onOpen("CBA")}>Open CBA docket</button>}
-      {!urgentLabour && relocationReview && <button onClick={() => onOpen("Franchise Risk", highRisk.id)}>Open case</button>}
+    <header className="lo-hero">
+      <div className="lo-hero__head">
+        <small>{data.financial_period}</small>
+        <h2>{headline}</h2>
+        {urgentLabour && <button onClick={() => onOpen("CBA")}>Open CBA docket</button>}
+        {!urgentLabour && relocationReview && <button onClick={() => onOpen("Franchise Risk", highRisk.id)}>Open case</button>}
+      </div>
+      <Facts items={[
+        ["League revenue", leagueMoney(data.league_revenue)], ["Combined profit / loss", leagueMoney(data.league_profit)],
+        ["Average club revenue", money(data.league_average_revenue)],
+        ["Clubs losing money", data.losing_teams_count + " of " + data.teams_count],
+      ]} />
+      <Pulse data={data} />
     </header>
-    <Facts items={[
-      ["League revenue", leagueMoney(data.league_revenue)], ["Combined profit / loss", leagueMoney(data.league_profit)],
-      ["Average club revenue", money(data.league_average_revenue)],
-      ["Clubs losing money", data.losing_teams_count + " of " + data.teams_count],
-    ]} />
-    <Pulse data={data} />
+    {club.id && <section className="lo-feature">
+      <div className="lo-feature__id">
+        <h3><Club team={club} /></h3>
+        <span>Revenue rank <b>{club.rank}</b> of {data.teams_count}</span>
+        {list(me.superstar_tags).length > 0 && <p className="lo-tags">{me.superstar_tags.map((tag) => <span key={tag}>{tag}</span>)}</p>}
+        <button onClick={() => onOpen("Markets", club.id)}>Open market file</button>
+      </div>
+      <Facts items={[
+        ["Revenue", money(club.revenue)], ["Profit / loss", money(club.profit)],
+        ["Vs. league average", known(belowAverage) ? (belowAverage > 0 ? "+" : "") + money(belowAverage) : null],
+        ["Payroll", known(me.payroll_m) ? money(me.payroll_m) : null],
+        ["Attendance", known(me.attendance_rate) ? percent(me.attendance_rate) : null],
+        ["Fan base", known(me.fan_rank) ? (me.fan_label || "") + " · " + me.fan_rank + " of " + (me.fan_rank_of || data.teams_count) : null],
+        ["Box-office draw", me.top_player_name ? me.top_player_name + (known(me.top_player_overall) ? " · " + Math.round(me.top_player_overall) : "") : null],
+        ["Jersey & merch", known(me.jersey_sales_m) ? money(me.jersey_sales_m) + (me.jersey_grade ? " · look " + me.jersey_grade : "") : null],
+        ["Brand effect", known(me.jersey_brand_delta_m) ? (me.jersey_brand_delta_m >= 0 ? "+" : "") + money(me.jersey_brand_delta_m) : null],
+      ]} />
+    </section>}
     <div className="league-ops__split">
       <section className="league-ops__record">
         <h3>Salary-cap outlook</h3>
@@ -189,21 +211,6 @@ function Overview({ data, onOpen }) {
         </details>}
       </section>
       <div className="league-ops__stack">
-        {club.id && <section className="league-ops__record">
-          <h3><Club team={club} /></h3>
-          <Facts items={[
-            ["Revenue", money(club.revenue)], ["Revenue rank", club.rank + " of " + data.teams_count],
-            ["Profit / loss", money(club.profit)], ["Revenue vs. league average", known(belowAverage) ? (belowAverage > 0 ? "+" : "") + money(belowAverage) : "—"],
-          ]} />
-          {(userRow.top_player_name || known(userRow.fan_rank) || known(userRow.payroll_m)) && <ul className="lo-club-extra">
-            {userRow.top_player_name && <li><small>Box-office draw</small><b>{userRow.top_player_name}{known(userRow.top_player_overall) ? " · " + Math.round(userRow.top_player_overall) : ""}</b></li>}
-            {known(userRow.fan_rank) && <li><small>Fan base</small><b>{userRow.fan_label || "—"} · {userRow.fan_rank} of {userRow.fan_rank_of || data.teams_count}</b></li>}
-            {known(userRow.payroll_m) && <li><small>Payroll</small><b>{money(userRow.payroll_m)}</b></li>}
-            {known(userRow.attendance_rate) && <li><small>Attendance</small><b>{percent(userRow.attendance_rate)}</b></li>}
-          </ul>}
-          {list(userRow.superstar_tags).length > 0 && <p className="lo-tags">{userRow.superstar_tags.map((tag) => <span key={tag}>{tag}</span>)}</p>}
-          <button onClick={() => onOpen("Markets", club.id)}>Open market file</button>
-        </section>}
         {watch.length > 0 && <section className="league-ops__record lo-watch">
           <h3>Relocation watch</h3>
           <ul>{watch.map((item) => <li key={item.id}>
@@ -226,12 +233,13 @@ function Overview({ data, onOpen }) {
   </>;
 }
 
-function Bargaining({ cba, choice, onChoose }) {
+function Bargaining({ cba, choice, onChoose, onTable }) {
   const issues = list(cba?.potential_changes);
   const selected = issues.find((issue) => issue.name === choice) || issues[0];
   if (!cba) return <p>No bargaining data available.</p>;
   return <>
     <header className="league-ops__lead"><div><small>Collective bargaining</small><h2>{cba.current_agreement}</h2></div>
+      {onTable ? <button type="button" onClick={onTable}>Go to the Negotiation Table</button> : null}
       {cba.display_only && <span className="league-ops__tag">Read-only scenarios</span>}</header>
     <ol className="league-ops__timeline">
       <li><small>Agreement term begins</small><b>{cba.start_year}</b></li>
@@ -330,6 +338,9 @@ function Markets({ teams, data, selectedId, onSelect, onOpenRisk, filter, onFilt
           ["Fan base", known(selected.fan_rank) ? (selected.fan_label || "") + " · " + selected.fan_rank + " of " + (selected.fan_rank_of || data.teams_count) : null],
           ["Box-office draw", selected.top_player_name ? selected.top_player_name + (known(selected.top_player_overall) ? " · " + Math.round(selected.top_player_overall) : "") : null],
           ["Playoff revenue", known(selected.playoff_revenue) && selected.playoff_revenue > 0 ? money(selected.playoff_revenue) : null],
+          ["Jersey & merch", known(selected.jersey_sales_m) ? money(selected.jersey_sales_m) + (selected.jersey_grade ? " · look " + selected.jersey_grade + (known(selected.jersey_score) ? " (" + selected.jersey_score + ")" : "") : "") : null],
+          ["Brand effect on revenue", known(selected.jersey_brand_delta_m) ? (selected.jersey_brand_delta_m >= 0 ? "+" : "") + money(selected.jersey_brand_delta_m) : null],
+          ["Top-selling jersey", selected.jersey_top_seller || null],
         ]} />
         {(() => { const tags = [...new Set(list(selected.reason_tags).concat(list(selected.superstar_tags)))]; return tags.length > 0 && <p className="lo-tags">{tags.map((tag) => <span key={tag}>{tag}</span>)}</p>; })()}
         <button onClick={() => onOpenRisk(selected.id)}>Open relocation case</button>
@@ -514,7 +525,7 @@ export default function LeagueOperations() {
     if (workspace === "Board & Values") setBoardOpened(true);
     setTab(workspace);
   };
-  return <div className="game-screen league-ops lo-v2">
+  return <div className="game-screen league-ops lo-v2 lo-v3">
     <header className="league-ops__header">
       <button aria-label="Back to hub" onClick={() => setScreen(SCREENS.HUB)}>←</button>
       <div><h1>League Operations</h1>{data?.season && <span>{data.season}</span>}</div>
@@ -529,7 +540,7 @@ export default function LeagueOperations() {
     <main className="league-ops__workspace" key={tab}>
       {tab === "Board & Values" ? <Board report={board} userId={userId} />
         : !data ? <ReportStatus report={league} label="League Operations" />
-          : tab === "CBA" ? <Bargaining cba={data.cba} choice={issue} onChoose={setIssue} />
+          : tab === "CBA" ? <Bargaining cba={data.cba} choice={issue} onChoose={setIssue} onTable={() => setScreen?.(SCREENS.NEGOTIATIONS)} />
             : !teams.length ? <p>No club financial records available.</p>
               : <>
                 {tab === "Overview" && <Overview data={data} onOpen={open} />}

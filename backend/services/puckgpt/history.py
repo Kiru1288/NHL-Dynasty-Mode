@@ -476,7 +476,7 @@ def gave_up_early(h: Hist, raw: str, improved: bool = False) -> Answer:
         if improved:
             if gp_us < 10 or gp_af < 10:
                 continue
-            score = 82 * (v_af / gp_af - v_us / gp_us)
+            score = 84 * (v_af / gp_af - v_us / gp_us)
         else:
             if age_left and age_left > 26:
                 continue
@@ -488,7 +488,7 @@ def gave_up_early(h: Hist, raw: str, improved: bool = False) -> Answer:
     rows.sort(key=lambda x: -x[0])
     s, pid, gu, vu, ga, va, age, tid = rows[0]
     if improved:
-        text = f"{h.name(pid)}: {vu} value in {gu} games with you, {va} in {ga} with the {h.team(tid)} ({s:+.0f} per 82 games)."
+        text = f"{h.name(pid)}: {vu} value in {gu} games with you, {va} in {ga} with the {h.team(tid)} ({s:+.0f} per 84 games)."
     else:
         text = f"{h.name(pid)}: left you at {age or '?'} and has {va} value in {ga} games since, now with the {h.team(tid)}."
     return _answer(text, analysis=[VALUE, "“Left” is his last season in your uniform; later lines are with other clubs."],
@@ -1331,11 +1331,11 @@ def declined_fastest(h: Hist, raw: str) -> Answer:
         bs = {y: st for y, st in h.by_season(pid).items() if st["gp"] >= 40}
         ys = sorted(bs)
         if len(ys) >= 2:
-            rate = {y: 82 * bs[y]["val"] / bs[y]["gp"] for y in ys}
+            rate = {y: 84 * bs[y]["val"] / bs[y]["gp"] for y in ys}
             peak_y = max(ys, key=lambda y: rate[y])
             if rate[peak_y] >= 70 and peak_y != ys[-1]:
                 drop = rate[peak_y] - rate[ys[-1]]
-                rows.append((drop / 10 / max(1, ys[-1] - peak_y), pid, f"{rate[peak_y]:.0f} → {rate[ys[-1]]:.0f} value per 82 games", peak_y, ys[-1]))
+                rows.append((drop / 10 / max(1, ys[-1] - peak_y), pid, f"{rate[peak_y]:.0f} → {rate[ys[-1]]:.0f} value per 84 games", peak_y, ys[-1]))
     if not rows:
         return _answer("No star has fallen off yet: nobody has dropped meaningfully from a peak season.", analysis=[f"The save has {h.span}."])
     rows.sort(key=lambda x: -x[0])
@@ -1453,19 +1453,19 @@ def underrated_career(h: Hist, raw: str) -> Answer:
         if h.goalie(pid) or pid not in h.view.players:
             continue
         c = h.career(pid)
-        if c["gp"] >= 82:
-            pts.append((pid, 82 * c["pts"] / c["gp"], h.ovr_now(pid) or 0))
+        if c["gp"] >= 84:
+            pts.append((pid, 84 * c["pts"] / c["gp"], h.ovr_now(pid) or 0))
     if len(pts) < 10:
-        return _no_history(h, "careers long enough (82+ games)")
+        return _no_history(h, "careers long enough (84+ games)")
     mx, my = statistics.mean(p[2] for p in pts), statistics.mean(p[1] for p in pts)
     cov = sum((p[2] - mx) * (p[1] - my) for p in pts)
     var = sum((p[2] - mx) ** 2 for p in pts) or 1
     slope = cov / var
     rows = sorted(((p82 - (my + slope * (o - mx)), pid, p82, o) for pid, p82, o in pts if not h.awards_of(pid)), reverse=True)
     res, pid, p82, o = rows[0]
-    return _answer(f"{h.name(pid)}: {p82:.0f} points per 82 games in this save, {res:+.0f} more than players rated {o:.0f} usually score, and no major award.",
-                   analysis=["Career scoring rate against what his rating predicts, skaters with 82+ games, award winners excluded."],
-                   table=_tbl(["Player", "OVR", "Pts/82", "Above rating"], [[h.name(p), f"{oo:.0f}", f"{x:.0f}", f"{r:+.0f}"] for r, p, x, oo in rows[:10]]),
+    return _answer(f"{h.name(pid)}: {p82:.0f} points per 84 games in this save, {res:+.0f} more than players rated {o:.0f} usually score, and no major award.",
+                   analysis=["Career scoring rate against what his rating predicts, skaters with 84+ games, award winners excluded."],
+                   table=_tbl(["Player", "OVR", "Pts/84", "Above rating"], [[h.name(p), f"{oo:.0f}", f"{x:.0f}", f"{r:+.0f}"] for r, p, x, oo in rows[:10]]),
                    focus_ids=[pid])
 
 

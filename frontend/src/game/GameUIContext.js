@@ -6,7 +6,6 @@ import {
   continueOffseason,
   dismissFranchisePopups,
   generateNextSeason,
-  getFranchiseAdvanceProgress,
   getFranchiseCrisis,
   getFranchiseNarrative,
   getFranchiseState,
@@ -40,6 +39,7 @@ import { markNavigation, record as perfRecord } from "../services/perfProfiler";
 import { isAbortError, isSimBusyError, startSimStallWatchdog, waitForSimIdle } from "./simRecovery";
 import { HUB_MENU, SCREENS, buildDefaultFranchiseTeamList } from "./constants";
 import { resolveFranchiseTeamLogo } from "../utils/teamLogos";
+import SimProgress from "./SimProgress";
 import {
   activeBreakingAlerts,
   breakingAlertKey,
@@ -260,79 +260,6 @@ function advancingLabelFor({ mode = "day", count = 1, targetIso = "" } = {}) {
   return "Simulating league day…";
 }
 
-function AdvancingOverlay({ label = "Simulating league day…", canStop = false, stopReason = "" }) {
-  const [progress, setProgress] = useState(null);
-  const [stoppingLocal, setStopping] = useState(false);
-  const stopping = stoppingLocal || Boolean(stopReason);
-
-  // Poll the lightweight progress endpoint while a stoppable (multi-day) sim runs.
-  useEffect(() => {
-    if (!canStop) return undefined;
-    let alive = true;
-    const tick = async () => {
-      const p = await getFranchiseAdvanceProgress();
-      // Keep reading through the wrap-up (active=false, finalizing=true): stopping
-      // here froze the overlay on a mid-sim day until the request returned.
-      if (alive && p && (p.active || p.finalizing)) setProgress(p);
-    };
-    const id = setInterval(tick, 500);
-    tick();
-    return () => {
-      alive = false;
-      clearInterval(id);
-    };
-  }, [canStop]);
-
-  const handleStop = useCallback(async () => {
-    if (stopping) return;
-    setStopping(true);
-    await stopFranchiseAdvance();
-  }, [stopping]);
-
-  const total = Number(progress?.total) || 0;
-  const done = Number(progress?.done) || 0;
-  const pct = total > 0 ? Math.max(0, Math.min(100, Math.round((done / total) * 100))) : null;
-  const when = formatSimDate(progress?.iso);
-  const finalizing = Boolean(progress && !progress.active && progress.finalizing);
-  const phase = String(progress?.phase || "");
-  const busyPhase = phase && phase !== "Games" ? ` · ${phase}…` : "";
-  const detail = stopping && !finalizing
-    ? (stopReason || "Stopping after the current day…")
-    : finalizing
-      ? `Wrapping up ${done} day${done === 1 ? "" : "s"}${busyPhase || " · saving results…"}`
-      : progress && total > 0
-        ? `Day ${Math.min(done, total)} of ${total}${when ? ` · ${when}` : ""}${busyPhase}`
-        : "League office is processing results";
-
-  return (
-    <div className="franchise-advancing-overlay" role="status" aria-live="polite" aria-busy="true">
-      <div className="franchise-advancing-card">
-        <div className="franchise-advancing-spinner" aria-hidden />
-        <div className="franchise-advancing-copy">
-          <strong>{label}</strong>
-          <span>{detail}</span>
-          {canStop && pct !== null ? (
-            <div className="franchise-advancing-bar" aria-hidden>
-              <div className="franchise-advancing-bar__fill" style={{ width: `${finalizing ? 100 : pct}%` }} />
-            </div>
-          ) : null}
-        </div>
-        {canStop ? (
-          <button
-            type="button"
-            className="franchise-advancing-stop"
-            onClick={handleStop}
-            disabled={stopping}
-          >
-            {stopping ? "Stopping…" : "Stop sim"}
-          </button>
-        ) : null}
-      </div>
-    </div>
-  );
-}
-
-
 function leanStateIdentity(prev, next) {
   if (!prev || !next) return false;
   return (
@@ -432,10 +359,31 @@ function pickNewerLines(prior, incoming) {
   return { lines: next, rev: Number.isFinite(nr) ? nr : prior?.lines_revision };
 }
 
+function seasonOf(obj) {
+  const n = Number(obj?.season_year ?? obj?.season_calendar_year);
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+/** Playoff bracket/results are season-scoped: drop anything stamped for another
+ *  season, and never let a response that omits them keep last year's copy. */
+function mergePlayoffFields(merged, prior, incoming) {
+  const curSeason = seasonOf(incoming) ?? seasonOf(prior);
+  const seasonChanged = seasonOf(incoming) != null && seasonOf(prior) != null && seasonOf(incoming) !== seasonOf(prior);
+  for (const key of ["playoff_live", "playoff_payload"]) {
+    let val;
+    if (Object.prototype.hasOwnProperty.call(incoming, key)) val = incoming[key];
+    else val = seasonChanged ? null : prior[key];
+    const sy = seasonOf(val);
+    if (val && curSeason != null && sy != null && sy !== curSeason) val = null;
+    merged[key] = val ?? (key === "playoff_payload" ? {} : null);
+  }
+  return merged;
+}
+
 function mergeFranchisePayload(prev, incoming) {
   if (!incoming || typeof incoming !== "object") return prev;
   const prior = prev && typeof prev === "object" ? prev : {};
-  if (leanStateIdentity(prior, incoming)) {
+  if (leanStateIdentity(prior, incoming) && seasonOf(prior) === seasonOf(incoming)) {
     const merged = {
       ...prior,
       trade_demand_crisis: incoming.trade_demand_crisis ?? prior.trade_demand_crisis,
@@ -456,7 +404,7 @@ function mergeFranchisePayload(prev, incoming) {
       merged.lines = pick.lines;
       merged.lines_revision = pick.rev;
     }
-    return applyLeanProgressFields(merged, incoming);
+    return mergePlayoffFields(applyLeanProgressFields(merged, incoming), prior, incoming);
   }
   const prospectRevChanged =
     incoming?.prospect_revision != null && incoming.prospect_revision !== prior.prospect_revision;
@@ -467,7 +415,7 @@ function mergeFranchisePayload(prev, incoming) {
   const scoutingChanged =
     incoming?.scouting_as_of_iso != null && incoming.scouting_as_of_iso !== prior.scouting_as_of_iso;
   const draftStale = prospectRevChanged || calendarChanged || cursorChanged || scoutingChanged;
-  return {
+  return mergePlayoffFields({
     ...prior,
     ...incoming,
     roster: incoming?.roster ?? prior.roster,
@@ -477,12 +425,10 @@ function mergeFranchisePayload(prev, incoming) {
     draft_class_rankings: incoming?.draft_class_rankings ?? (draftStale ? undefined : prior.draft_class_rankings),
     draft_class_hud: incoming?.draft_class_hud ?? (draftStale ? undefined : prior.draft_class_hud),
     offseason_stage: incoming.offseason_stage ?? prior.offseason_stage,
-    playoff_live: incoming.playoff_live ?? prior.playoff_live,
-    playoff_payload: incoming.playoff_payload ?? prior.playoff_payload,
     draft: incoming.draft ?? prior.draft,
     draft_state: incoming.draft_state ?? prior.draft_state,
     narrative_universe: mergeNarrativeUniverse(prior, incoming),
-  };
+  }, prior, incoming);
 }
 
 const TICKER_CAT = { trade_calls: "Trade call", trade_wire: "Trade", waivers: "Waivers", injuries: "Injury", contracts: "Contract",
@@ -549,12 +495,24 @@ function BreakingNewsLayer({ franchiseState, screen, setScreen }) {
     playGlobalBreakingSting(active.level);
   }, [active?.storyline_id, active?.headline, active?.level, screen]);
 
-  if (!active || screen === SCREENS.STORYLINES || screen === SCREENS.SETUP || !franchiseState) return null;
+  // The card covers part of the screen, so it steps aside on its own until there is newer news.
+  const activeKey = active ? String(active.storyline_id || active.headline || "") : "";
+  const [restingKey, setRestingKey] = useState("");
+  const [cardHovered, setCardHovered] = useState(false);
+  useEffect(() => {
+    if (!activeKey || cardHovered || screen === SCREENS.STORYLINES) return undefined;
+    const t = setTimeout(() => setRestingKey(activeKey), 12000);
+    return () => clearTimeout(t);
+  }, [activeKey, cardHovered, screen]);
+
+  if (!active || restingKey === activeKey || screen === SCREENS.STORYLINES || screen === SCREENS.SETUP || !franchiseState) return null;
 
   return (
     <div
       className="nhl-breaking-global"
       role="status"
+      onMouseEnter={() => setCardHovered(true)}
+      onMouseLeave={() => setCardHovered(false)}
       style={{
         position: "fixed",
         top: 12,
@@ -569,8 +527,7 @@ function BreakingNewsLayer({ franchiseState, screen, setScreen }) {
       }}
     >
       <p style={{ margin: "0 0 4px", fontSize: 11, fontWeight: 900, letterSpacing: ".12em", textTransform: "uppercase", color: "#ff606d" }}>
-        Breaking · {String(active.level || "major").replace(/_/g, " ")}
-        {pending.length > 1 ? ` · ${pending.length} alerts` : ""}
+        Breaking news{pending.length > 1 ? `, ${pending.length - 1} more` : ""}
       </p>
       <strong style={{ display: "block", fontSize: 13, lineHeight: 1.35, marginBottom: 8 }}>
         {String(active.headline || "Major league development")}
@@ -593,7 +550,7 @@ function BreakingNewsLayer({ franchiseState, screen, setScreen }) {
             cursor: "pointer",
           }}
         >
-          Open wire
+          Read the news
         </button>
         <button
           type="button"
@@ -658,7 +615,7 @@ export function GameUIProvider({ children }) {
   const [rosterRowIndex, setRosterRowIndex] = useState(0);
   const [settingsRowIndex, setSettingsRowIndex] = useState(0);
   const [setupTeamIndex, setSetupTeamIndex] = useState(-1);
-  const [setupGamesPerTeam, setSetupGamesPerTeam] = useState(82);
+  const [setupGamesPerTeam, setSetupGamesPerTeam] = useState(84);
   const [capLedgerTab, setCapLedgerTab] = useState("contracts");
   const [statsCentralTab, setStatsCentralTab] = useState("overview");
   const [commandPlaceholder, setCommandPlaceholder] = useState(null);
@@ -670,6 +627,9 @@ export function GameUIProvider({ children }) {
   const [gmName, setGmName] = useState("");
   const [playerUniverse, setPlayerUniverse] = useState("generated");
   const [injuriesEnabled, setInjuriesEnabledState] = useState(readInjuriesPref);
+  const [fantasyDraft, setFantasyDraft] = useState(false);
+  const [newClub, setNewClub] = useState(null);
+  const [challenge, setChallenge] = useState(null);
   const [franchiseState, setFranchiseState] = useState(() => {
     if (!getFranchiseSessionId()) return null;
     const snap = readFranchiseHubSnapshot();
@@ -697,6 +657,9 @@ export function GameUIProvider({ children }) {
   const [afterSim, setAfterSim] = useState(null);
   const advancingDepthRef = useRef(0);
   const franchiseStateRef = useRef(null);
+  // Dismissed alert ids stay suppressed until the server drops them — otherwise a lean
+  // refresh / nhl-franchise-popups race puts the same popup back and buttons feel dead.
+  const dismissedPopupIdsRef = useRef(new Set());
   franchiseStateRef.current = franchiseState;
   const advancingSafetyTimerRef = useRef(null);
   const [franchiseEventForceOpen, setFranchiseEventForceOpen] = useState(false);
@@ -822,6 +785,7 @@ export function GameUIProvider({ children }) {
   const expireFranchiseSession = useCallback(() => {
     clearFranchiseSession();
     resetFranchiseStateCache();
+    dismissedPopupIdsRef.current.clear();
     setFranchiseState(null);
     setScreen(SCREENS.SETUP);
     // Silently return to setup — no expired-session banner.
@@ -842,6 +806,36 @@ export function GameUIProvider({ children }) {
     [expireFranchiseSession]
   );
 
+  const scrubDismissedPopups = useCallback((list) => {
+    const dismissed = dismissedPopupIdsRef.current;
+    if (!Array.isArray(list)) return list || [];
+    if (!dismissed.size) return list;
+    const kept = [];
+    const alive = new Set();
+    for (const pop of list) {
+      const id = String(pop?.id || pop?.popup_id || "").trim();
+      if (id && dismissed.has(id)) continue;
+      kept.push(pop);
+      if (id) alive.add(id);
+    }
+    // Server no longer has these — safe to forget.
+    for (const id of [...dismissed]) {
+      if (!alive.has(id) && !list.some((p) => String(p?.id || p?.popup_id || "").trim() === id)) {
+        // Still in dismissed but absent from this payload: leave them suppressed so a
+        // half-updated lean payload cannot resurrect them mid-dismiss.
+      }
+    }
+    return kept;
+  }, []);
+
+  const rememberDismissedPopups = useCallback((ids) => {
+    const bucket = dismissedPopupIdsRef.current;
+    (Array.isArray(ids) ? ids : []).forEach((raw) => {
+      const id = String(raw || "").trim();
+      if (id && !id.startsWith("__drop_first__:")) bucket.add(id);
+    });
+  }, []);
+
   const refreshFranchise = useCallback(async ({ crisisTick = false } = {}) => {
     if (!getFranchiseSessionId()) return;
     setError(null);
@@ -852,10 +846,16 @@ export function GameUIProvider({ children }) {
       // with backend code (roster contracts, lines, morale, etc.).
       setFranchiseState((prev) => {
         if (!prev || typeof prev !== "object") {
-          writeFranchiseHubSnapshot(s);
-          return s;
+          const fresh = s && typeof s === "object"
+            ? { ...s, pending_ui_popups: scrubDismissedPopups(s.pending_ui_popups) }
+            : s;
+          writeFranchiseHubSnapshot(fresh);
+          return fresh;
         }
         const merged = mergeFranchisePayload(prev, s);
+        if (merged && typeof merged === "object") {
+          merged.pending_ui_popups = scrubDismissedPopups(merged.pending_ui_popups);
+        }
         writeFranchiseHubSnapshot(merged);
         return merged;
       });
@@ -864,7 +864,7 @@ export function GameUIProvider({ children }) {
       perfRecord("ui.refresh_franchise", performance.now() - t0, { error: true });
       if (handleFranchiseApiError(e)) return;
     }
-  }, [handleFranchiseApiError]);
+  }, [handleFranchiseApiError, scrubDismissedPopups]);
 
   useEffect(() => {
     if (!franchiseState?.trade_demand_crisis) return undefined;
@@ -905,10 +905,13 @@ export function GameUIProvider({ children }) {
     if (!nextState || typeof nextState !== "object") return;
     setFranchiseState((prev) => {
       const merged = mergeFranchisePayload(prev, nextState);
+      if (merged && typeof merged === "object") {
+        merged.pending_ui_popups = scrubDismissedPopups(merged.pending_ui_popups);
+      }
       writeFranchiseHubSnapshot(merged);
       return merged;
     });
-  }, []);
+  }, [scrubDismissedPopups]);
 
   const hydrateFranchiseNarrative = useCallback(async (options = {}) => {
     const force = options?.force === true;
@@ -944,43 +947,41 @@ export function GameUIProvider({ children }) {
       forceRosterBrowser = false,
     } = {}) => {
       if (!getFranchiseSessionId()) return null;
+      const prev = franchiseStateRef.current;
       let skipRoster = false;
       let skipDraft = false;
       let skipCalendar = false;
-      setFranchiseState((prev) => {
-        if (includeRosterBrowser && prev?.roster_browser && !forceRosterBrowser) skipRoster = true;
-        if (includeDraftClassRankings && prev?.draft_class_rankings) {
-          const boardRev = Number(
-            prev.draft_class_rankings.prospect_revision ?? prev.draft_class_rankings.revision ?? NaN
-          );
-          const liveRev = Number(prev.prospect_revision ?? NaN);
-          const boardIso = String(prev.draft_class_rankings.stats_as_of_iso || prev.draft_class_rankings.scouting_as_of_iso || "");
-          const liveIso = String(
-            prev.franchise_today_iso
-            || prev.scouting_as_of_iso
-            || prev.nhl_today?.iso
-            || ""
-          );
-          const boardCursor = Number(prev.draft_class_rankings.calendar_cursor ?? NaN);
-          const liveCursor = Number(prev.calendar_cursor ?? NaN);
-          const hudIso = String(prev.draft_class_hud?.scouting_as_of_iso || prev.draft_class_hud?.franchise_today_iso || "");
-          const revMatch = Number.isFinite(boardRev) && Number.isFinite(liveRev) && boardRev === liveRev;
-          const isoMatch = !boardIso || !liveIso || boardIso === liveIso;
-          const cursorMatch =
-            !Number.isFinite(boardCursor) ||
-            !Number.isFinite(liveCursor) ||
-            boardCursor === liveCursor;
-          const hudMatch = !hudIso || !liveIso || hudIso === liveIso || hudIso === String(prev.scouting_as_of_iso || "");
-          const boardEmpty = !(
-            Array.isArray(prev.draft_class_rankings.entries) && prev.draft_class_rankings.entries.length
-          );
-          skipDraft = revMatch && isoMatch && cursorMatch && hudMatch && !boardEmpty;
-        }
-        if (includeNhlCalendarFull && prev?.nhl_calendar_full_complete === true && Array.isArray(prev?.nhl_calendar_full) && prev.nhl_calendar_full.length > 0) {
-          skipCalendar = true;
-        }
-        return prev;
-      });
+      if (includeRosterBrowser && prev?.roster_browser && !forceRosterBrowser) skipRoster = true;
+      if (includeDraftClassRankings && prev?.draft_class_rankings) {
+        const boardRev = Number(
+          prev.draft_class_rankings.prospect_revision ?? prev.draft_class_rankings.revision ?? NaN
+        );
+        const liveRev = Number(prev.prospect_revision ?? NaN);
+        const boardIso = String(prev.draft_class_rankings.scouting_as_of_iso || prev.draft_class_rankings.stats_as_of_iso || "");
+        const liveIso = String(
+          prev.scouting_as_of_iso
+          || prev.franchise_today_iso
+          || prev.nhl_today?.iso
+          || ""
+        );
+        const boardCursor = Number(prev.draft_class_rankings.calendar_cursor ?? NaN);
+        const liveCursor = Number(prev.calendar_cursor ?? NaN);
+        const hudIso = String(prev.draft_class_hud?.scouting_as_of_iso || prev.draft_class_hud?.franchise_today_iso || "");
+        const revMatch = Number.isFinite(boardRev) && Number.isFinite(liveRev) && boardRev === liveRev;
+        const isoMatch = !boardIso || !liveIso || boardIso === liveIso;
+        const cursorMatch =
+          !Number.isFinite(boardCursor) ||
+          !Number.isFinite(liveCursor) ||
+          boardCursor === liveCursor;
+        const hudMatch = !hudIso || !liveIso || hudIso === liveIso || hudIso === String(prev.scouting_as_of_iso || "");
+        const boardEmpty = !(
+          Array.isArray(prev.draft_class_rankings.entries) && prev.draft_class_rankings.entries.length
+        );
+        skipDraft = revMatch && isoMatch && cursorMatch && hudMatch && !boardEmpty;
+      }
+      if (includeNhlCalendarFull && prev?.nhl_calendar_full_complete === true && Array.isArray(prev?.nhl_calendar_full) && prev.nhl_calendar_full.length > 0) {
+        skipCalendar = true;
+      }
       const needRoster = includeRosterBrowser && !skipRoster;
       const needDraft = (includeDraftClassRankings || includeDraftClassHud) && !skipDraft;
       const needCalendar = includeNhlCalendarFull && !skipCalendar;
@@ -1005,6 +1006,20 @@ export function GameUIProvider({ children }) {
     },
     [handleFranchiseApiError]
   );
+
+  // A signing, a trade or a move changes who is on a club: fetch the rosters again at once,
+  // instead of showing the old list until the next day is simulated.
+  useEffect(() => {
+    let timer = 0;
+    const reload = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        hydrateFranchiseHeavyState({ includeRosterBrowser: true, forceRosterBrowser: true, includeDraftClassRankings: false, includeDraftClassHud: false });
+      }, 150);
+    };
+    window.addEventListener("nhl-roster-changed", reload);
+    return () => { window.clearTimeout(timer); window.removeEventListener("nhl-roster-changed", reload); };
+  }, [hydrateFranchiseHeavyState]);
 
   /*
     After a sim the backend rebuilds the Rosters / Lines / Trade Hub payloads in the
@@ -1047,6 +1062,11 @@ export function GameUIProvider({ children }) {
     const timer = window.setTimeout(() => {
       screenPrefetchKeyRef.current = key;
       prefetchTradeAssets(key).catch(() => null);
+      const prefetchDraftBoard = () => hydrateFranchiseHeavyState({
+        includeRosterBrowser: false,
+        includeDraftClassRankings: true,
+        includeDraftClassHud: true,
+      });
       // First load already hydrates the roster browser; only a day change makes it stale.
       if (prior && prior.split("|")[0] === sid) {
         hydrateFranchiseHeavyState({
@@ -1054,7 +1074,9 @@ export function GameUIProvider({ children }) {
           forceRosterBrowser: true,
           includeDraftClassRankings: false,
           includeDraftClassHud: false,
-        });
+        }).then(() => prefetchDraftBoard()).catch(() => null);
+      } else {
+        prefetchDraftBoard().catch(() => null);
       }
     }, 1500);
     return () => window.clearTimeout(timer);
@@ -1109,7 +1131,14 @@ export function GameUIProvider({ children }) {
             includeRosterBrowser: true,
             includeDraftClassRankings: false,
             includeDraftClassHud: false,
-          });
+          }).then(() => {
+            if (cancelled) return null;
+            return hydrateFranchiseHeavyState({
+              includeRosterBrowser: false,
+              includeDraftClassRankings: true,
+              includeDraftClassHud: true,
+            });
+          }).catch(() => null);
         },
         { timeout: 5000 }
       );
@@ -1125,7 +1154,9 @@ export function GameUIProvider({ children }) {
     const onFreshPopups = (ev) => {
       const incoming = Array.isArray(ev?.detail) ? ev.detail : null;
       if (!incoming) return;
-      setFranchiseState((prev) => (prev ? { ...prev, pending_ui_popups: incoming } : prev));
+      setFranchiseState((prev) =>
+        prev ? { ...prev, pending_ui_popups: scrubDismissedPopups(incoming) } : prev
+      );
     };
     window.addEventListener("nhl-franchise-popups", onFreshPopups);
 
@@ -1134,7 +1165,7 @@ export function GameUIProvider({ children }) {
       window.removeEventListener("nhl-franchise-backend-changed", onBackendChanged);
       window.removeEventListener("nhl-franchise-popups", onFreshPopups);
     };
-  }, [refreshFranchise, expireFranchiseSession, hydrateFranchiseHeavyState]);
+  }, [refreshFranchise, expireFranchiseSession, hydrateFranchiseHeavyState, scrubDismissedPopups]);
 
   const loadTeams = useCallback(async () => {
     const fallback = buildDefaultFranchiseTeamList();
@@ -1208,13 +1239,18 @@ export function GameUIProvider({ children }) {
         if (!getFranchiseSessionId()) {
           return;
         }
-        // Roster browser only: the draft board (~6 MB, ~5 s to build) loads when the
-        // Draft Class screen opens, not before the hub can appear.
+        // Roster browser first so the hub can appear. The draft board warms after
+        // that, off the hub-ready path, so Draft Class opens from cache.
         job = hydrateFranchiseHeavyState({
           includeRosterBrowser: true,
           includeDraftClassRankings: false,
           includeDraftClassHud: false,
         });
+        Promise.resolve(job).then(() => hydrateFranchiseHeavyState({
+          includeRosterBrowser: false,
+          includeDraftClassRankings: true,
+          includeDraftClassHud: true,
+        })).catch(() => null);
       }
 
       if (!job) {
@@ -1252,7 +1288,7 @@ export function GameUIProvider({ children }) {
       setError(message);
       return { ok: false, error: message };
     }
-    const selectedTeam = teams[setupTeamIndex];
+    const selectedTeam = teams[setupTeamIndex] || (newClub ? teams[0] : null);
     if (!selectedTeam) {
       const message = "Choose a club before opening hockey operations.";
       setError(message);
@@ -1285,9 +1321,12 @@ export function GameUIProvider({ children }) {
         team_query: teamQuery,
         head_coach_name: gmName.trim() || "General Manager",
         coach_archetype: "balanced",
-        games_per_team: Number(setupGamesPerTeam) || 82,
+        games_per_team: Number(setupGamesPerTeam) || 84,
         injuries_enabled: injuriesEnabled,
         player_universe: universe,
+        fantasy_draft: fantasyDraft && !challenge && !newClub,
+        new_club: newClub ? { abbr: newClub.abbr, nickname: newClub.nickname, look: newClub.look } : null,
+        challenge: challenge?.id || "",
       });
       const nextSessionId = String(res?.session_id || "").trim();
       let nextState = res?.state ?? res?.franchiseState;
@@ -1336,6 +1375,9 @@ export function GameUIProvider({ children }) {
     setupTeamIndex,
     gmName,
     setupGamesPerTeam,
+    fantasyDraft,
+    newClub,
+    challenge,
     injuriesEnabled,
     playerUniverse,
     primeHubAssets,
@@ -1436,7 +1478,7 @@ export function GameUIProvider({ children }) {
         const pending = (step?.pending_decisions || lastStep?.pending_decisions || [])[0];
         // Something that has to be answered today (an injury that needs a replacement, a request
         // on the desk) stops the sim the same way an alert does, and resumes once it's answered.
-        const decisionStop = ["pending_decisions", "injury_decision", "daily_tick_decision"].includes(stopped);
+        const decisionStop = ["pending_decisions", "injury_decision", "daily_tick_decision", "callup_decision"].includes(stopped);
         const pausedForDesk = step?.bulk && (stopped === "user_action" || stopped === "trade_demand" || decisionStop);
         // Remember what is left of the sim so Continue on the interrupting popup resumes it.
         // Deadline Day uses the same resume path once the war room (or staff handoff) finishes.
@@ -1498,7 +1540,9 @@ export function GameUIProvider({ children }) {
         await refreshFranchise();
         if (isAbortError(e)) {
           setError("The sim response was lost — your franchise has been resynced.");
-        } else if (!isSimBusyError(e)) {
+        } else if (isSimBusyError(e)) {
+          setError("Another sim was still finishing, so this one didn't start. Your franchise is up to date. Press sim again.");
+        } else {
           handleFranchiseApiError(e);
         }
         return null;
@@ -1723,10 +1767,18 @@ export function GameUIProvider({ children }) {
     try {
       const res = await submitDecision(decisionId, choiceId);
       mergeFranchiseState(res.state);
+      return { ok: true, left: (res.state?.pending_decisions || []).length };
     } catch (e) {
+      const message = String(e?.response?.data?.detail || e?.message || "");
+      if (/not found\.?$/i.test(message) && /^Decision /.test(message)) {
+        // It was answered already and this card was a leftover: catch up and move on.
+        await refreshFranchise();
+        return { ok: true, left: 0 };
+      }
       handleFranchiseApiError(e);
+      return { ok: false, message };
     }
-  }, [handleFranchiseApiError]);
+  }, [handleFranchiseApiError, refreshFranchise]);
 
   const onResolveStorylineChoice = useCallback(async (storylineId, choiceId) => {
     setError(null);
@@ -1750,12 +1802,17 @@ export function GameUIProvider({ children }) {
     const drop = new Set(cleanIds);
     setFranchiseState((prev) => {
       if (!prev) return prev;
-      let pending = prev.pending_ui_popups || [];
+      let pending = Array.isArray(prev.pending_ui_popups) ? prev.pending_ui_popups : [];
       if (dropFirst && pending.length) {
+        const headId = String(pending[0]?.id || pending[0]?.popup_id || "").trim();
+        if (headId) drop.add(headId);
         pending = pending.slice(1);
-      } else if (drop.size) {
-        pending = pending.filter((p) => !drop.has(String(p?.id || "")));
       }
+      if (drop.size) {
+        rememberDismissedPopups([...drop]);
+        pending = pending.filter((p) => !drop.has(String(p?.id || p?.popup_id || "")));
+      }
+      pending = scrubDismissedPopups(pending);
       const merged = { ...prev, pending_ui_popups: pending };
       writeFranchiseHubSnapshot(merged);
       return merged;
@@ -1766,7 +1823,7 @@ export function GameUIProvider({ children }) {
     } catch (e) {
       handleFranchiseApiError(e);
     }
-  }, [handleFranchiseApiError]);
+  }, [handleFranchiseApiError, rememberDismissedPopups, scrubDismissedPopups]);
 
   const closeWorldJuniors = useCallback(async () => {
     setWorldJuniorsOpen(false);
@@ -1794,6 +1851,7 @@ export function GameUIProvider({ children }) {
   const goNewFranchise = useCallback(() => {
     clearFranchiseSession();
     resetFranchiseStateCache();
+    dismissedPopupIdsRef.current.clear();
     setFranchiseState(null);
     setScreen(SCREENS.SETUP);
     resetFranchiseServerSessions();
@@ -1877,6 +1935,12 @@ export function GameUIProvider({ children }) {
       setPlayerUniverse,
       injuriesEnabled,
       setInjuriesEnabled,
+      fantasyDraft,
+      setFantasyDraft,
+      newClub,
+      setNewClub,
+      challenge,
+      setChallenge,
       franchiseState,
       setFranchiseState,
       error,
@@ -1954,6 +2018,12 @@ export function GameUIProvider({ children }) {
       playerUniverse,
       injuriesEnabled,
       setInjuriesEnabled,
+      fantasyDraft,
+      setFantasyDraft,
+      newClub,
+      setNewClub,
+      challenge,
+      setChallenge,
       franchiseState,
       error,
       loading,
@@ -2016,7 +2086,7 @@ export function GameUIProvider({ children }) {
     <FranchiseStateContext.Provider value={franchiseState}>
       <GameUIContext.Provider value={value}>
         {children}
-      {advancing ? <AdvancingOverlay label={advancingLabel} canStop={advancingCanStop} stopReason={afterSim ? afterSim.reason : ""} /> : null}
+      {advancing ? <SimProgress label={advancingLabel} canStop={advancingCanStop} stopReason={afterSim ? afterSim.reason : ""} /> : null}
       <BreakingNewsLayer franchiseState={franchiseState} screen={screen} setScreen={setScreen} />
       <AlertTicker franchiseState={franchiseState} />
       <ShowcasePopupLayer />

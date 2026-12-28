@@ -12,11 +12,20 @@ def _pid(player: Any) -> str:
 
 
 def _age(player: Any) -> int:
+    """Older of the ages on file. A stale younger field must not make a 21-year-old junior-eligible."""
     ident = getattr(player, "identity", None)
-    try:
-        return int(getattr(ident, "age", None) if ident is not None else getattr(player, "age", 0) or 0)
-    except (TypeError, ValueError):
-        return 0
+    ages = []
+    for raw in (
+        getattr(ident, "age", None) if ident is not None else None,
+        getattr(player, "age", None),
+    ):
+        if raw is None:
+            continue
+        try:
+            ages.append(int(raw))
+        except (TypeError, ValueError):
+            continue
+    return max(ages) if ages else 0
 
 
 def _nhl_gp(player: Any, session: Any = None) -> int:
@@ -143,6 +152,24 @@ def _reattach_to_juniors(league: Any, player: Any) -> bool:
     return True
 
 
+OFFSEASON_MOVE_LOCK_REASON = (
+    "It's the offseason: no call-ups, send-downs or waivers until training camp opens."
+)
+
+
+def offseason_move_lock(session: Any) -> Optional[str]:
+    """Reason the GM can't shuttle players right now (None when moves are open).
+
+    Summer (from the end of the Final to training camp): no waivers run, so there is
+    no call-up / send-down either. Camp (next-season reveal), preseason, the regular
+    season and the playoffs stay open."""
+    phase = str(getattr(session, "phase", "") or "").lower()
+    stage = str(getattr(session, "offseason_stage", "") or "")
+    if phase in ("offseason", "post_cup", "complete") and stage != "next_season_reveal":
+        return OFFSEASON_MOVE_LOCK_REASON
+    return None
+
+
 def _waiver_block_reason(player: Any, team: Any) -> Optional[str]:
     """Why this player cannot be exposed to waivers (None when he can).
 
@@ -159,6 +186,13 @@ def _waiver_block_reason(player: Any, team: Any) -> Optional[str]:
     except Exception:
         return None
     return None
+
+
+def _recall_limit(team):
+    from services.roster_compliance import iter_active_nhl_roster, ACTIVE_ROSTER_MAX
+    used = len(iter_active_nhl_roster(team))
+    return (f"NHL roster is full ({used}/{ACTIVE_ROSTER_MAX}) — send a player down first"
+            if used >= ACTIVE_ROSTER_MAX else None)
 
 
 def available_roster_moves(session: Any, player_id: str) -> Dict[str, Any]:
@@ -184,8 +218,13 @@ def available_roster_moves(session: Any, player_id: str) -> Dict[str, Any]:
         or ELC_SLIDE_GAMES_THRESHOLD
     )
     actions: List[Dict[str, Any]] = []
-    nhl_full = len([p for p in (getattr(team, "roster", None) or []) if not getattr(p, "retired", False)]) >= 23
-    full_reason = "NHL roster is full (23) — send a player down first" if nhl_full else None
+    full_reason = _recall_limit(team)
+    if loc == "nhl" and (getattr(player, "is_buried", False) or getattr(player, "in_minors", False)):
+        loc = "ahl"
+    if not full_reason and loc != "nhl":
+        # Same check the move itself runs, so the button never offers a call-up that fails.
+        full_reason = _call_up_cap_block(session, team, league, player)
+    nhl_full = bool(full_reason)
 
     if loc == "nhl":
         needs_waivers = bool(is_waiver_required_for_assignment(player, "nhl", "ahl", league))
@@ -211,7 +250,7 @@ def available_roster_moves(session: Any, player_id: str) -> Dict[str, Any]:
             "waiver_exempt": bool(is_waiver_exempt(player, team, league)),
             "note": "Waivers apply the same as an AHL assignment when required",
         })
-        if age <= 20 and (nhl_gp < slide_threshold or not has_active_contract(player)):
+        if age < 21 and (nhl_gp < slide_threshold or not has_active_contract(player)):
             actions.append({
                 "id": "return_junior",
                 "label": f"Return to juniors (slide if <{slide_threshold} NHL GP)",
@@ -270,6 +309,13 @@ def available_roster_moves(session: Any, player_id: str) -> Dict[str, Any]:
             "slide_note": f"ELC year slides if sent back before {slide_threshold} NHL games",
         })
 
+    lock = offseason_move_lock(session)
+    if lock:
+        for act in actions:
+            act["enabled"] = False
+            act["reason"] = lock
+            act["offseason_locked"] = True
+
     lineup_slot = None
     lineup_mode = "auto"
     try:
@@ -292,10 +338,16 @@ def available_roster_moves(session: Any, player_id: str) -> Dict[str, Any]:
         "nhl_gp": nhl_gp,
         "slide_games_threshold": slide_threshold,
         "actions": actions,
+        "offseason_locked": bool(lock),
+        "locked_reason": lock,
     }
 
 
 def _live_waivers(session: Any) -> bool:
+    # Training camp counts: camp cuts go through the live wire (claimed or cleared on
+    # the spot, with both alerts), not a summer entry that sat unresolved for weeks.
+    if str(getattr(session, "offseason_stage", "") or "") == "next_season_reveal":
+        return True
     try:
         from services.waivers import _in_season
 
@@ -317,7 +369,7 @@ def _waive_live(session: Any, team: Any, player: Any, reason: str) -> Dict[str, 
         claimer = (getattr(session, "team_by_id", None) or {}).get(str(entry.get("claimed_by")))
         cname = str(getattr(claimer, "name", None) or getattr(claimer, "abbreviation", None) or "another club")
         msg = f"Claimed off waivers by {cname}. {name} is now on their roster and his contract is off your books."
-        moved = "claimed_on_waivers"
+        moved = "nhl_to_claimed"
     elif entry.get("cleared"):
         aff = ""
         try:
@@ -376,14 +428,15 @@ def _call_up_cap_block(session: Any, team: Any, league: Any, player: Any) -> Opt
     return None
 
 
-#: Days before the same player can be shuttled between the NHL and the minors again.
-SHUTTLE_COOLDOWN_DAYS = 3
-#: A sizeable contract sent down sits longer before a recall (no cap-relief yo-yo).
-SHUTTLE_BIG_CONTRACT_DAYS = 10
+#: Re-assignment cooldown removed (the GM may move a player again the same day).
+SHUTTLE_COOLDOWN_DAYS = 0
+SHUTTLE_BIG_CONTRACT_DAYS = 0
 SHUTTLE_BIG_CONTRACT_M = 2.5
 
 
 def _shuttle_hold_days(session: Any, team: Any, player: Any, action: str, cursor: int) -> int:
+    """Kept for callers; the cooldown is gone, so it is always 0."""
+    return 0
     last = getattr(player, "_last_shuttle_cursor", None)
     if last is None:
         return 0
@@ -413,6 +466,31 @@ def _shuttle_hold_days(session: Any, team: Any, player: Any, action: str, cursor
     return max(0, need - elapsed)
 
 
+def _record_move(session, player_id, action, result):
+    moves = getattr(session, "dossier_roster_moves", None) or {}
+    session.dossier_roster_moves = moves
+    player_id = result.get("player_id") or player_id
+    cursor = int(getattr(session, "calendar_cursor", 0) or 0)
+    calendar = getattr(session, "nhl_calendar", []) or []
+    entry = calendar[cursor] if 0 <= cursor < len(calendar) else None
+    date = entry.get("iso") if isinstance(entry, dict) else None
+    moves.setdefault(str(player_id), []).append({
+        "date": date or f"{getattr(session, 'season_calendar_year', '')} · Day {cursor}",
+        "team": str(session.user_team_id), "action": action, "location": result.get("moved"),
+    })
+
+
+def _settle_after_gm_move(team: Any, player: Any) -> None:
+    """The GM's own move is final: staff don't treat him as an emergency recall and
+    send him back, and an IR tag from his last stint doesn't follow him."""
+    from services.roster_transactions import clear_emergency
+
+    clear_emergency(player)
+    if getattr(player, "on_ir", False) or getattr(team, "injured_reserve", None):
+        player.on_ir = False
+        team.injured_reserve = [p for p in list(getattr(team, "injured_reserve", None) or []) if p is not player]
+
+
 def execute_roster_move(session: Any, body: Dict[str, Any]) -> Dict[str, Any]:
     from services.contract_economy import (
         bury_player_contract,
@@ -440,18 +518,14 @@ def execute_roster_move(session: Any, body: Dict[str, Any]) -> Dict[str, Any]:
 
     shuttle_actions = ("call_up_ahl", "send_down_ahl", "send_down_echl")
     cursor = int(getattr(session, "calendar_cursor", 0) or 0)
-    if action in shuttle_actions:
-        hold = _shuttle_hold_days(session, team, player, action, cursor)
-        if hold > 0:
-            return {
-                "ok": False,
-                "reason": f"He was just reassigned. He can be moved again in {hold} day{'s' if hold != 1 else ''}.",
-                "shuttle_cooldown_days": hold,
-            }
+    # No re-assignment cooldown: the GM can recall or send down a player any day.
+    lock = offseason_move_lock(session)
+    if lock:
+        return {"ok": False, "reason": lock, "offseason_locked": True}
 
     result: Dict[str, Any]
     if action in ("call_up_ahl", "call_up_junior"):
-        blocked = _call_up_cap_block(session, team, league, player)
+        blocked = _recall_limit(team) or _call_up_cap_block(session, team, league, player)
         if blocked:
             return {"ok": False, "reason": blocked}
     if action == "call_up_ahl":
@@ -471,9 +545,6 @@ def execute_roster_move(session: Any, body: Dict[str, Any]) -> Dict[str, Any]:
                 except Exception:
                     _swallowed_log.debug("suppressed exception", exc_info=True)
         else:
-            roster = list(getattr(team, "roster", None) or [])
-            if len(roster) >= 23:
-                return {"ok": False, "reason": "NHL roster is full (23)"}
             left = _remove_from_list(team, "ahl_roster", player) or _remove_from_list(team, "echl_roster", player)
             if not left:
                 return {"ok": False, "reason": "Could not leave minors list"}
@@ -515,7 +586,7 @@ def execute_roster_move(session: Any, body: Dict[str, Any]) -> Dict[str, Any]:
                 }
             echl_waived = bool(force_waive and is_waiver_required_for_assignment(player, "nhl", "ahl", league))
             if echl_waived and _live_waivers(session):
-                return _waive_live(session, team, player, "send_down_echl")
+                return _finish_live_waiver(session, player, player_id, action, _waive_live(session, team, player, "send_down_echl"))
             if echl_waived:
                 w = expose_player_to_waivers(team, player, league, reason="send_down_echl")
                 if not w.get("ok"):
@@ -552,7 +623,7 @@ def execute_roster_move(session: Any, body: Dict[str, Any]) -> Dict[str, Any]:
             }
         waived = bool(force_waive and is_waiver_required_for_assignment(player, "nhl", "ahl", league))
         if waived and _live_waivers(session):
-            return _waive_live(session, team, player, "send_down")
+            return _finish_live_waiver(session, player, player_id, action, _waive_live(session, team, player, "send_down"))
         if waived:
             w = expose_player_to_waivers(team, player, league, reason="send_down")
             if not w.get("ok"):
@@ -574,9 +645,6 @@ def execute_roster_move(session: Any, body: Dict[str, Any]) -> Dict[str, Any]:
             return {"ok": False, "reason": "Player is not in juniors / prospect pool"}
         if not (has_active_contract(player) or uses_nhl_contract_slot(player)):
             return {"ok": False, "reason": "Sign an ELC before calling up from juniors"}
-        roster = list(getattr(team, "roster", None) or [])
-        if len(roster) >= 23:
-            return {"ok": False, "reason": "NHL roster is full (23)"}
         from services.draft_rights_engine import _detach_from_development_leagues
 
         _detach_from_development_leagues(league, player)
@@ -586,6 +654,7 @@ def execute_roster_move(session: Any, body: Dict[str, Any]) -> Dict[str, Any]:
             player.in_minors = False
             player.is_buried = False
             player.buried = False
+            player.waiver_status = None
             player.roster_location = "nhl"
             player.organizational_status = "signed_nhl"
             player.status = "nhl"
@@ -604,8 +673,8 @@ def execute_roster_move(session: Any, body: Dict[str, Any]) -> Dict[str, Any]:
     elif action == "return_junior":
         if loc != "nhl":
             return {"ok": False, "reason": "Player is not on the NHL roster"}
-        if _age(player) > 20:
-            return {"ok": False, "reason": "Player is no longer junior-eligible"}
+        if _age(player) >= 21:
+            return {"ok": False, "reason": "A player 21 or older cannot be returned to junior"}
         nhl_gp = _nhl_gp(player, session)
         from services.elc_offer_engine import ELC_SLIDE_GAMES_THRESHOLD
 
@@ -638,6 +707,8 @@ def execute_roster_move(session: Any, body: Dict[str, Any]) -> Dict[str, Any]:
         return {"ok": False, "reason": f"Unknown roster move: {action}"}
 
     if result.get("ok"):
+        _settle_after_gm_move(team, player)
+        _record_move(session, player_id, action, result)
         if action in shuttle_actions:
             try:
                 player._last_shuttle_cursor = cursor
@@ -648,6 +719,28 @@ def execute_roster_move(session: Any, body: Dict[str, Any]) -> Dict[str, Any]:
         result["player_name"] = _player_name(player)
         result["lineup"] = _sync_lineup_after_move(session, player, action, str(result.get("moved") or ""))
 
+    try:
+        from services.franchise_sim import invalidate_session_payload_caches
+
+        invalidate_session_payload_caches(session, reason="roster_move")
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
+    avail = available_roster_moves(session, player_id)
+    result["available_moves"] = avail.get("actions") or []
+    result["location"] = avail.get("location")
+    return result
+
+
+def _finish_live_waiver(session: Any, player: Any, player_id: str, action: str, result: Dict[str, Any]) -> Dict[str, Any]:
+    """A live-wire send-down returned early and skipped the headline, the Edit Lines
+    sync and the cache refresh every other move gets."""
+    if result.get("ok"):
+        team = (getattr(session, "team_by_id", None) or {}).get(str(getattr(session, "user_team_id", "") or ""))
+        _settle_after_gm_move(team, player)
+        _record_move(session, player_id, action, result)
+        result.update(_move_summary(result.get("moved"), player, True))
+        result["player_name"] = _player_name(player)
+        result["lineup"] = _sync_lineup_after_move(session, player, action, str(result.get("moved") or ""))
     try:
         from services.franchise_sim import invalidate_session_payload_caches
 
@@ -681,6 +774,13 @@ def _move_summary(moved: Any, player: Any, waived: bool) -> Dict[str, Any]:
     dst_label = _DESTINATION_LABELS.get(dst, dst.upper() or "—")
     direction = "up" if dst == "nhl" or (src == "echl" and dst == "ahl") else "down"
     name = _player_name(player)
+    if dst == "claimed":
+        return {
+            "direction": "down",
+            "from_level": src_label,
+            "to_level": "Claimed",
+            "headline": f"{name} placed on waivers and claimed by another club",
+        }
     if direction == "up":
         headline = f"{name} called up to the {dst_label}"
     elif dst == "junior":

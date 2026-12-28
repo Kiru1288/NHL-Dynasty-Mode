@@ -1189,8 +1189,10 @@ def test_bootstrap_leaves_cap_headroom_at_franchise_start():
         )
         spaces.append(float(snap["usable_cap_space_m"]))
     assert spaces, "expected league teams"
-    assert min(spaces) >= 2.0, f"teams should open with cap headroom, min={min(spaces)}"
+    # Clubs pay about 90% of the cap, as real ones do: tight is fine, over is not.
+    assert min(spaces) >= 0.0, f"no club may open over the cap, min={min(spaces)}"
     assert sum(1 for x in spaces if x < 0.01) <= 2, "most teams should not be pinned at $0 space"
+    assert sum(spaces) / len(spaces) >= 5.0, "the league needs some room to trade"
 
 
 def test_contract_office_does_not_reopen_cap_headroom_after_signing():
@@ -1723,6 +1725,43 @@ def test_duplicate_id_across_ahl_echl_counts_once():
     p_echl = SimpleNamespace(id="dup1", retired=False, signed_status="signed", contract=c)
     team = SimpleNamespace(roster=[], ahl_roster=[p_ahl], echl_roster=[p_echl], prospect_pool=[])
     assert _count_team_contract_slots(team) == 1
+
+
+def test_hard_negotiator_interest_outweighs_ask():
+    """High interest pulls a hard agent off the ask. The meter is 70, the ask is 30."""
+    from services.contract_economy import compute_player_demand
+
+    p = _player("hard-agent", ovr=88, age=26)
+    p.morale = 95
+    p.agent_profile = {"id": "blake", "negotiation": "demanding", "patience": 0.18}
+    team = _team("AAA", [p])
+    league = _league([team])
+    demand = compute_player_demand(p, team, league, context="re_sign")
+    want = float(demand["want_aav_m"])
+    years = int(demand["want_years"])
+    short = evaluate_contract_offer(
+        p, team,
+        {"aav_m": round(want * 0.94, 3), "years": years, "nmc": True},
+        league,
+        context="re_sign",
+    )
+    assert short["interest"] >= 70.0
+    assert short["accepted"] is True
+    assert short["counter_offer"]["aav_m"] <= want + 0.02
+    assert short["counter_offer"]["aav_m"] <= round(want * 0.94, 3) + 0.05
+
+    insult = evaluate_contract_offer(
+        p, team,
+        {"aav_m": 0.85, "years": 1},
+        league,
+        context="re_sign",
+    )
+    assert insult["accepted"] is False
+
+    met = evaluate_contract_offer(
+        p, team, {"aav_m": want, "years": years, "nmc": True}, league, context="re_sign",
+    )
+    assert met["accepted"] is True
 
 
 if __name__ == "__main__":

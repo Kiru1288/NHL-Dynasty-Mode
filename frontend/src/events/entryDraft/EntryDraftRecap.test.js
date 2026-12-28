@@ -180,14 +180,13 @@ describe("draft complete recap", () => {
     expect(screen.queryByText("Yours")).not.toBeInTheDocument();
 
     expect(screen.getAllByTitle(/Public rank is the consensus board/).length).toBeGreaterThan(0);
-    expect(screen.getByTitle("Public rank #19")).toBeInTheDocument();
+    expect(screen.getAllByText("Board rank #19").length).toBeGreaterThan(0);
     expect(screen.queryByRole("list", { name: "Drafted players by team" })).not.toBeInTheDocument();
 
-    await userEvent.click(screen.getByRole("button", { name: /League draft board/ }));
-    expect(screen.getByRole("list", { name: "Drafted players by team" })).toBeInTheDocument();
+    expect(screen.getByText("Around the league")).toBeInTheDocument();
 
     expect(screen.queryByText("Fourth Left")).not.toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "View all" }));
+    await userEvent.click(screen.getByRole("button", { name: /View all/ }));
     expect(screen.getByText("Fourth Left")).toBeInTheDocument();
 
     expect(screen.getByRole("button", { name: /Continue offseason/i })).toBeInTheDocument();

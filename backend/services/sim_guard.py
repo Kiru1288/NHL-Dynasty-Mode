@@ -32,9 +32,16 @@ def exclusive_sim(session_id: Optional[str]) -> Iterator[bool]:
 
     The lock is always released, even if the sim raises.
     """
+    with waiting_sim(session_id, 0.0) as got:
+        yield got
+
+
+@contextmanager
+def waiting_sim(session_id: Optional[str], timeout: float) -> Iterator[bool]:
+    """Same slot, but waits up to ``timeout`` seconds for whoever holds it."""
     key = str(session_id or "").strip() or "_default"
     lock = _lock_for(key)
-    got = lock.acquire(blocking=False)
+    got = lock.acquire(timeout=timeout) if timeout > 0 else lock.acquire(blocking=False)
     try:
         yield got
     finally:

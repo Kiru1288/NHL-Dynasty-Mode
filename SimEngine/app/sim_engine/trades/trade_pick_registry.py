@@ -4,6 +4,7 @@ League-wide draft pick ownership registry for season trades.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from typing import Any, Dict, List, Optional
 
 from app.sim_engine.trades.trade_asset import canonical_pick_id, _team_slug
@@ -516,8 +517,28 @@ def forfeit_team_pick(
     return None
 
 
+_HELD_LEAGUES: set = set()
+
+
+@contextmanager
+def reconcile_once(league: Any):
+    """Read-only stretch over the pick registry: rebuild the owned-pick lists once, not per read."""
+    key = id(league)
+    if league is None or key in _HELD_LEAGUES:
+        yield
+        return
+    ensure_draft_pick_registry(league)
+    _HELD_LEAGUES.add(key)
+    try:
+        yield
+    finally:
+        _HELD_LEAGUES.discard(key)
+
+
 def reconcile_pick_registry_consistency(league: Any) -> Dict[str, int]:
     """Rebuild team owned_pick_ids from unresolved registry ownership rows."""
+    if id(league) in _HELD_LEAGUES:
+        return {"rows": 0, "teams": 0}
     reg = _get_registry(league)
     if not reg:
         return {"rows": 0, "teams": 0}

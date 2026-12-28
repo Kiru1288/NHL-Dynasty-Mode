@@ -47,7 +47,7 @@ function decidedTag(g) {
 
 /* ───────────────────────────── game sheet ───────────────────────────── */
 
-export function WjcGameSheet({ game, onClose, labelOf }) {
+export function WjcGameSheet({ game, onClose, labelOf, featuredId }) {
   if (!game) return null;
   const box = game.box_score || {};
   const tag = decidedTag(game);
@@ -77,11 +77,13 @@ export function WjcGameSheet({ game, onClose, labelOf }) {
   };
   return (
     <div className="wjd-sheet-backdrop" role="presentation" onClick={onClose}>
-      <div className="wjd-sheet" role="dialog" aria-label="Game sheet" onClick={(e) => e.stopPropagation()}>
+      <div className="wjd-sheet" role="dialog" aria-label="Game Centre" onClick={(e) => e.stopPropagation()}>
         <header className="wjd-sheet__head">
-          <span>{game.round}{game.group ? ` · Group ${game.group}` : ""} · Day {game.game_day}</span>
+          <span>Game Centre · {game.round}{game.group ? ` · Group ${game.group}` : ""} · Day {game.game_day}</span>
           <button type="button" onClick={onClose} aria-label="Close">✕</button>
         </header>
+        {[game.pog_home, game.pog_away].filter(p => p && featuredId && p.player_id === featuredId).map(p =>
+          <p className="wjd-pog" key={p.player_id}>Player of the game · <b>{p.name}</b> · {p.line}</p>)}
         <div className="wjd-sheet__score">
           <div><WjcFlag code={game.home} size={52} /><b>{game.home_label || labelOf(game.home)}</b></div>
           <strong>{game.home_goals}<i>–</i>{game.away_goals}{tag ? <em>{tag}</em> : null}</strong>
@@ -94,6 +96,8 @@ export function WjcGameSheet({ game, onClose, labelOf }) {
           {tag === "SO" ? <span>Decided in a shootout</span> : tag === "OT" ? <span>{game.round === "Gold Medal" ? "20-minute 3-on-3 OT" : "10-minute 3-on-3 OT"}</span> : null}
         </div>
         {game.injury ? <p className="wjd-injury"><i className="wjd-px wjd-px--heart" /> {game.injury.name} ({game.injury.country}) left with a {game.injury.injury} injury and is out for the tournament.</p> : null}
+        {game.period_scores?.length ? <div className="wjd-sheet__facts">{game.period_scores.map(([h, a], i) =>
+          <span key={i}>{i < 3 ? "P" + (i + 1) : tag} · {h}–{a}</span>)}</div> : <p>Period breakdown unavailable for this game.</p>}
         <div className="wjd-sheet__box">{side("home")}{side("away")}</div>
       </div>
     </div>
@@ -102,7 +106,7 @@ export function WjcGameSheet({ game, onClose, labelOf }) {
 
 /* ───────────────────────────── sections ───────────────────────────── */
 
-function Groups({ payload, labelOf, onGame }) {
+export function Groups({ payload, labelOf, onGame, highlight }) {
   const groups = payload.groups || {};
   const rows = asArray(payload.standings);
   const names = Object.keys(groups).length ? Object.keys(groups).sort() : [""];
@@ -119,7 +123,7 @@ function Groups({ payload, labelOf, onGame }) {
               <thead><tr><th>#</th><th>Nation</th><th>GP</th><th>W</th><th>OTW</th><th>OTL</th><th>L</th><th>GF</th><th>GA</th><th>+/-</th><th>PTS</th></tr></thead>
               <tbody>
                 {list.map((r) => (
-                  <tr key={r.code} className={`${num(r.place) === 4 ? "is-cut" : ""} ${num(r.place) === 5 ? "is-rel" : ""} ${payload.host?.code === r.code ? "is-host" : ""}`}>
+                  <tr key={r.code} data-highlight={highlight === r.code} className={`${num(r.place) === 4 ? "is-cut" : ""} ${num(r.place) === 5 ? "is-rel" : ""} ${payload.host?.code === r.code ? "is-host" : ""}`}>
                     <td><span className="wjd-rank">{r.place}</span></td>
                     <td className="wjd-nation"><WjcFlag code={r.code} size={22} /> {r.label || labelOf(r.code)}{payload.host?.code === r.code ? <em className="wjd-chip">Host</em> : null}</td>
                     <td>{num(r.gp)}</td><td>{num(r.w)}</td><td>{num(r.otw)}</td><td>{num(r.otl)}</td><td>{num(r.l)}</td>

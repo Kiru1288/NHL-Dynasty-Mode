@@ -33,9 +33,11 @@ RANK_K = 5.0  # log-rank offset: ln(rank + K)
 UNRANKED_RANK = 330
 
 # Calibration (see the reach-distribution notes in the module docstring).
-PRIVATE_WEIGHT_BASE = 0.64
+# Clubs followed the public list so closely that a 95-ceiling prospect their own scouts loved
+# was still there in round five for whoever read the potential column.
+PRIVATE_WEIGHT_BASE = 0.80
 PRIVATE_WEIGHT_SLOPE = 0.58  # per unit of public_board_trust
-PRIVATE_WEIGHT_RANGE = (0.14, 0.5)
+PRIVATE_WEIGHT_RANGE = (0.32, 0.64)
 BOARD_NOISE_BASE = 0.06
 BOARD_NOISE_SPAN = 0.10  # extra noise for the weakest scouting departments
 CONVICTION_BASE = 0.16
@@ -236,7 +238,7 @@ def team_draft_identity(
         PRIVATE_WEIGHT_RANGE[0],
         PRIVATE_WEIGHT_RANGE[1],
     )
-    qn = _clamp((q - 50.0) / 40.0, 0.0, 1.0)
+    qn = _clamp((q - 50.0) / 40.0, -0.35, 1.0)  # the worst staffs miss by more than a merely poor one
     noise_sd = BOARD_NOISE_BASE + BOARD_NOISE_SPAN * (1.0 - qn)  # board noise, log-rank units
     scout_sd = 0.9 + 3.2 * (1.0 - qn)  # error on the talent composite, rating points
     need_scale = _clamp(0.45 + _f(ideo.get("positional_need_draft_bias"), 0.45), 0.6, 1.25)
@@ -266,9 +268,9 @@ def team_draft_identity(
     best_league = max(league_pref.items(), key=lambda kv: kv[1])
     if best_league[1] >= 0.45:
         tags.append({"CHL": "CHL pipeline", "EUR": "Euro scouting shop", "US": "US college path"}[best_league[0]])
-    if private_weight >= 0.38:
+    if private_weight >= 0.54:
         tags.append("Trusts own list")
-    elif private_weight <= 0.22:
+    elif private_weight <= 0.38:
         tags.append("Follows consensus")
 
     # Club playing identity (services/team_identity_service) steers which prospect
@@ -582,6 +584,9 @@ def score_available_for_team(
     if needs is None:
         needs = list((cache.get("team_needs") or {}).get(str(team_id)) or [])
     window = _reach_window(overall)
+    from services.draft_rumours import shift as rumour_shift
+    from services.hockey_schools import shift as school_shift
+
     scored: List[Tuple[float, Dict[str, Any], Dict[str, Any]]] = []
     for e in available:
         pid = _key(e)
@@ -591,6 +596,7 @@ def score_available_for_team(
             row = {"value": -math.log(_pub_rank(e) + RANK_K), "public_rank": _pub_rank(e), "private_rank": _pub_rank(e), "story": None, "conviction": 0.0}
         score = float(row["value"]) + _need_adjustment(e, needs, identity, overall)
         score -= character_risk_discount(e, identity)
+        score += rumour_shift(session, team_id, pid) + school_shift(session, team_id, pid)
         # The public list is one input already baked into the club's own value.
         # A name the public has later is not vetoed when this staff's board
         # has him at the pick. Both lists have to agree he is a reach.

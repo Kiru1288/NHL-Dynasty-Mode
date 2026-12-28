@@ -254,7 +254,7 @@ def test_storyline_toi_mods_cannot_invert_saved_lines():
 
 
 def test_light_path_season_toi_and_scoring_follow_lines():
-    """20-game light sim: L1 TOI/scoring ahead of L2/L3; L1 cannot monopolize goals."""
+    """80-game light sim: L1 TOI/scoring ahead of L2/L3; L1 cannot monopolize goals."""
     sim = SimEngine(seed=11, debug=False, populate_initial_rosters=False)
     home_roster = _ottawa_like_roster()
     away_roster = [_fwd(f"NHL_x{i}", f"X{i}", 74 + (i % 8)) for i in range(12)]
@@ -266,7 +266,7 @@ def test_light_path_season_toi_and_scoring_follow_lines():
     setattr(away, "_franchise_saved_lines", _synthetic_even_strength_lines_for_team(away))
     ledger: dict = {}
     rng = random.Random(11)
-    for _ in range(20):
+    for _ in range(80):
         sim._accumulate_light_strength_game_stats(
             rng, home, away, "OTT", "TOR", hg=3, ag=2, ot=False, ledger=ledger
         )

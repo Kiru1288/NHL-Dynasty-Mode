@@ -448,10 +448,22 @@ def _mark_overage_juniors_off_open_board(league: Any, rng: random.Random, season
                     except Exception:
                         _swallowed_log.debug("suppressed exception", exc_info=True)
                 else:
+                    # Passed over once or twice is not done: 19/20-year-olds (and older
+                    # European / college players) are still eligible. Marking every one of
+                    # them left year 1 with an all-18 draft and no overage re-entries.
+                    keep_eligible = False
                     try:
-                        setattr(p, "passed_over_draft", True)
+                        dy_age = _player_sept15_age(p, int(season_year) + 1)
+                        keep_eligible = _overage_window_ok(code, dy_age) and rng.random() < (
+                            0.70 if dy_age <= 19 else 0.50
+                        )
                     except Exception:
-                        _swallowed_log.debug("suppressed exception", exc_info=True)
+                        keep_eligible = False
+                    if not keep_eligible:
+                        try:
+                            setattr(p, "passed_over_draft", True)
+                        except Exception:
+                            _swallowed_log.debug("suppressed exception", exc_info=True)
                 marked += 1
     return marked
 
@@ -1004,6 +1016,7 @@ def ensure_development_leagues_for_draft_board(
     league.players = league_players
     _mark_overage_juniors_off_open_board(league, rng, year)
     _shape_draft_class_pipeline(league, rng, draft_year=year + 1)
+    assign_mens_league_jobs(league, year)
 
     all_new: List[Any] = []
     for block in dev:
@@ -1403,6 +1416,7 @@ def bootstrap_full_league_hierarchy(
     if not fast_depth:
         _mark_overage_juniors_off_open_board(league, rng, year)
         _shape_draft_class_pipeline(league, rng, draft_year=year + 1)
+        assign_mens_league_jobs(league, year)
 
     all_new: List[Any] = []
     for team in teams:
@@ -1706,6 +1720,132 @@ def _pop_shaping_pool(pool: List[Any]) -> Optional[Any]:
     return pool.pop(0) if pool else None
 
 
+# Real drafts: about 80% of picks are first-year eligible; the rest are 19/20-year-old
+# re-entries and the odd 21+ European or college late bloomer. A late bloomer joins the
+# class manifest beside the first-years (once in his career), so a share of real
+# profiles lands on overagers at every draft slot.
+OVERAGE_BLOOM_SHARE = 0.34
+_OVERAGE_AGE_SPLIT = ((19, 0.68), (20, 0.22), (21, 0.10))
+
+
+def _overage_window_ok(code: str, age: int) -> bool:
+    up = str(code or "").upper()
+    late_league = up == "NCAA" or up.startswith("EU_J") or "EURO" in up
+    if age in (19, 20):
+        return True
+    return late_league and 21 <= age <= 23
+
+
+def _pick_overage_bloomers(
+    league: Any, rng: random.Random, dy: int, n_first_year: int, code_by_id: dict
+) -> List[Any]:
+    if n_first_year < 12:
+        return []
+    by_age: Dict[int, List[Any]] = {}
+    for block in getattr(league, "development_leagues", None) or []:
+        code = str(block.get("league_code") or "JUNIOR")
+        for tm in block.get("teams") or []:
+            for p in tm.get("players") or []:
+                if getattr(p, "retired", False) or bool(getattr(p, "drafted", False)):
+                    continue
+                if getattr(p, "nhl_rights_team_id", None) or getattr(p, "rights_team_id", None) or getattr(
+                    p, "drafted_by", None
+                ):
+                    continue
+                if bool(getattr(p, "passed_over_draft", False)) or getattr(p, "_overage_bloom_year", None):
+                    continue
+                if getattr(getattr(p, "identity", None), "position", None) == Position.G:
+                    continue
+                age = _player_sept15_age(p, dy)
+                if not _overage_window_ok(code, age):
+                    continue
+                by_age.setdefault(min(age, 21), []).append(p)
+                code_by_id[id(p)] = code
+    total = int(round(n_first_year * OVERAGE_BLOOM_SHARE))
+    picked: List[Any] = []
+    for age, share in _OVERAGE_AGE_SPLIT:
+        pool = by_age.get(age) or []
+        want = min(len(pool), int(round(total * share)))
+        if want <= 0:
+            continue
+        # The ones already trending up (better today) are the usual late bloomers.
+        pool = sorted(pool, key=lambda q: -(_player_ovr_frac(q) + rng.uniform(0.0, 0.08)))
+        picked.extend(pool[: max(want, 0)])
+    return picked
+
+
+#: Share of a class's early-round talent that comes from Europe (real drafts: 30-40%).
+EUROPE_TOP_SHARE = 0.36
+
+
+def _balance_top_talent_regions(tagged: List[Tuple[int, Any]], code_by_id: dict, rng: random.Random) -> None:
+    """Give European juniors their share of the first-round profiles.
+
+    Kids already on North American clubs took the top tiers first, which left four
+    Europeans in a first round. The franchise and elite names everyone has followed
+    since 15 keep their spots; the seats behind them are shared out by region.
+    """
+    euro = lambda p: str(code_by_id.get(id(p), "")).upper().startswith("EU_J")  # noqa: E731
+    fixed = sum(1 for rank, _p in tagged if rank <= 1)
+    body = tagged[fixed:]
+    na = [row for row in body if not euro(row[1])]
+    eu = [row for row in body if euro(row[1])]
+    out: List[Tuple[int, Any]] = []
+    while na or eu:
+        take_eu = bool(eu) and (not na or rng.random() < EUROPE_TOP_SHARE)
+        out.append((eu if take_eu else na).pop(0))
+    tagged[fixed:] = out
+
+
+#: Overall that usually wins a teenager a job on the men's side, by age.
+_MENS_JOB_BAR = {16: 76.0, 17: 69.5, 18: 66.5, 19: 65.0, 20: 63.0}
+
+
+def assign_mens_league_jobs(league: Any, season_year: int) -> int:
+    """Move the Europeans who are good enough up to their club's men's team.
+
+    Decided once a season (before a game is played). Clubs are the same as in the
+    junior ladder, so only the league he scores in changes.
+    """
+    from app.sim_engine.generation.prospect_league_scoring import (
+        MENS_LEAGUE_FOR,
+        initialize_prospect_season,
+        is_real_prospect,
+    )
+
+    moved = 0
+    for block in getattr(league, "development_leagues", None) or []:
+        code = str(block.get("league_code") or "").upper()
+        mens = MENS_LEAGUE_FOR.get(code)
+        if not mens:
+            continue
+        for tm in block.get("teams") or []:
+            for p in tm.get("players") or []:
+                if getattr(p, "retired", False) or is_real_prospect(p):
+                    continue
+                age = _player_sept15_age(p, int(season_year))
+                bar = _MENS_JOB_BAR.get(max(16, min(20, age)), 63.0) if age >= 16 else 99.0
+                if getattr(getattr(p, "identity", None), "position", None) == Position.G:
+                    bar += 3.0
+                if mens in ("DEL", "SVK", "EUROPE_PRO"):
+                    bar -= 2.0
+                elif mens == "KHL":
+                    bar += 1.5
+                r = random.Random(f"mens|{getattr(p, 'id', '')}|{int(season_year)}")
+                want = mens if _player_ovr_frac(p) * 99.0 + r.gauss(0.0, 2.5) >= bar else None
+                if want == getattr(p, "_mens_league", None):
+                    continue
+                p._mens_league = want
+                line = getattr(p, "_prospect_season_stats", None)
+                if not (isinstance(line, dict) and int(line.get("gp") or 0) > 0):
+                    try:
+                        initialize_prospect_season(p, code, rng=r, season_year=int(season_year), force=True)
+                    except Exception:
+                        _swallowed_log.debug("suppressed exception", exc_info=True)
+                moved += 1 if want else 0
+    return moved
+
+
 def _shape_draft_class_pipeline(
     league: Any,
     rng: random.Random,
@@ -1748,6 +1888,7 @@ def _shape_draft_class_pipeline(
                     continue
                 draft_age.append(p)
                 code_by_id[id(p)] = code
+    bloomers = _pick_overage_bloomers(league, rng, dy, len(draft_age), code_by_id)
     # A thin class used to return here with no star or depth tiers. Year 3
     # dropped to a handful of 19-year-olds and the whole draft looked empty.
     thin_class = len(draft_age) < 12
@@ -1895,7 +2036,8 @@ def _shape_draft_class_pipeline(
         )
         _stamp_pipeline_shaped(tp, dy)
 
-    roster = [p for p in draft_age if id(p) not in shaped_ids]
+    roster = [p for p in draft_age if id(p) not in shaped_ids] + list(bloomers)
+    bloomer_ids = {id(p) for p in bloomers}
     profiles = build_draft_manifest(
         len(roster),
         rng,
@@ -1908,6 +2050,7 @@ def _shape_draft_class_pipeline(
     # in the profile, so potential and overall rise and fall down the board.
     qi = 0
     tagged.sort(key=lambda row: row[0])
+    _balance_top_talent_regions(tagged, code_by_id, rng)
     for _rank, _pp in tagged:
         if qi >= len(profiles):
             break
@@ -1958,6 +2101,12 @@ def _shape_draft_class_pipeline(
             continue
         shaped_ids.add(id(p))
         ovr01 = max(0.42, min(0.90, float(prof.overall) / 99.0))
+        _extra_years = 0
+        if id(p) in bloomer_ids:
+            # A late bloomer: a year or two older, so further along today and with
+            # a little less runway than a first-year on the same draft slot.
+            _extra_years = max(1, min(4, _player_sept15_age(p, dy) - 18))
+            ovr01 = max(0.42, min(0.90, (float(prof.overall) + 1.6 * _extra_years) / 99.0))
         # The card reads a little above the talent behind it (see card_bump_for_pick);
         # half of that is real when the hidden ceiling is rolled.
         try:
@@ -1967,6 +2116,8 @@ def _shape_draft_class_pipeline(
         except Exception:
             _bump = 0.0
         _card_pot = int(round(min(99.0, float(prof.potential) + _bump)))
+        if _extra_years:
+            _card_pot = int(max(round(ovr01 * 99.0) + 3, _card_pot - _extra_years))
         try:
             setattr(p, "_card_bonus", round(float(_card_pot - int(prof.potential)), 2))
         except Exception:
@@ -1994,6 +2145,13 @@ def _shape_draft_class_pipeline(
         if prof.kind == "career" and prof.slot > 48:
             try:
                 setattr(p, "later_round_upside", True)
+            except Exception:
+                _swallowed_log.debug("suppressed exception", exc_info=True)
+        if _extra_years:
+            try:
+                setattr(p, "_overage_bloom_year", int(dy))
+                setattr(p, "late_bloomer", True)
+                setattr(p, "dev_type", "late_bloomer")
             except Exception:
                 _swallowed_log.debug("suppressed exception", exc_info=True)
         _stamp_pipeline_shaped(p, dy)
@@ -2579,6 +2737,10 @@ def prepare_draft_class_for_season(
         league, rng, season_year=season_year
     )
     _shape_draft_class_pipeline(league, rng, draft_year=draft_year)
+    try:
+        out["mens_league"] = assign_mens_league_jobs(league, season_year)
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
     out["lifted"] = lift_shallow_draft_depth(league, rng, draft_year=draft_year)
 
     from services.draft_ranking_logic import (
@@ -2769,7 +2931,7 @@ def ensure_board_prospect_ovr_floors(
 def _tick_ratings(rng: random.Random, player: Any, *, overseas: bool, junior: bool) -> None:
     if rng.random() > (0.0022 if overseas else 0.00065 if not junior else 0.0011):
         return
-    keys = list(player.ratings.keys())
+    keys = list((getattr(player, "ratings", None) or {}).keys())  # a draft prospect has no pro ratings yet
     if not keys:
         return
     k = rng.choice(keys)
@@ -2936,6 +3098,99 @@ def _decorate_euro_depth_free_agent(player: Any, rng: random.Random) -> None:
     )
 
 
+def ensure_domestic_fa_pool(
+    league: Any,
+    rng: random.Random,
+    *,
+    min_count: int = 180,
+    min_junior: int = 36,
+    min_ahl: int = 64,
+    min_echl: int = 48,
+) -> int:
+    """Top up the domestic Wire for in-season / year-round depth.
+
+    Keeps aged-out junior leftovers, AHL-only depth, and ECHL-only depth on
+    ``league.free_agents`` so the board is never a handful of residual UFAs.
+    """
+    if league is None:
+        return 0
+    pool = list(getattr(league, "free_agents", None) or [])
+
+    def _origin(p: Any) -> str:
+        tags = getattr(p, "_fa_wire_tags", None) or {}
+        if isinstance(tags, dict) and tags.get("origin"):
+            return str(tags.get("origin"))
+        meta = getattr(p, "_franchise_assignment", None) or {}
+        return str(meta.get("fa_origin") or meta.get("level") or "ufa")
+
+    n_junior = sum(1 for p in pool if _origin(p) in ("junior_aged_out", "junior"))
+    n_ahl = sum(1 for p in pool if _origin(p) in ("ahl_depth", "ahl"))
+    n_echl = sum(1 for p in pool if _origin(p) in ("echl_depth", "echl"))
+    need_junior = max(0, int(min_junior) - n_junior)
+    need_ahl = max(0, int(min_ahl) - n_ahl)
+    need_echl = max(0, int(min_echl) - n_echl)
+    need_total = max(0, int(min_count) - len(pool))
+    if need_junior <= 0 and need_ahl <= 0 and need_echl <= 0 and need_total <= 0:
+        return 0
+
+    used_names: set = set()
+    for p in list(getattr(league, "players", None) or []) + pool + list(getattr(league, "overseas_free_agents", None) or []):
+        ident = getattr(p, "identity", None)
+        nm = str(getattr(ident, "name", "") or "")
+        if nm:
+            used_names.add(nm)
+    league_players = list(getattr(league, "players", None) or [])
+    added = 0
+
+    def _tag(p: Any, origin: str, deals: list) -> None:
+        try:
+            p.context.current_team_id = "UFA"
+            _set_assignment(p, level="ufa", overseas=False)
+            meta = dict(getattr(p, "_franchise_assignment", None) or {})
+            meta["fa_origin"] = origin
+            p._franchise_assignment = meta
+            p._fa_wire_tags = {"origin": origin, "preferred_deals": list(deals)}
+            try:
+                p.ufa_exclusive = False
+            except Exception:
+                pass
+        except Exception:
+            _swallowed_log.debug("suppressed exception", exc_info=True)
+
+    specs = (
+        [("junior_aged_out", ["ahl", "echl"], 0.48, 0.62, 20, 22)] * need_junior
+        + [("ahl_depth", ["ahl", "nhl_two_way"], 0.54, 0.68, 22, 29)] * need_ahl
+        + [("echl_depth", ["echl", "ahl"], 0.46, 0.58, 21, 31)] * need_echl
+    )
+    # Fill remaining headcount as mixed AHL/ECHL depth if the pool is still thin.
+    while len(specs) < need_total:
+        if rng.random() < 0.45:
+            specs.append(("echl_depth", ["echl", "ahl"], 0.46, 0.58, 21, 31))
+        else:
+            specs.append(("ahl_depth", ["ahl", "nhl_two_way"], 0.54, 0.68, 22, 29))
+
+    for origin, deals, lo, hi, age_lo, age_hi in specs:
+        pos = rng.choice([Position.C, Position.LW, Position.RW, Position.D, Position.D, Position.G])
+        glo, ghi = (lo, hi) if pos != Position.G else (max(0.45, lo - 0.02), min(0.72, hi + 0.02))
+        p = _spawn_player(
+            rng,
+            pos=pos,
+            ovr_lo=glo,
+            ovr_hi=ghi,
+            age_lo=age_lo,
+            age_hi=age_hi,
+            used_names=used_names,
+            league_players=league_players,
+            pool_context=origin,
+        )
+        _tag(p, origin, deals)
+        pool.append(p)
+        added += 1
+
+    league.free_agents = pool
+    return added
+
+
 def ensure_overseas_fa_pool(
     league: Any,
     rng: random.Random,
@@ -2966,7 +3221,11 @@ def ensure_overseas_fa_pool(
         try:
             from services.roster_compliance import fill_league_roster_minimums
 
-            fill_league_roster_minimums(league, rng)
+            # In the summer the GM's own call-ups are theirs to make: this used to move
+            # their AHL players onto the NHL roster the moment free agency opened.
+            books = getattr(league, "_session_cap_books", None) or {}
+            summer = bool(books.get("opening_day")) and not books.get("in_season")
+            fill_league_roster_minimums(league, rng, skip_user=summer)
         except Exception:
             _swallowed_log.debug("suppressed exception", exc_info=True)
         return 0

@@ -62,6 +62,11 @@ MILESTONES = (
 def is_transcendent(player: Any) -> bool:
     if player is None:
         return False
+    d = getattr(player, "__dict__", None)
+    if type(d) is dict and not isinstance(player, dict):
+        if d.get("is_transcendent") or d.get("transcendent_talent"):
+            return True
+        return str(d.get("pipeline_tier") or "").lower() == "transcendent"
     if bool(getattr(player, "is_transcendent", False) or getattr(player, "transcendent_talent", False)):
         return True
     return str(getattr(player, "pipeline_tier", "") or "").lower() == "transcendent"

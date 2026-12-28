@@ -20,6 +20,28 @@ from app.sim_engine.trades.trade_rules import validate_trade_rules
 
 CPU_AMBIENT_FAIRNESS_GAP_MAX = 14.0
 CPU_AMBIENT_MIN_INTEREST = 0.50
+# Leeway in deals with the user's club. A GM can't price a deal to the point, so an even
+# offer is good enough and one a little light can still get done. Interest slides from
+# EVEN (net 0) to EDGE (out of leeway), then falls to a clear no.
+# cpu_trade_veto reasons, said the way their GM would say them to you.
+USER_VETO_TEXT = {
+    "sells its starter with no replacement": "They'd have no starting goalie left. Send one back or ask for someone else",
+    "already has two NHL goalies": "They already have two NHL goalies and no net for a third",
+    "rebuilding club buys an older player with its future": "They're rebuilding and won't spend young talent or a 1st on an older player",
+    "club on the bubble spends its future on a short-term veteran": "They won't spend their future on a short-term veteran",
+    "spends its future on a depth player": "A 1st or a top prospect has to bring back more than a depth player",
+    "sells a franchise prospect without getting a star": "He's their franchise prospect. Only a proven star or an equal prospect gets him",
+    "sells the face of the franchise": "He's the face of their franchise. Only his equal, close to his age, gets him",
+    "trades its young core for a player near the end": "They won't give up a young star for a player with two or three seasons left",
+    "playoff club sells a key player for futures": "They're chasing the Cup and won't weaken the lineup for futures",
+    "gives up more good players than it gets back": "That's more good players going out than coming back. The total has to be at least even for them",
+    "it would leave the club well under the salary floor": "Moving that salary would leave them well under the salary floor",
+}
+USER_LEEWAY_SHARE = 0.08  # of what the CPU club gives up
+USER_LEEWAY_MIN = 2.0  # value points, so depth deals aren't decided by rounding
+USER_INTEREST_EVEN = 0.64
+USER_INTEREST_EDGE = 0.54
+USER_GAP_MAX = 20.0  # value points per 90 of deal size between the two clubs' own ledgers
 CPU_DESPERATION_FAIRNESS_GAP_MAX = 28.0
 CPU_DESPERATION_MIN_INTEREST = 0.28
 CPU_DEMAND_FAIRNESS_GAP_BASE = 20.0
@@ -225,6 +247,103 @@ def _pick_sale_guardrails(
     return reasons
 
 
+def _more_stars_out_than_in(value_breakdown: Dict[str, Dict[str, Any]], user_team_id: str) -> str:
+    """One star for two is a lineup hole. A club does it only when the full total is at least even."""
+    star = 70.0
+    for tid, br in value_breakdown.items():
+        if str(tid) == user_team_id:
+            continue
+        gone = [r for r in br.get("outgoing") or [] if not r.get("pick_id") and float(r.get("total") or 0.0) >= star]
+        back = [r for r in br.get("incoming") or [] if not r.get("pick_id") and float(r.get("total") or 0.0) >= star]
+        if len(gone) >= 2 and len(gone) > len(back) and float(br.get("incoming_raw_total") or 0.0) < float(br.get("outgoing_raw_total") or 0.0):
+            return "gives up more good players than it gets back"
+    return ""
+
+
+FRESH_SIGNING_DAYS = 60
+
+
+def _fresh_signing_discount(
+    team_id: str, package: TradePackage, team_by_id: Dict[str, Any], val: Dict[str, Any], league: Any,
+    context: Optional[Dict[str, Any]], user_team_id: Optional[str],
+) -> tuple[float, str]:
+    """No club pays full price for a free agent it passed on last week for nothing.
+
+    Signing a free agent and trading him the same day turned cap room into draft picks.
+    The discount fades to nothing over the first ``FRESH_SIGNING_DAYS`` of the season.
+    """
+    if not user_team_id or str(team_id) == str(user_team_id):
+        return 0.0, ""
+    from app.sim_engine.trades.trade_asset import find_player_in_organization
+
+    now_season = _as_int((context or {}).get("season_year") or getattr(league, "season_year", None))
+    cursor = _as_int((context or {}).get("calendar_cursor")) or 0
+    src = team_by_id.get(str(user_team_id))
+    rows = {str(r.get("asset_id") or ""): float(r.get("total") or 0.0) for r in (val.get("incoming") or [])}
+    cut, names = 0.0, []
+    for a in package.incoming_by_team.get(team_id, []):
+        if not isinstance(a, PlayerTradeAsset) or str(a.source_team_id or "") != str(user_team_id):
+            continue
+        p = find_player_in_organization(src, str(a.player_id))[0]
+        mark = getattr(p, "fa_signed_mark", None)
+        if not isinstance(mark, dict) or str(mark.get("team_id")) != str(user_team_id):
+            continue
+        season = _as_int(mark.get("season")) or 0
+        if now_season is not None and now_season > season:
+            continue
+        waited = max(0, cursor - (_as_int(mark.get("day")) or 0)) if now_season == season else 0
+        left = max(0.0, 1.0 - waited / FRESH_SIGNING_DAYS)
+        worth = max(0.0, rows.get(str(a.player_id), 0.0))
+        if left > 0.0 and worth > 0.0:
+            cut += 0.85 * left * worth
+            names.append(player_display_name(p))
+    return cut, " and ".join(names[:2])
+
+
+def _as_int(x: Any) -> Optional[int]:
+    try:
+        return int(x)
+    except (TypeError, ValueError):
+        return None
+
+
+def _hope_discount(team_id: str, package: TradePackage, team_by_id: Dict[str, Any], val: Dict[str, Any]) -> float:
+    """What a careful GM knocks off picks and raw kids when he is asked for a proven young star.
+
+    A future first and an unproven 18-year-old carry the price of what they MIGHT be.
+    Trading a 20-year-old who already plays like a star for that is a coin flip, so the
+    hope has to be bought with more of it. Veterans still sell for futures at full price.
+    """
+    from app.sim_engine.trades.cpu_trade_proposer import _player_age, _player_ovr, _player_potential_ovr
+
+    from app.sim_engine.trades.trade_asset import find_player_in_organization
+
+    def find(asset: Any) -> Any:  # farm teams and prospects too
+        return find_player_in_organization(team_by_id.get(str(asset.source_team_id or "")), str(asset.player_id))[0]
+
+    out_rows = {str(r.get("asset_id") or ""): float(r.get("total") or 0.0) for r in (val.get("outgoing") or [])}
+    in_rows = {str(r.get("asset_id") or r.get("pick_id") or ""): float(r.get("total") or 0.0) for r in (val.get("incoming") or [])}
+    proven = 0.0
+    for a in package.outgoing_by_team.get(team_id, []):
+        if isinstance(a, PlayerTradeAsset):
+            p = find(a)
+            if p is not None and _player_age(p) <= 26 and _player_ovr(p) >= 80.0 and max(_player_ovr(p), _player_potential_ovr(p)) >= 84.0:
+                proven += max(0.0, out_rows.get(str(a.player_id), 0.0))
+    if proven <= 0.0:
+        return 0.0
+    risk = 0.0
+    for a in package.incoming_by_team.get(team_id, []):
+        if isinstance(a, DraftPickTradeAsset):
+            risk += 0.32 * max(0.0, in_rows.get(str(a.pick_id), 0.0))
+        elif isinstance(a, PlayerTradeAsset):
+            p = find(a)
+            if p is not None and _player_age(p) <= 23 and _player_ovr(p) < 80.0:
+                gap = max(0.0, _player_potential_ovr(p) - _player_ovr(p) - 3.0)
+                risk += min(0.42, 0.028 * gap) * max(0.0, in_rows.get(str(a.player_id), 0.0))
+    total_out = max(1.0, float(val.get("outgoing_total") or 0.0))
+    return risk * min(1.0, proven / total_out)
+
+
 def _ai_interest_for_team(
     team_id: str,
     package: TradePackage,
@@ -248,7 +367,11 @@ def _ai_interest_for_team(
         return 0.0, ["Team not found"]
 
     val = evaluate_package_value(package, team_id, league, team_by_id, context=context)
-    net = float(val.get("net", 0.0))
+    hope = _hope_discount(team_id, package, team_by_id, val)
+    fresh, fresh_names = _fresh_signing_discount(team_id, package, team_by_id, val, league, context, user_team_id)
+    net = float(val.get("net", 0.0)) - hope - fresh
+    if fresh > 0.0:
+        reasons.append(f"You just signed {fresh_names} as a free agent. They could have done the same for nothing")
     window = _team_window(team)
     # Margins scale with the size of the deal: +5 is a real win on a depth swap but
     # rounding noise on a superstar trade (v15 values run 3x higher at the top).
@@ -275,6 +398,12 @@ def _ai_interest_for_team(
         interest = 0.18
         reasons.append(f"Package net value ({net:.1f}) is too unfavorable")
 
+    user_deal = bool(user_team_id) and str(user_team_id) in {str(t) for t in package.participating_team_ids}
+    if user_deal:
+        interest = max(interest, _user_deal_interest(net, float(val.get("outgoing_total") or 0.0), scale))
+        if interest > 0.38:
+            reasons = []
+
     if (context or {}).get("cpu_futures_trade") and window == "rebuild":
         incoming_assets = package.incoming_by_team.get(team_id, [])
         if any(isinstance(a, DraftPickTradeAsset) for a in incoming_assets):
@@ -290,7 +419,7 @@ def _ai_interest_for_team(
                 row = get_pick_by_id(league, asset.pick_id) or {}
                 rnd = int(row.get("round", asset.round) or 7)
                 if rnd == 1:
-                    if net >= 12 * scale:
+                    if net >= (6 if user_deal else 12) * scale:
                         interest = min(interest, 0.62)
                     elif net >= 5 * scale:
                         interest = min(interest, 0.42)
@@ -306,8 +435,8 @@ def _ai_interest_for_team(
                     # U15: a clear win now clears the acceptance bar (was capped at 0.48 < 0.58).
                     if net >= 8 * scale:
                         interest = min(interest, 0.66)
-                    elif net >= 3 * scale:
-                        interest = min(interest, 0.58)
+                    elif net >= (0 if user_deal else 3) * scale:
+                        interest = min(interest, 0.62 if user_deal else 0.58)
                     else:
                         interest = min(interest, 0.42)
             if isinstance(asset, PlayerTradeAsset):
@@ -344,7 +473,6 @@ def _ai_interest_for_team(
     # Contender deadline boost — applied after the lineup check, and only in full when
     # the deal actually makes tonight's lineup better.
     deadline_boost = window == "contender" and _deadline_phase(context) > 0.35 and net >= -3
-    user_deal = bool(user_team_id) and str(user_team_id) in {str(t) for t in package.participating_team_ids}
 
     # Star consolidation tax — trading away best asset for many small pieces
     outgoing = val.get("outgoing") or []
@@ -430,7 +558,8 @@ def _ai_interest_for_team(
         incoming_assets = package.incoming_by_team.get(team_id, [])
         outgoing_players = [a for a in outgoing_assets if isinstance(a, PlayerTradeAsset)]
         incoming_picks = [a for a in incoming_assets if isinstance(a, DraftPickTradeAsset)]
-        if outgoing_players and incoming_picks:
+        # A tank sells its veterans for futures. It doesn't sell the young players it is tanking for.
+        if outgoing_players and incoming_picks and hope <= 0.0:
             bonus = 0.12 + max(0.0, (tank_pressure - 50) * 0.004)
             if tank_mode == "hard_tank" and tank_row.get("owns_own_first", True):
                 bonus += 0.08
@@ -516,6 +645,23 @@ def _ai_interest_for_team(
         reasons.append("Package does not meet team valuation threshold")
 
     return interest, reasons
+
+
+def _user_deal_interest(net: float, outgoing_total: float, scale: float) -> float:
+    """Base interest in an offer from the user. Smooth: no cliff at a net of exactly zero."""
+    if net >= 12 * scale:
+        return 0.85
+    if net >= 5 * scale:
+        return 0.72
+    if net >= 0:
+        return USER_INTEREST_EVEN + (0.72 - USER_INTEREST_EVEN) * net / (5 * scale)
+    leeway = max(USER_LEEWAY_MIN, USER_LEEWAY_SHARE * max(0.0, outgoing_total))
+    light = -net / leeway
+    if light <= 1.0:
+        return USER_INTEREST_EVEN - (USER_INTEREST_EVEN - USER_INTEREST_EDGE) * light
+    if light <= 1.5:
+        return USER_INTEREST_EDGE - (USER_INTEREST_EDGE - 0.38) * (light - 1.0) / 0.5
+    return 0.38 if net >= -8 * scale else 0.18
 
 
 def _lineup_delta_for_team(team_id: str, package: TradePackage, team_by_id: Dict[str, Any]) -> Optional[float]:
@@ -985,6 +1131,13 @@ def evaluate_trade_package(
                     _day = (ctx or {}).get("calendar_cursor")
                     threshold += rubber_band_accept_bump(league, team_obj, tid, day=_day)
                     threshold += 0.03 * gm_daily_mood(tid, _day)
+                    # What the other GMs have learned about this user's trading habits.
+                    habit = (ctx or {}).get("user_habit_bump")
+                    if habit:
+                        more, why = habit(ctx, package, str(tid))
+                        threshold += more
+                        if more >= 0.02 and why:
+                            ai_reasons_by_team.setdefault(tid, []).append(f"They know your habits: {why[0].lower()}{why[1:]}")
                     # Deadline: rivals won't arm the team they're chasing.
                     from app.sim_engine.trades.team_assessment import player_ovr
                     from app.sim_engine.trades.trade_market_adaptive import is_user_rival, league_heat
@@ -1012,8 +1165,28 @@ def evaluate_trade_package(
                     msg = f"{tname}: {r}"
                     if msg not in rejection_reasons:
                         rejection_reasons.append(msg)
+        their_own_offer = any((ctx or {}).get(k) for k in ("user_accepted_inbound_offer", "user_accepted_draft_floor_offer")) or (
+            package_signature(assets_by_team) in set((ctx or {}).get("desperate_offer_keys") or ())
+        )
+        if accepted and user_team_id and str(user_team_id) in package.participating_team_ids and not their_own_offer:
+            # The same common sense CPU clubs use with each other.
+            from app.sim_engine.trades.cpu_trade_proposer import _drops_under_floor, cpu_trade_veto
+
+            why = cpu_trade_veto(
+                assets_by_team, team_by_id, offseason=bool((ctx or {}).get("offseason_trade")), skip_team_id=str(user_team_id),
+            )
+            if not why and _drops_under_floor(assets_by_team, team_by_id, league, skip_team_id=str(user_team_id)):
+                why = "it would leave the club well under the salary floor"
+            if not why:
+                why = _more_stars_out_than_in(value_breakdown, str(user_team_id))
+            if why:
+                accepted = False
+                msg = USER_VETO_TEXT.get(why, f"They won't do it: {why}")
+                if msg not in rejection_reasons:
+                    rejection_reasons.append(msg)
         if accepted and user_team_id and str(user_team_id) in value_breakdown and not (ctx or {}).get("cpu_ambient_trade"):
-            # The user doesn't get a looser fairness rule than CPU clubs do with each other.
+            # Each club prices the deal its own way, so both can come out a little ahead.
+            # This only stops deals that are clearly lopsided in the user's favour.
             u_br = value_breakdown[str(user_team_id)]
             u_net = float(u_br.get("net", 0.0))
             others = [
@@ -1031,7 +1204,7 @@ def evaluate_trade_package(
                     heat = league_heat(league, day=(ctx or {}).get("calendar_cursor"))
                 except Exception:
                     heat = 0.0
-                user_gap_max = (12.0 - 4.0 * heat) * deal_scale
+                user_gap_max = (USER_GAP_MAX - 8.0 * heat) * deal_scale
                 user_gap = u_net - min(others)
                 if user_gap > user_gap_max:
                     accepted = False

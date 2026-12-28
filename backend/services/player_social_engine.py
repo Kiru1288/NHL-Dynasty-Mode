@@ -291,6 +291,14 @@ def _teammates(F: "sfe._Pass", tid: str, exclude: str, rng: random.Random, n: in
     return out
 
 
+_FX_NAMES = {"media_stress": "Media stress", "coach_trust": "Trust in coach", "gm_trust": "Trust in GM", "belonging": "Fits in the room",
+             "morale": "Player morale", "confidence": "Player confidence", "focus": "Focus", "fan": "His standing with fans"}
+
+
+def _fx_text(fx: Dict[str, float], scale: float) -> str:
+    return " · ".join(f"{_FX_NAMES.get(k, k)} {v * scale:+.0f}" for k, v in fx.items() if abs(v * scale) >= 0.5)
+
+
 def _incident(F: "sfe._Pass", pp: Dict[str, Any], kind: str, text: str, *, severity: int = 1, target: str = "",
               headline: str = "", summary: str = "") -> None:
     """Apply an incident's effects to the player and log it (big ones become storylines)."""
@@ -325,7 +333,8 @@ def _incident(F: "sfe._Pass", pp: Dict[str, Any], kind: str, text: str, *, sever
 
             event = {"id": f"uve_soc_{sfe._h(pp['pid'], kind, F.iso) % 10**8:08d}", "kind": f"social_{kind}", "team_id": pp["team_id"],
                      "participants": [pp["pid"]], "player_id": pp["pid"], "player_name": pp["name"],
-                     "event_tier": "major" if severity >= 3 else "developing", "tone": "negative"}
+                     "event_tier": "major" if severity >= 3 else "developing", "tone": "negative",
+                     "effect_summary": _fx_text(fx, scale)}
             _u_record_storyline(F.session, event=event, headline=headline, summary=summary or str(text)[:200],
                                 cause_type="SOCIAL_MEDIA", category="media", heat=58 + 10 * severity, public=True)
         except Exception:
@@ -1034,13 +1043,17 @@ def _sleuth_update(F, rng, pid, b, pp, tm) -> None:
                                   sfe._comment(sfe._reddit_user(rng), "FBI wants to know your location OP", rng.randint(90, 900), sent=0.2),
                                   sfe._comment(sfe._reddit_user(rng, tm), f"it's obviously {b['accused'] or 'him'}. nobody else defends {pp['last']} like that", rng.randint(60, 500), sent=-0.1)],
                         team_ids=[pp["team_id"]], mag=1.8, sentiment=0.0, knowledge="speculation")
-    unmask = b["suspicion"] >= 100 or (b["suspicion"] >= 78 and rng.random() < 0.18)
+    # Players do get caught running a secret account, but about once or twice a season.
+    ps = _ps(F.st)
+    found_out = sum(1 for x in ps["burners"].values() if x.get("unmasked") and x.get("unmasked_season") == F.season)
+    unmask = found_out < 2 and b["suspicion"] >= 90 and rng.random() < 0.05
     if unmask:
         _unmask(F, rng, pid, b, pp, tm)
 
 
 def _unmask(F, rng, pid, b, pp, tm) -> None:
     b["unmasked"] = True
+    b["unmasked_season"] = F.season
     b["unmasked_iso"] = F.iso
     b["accused"], b["accused_id"] = pp["name"], pid
     ins = sfe._insider("lee")
@@ -1199,9 +1212,18 @@ def player_social_summary(session: Any) -> Dict[str, Any]:
         ent = ents.get(pid) or {}
         team_id = str(ent.get("team_id") or "")
         acc_id = str(b.get("accused_id") or "")
+        # Clues point at the man the fans suspect, who is not always the owner. With no suspect yet they name nobody.
+        clues: Dict[str, str] = {}
+        real, blamed = (str(n or "").split(" ")[-1] for n in (ent.get("player_name"), b.get("accused")))
+        for e in list(b.get("evidence") or []):
+            if real and real in e and not b.get("unmasked"):
+                if not blamed:
+                    continue
+                e = e.replace(real, blamed)
+            clues["defends" if e.startswith("Defends ") else e] = e  # the newest count replaces the older one
         watch.append({
             "handle": b.get("handle"), "suspicion": round(float(b.get("suspicion") or 0)), "posts": int(b.get("posts") or 0),
-            "evidence": list(b.get("evidence") or [])[-4:], "team_id": team_id, "is_user_team": team_id == utid,
+            "evidence": list(clues.values())[-4:], "team_id": team_id, "is_user_team": team_id == utid,
             "accused_name": b.get("accused") or "", "accused_id": acc_id, "accused_avatar": av(acc_id) if acc_id else {},
             "unmasked": bool(b.get("unmasked")), "owner_name": ent.get("player_name") if b.get("unmasked") else "",
             "unmasked_iso": b.get("unmasked_iso") or "",
@@ -1272,15 +1294,6 @@ def apply_social_meeting_choice(session: Any, player_id: str, choice_id: str) ->
 # no extra league scans) and gates on ``session.goofy_events_enabled``. Weekly
 # rolls fire once per 7-day bucket, seeded from the feed salt, so results are
 # reproducible and cheap. State lives in ``social_feed_state["ps"]["goofy"]``.
-
-GOOFY_INJURIES = [
-    ("Golden retriever ambush", "got bowled over by the family golden retriever ({dog}) at the front door", 1, 2),
-    ("Gas-station sushi", "trusted a gas-station sushi roll on the drive home. The sushi won", 1, 2),
-    ("Banana peel, team party", "slipped on a banana peel at the team party. Witnesses say it was cinematic", 1, 3),
-    ("Bowling-night back tweak", "tweaked his back throwing a 16-pound ball at team bowling night (he bowled a 71)", 1, 3),
-    ("Inflatable flamingo incident", "lost a battle with a pool flamingo at a teammate's barbecue", 1, 1),
-    ("Garden-rake stepped on", "stepped on a garden rake like a cartoon character. Yes, the handle hit him", 1, 2),
-]
 
 CELEBRITIES = [
     "pop star Lyric Monroe", "action hero Brick Halloway", "chef Gianni Flambé", "late-night host Denny Quartz",
@@ -1371,17 +1384,14 @@ def _goofy_team_bump(session: Any, tid: str, *, chem: float = 1.0, morale: float
 
 def _goofy_story(session: Any, *, pid: str, name: str, tid: str, kind: str, headline: str, summary: str,
                  tone: str = "positive", tier: str = "minor", heat: int = 46, participants: Optional[List[str]] = None) -> None:
-    """Storyline row via the universe writer (carries player_id -> headshot attach)."""
+    """Light beats (superstitions, celebrity fans, bands) stay in the social feed and the news
+    wire. They are not storylines: nothing about them should read like a real problem."""
     try:
-        from app.sim_engine.franchise.storyline_engine import _u_record_storyline  # noqa: WPS433
+        from services.drama_events import route_filler_force  # noqa: WPS433
 
-        event = {"id": f"uve_goofy_{sfe._h(pid, kind, headline) % 10**8:08d}", "kind": f"goofy_{kind}", "team_id": tid,
-                 "participants": participants or [pid], "player_id": pid, "player_name": name, "event_tier": tier, "tone": tone}
-        _u_record_storyline(session, event=event, headline=headline, summary=summary,
-                            cause_type="POSITIVE_LIFE_EVENT" if tone == "positive" else "OFF_ICE_EVENT",
-                            category="life", heat=heat, public=True)
+        route_filler_force(session, {"type": f"goofy_{kind}", "headline": headline, "summary": summary, "team_id": tid, "player_name": name})
     except Exception:
-        _log.debug("goofy storyline failed", exc_info=True)
+        _log.debug("goofy note failed", exc_info=True)
 
 
 def _goofy_pick(F: "sfe._Pass", rng: random.Random, tid: str, *, pos: str = "", pred=None) -> Optional[Dict[str, Any]]:
@@ -1396,18 +1406,6 @@ def _goofy_pick(F: "sfe._Pass", rng: random.Random, tid: str, *, pos: str = "", 
         if pp:
             return pp
     return None
-
-
-def _goofy_healthy(F: "sfe._Pass", pid: str) -> bool:
-    p = F.player(pid)
-    if p is None:
-        return False
-    try:
-        from app.sim_engine.world.injuries import injury_games_remaining  # noqa: WPS433
-
-        return injury_games_remaining(p) <= 0
-    except Exception:
-        return False
 
 
 def signature_celly(F: "sfe._Pass", pp: Dict[str, Any]) -> str:
@@ -1438,7 +1436,7 @@ def gen_goofy_life(F: "sfe._Pass", games: List[Dict[str, Any]], lines: Dict[str,
     if wk != int(g.get("wk", -1)):
         g["wk"] = wk
         rng = F.rand("goofy_week", wk)
-        for fn, p in ((_goofy_injury, 0.07), (_goofy_band, 0.035), (_goofy_mascot_feud, 0.03), (_goofy_dinners, 1.0)):
+        for fn, p in ((_goofy_band, 0.035), (_goofy_mascot_feud, 0.03), (_goofy_dinners, 1.0)):
             try:
                 if rng.random() < p:
                     fn(F, g, rng)
@@ -1465,41 +1463,6 @@ def gen_goofy_life(F: "sfe._Pass", games: List[Dict[str, Any]], lines: Dict[str,
             _goofy_awards(F, g)
     except Exception:
         _log.exception("goofy awards failed")
-
-
-def _goofy_injury(F: "sfe._Pass", g: Dict[str, Any], rng: random.Random) -> None:
-    """Day-to-day injury from something silly; ~7%/week, user team 70% of the time."""
-    tid = F.utid if rng.random() < 0.7 else rng.choice(sorted(t for t in F.teams if t != F.utid) or [F.utid])
-    if not getattr(F.session, "injuries_enabled", True):
-        return
-    pp = _goofy_pick(F, rng, tid, pred=lambda e: _goofy_healthy(F, str(e.get("player_id"))))
-    if not pp:
-        return
-    label, what, lo, hi = rng.choice(GOOFY_INJURIES)
-    games_out = rng.randint(lo, hi)
-    p = F.player(pp["pid"])
-    try:
-        from app.sim_engine.world.injuries import force_injury  # noqa: WPS433
-
-        force_injury(p, "minor", games_out, source="goofy", label=label)
-    except Exception:
-        return
-    tm = F.team(tid)
-    try:
-        from services.franchise_sim import _franchise_log_injury_and_ui  # noqa: WPS433
-
-        _franchise_log_injury_and_ui(F.session, player_id=pp["pid"], player_name=pp["name"], team_id=tid, team_abbrev=tm.get("abbr") or "",
-                                     tier="minor", games=games_out, injury_type=f"{label} (day-to-day)", calendar_day=F.day_idx, calendar_iso=F.iso)
-    except Exception:
-        _log.debug("goofy injury log failed", exc_info=True)
-    _goofy_fx(F.session, pp["pid"], morale=-1, fan=2)
-    text = f"{pp['name']} {what.format(dog=pp.get('dog') or 'Biscuit')}. Day-to-day, {games_out} game{'s' if games_out != 1 else ''}."
-    sfe._add_post(F, sfe._beat_writer(F, tid), f"Injury update, and I promise this is real: {text}", kind="goofy_injury", cat="players",
-                  when=F.stamp(F.iso, 10 * 60, 13 * 60, rng), team_ids=[tid], player_id=pp["pid"], player_name=pp["name"], mag=1.3, sentiment=0.2)
-    _player_post(F, pp, rng.choice(["I'd like to formally retire from this conversation 🙃", "in my defence it was a really good dog / sushi / banana. back soon",
-                                    "don't look it up. 🫣", "the boys will never let this go 💀"]), kind="player_goofy", when=F.stamp(F.iso, 13 * 60, 18 * 60, rng))
-    _goofy_story(F.session, pid=pp["pid"], name=pp["name"], tid=tid, kind="injury", tone="neutral",
-                 headline=f"{pp['last']} out with a... {label.lower()}", summary=text)
 
 
 def _goofy_band(F: "sfe._Pass", g: Dict[str, Any], rng: random.Random) -> None:

@@ -757,12 +757,6 @@ def apply_player_bio_to_player(
             apply_body_tradeoffs_to_ratings(player, random.Random(seed))
         except Exception:
             _swallowed_log.debug("suppressed exception", exc_info=True)
-        try:
-            from app.sim_engine.generation.prospect_identity import refresh_player_identity
-
-            refresh_player_identity(player, force=True)
-        except Exception:
-            _swallowed_log.debug("suppressed exception", exc_info=True)
 
     return True
 

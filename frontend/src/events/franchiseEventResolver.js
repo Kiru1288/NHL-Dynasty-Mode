@@ -145,13 +145,14 @@ const EVENT_MAP = {
 };
 
 function wrapMenu(Menu) {
-  return function WrappedEvent({ franchiseState, eventData, onContinue, onBack, onClose }) {
+  return function WrappedEvent({ franchiseState, eventData, onContinue, onBack, onClose, onReopenStage }) {
     return (
       <Menu
         franchiseState={franchiseState}
         eventData={eventData}
         onContinue={onContinue}
         onBack={onBack || onClose}
+        onReopenStage={onReopenStage}
       />
     );
   };

@@ -131,7 +131,8 @@ def generate_backstory(rng, *, nationality: str, hometown: str) -> PlayerBacksto
 
     # --- Impacts (what the sim uses) ---
     dev = 0.50
-    morale = 0.50
+    # Content NHL baseline; adversity flags below still pull this down.
+    morale = 0.80
     inj = 0.12
     vol = 0.50
     work = 0.50
@@ -192,7 +193,7 @@ def generate_backstory(rng, *, nationality: str, hometown: str) -> PlayerBacksto
 
     impact = BackstoryImpact(
         development_rate=_clamp(dev, 0.20, 0.90),
-        morale_baseline=_clamp(morale, 0.15, 0.85),
+        morale_baseline=_clamp(morale, 0.45, 0.95),
         injury_risk=_clamp(inj, 0.02, 0.40),
         volatility=_clamp(vol, 0.05, 0.95),
         work_ethic=_clamp(work, 0.05, 0.95),

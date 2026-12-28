@@ -46,6 +46,11 @@ _SCORE_LABELS = {
 }
 
 
+def _ord(n: Any) -> str:
+    v = int(n or 0)
+    return f"{v}" + ("th" if 10 <= v % 100 <= 20 else {1: "st", 2: "nd", 3: "rd"}.get(v % 10, "th"))
+
+
 def _stable_hash(value):
     """Process-stable replacement for built-in hash() (salted per process via PYTHONHASHSEED)."""
     import hashlib as _hl
@@ -183,7 +188,7 @@ def compose_data_story_copy(stype: str, ctx: Dict[str, Any], rng: random.Random,
     if stype == "star_underperforming":
         if body:
             return (
-                f"{name} ({round(ovr)} OVR) has {pts} points in {gp} games ({ppg:.2f} P/GP). "
+                f"{name} ({round(ovr)} OVR) has {pts} point{'' if int(pts) == 1 else 's'} in {gp} games ({ppg:.2f} P/GP). "
                 f"For a {role} at that rating the model expected roughly {exp_ppg:.2f} P/GP ({exp_pts:.0f} total)."
             )
         lead = rng.choice(
@@ -210,19 +215,19 @@ def compose_data_story_copy(stype: str, ctx: Dict[str, Any], rng: random.Random,
         )
 
     if stype == "superstar_carrying":
-        rank_bit = f", {rank}th in the league" if rank else ""
+        rank_bit = f", {_ord(rank)} in the league" if rank else ""
         if body:
             extra = f" on a {record} club{rank_bit}" if record else ""
             if contract_year:
                 extra += " with a contract year looming"
             return (
-                f"{name} is driving {team}'s offense with {pts} points in {gp} games"
+                f"{name} is driving the {team} offense with {pts} point{'' if int(pts) == 1 else 's'} in {gp} games"
                 f"{extra}. Teammates have not matched that pace."
             )
         options = [
-            f"{name} carrying {team}'s attack ({pts} PTS in {gp} GP)",
+            f"{name} carrying the {team} attack ({pts} PTS in {gp} GP)",
             f"Offensive load falling on {name} ({ppg:.2f} P/GP)",
-            f"{team} leaning heavily on {name}'s production",
+            f"{team} leaning heavily on {name}",
         ]
         if record:
             options.append(f"{name} producing through a {record} slog for {team}")
@@ -235,16 +240,16 @@ def compose_data_story_copy(stype: str, ctx: Dict[str, Any], rng: random.Random,
         return rng.choice(options)
 
     if stype == "contract_pressure":
+        cap_m = cap / 1_000_000 if cap > 1000 else cap  # callers pass either dollars or millions
         if body:
             return (
-                f"{name} is in a contract year with a ${cap/1_000_000:.2f}M cap hit and "
-                f"{'strong' if ppg >= exp_ppg else 'uneven'} counting stats ({ppg:.2f} P/GP)."
+                f"{name} has {pts} point{'' if int(pts) == 1 else 's'} in {gp} games on a ${cap_m:.2f}M cap hit. "
+                f"A player with his rating would usually have about {exp_pts:.0f}."
             )
         return rng.choice(
             [
-                f"Contract-year pressure building on {name}",
-                f"{name}'s next deal in focus as cap hit sits at ${cap/1_000_000:.2f}M",
-                f"Negotiation cloud forming around {name}",
+                f"{name} is not living up to a ${cap_m:.2f}M cap hit",
+                f"Pressure builds on {name} and his ${cap_m:.2f}M deal",
             ]
         )
 

@@ -253,7 +253,10 @@ def cap_hit_m(player: Any) -> float:
 
 
 def is_rental(player: Any) -> bool:
-    return contract_years_left(player) <= 1 and player_age(player) >= 26
+    c = getattr(player, "contract", None)
+    if isinstance(c, dict) and c.get("pending_extension"):
+        return False  # already signed for next year: nobody is losing him
+    return contract_years_left(player) <= 1 and player_age(player) >= 27  # younger men stay under club control
 
 
 def potential_ovr(player: Any) -> float:
@@ -513,7 +516,13 @@ def _find_surplus(
 
     # Non-contenders: their best expiring veterans; tankers: veterans generally.
     if status in (STATUS_SELLER, STATUS_TANK):
-        nhl = [p for p, loc in org if loc == "nhl" and not (player_pid(p) in core and player_ovr(p) >= 86)]
+        # "Core" protects the future, not a 39-year-old star who walks in July for nothing.
+        nhl = [
+            p for p, loc in org
+            if loc == "nhl" and not (
+                player_pid(p) in core and player_ovr(p) >= 86 and not (is_rental(p) and player_age(p) >= 30)
+            )
+        ]
         rentals = sorted((p for p in nhl if is_rental(p) and player_ovr(p) >= 72), key=player_ovr, reverse=True)
         for p in rentals[:4]:
             add(p, "expiring_veteran", position_group(p), 0.85 if status == STATUS_TANK else 0.75)

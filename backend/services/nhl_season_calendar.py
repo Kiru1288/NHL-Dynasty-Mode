@@ -15,6 +15,9 @@ NHL-style pattern.
 
 from __future__ import annotations
 
+#: Regular-season games per club (84 since the 2026-27 agreement).
+NHL_SEASON_GAMES = 84
+
 from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
@@ -108,10 +111,15 @@ def _olympic_winter_season_by_end_year(end_year: int) -> bool:
 
 
 def _four_nations_season(season_start_year: int) -> bool:
-    # 4 Nations Face-Off: Feb 2025, then the mid-Olympic-cycle best-on-best (2028, 2032, ...).
-    from services.international_tournaments import four_nations_year
+    # February best-on-best outside the Olympics: the 2025 4 Nations, then the World Cup (2028, 2032, ...).
+    return bool(_best_on_best_kind(season_start_year))
 
-    return four_nations_year(_season_end_year(season_start_year))
+
+def _best_on_best_kind(season_start_year: int) -> str:
+    from services.international_tournaments import four_nations_year, world_cup_year
+
+    ey = _season_end_year(season_start_year)
+    return "four_nations" if four_nations_year(ey) else "world_cup" if world_cup_year(ey) else ""
 
 
 def trade_deadline_date(season_start_year: int) -> date:
@@ -149,7 +157,7 @@ def _four_nations_window(season_start_year: int) -> Tuple[date, date]:
 
     from services.international_tournaments import nhl_break_window
 
-    return nhl_break_window("four_nations", end_year)
+    return nhl_break_window(_best_on_best_kind(season_start_year), end_year)
 
 
 def _regular_season_bounds(season_start_year: int) -> Tuple[date, date]:
@@ -251,8 +259,9 @@ def classify_calendar_day(
 
         if _in_window(d, four_start, four_end):
             allows = False
-            tags.append("four_nations")
-            ui_phase = "4 Nations Face-Off"
+            kind = _best_on_best_kind(season_start_year)
+            tags.append(kind)
+            ui_phase = "World Cup of Hockey" if kind == "world_cup" else "4 Nations Face-Off"
             ui_note = "International best-on-best · NHL schedule pause"
 
         # Trade deadline window: the ten days up to deadline day (first Friday on/after
@@ -1306,10 +1315,12 @@ def season_anchor_event_markers(season_start_year: int) -> List[Dict[str, Any]]:
             []
             if (_olympic_winter_season_by_end_year(y1) or _four_nations_season(y))
             else [
-                mk("allstar_weekend", f"{y1}-02-01", "all_star_weekend", "All-Star Weekend", "HIGH", "All-Star Weekend: Feb 1–3."),
-                mk("allstar_game", f"{y1}-02-03", "allstar_game", "All-Star Game", "HIGH"),
+                mk("allstar_weekend", f"{y1}-01-30", "all_star_weekend", "All-Star Weekend", "HIGH", "All-Star Weekend: Jan 30 to Feb 2."),
+                mk("allstar_game", f"{y1}-02-01", "allstar_game", "NHL All-Star Game", "HIGH"),
             ]
         ),
+        mk("ahl_skills", f"{y1}-02-09", "ahl_skills", "AHL All-Star Skills Competition", "MEDIUM"),
+        mk("ahl_classic", f"{y1}-02-10", "ahl_classic", "AHL All-Star Challenge", "HIGH"),
         *[mk(*row) for row in _international_marker_rows(y)],
         mk("heritage", f"{y1}-02-18", "heritage_classic", "Heritage Classic", "HIGH"),
         mk("stadium", f"{y1}-02-24", "stadium_series", "Stadium Series", "HIGH"),

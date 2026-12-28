@@ -1,10 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { resolveFranchiseTeamLogo, toLogoUrl } from "../../utils/teamLogos";
-import { enterPlayoffs, playoffAction, playoffSeriesPreview } from "../../services/franchiseService";
+import { nhlAbbrFromName, resolveFranchiseTeamLogo, toLogoUrl } from "../../utils/teamLogos";
+import { enterPlayoffs, liveStart, playoffAction, playoffSeriesPreview } from "../../services/franchiseService";
 import { isNetworkError, formatFranchiseApiError, isTimeoutError } from "../../services/api";
 import { useGameUI } from "../../game/GameUIContext";
+import { SCREENS } from "../../game/constants";
 import TeamLogoBadge from "../../components/ui/TeamLogoBadge";
 import PlayerHeadshot from "../../components/PlayerHeadshot";
+import SeriesRoom from "./SeriesRoom";
 
 /**
  * Stanley Cup Playoffs bracket hub (Broadcast Operations register).
@@ -18,32 +20,11 @@ import PlayerHeadshot from "../../components/PlayerHeadshot";
 const ROUND_NAMES = { 1: "First Round", 2: "Second Round", 3: "Conference Final", 4: "Stanley Cup Final" };
 const ROUND_SHORT = { 1: "R1", 2: "R2", 3: "CF", 4: "Final" };
 const SERIES_PER_CONF = { 1: 4, 2: 2, 3: 1 };
-const MAX_FF_DAYS = 150; // hard cap on sequential advance_day calls
-const FF_PAINT_MS = 60; // let React paint the bracket between days
-const STALL_LIMIT = 3; // consecutive responses with no day change → stop
-// Sim speeds: slow/medium play one night per request with a pause so every round
-// (Round 1 included) visibly plays out; fast batches many nights per request.
-// Nights per request. The backend stops a batch early at your next game, the end of a
-// round or your elimination, so batching never skips anything you'd want to see.
-// (One night per request plus a pause made a full postseason ~60 round trips.)
-const SIM_SPEEDS = {
-  slow: { label: "Slow", daysPerCall: 1, pauseMs: 700, popupMs: 6500 },
-  medium: { label: "Medium", daysPerCall: 3, pauseMs: 120, popupMs: 4500 },
-  fast: { label: "Fast", daysPerCall: 7, pauseMs: 0, popupMs: 2600 },
-};
-// Simming to the Cup after your club is out: nobody to watch, so go in bigger steps.
-const CUP_BATCH_MULT = 3;
-const SPEED_KEY = "po_sim_speed";
-const MAX_POPUPS = 3;
-
-function readSpeed() {
-  try {
-    const v = window.localStorage.getItem(SPEED_KEY);
-    return SIM_SPEEDS[v] ? v : "medium";
-  } catch {
-    return "medium";
-  }
-}
+const GAME_PAUSE_MS = 420; // let the bracket paint between games
+const POPUP_MS = 4500;
+const MAX_SERIES_GAMES = 80;
+const MAX_PLAYOFF_GAMES = 140;
+const MAX_POPUPS = 2;
 
 /** Popup copy for a backend playoff event (franchise_playoffs._detect_playoff_events). */
 function describePlayoffEvent(ev, teamFor) {
@@ -145,7 +126,7 @@ function resolveTeam(id, lookup, franchiseState) {
   const tid = String(id || "");
   const row = lookup.get(tid) || {};
   const name = firstDefined(row.full_name, row.name, row.team_name, row.abbrev, tid) || tid;
-  const abbrev = firstDefined(row.abbrev, row.abbreviation, String(name).slice(0, 3).toUpperCase());
+  const abbrev = firstDefined(row.abbrev, row.abbreviation, row.abbr, nhlAbbrFromName(name) || undefined, String(name).slice(0, 3).toUpperCase());
   const logo =
     toLogoUrl(row.logo || row.logo_url) ||
     resolveFranchiseTeamLogo({ ...row, team_id: tid, name, abbrev }, franchiseState);
@@ -307,7 +288,7 @@ const bySlot = (a, b) => Number(a.bracket_slot || 0) - Number(b.bracket_slot || 
 function feederText(feeder, teamFor) {
   if (!feeder) return "TBD";
   const w = seriesWinnerId(feeder);
-  if (w) return teamFor(w)?.abbrev || "TBD";
+  if (w) return nickOf(teamFor(w));
   const h = teamFor(feeder.team_high_id)?.abbrev;
   const l = teamFor(feeder.team_low_id)?.abbrev;
   return h && l ? `${h}/${l}` : "TBD";
@@ -381,10 +362,10 @@ function nickOf(team) {
 function seriesStakes(series, high, low) {
   const wh = Number(series?.wins_high || 0);
   const wl = Number(series?.wins_low || 0);
-  if (wh === 3 && wl === 3) return { kind: "g7", text: "Game 7" };
+  if (wh === 3 && wl === 3) return { kind: "g7", text: "Winner moves on" };
   if (wh === 3 || wl === 3) {
     const trail = wh === 3 ? low : high;
-    return { kind: "elim", text: `${trail?.abbrev || "Trailing club"} facing elimination` };
+    return { kind: "elim", text: `${trail?.abbrev || "Trailing club"} must win` };
   }
   return null;
 }
@@ -449,7 +430,7 @@ function sentenceCase(text) {
     .toLowerCase()
     .replace(/\b([a-z]{2,3})\b/g, (w, _x, i, all) => {
       const orig = text.trim().substr(i, w.length);
-      return /^[A-Z]{2,3}$/.test(orig) && !["THE", "AND", "CAN", "OFF", "ALL", "HAS", "ITS", "FOR"].includes(orig) ? orig : w;
+      return /^[A-Z]{2,3}$/.test(orig) && !["THE", "AND", "CAN", "OFF", "ALL", "HAS", "ITS", "FOR", "OF", "SIX", "TO", "IN", "IS"].includes(orig) ? orig : w;
     })
     .replace(/^./, (c) => c.toUpperCase());
 }
@@ -516,7 +497,7 @@ function seriesPlayerSummary(series, maxLeaders = 4, maxGoalies = 2) {
 
 /** An empty bracket row: who could fill it. Feeder status is on the feeder's own card. */
 function FeederSlot({ feeder, teamFor }) {
-  if (!feeder) return <span className="pf-feed is-tbd">To be decided</span>;
+  if (!feeder) return null;
   const w = seriesWinnerId(feeder);
   if (w) {
     const t = teamFor(w);
@@ -529,7 +510,7 @@ function FeederSlot({ feeder, teamFor }) {
   }
   const h = teamFor(feeder.team_high_id);
   const l = teamFor(feeder.team_low_id);
-  if (!h || !l) return <span className="pf-feed is-tbd">To be decided</span>;
+  if (!h || !l) return null;
   return (
     <span className="pf-feed">
       <span className="pf-feed-pair" aria-hidden="true">
@@ -537,7 +518,7 @@ function FeederSlot({ feeder, teamFor }) {
         <TeamMark team={l} size={24} />
       </span>
       <span className="pf-feed-copy">
-        {h.abbrev} / {l.abbrev}
+        {h.abbrev} or {l.abbrev}
       </span>
     </span>
   );
@@ -566,26 +547,6 @@ function TeamRow({ team, seed, wins, showWins, feeder, teamFor, isWinner, isLose
   );
 }
 
-/** Seven thin pips under a card: whose game each one was. Details live in the series centre. */
-function SeriesPips({ series }) {
-  const log = Array.isArray(series.game_log) ? series.game_log : [];
-  if (!log.length) return null;
-  const hi = String(series.team_high_id || "");
-  const done = Boolean(seriesWinnerId(series));
-  return (
-    <div className="pf-pips" aria-hidden="true">
-      {Array.from({ length: 7 }, (_, i) => {
-        const g = log.find((x) => Number(x.game) === i + 1);
-        if (!g) return <i key={i} className={done ? "is-moot" : ""} />;
-        const hs = Number(g.home_score);
-        const as = Number(g.away_score);
-        const win = String(g.winner_id || (hs > as ? g.home_id : g.away_id));
-        return <i key={i} className={cx(win === hi ? "is-high" : "is-low", g.ot && "is-ot")} />;
-      })}
-    </div>
-  );
-}
-
 /* ───────────────────────── bracket series ───────────────────────── */
 
 function SeriesCard({ series, high, low, state, feeders, teamFor, selected, justSet, playoffDay, onSelect }) {
@@ -600,13 +561,15 @@ function SeriesCard({ series, high, low, state, feeders, teamFor, selected, just
   const stakes = state === "live" ? seriesStakes(series, high, low) : null;
   const swept = state === "complete" && Math.min(wh, wl) === 0;
   let meta = "";
-  if (state === "complete") meta = swept ? "Sweep" : `In ${wh + wl}`;
-  else if (tonight) meta = `G${next} tonight`;
-  else if (state === "live") meta = `G${next}`;
+  if (state === "complete") meta = swept ? "Sweep" : `${wh + wl} games`;
+  else if (tonight) meta = `Game ${next} tonight`;
+  else if (state === "live") meta = `Game ${next}`;
   else if (state === "scheduled") meta = "Best of 7";
   let status = "";
-  if (state === "complete") status = `${(winner === series.team_high_id ? high : low)?.abbrev || "Winner"} advance`;
-  else if (stakes) status = stakes.kind === "g7" ? "Game 7" : "Elimination";
+  if (state === "complete") status = `${(winner === series.team_high_id ? high : low)?.abbrev || "Winner"} ${series.round_index === 4 ? "win the Cup" : "through"}`;
+  else if (stakes) status = stakes.text;
+  const known = (f) => Boolean(f && f.team_high_id && f.team_low_id);
+  const blank = state === "pending" && !known(fdHigh) && !known(fdLow) && !high && !low;
   return (
     <button
       type="button"
@@ -633,7 +596,8 @@ function SeriesCard({ series, high, low, state, feeders, teamFor, selected, just
           {status ? <span className={cx("pf-series-status", stakes && `is-${stakes.kind}`, state === "complete" && "is-done")}>{status}</span> : null}
         </div>
       ) : null}
-      <TeamRow
+      {blank ? <p className="pf-tbd">{series.round_index === 4 ? "West champion vs East champion" : "Waiting on earlier rounds"}</p> : null}
+      {blank ? null : <TeamRow
         team={high}
         seed={firstDefined(series.seed_high, high?.seed)}
         wins={wh}
@@ -643,8 +607,8 @@ function SeriesCard({ series, high, low, state, feeders, teamFor, selected, just
         isWinner={Boolean(winner) && winner === series.team_high_id}
         isLoser={Boolean(winner) && winner !== series.team_high_id}
         isLeader={state === "live" && wh > wl}
-      />
-      <TeamRow
+      />}
+      {blank ? null : <TeamRow
         team={low}
         seed={firstDefined(series.seed_low, low?.seed)}
         wins={wl}
@@ -654,8 +618,7 @@ function SeriesCard({ series, high, low, state, feeders, teamFor, selected, just
         isWinner={Boolean(winner) && winner === series.team_low_id}
         isLoser={Boolean(winner) && winner !== series.team_low_id}
         isLeader={state === "live" && wl > wh}
-      />
-      {showWins ? <SeriesPips series={series} /> : null}
+      />}
     </button>
   );
 }
@@ -893,7 +856,7 @@ function PreviewTab({ p, high, low }) {
         {p.history ? <p className="pf-note">{p.history}</p> : null}
       </Block>
 
-      <Block title="Pressure index" aside="0–100">
+      <Block title="Pressure" aside="Out of 100">
         {[
           [high, H],
           [low, L],
@@ -1087,9 +1050,9 @@ function SeriesModal({ series, high, low, state, canAct, busy, playoffDay, uid, 
                   type="button"
                   className="pf-act is-primary is-sm"
                   disabled={busy}
-                  onClick={() => onAction("play_user_game", { series_id: series.series_id }, "Playing your game…")}
+                  onClick={() => onAction("sim_one_game", { series_id: series.series_id }, "Sim Game")}
                 >
-                  Play Game {next}
+                  Sim Game
                 </button>
               ) : null}
             </div>
@@ -1213,19 +1176,17 @@ export default function PlayoffStartMenu({
   onContinue,
   onBack,
 }) {
-  const { mergeFranchiseState, setFranchiseState } = useGameUI() || {};
+  const { mergeFranchiseState, setFranchiseState, setScreen } = useGameUI() || {};
   const [busy, setBusy] = useState(false);
   const [busyLabel, setBusyLabel] = useState("");
   const [notice, setNotice] = useState(null); // { tone: "info" | "error", text, seriesId? }
   const [fastForwarding, setFastForwarding] = useState(false);
   const [selectedId, setSelectedId] = useState(null);
   const [justSetIds, setJustSetIds] = useState(() => new Set());
-  const [speed, setSpeedState] = useState(readSpeed);
   const [popups, setPopups] = useState([]);
-  const [confirm, setConfirm] = useState(null); // { key, text, run }
   const [modalId, setModalId] = useState(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const speedRef = useRef(speed);
+  const [viewRound, setViewRound] = useState(0); // phones show one round at a time; 0 follows the current one
   const popupTimersRef = useRef(new Map());
 
   const busyRef = useRef(false);
@@ -1246,7 +1207,13 @@ export default function PlayoffStartMenu({
   /* ── derived state ── */
 
   const phase = String(franchiseState?.season_phase || franchiseState?.phase || "").toLowerCase();
-  const live = franchiseState?.playoff_live || playoffData?.live_state || null;
+  // The bracket is season-scoped: a live state stamped for another season is last
+  // year's Cup run and must never render (or read as "Cup decided") this year.
+  const seasonNow = Number(franchiseState?.season_year ?? franchiseState?.season_calendar_year) || null;
+  const liveRaw = franchiseState?.playoff_live || playoffData?.live_state || null;
+  const liveSeason = Number(liveRaw?.season_year) || null;
+  const live = liveRaw && seasonNow && liveSeason && liveSeason !== seasonNow ? null : liveRaw;
+  const preCup = phase === "playoff_ready" || phase === "playoffs";
   const liveSeriesRaw = Array.isArray(live?.series) && live.series.length ? live.series : null;
   const isLive = Boolean(live?.started) && (phase === "playoffs" || phase === "playoff_ready");
   const uid = String(live?.user_team_id || userTeamId(franchiseState) || "");
@@ -1309,13 +1276,18 @@ export default function PlayoffStartMenu({
   );
 
   const playoffDay = numOrNull(live?.playoff_day) ?? 0;
-  const championId = String(live?.champion_id || playoffData?.champion_id || franchiseState?.champion_id || "");
-  const cupComplete =
-    Boolean(championId) ||
-    Boolean(live?.completed) ||
-    phase === "post_cup" ||
-    phase === "offseason" ||
-    Boolean(franchiseState?.playoffs_done || franchiseState?.flags?.playoffs_done);
+  // Before the Cup only this season's live bracket can name a champion; season-level
+  // champion / playoffs_done fields can still be last year's on a stale client.
+  const championId = String(
+    live?.champion_id || (preCup ? "" : playoffData?.champion_id || franchiseState?.champion_id) || ""
+  );
+  const cupComplete = preCup
+    ? Boolean(live?.started) && (Boolean(live?.champion_id) || Boolean(live?.completed))
+    : Boolean(championId) ||
+      Boolean(live?.completed) ||
+      phase === "post_cup" ||
+      phase === "offseason" ||
+      Boolean(franchiseState?.playoffs_done || franchiseState?.flags?.playoffs_done);
   const canAct = isLive && !cupComplete;
 
   const r1Filled = seriesList.filter((s) => s.round_index === 1 && s.team_high_id && s.team_low_id).length;
@@ -1330,7 +1302,6 @@ export default function PlayoffStartMenu({
   const userWinner = seriesWinnerId(userCurrent);
   const userEliminated = Boolean(userCurrent) && Boolean(userWinner) && userWinner !== uid;
   const userActive = userCurrent && seriesState(userCurrent, isLive) === "live" ? userCurrent : null;
-  const userAlive = Boolean(userCurrent) && !userEliminated && !cupComplete;
   const userGameTonight = Boolean(userActive) && numOrNull(userActive.scheduled_day) === playoffDay;
 
   const currentRound = useMemo(() => {
@@ -1400,17 +1371,7 @@ export default function PlayoffStartMenu({
     }
   }, [isLive, live?.intro_seen]);
 
-  /* ── sim speed + event popups ── */
-
-  const setSpeed = useCallback((v) => {
-    speedRef.current = v;
-    setSpeedState(v);
-    try {
-      window.localStorage.setItem(SPEED_KEY, v);
-    } catch {
-      /* ignore */
-    }
-  }, []);
+  /* ── event popups ── */
 
   const dismissPopup = useCallback((id) => {
     const t = popupTimersRef.current.get(id);
@@ -1429,7 +1390,7 @@ export default function PlayoffStartMenu({
     (res) => {
       const events = res?.result?.events;
       if (!Array.isArray(events) || !events.length || !mountedRef.current) return;
-      const ttl = SIM_SPEEDS[speedRef.current]?.popupMs || 0;
+      const ttl = POPUP_MS;
       const fresh = [];
       for (const ev of events) {
         const copy = describePlayoffEvent(ev, teamFor);
@@ -1445,6 +1406,17 @@ export default function PlayoffStartMenu({
     },
     [teamFor, dismissPopup]
   );
+
+  // A game coached live ends on another screen: what it decided pops up here, on the way back in.
+  useEffect(() => {
+    try {
+      const kept = JSON.parse(window.sessionStorage.getItem("dynasty_playoff_events") || "null");
+      window.sessionStorage.removeItem("dynasty_playoff_events");
+      if (kept?.events?.length) enqueueEvents({ result: { events: kept.events } });
+    } catch {
+      /* nothing kept */
+    }
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   /* ── actions ── */
 
@@ -1522,89 +1494,92 @@ export default function PlayoffStartMenu({
     );
   }, [seriesList, selected, userActive, isLive, playoffDay]);
 
-  const handleSimSeries = useCallback(() => {
-    if (!simSeriesTarget) {
-      setNotice({ tone: "info", text: "No active series to sim." });
-      return;
-    }
-    setSelectedId(simSeriesTarget.series_id);
-    runAction("sim_series", { series_id: simSeriesTarget.series_id }, "Simming series…");
-  }, [simSeriesTarget, runAction]);
+  const playOneGame = useCallback(async () => {
+    const res = await playoffAction("sim_one_game", {});
+    applyState(res);
+    enqueueEvents(res);
+    return res;
+  }, [applyState, enqueueEvents]);
 
-  /**
-   * Day-by-day sim at the chosen speed. Every round (Round 1 included) plays out
-   * the same way. stopAt: "user_game" (next game of the user's club), "round_end", or "cup".
-   * Fast mode batches many nights per request (backend advance_days).
-   */
-  const runSim = useCallback(
-    (stopAt) =>
-      withBusy("Simming playoffs…", async () => {
+  /** One night at a time. Every series due that night plays together, then the bracket paints. */
+  const walkGames = useCallback(
+    (label, limit, done) =>
+      withBusy(label, async () => {
         abortRef.current = false;
         setFastForwarding(true);
         try {
           if (!isLive && !cupComplete) await enterRaw();
-          let lastDay = null;
-          let stalls = 0;
-          let nights = 0;
-          const what = stopAt === "round_end" ? "Simming the round" : stopAt === "user_game" ? "Simming to your game" : "Simming to the Cup";
-          for (let i = 0; i < MAX_FF_DAYS; i += 1) {
+          for (let i = 0; i < limit; i += 1) {
             if (abortRef.current) {
               if (mountedRef.current) setNotice({ tone: "info", text: "Sim stopped." });
               return null;
             }
-            const cfg = SIM_SPEEDS[speedRef.current] || SIM_SPEEDS.medium;
-            const res = await playoffAction("advance_days", {
-              count: Math.min(60, cfg.daysPerCall * (stopAt === "cup" ? CUP_BATCH_MULT : 1)),
-              stop_at: stopAt === "cup" ? "" : stopAt,
-            });
-            applyState(res);
-            enqueueEvents(res);
-            if (isBlockedResponse(res)) {
-              surfaceBlocked(res);
-              return res;
-            }
-            if (isFinishedResponse(res)) return res;
-            const reason = res?.result?.stop_reason;
-            if (reason === "user_game" || reason === "round_end" || reason === "user_eliminated") {
-              if (reason === "user_game") surfaceBlocked(res);
-              return res;
-            }
-            const day = numOrNull(res?.state?.playoff_live?.playoff_day);
-            nights += 1;
-            if (mountedRef.current) setBusyLabel(`${what} · night ${nights}${day !== null ? ` · Day ${day + 1}` : ""}`);
-            if (day !== null && day === lastDay) {
-              stalls += 1;
-              if (stalls >= STALL_LIMIT) {
-                setNotice({ tone: "error", text: `Playoff day stopped advancing at Day ${day + 1}. Sim halted.` });
-                return res;
-              }
-            } else {
-              stalls = 0;
-            }
-            lastDay = day;
-            await sleep(cfg.pauseMs > 0 ? cfg.pauseMs : FF_PAINT_MS);
+            if (mountedRef.current) setBusyLabel(`${label} · night ${i + 1}`);
+            const res = await playOneGame();
+            const played = res?.result?.games?.length || (res?.result?.game ? 1 : 0);
+            if (isFinishedResponse(res) || res?.result?.note === "No games left" || !played) return res;
+            if (done(res)) return res;
+            await sleep(GAME_PAUSE_MS);
           }
-          setNotice({ tone: "error", text: `Stopped after ${MAX_FF_DAYS} sim steps.` });
+          if (mountedRef.current) setNotice({ tone: "error", text: `Stopped after ${limit} games.` });
           return null;
         } finally {
           if (mountedRef.current) setFastForwarding(false);
         }
       }),
-    [withBusy, isLive, cupComplete, enterRaw, applyState, surfaceBlocked, enqueueEvents]
+    [withBusy, isLive, cupComplete, enterRaw, playOneGame]
   );
 
-  const handleFastForward = useCallback(
-    () => runSim(userAlive ? "user_game" : "cup"),
-    [runSim, userAlive]
+  const handleSimGame = useCallback(
+    () => withBusy("Playing tonight's games", playOneGame),
+    [withBusy, playOneGame]
   );
-  const handleSimRound = useCallback(() => runSim("round_end"), [runSim]);
+
+  /** Open your playoff game in the live rink. It comes back here with the result. */
+  const handleWatch = useCallback(
+    () =>
+      withBusy("Opening the rink", async () => {
+        await liveStart();
+        setScreen?.(SCREENS.SIM_TRACKER);
+      }),
+    [withBusy, setScreen]
+  );
+
+  const handleSimSeries = useCallback(() => {
+    if (!simSeriesTarget) {
+      setNotice({ tone: "info", text: "No series is in progress." });
+      return;
+    }
+    const id = String(simSeriesTarget.series_id);
+    setSelectedId(id);
+    walkGames("Finishing the series", MAX_SERIES_GAMES, (res) => {
+      const rows = res?.state?.playoff_live?.series || [];
+      const row = rows.find((s) => String(s.series_id) === id) || res?.result?.series;
+      if (!row) return false;
+      return String(row.series_id) === id && (row.status !== "active" || Boolean(row.winner_id));
+    });
+  }, [simSeriesTarget, walkGames]);
+
+  const handleSimPlayoffs = useCallback(
+    () => walkGames("Playing to the Cup", MAX_PLAYOFF_GAMES, () => false),
+    [walkGames]
+  );
 
   const handleContinue = useCallback(
     () =>
       withBusy(phase === "post_cup" ? "Opening awards…" : "Wrapping postseason…", async () => {
         if (phase === "playoffs" || phase === "playoff_ready") {
+          // Awards only after the Cup: never let Continue sim the bracket out.
+          if (!cupComplete) {
+            setNotice({ tone: "info", text: "The Cup hasn't been decided yet. Play or sim the playoffs first." });
+            return null;
+          }
           const res = await playoffAction("finish");
           applyState(res);
+          if (isBlockedResponse(res)) {
+            surfaceBlocked(res);
+            return res;
+          }
           const reached =
             res?.state?.season_phase === "post_cup" ||
             res?.state?.phase === "post_cup" ||
@@ -1614,14 +1589,16 @@ export default function PlayoffStartMenu({
         if (typeof onContinue === "function") await onContinue();
         return null;
       }),
-    [withBusy, phase, applyState, onContinue]
+    [withBusy, phase, applyState, onContinue, cupComplete, surfaceBlocked]
   );
 
   /* ── header content ── */
 
   const champion = championId ? teamFor(championId) : null;
   const seasonRaw = firstDefined(franchiseState?.season_label, franchiseState?.season_year, franchiseState?.season);
-  const seasonLabel = typeof seasonRaw === "string" || typeof seasonRaw === "number" ? String(seasonRaw) : "";
+  // The 2026-27 season hands out the Cup in 2027, so a bare "2026" read as the wrong year.
+  const seasonLabel = /^\d{4}$/.test(String(seasonRaw ?? "")) ? `${seasonRaw}-${String((Number(seasonRaw) + 1) % 100).padStart(2, "0")}`
+    : typeof seasonRaw === "string" ? seasonRaw : "";
   const me = uid ? teamFor(uid) : null;
 
   const overview = (() => {
@@ -1737,11 +1714,11 @@ export default function PlayoffStartMenu({
   let headline;
   let subline;
   if (champion) {
-    headline = `${nickOf(champion)} win the Stanley Cup`;
-    subline = `${counts.games} playoff games · ${seasonLabel || "this season"}`;
+    headline = "Stanley Cup Playoffs";
+    subline = `${counts.games} games played`;
   } else if (cupComplete) {
-    headline = "The Cup has been decided";
-    subline = `${counts.games} playoff games played`;
+    headline = "Stanley Cup Playoffs";
+    subline = `${counts.games} games played`;
   } else if (isLive) {
     headline = "Stanley Cup Playoffs";
     subline = `Day ${playoffDay + 1}`;
@@ -1867,7 +1844,7 @@ export default function PlayoffStartMenu({
     return (
       liveRows.find((s) => Number(s.wins_high) === 3 || Number(s.wins_low) === 3) ||
       liveRows.find((s) => numOrNull(s.scheduled_day) === playoffDay) ||
-      null
+      liveRows[0] || null
     );
   })();
   // Your path to the Cup: who stands in each round still ahead.
@@ -1882,9 +1859,9 @@ export default function PlayoffStartMenu({
     const oppId = userCurrent.team_high_id === uid ? userCurrent.team_low_id : userCurrent.team_high_id;
     const say = (txt) => {
       if (!txt || txt === "TBD") return "To be decided";
-      return txt.includes("/") ? `${txt.replace("/", " / ")} winner` : `vs ${txt}`;
+      return txt.includes("/") ? `${txt.replace("/", " or ")}` : txt;
     };
-    const steps = [{ round: r, label: `vs ${nickOf(teamFor(oppId))}`, now: true, done: Boolean(seriesWinnerId(userCurrent)) }];
+    const steps = [{ round: r, label: nickOf(teamFor(oppId)), now: true, done: Boolean(seriesWinnerId(userCurrent)) }];
     let s2 = slot;
     for (let rr = r + 1; rr <= 3; rr += 1) {
       const sib = (side[rr - 1] || [])[s2 ^ 1];
@@ -1894,12 +1871,10 @@ export default function PlayoffStartMenu({
     if (r < 4) {
       const otherFinal = (bracket[other]?.[3] || [])[0];
       const t = otherFinal ? feederText(otherFinal, teamFor) : "TBD";
-      steps.push({ round: 4, label: t === "TBD" || t.includes("/") ? `${other}ern champion` : `vs ${t}` });
+      steps.push({ round: 4, label: t === "TBD" || t.includes("/") ? `${other}ern champion` : t });
     }
     return steps;
   })();
-  const askConfirm = useCallback((key, text, run) => setConfirm({ key, text, run }), []);
-
   useEffect(() => {
     if (!drawerOpen && !modalId) return undefined;
     const onKey = (e) => {
@@ -1911,7 +1886,24 @@ export default function PlayoffStartMenu({
     return () => window.removeEventListener("keydown", onKey);
   }, [drawerOpen, modalId]);
 
-  // The one recommended action. The dock holds every other sim control.
+  // Your situation in one plain sentence.
+  const userSaid = (() => {
+    if (!userCurrent) return r1Filled >= 8 ? "Your club missed the playoffs." : "";
+    const high = userCurrent.team_high_id === uid;
+    const mine = high ? userCurrent.wins_high : userCurrent.wins_low;
+    const theirs = high ? userCurrent.wins_low : userCurrent.wins_high;
+    const opp = nickOf(teamFor(high ? userCurrent.team_low_id : userCurrent.team_high_id));
+    if (championId && championId === uid) return "You won the Stanley Cup.";
+    if (userEliminated) return `You're out. The ${opp} beat you ${theirs}–${mine}.`;
+    if (userWinner) {
+      const next = userRoad[1]?.label || "";
+      return `You beat the ${opp} ${mine}–${theirs}.${next && next !== "To be decided" ? ` Next: ${next}.` : ""}`;
+    }
+    if (!mine && !theirs) return "";
+    return mine === theirs ? `Series tied ${mine}–${theirs}.` : mine > theirs ? `You lead ${mine}–${theirs}.` : `You trail ${theirs}–${mine}.`;
+  })();
+
+  // Start Round 1 and Continue to awards. While the bracket is live, the dock is the sim controls.
   const nextUp = (() => {
     if (cupComplete) {
       return {
@@ -1924,41 +1916,30 @@ export default function PlayoffStartMenu({
       return {
         over: userCurrent ? "Your first-round series" : "Opening round",
         head: userCurrent ? "" : `${r1Filled} series are set`,
-        sub: userCurrent ? "" : "Your club missed the playoffs.",
+        sub: userSaid,
         cta: { label: "Start Round 1", onClick: handleEnter },
       };
     }
     if (userGameTonight && userActive) {
-      const n = nextGameNumber(userActive);
-      return {
-        over: "Tonight · your game",
-        cta: { label: `Play Game ${n}`, onClick: () => runAction("play_user_game", { series_id: userActive.series_id }, "Playing your game…") },
-      };
+      return { over: "You play tonight", cta: { label: "Coach it live", onClick: handleWatch } };
     }
     if (userActive) {
-      return {
-        over: "Your series",
-        cta: { label: "Sim to my game", onClick: handleFastForward },
-      };
+      return { over: "Your series", cta: { label: "Coach the next game", onClick: handleWatch } };
     }
     const tonightCount = overview.tonight.length;
     if (userEliminated) {
       return {
-        over: featured ? (featured.round_index === 4 ? "Stanley Cup Final" : "Featured series") : "Your season is over",
+        over: featured ? (featured.round_index === 4 ? "Stanley Cup Final" : "Series to watch") : "Your season is over",
         head: featured ? "" : "The bracket plays on",
-        cta: { label: "Sim to the Cup", onClick: () => askConfirm("cup", "Sim the rest of the playoffs through the Final? You can stop it at any time.", handleFastForward) },
       };
     }
+    if (userWinner) return { over: `You won your ${roundName(userCurrent.round_index).toLowerCase()} series` };
     return {
-      over: featured ? (featured.round_index === 4 ? "Stanley Cup Final" : "Featured series") : roundName(currentRound),
+      over: featured ? (featured.round_index === 4 ? "Stanley Cup Final" : "Series to watch") : roundName(currentRound),
       head: featured ? "" : tonightCount ? `${tonightCount} ${tonightCount === 1 ? "game" : "games"} tonight` : "Between games",
-      cta: { label: "Sim next night", onClick: () => runAction("advance_day", { skip_off_days: true }, "Playing the next night…") },
     };
   })();
 
-  const pair = simSeriesTarget
-    ? `${teamFor(simSeriesTarget.team_high_id)?.abbrev}–${teamFor(simSeriesTarget.team_low_id)?.abbrev}`
-    : "";
   const featHigh = featured ? teamFor(featured.team_high_id) : null;
   const featLow = featured ? teamFor(featured.team_low_id) : null;
   const featState = featured ? seriesState(featured, isLive) : null;
@@ -1968,7 +1949,14 @@ export default function PlayoffStartMenu({
   let featLine = "";
   if (featured && featState === "complete") featLine = seriesLabel(featured, featHigh, featLow);
   else if (featured && featState === "scheduled") featLine = `Game 1 in ${cityOf(featHome)}`;
-  else if (featured && featHome) featLine = `Game ${featNext} in ${cityOf(featHome)}${featDay === playoffDay ? " · tonight" : featDay !== null ? ` · Day ${featDay + 1}` : ""}`;
+  else if (featured && featHome) featLine = `Game ${featNext} in ${cityOf(featHome)}${featDay === playoffDay ? " tonight" : featDay !== null ? ` on day ${featDay + 1}` : ""}`;
+  // Your own series reads as "you"; anyone else's stays neutral, with how your season ended after it.
+  const jumboLine = featured?.is_user_series
+    ? userWinner
+      ? `${userRoad[1] && userRoad[1].label !== "To be decided" ? `Next up: ${userRoad[1].label}.` : "On to the next round."}`
+      : [userSaid, featLine ? `${featLine}.` : ""].filter(Boolean).join(" ")
+    : [featLine ? `${featLine}.` : "", userSaid].filter(Boolean).join(" ");
+  const shownRound = viewRound || Math.min(4, currentRound || 1);
   function openSeries(id) {
     setSelectedId(id);
     setModalId(id);
@@ -1982,14 +1970,6 @@ export default function PlayoffStartMenu({
       <b>{nickOf(team)}</b>
     </span>
   );
-
-  const userStatus = (() => {
-    if (!me) return "";
-    if (championId && championId === uid) return "Stanley Cup champions";
-    if (!userCurrent) return r1Filled >= 8 ? "Missed the playoffs" : "";
-    if (userEliminated) return `Out in the ${roundName(userCurrent.round_index)}`;
-    return seriesLabel(userCurrent, teamFor(userCurrent.team_high_id), teamFor(userCurrent.team_low_id));
-  })();
 
   return (
     <div className={cx("pf-root", champion && "is-crowned")} data-round={currentRound || 1}>
@@ -2031,7 +2011,7 @@ export default function PlayoffStartMenu({
             const st = stepState(r);
             const c = counts.per[r];
             let note = "";
-            if (st === "current") note = `${c.done} of ${c.total} decided`;
+            if (st === "current") note = `${c.done} of ${c.total} done`;
             else if (st === "next") note = "Opens next";
             return (
               <li key={r} className={cx("pf-prog-step", `is-${st}`)} aria-current={st === "current" ? "step" : undefined}>
@@ -2055,9 +2035,9 @@ export default function PlayoffStartMenu({
                 type="button"
                 className="pf-act is-primary is-sm"
                 disabled={busy}
-                onClick={() => runAction("play_user_game", { series_id: userActive.series_id }, "Playing your game…")}
+                onClick={handleSimGame}
               >
-                Play game
+                Play tonight's games
               </button>
             ) : null}
             <button type="button" className="pf-icon-act" aria-label="Dismiss" onClick={() => setNotice(null)}>
@@ -2073,7 +2053,6 @@ export default function PlayoffStartMenu({
             <span className="pf-jumbo-cable is-r" aria-hidden="true" />
             <div className="pf-jumbo-screen">
               <p className="pf-jumbo-over">
-                <i className="pf-px is-star" aria-hidden="true" />
                 {isLive && !cupComplete ? <i className="pf-live-dot" aria-hidden="true" /> : null}
                 {nextUp.over}
               </p>
@@ -2090,12 +2069,23 @@ export default function PlayoffStartMenu({
               ) : (
                 <div className="pf-tb-head">{nextUp.head}</div>
               )}
-              {featured && !cupComplete && featLine ? <p className="pf-tb-line">{featLine}</p> : nextUp.sub ? <p className="pf-tb-line">{nextUp.sub}</p> : null}
+              {userActive && isLive && !cupComplete ? <SeriesRoom gamesPlayed={`${userActive.series_id}:${(userActive.game_log || []).length}`} /> : null}
+              {featured && !cupComplete && jumboLine ? <p className="pf-tb-line">{jumboLine}</p> : nextUp.sub ? <p className="pf-tb-line">{nextUp.sub}</p> : null}
             </div>
-            <button type="button" className="pf-go" disabled={busy} onClick={nextUp.cta.onClick}>
-              {nextUp.cta.label}
-            </button>
+            {nextUp.cta ? (
+              <button type="button" className="pf-go" disabled={busy} onClick={nextUp.cta.onClick}>
+                {nextUp.cta.label}
+              </button>
+            ) : null}
           </section>
+
+          <div className="pf-rounds" role="group" aria-label="Round to show">
+            {[1, 2, 3, 4].map((r) => (
+              <button key={r} type="button" className={cx(shownRound === r && "is-on")} aria-pressed={shownRound === r} onClick={() => setViewRound(r)}>
+                {r === 4 ? "Final" : r === 3 ? "Conf." : `Round ${r}`}
+              </button>
+            ))}
+          </div>
 
           <div className="pf-rink">
             {bracket.structured ? (
@@ -2117,7 +2107,7 @@ export default function PlayoffStartMenu({
                   <span className="pf-ice-word is-west">West</span>
                   <span className="pf-ice-word is-east">East</span>
                 </div>
-                <div className="pf-bracket">
+                <div className="pf-bracket" data-view={shownRound}>
                   {renderSideColumns("West")}
                   {renderCupColumn()}
                   {renderSideColumns("East")}
@@ -2178,7 +2168,7 @@ export default function PlayoffStartMenu({
           <div className="pf-drawer-scroll">
             {me ? (
               <Block title="Your club" aside={me.abbrev}>
-                <p className="pf-dr-status">{userStatus || "—"}</p>
+                <p className="pf-dr-status">{userSaid || (userCurrent ? "Your series hasn't started." : "—")}</p>
                 {userRoad.length ? (
                   <ol className="pf-road">
                     {userRoad.map((st) => (
@@ -2287,13 +2277,6 @@ export default function PlayoffStartMenu({
                   <i className="pf-seed">1</i> Playoff seed
                 </li>
                 <li>
-                  <i className="pf-key-pips">
-                    <b className="is-high" />
-                    <b className="is-low" />
-                  </i>
-                  One pip per game, coloured by the winner
-                </li>
-                <li>
                   <i className="pf-key-mine" /> Your club and its path
                 </li>
                 <li>
@@ -2305,50 +2288,15 @@ export default function PlayoffStartMenu({
         </aside>
       </section>
 
-      {popups.length ? (
-        <div className="pf-pop-stack" aria-live="polite">
-          {popups.map((p) => (
-            <div key={p.id} className={cx("pf-pop", `is-${p.tone}`, p.user && "is-user")} role="status">
-              <div className="pf-pop-top">
-                <span className="pf-pop-label">{p.tag}</span>
-                <button type="button" className="pf-pop-x" aria-label="Dismiss" onClick={() => dismissPopup(p.id)}>
-                  ×
-                </button>
-              </div>
-              <strong className="pf-pop-head">{p.title}</strong>
-              <span className="pf-pop-body">{p.body}</span>
-            </div>
-          ))}
-        </div>
-      ) : null}
-
       <footer className="pf-dock">
-        {confirm ? (
-          <div className="pf-confirm" role="alertdialog" aria-label="Confirm simulation">
-            <span>{confirm.text}</span>
-            <button
-              type="button"
-              className="pf-act is-primary is-sm"
-              onClick={() => {
-                const run = confirm.run;
-                setConfirm(null);
-                run();
-              }}
-            >
-              Yes, sim it
-            </button>
-            <button type="button" className="pf-act is-quiet is-sm" onClick={() => setConfirm(null)}>
-              Cancel
-            </button>
-          </div>
-        ) : busy ? (
+        {fastForwarding || (busy && !(isLive && !cupComplete)) ? (
           <span className="pf-dock-status" role="status">
             <i className="pf-spinner" aria-hidden="true" />
             {busyLabel || "Working…"}
             {fastForwarding ? (
               <button
                 type="button"
-                className="pf-act is-quiet is-sm"
+                className="pf-act pf-stop"
                 onClick={() => {
                   abortRef.current = true;
                 }}
@@ -2358,80 +2306,38 @@ export default function PlayoffStartMenu({
             ) : null}
           </span>
         ) : isLive && !cupComplete ? (
-          <div className="pf-dock-group" role="group" aria-label="Simulation">
-            <span className="pf-dock-set">
-              <span className="pf-dock-lab">Game by game</span>
-              <button
-                type="button"
-                className="pf-act"
-                title="Every live series plays its next game tonight, yours included, then the calendar moves on"
-                onClick={() => runAction("advance_day", { skip_off_days: true }, "Playing the next night…")}
-              >
-                Next night
-              </button>
-              {userAlive ? (
-                <button type="button" className="pf-act" disabled={userGameTonight} title="Sim night by night (every series plays) until your club's next game" onClick={handleFastForward}>
-                  To my game
-                </button>
-              ) : null}
-            </span>
-            <span className="pf-dock-set">
-              <span className="pf-dock-lab">Series</span>
-              {userAlive && userActive ? (
-                <button
-                  type="button"
-                  className="pf-act"
-                  title="Sim night by night until your series is decided. Every other series plays those nights too."
-                  onClick={() => {
-                    setSelectedId(userActive.series_id);
-                    runAction("sim_series", { series_id: userActive.series_id }, "Simming your series…");
-                  }}
-                >
-                  Finish my series
-                </button>
-              ) : null}
-              {simSeriesTarget && !(userActive && simSeriesTarget.series_id === userActive.series_id) ? (
-                <button type="button" className="pf-act" title="Sim night by night until the selected series is decided. Every other series plays those nights too." onClick={handleSimSeries}>
-                  {pair ? `Finish ${pair}` : "Finish series"}
-                </button>
-              ) : null}
-            </span>
-            <span className="pf-dock-set">
-              <span className="pf-dock-lab">Round</span>
-              <button
-                type="button"
-                className="pf-act"
-                title="Sim night by night until the current round is over"
-                onClick={() =>
-                  askConfirm(
-                    "round",
-                    `Sim the rest of the ${roundName(currentRound)}? ${overview.active} series still in play${userAlive ? ", including yours" : ""}.`,
-                    handleSimRound
-                  )
-                }
-              >
-                Rest of round
-              </button>
-              <button
-                type="button"
-                className="pf-act"
-                onClick={() => askConfirm("cup", userAlive ? "Sim every remaining game through the Final, yours included? You can stop it at any time." : "Sim the rest of the playoffs through the Final? You can stop it at any time.", userAlive ? () => runSim("cup") : handleFastForward)}
-              >
-                To the Cup
-              </button>
-            </span>
+          <div className="pf-dock-group" role="group" aria-label="Play the games">
+            <button type="button" className="pf-act pf-sim is-main" disabled={busy} onClick={handleSimGame}>
+              {userGameTonight ? "Sim tonight" : "Sim next games"}
+              <small>{overview.tonight.length > 1 ? `${overview.tonight.length} games, one night` : "One night"}</small>
+            </button>
+            <button type="button" className="pf-act pf-sim" disabled={busy || !simSeriesTarget} onClick={handleSimSeries}>
+              {simSeriesTarget
+                ? `Finish ${teamFor(simSeriesTarget.team_high_id)?.abbrev} vs ${teamFor(simSeriesTarget.team_low_id)?.abbrev}`
+                : "Finish series"}
+              <small>Other series keep playing too</small>
+            </button>
+            <button type="button" className="pf-act pf-sim" disabled={busy} onClick={handleSimPlayoffs}>
+              Skip to the Cup
+              <small>Plays everything left</small>
+            </button>
           </div>
         ) : (
-          <span className="pf-dock-lab">{cupComplete ? "Playoffs complete" : "The round opens when you start it."}</span>
+          <span className="pf-dock-lab">{cupComplete ? "The playoffs are over." : "Best of 7. Win four rounds to win the Cup."}</span>
         )}
-        <div className="pf-speed" role="group" aria-label="Sim speed">
-          <span className="pf-dock-lab">Speed</span>
-          {Object.entries(SIM_SPEEDS).map(([key, cfg]) => (
-            <button key={key} type="button" className={cx("pf-speed-opt", speed === key && "is-on")} aria-pressed={speed === key} onClick={() => setSpeed(key)}>
-              {cfg.label}
-            </button>
-          ))}
-        </div>
+        {popups.length ? (
+          <div className="pf-news" aria-live="polite">
+            {popups.map((p) => (
+              <div key={p.id} className={cx("pf-news-item", `is-${p.tone}`, p.user && "is-user")} role="status">
+                <strong>{p.title}</strong>
+                <span>{p.body}</span>
+                <button type="button" aria-label="Dismiss" onClick={() => dismissPopup(p.id)}>
+                  ×
+                </button>
+              </div>
+            ))}
+          </div>
+        ) : null}
       </footer>
     </div>
   );

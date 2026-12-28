@@ -167,6 +167,12 @@ def archive_player_lines(session: Any, season_year: int) -> int:
         n += archive_minor_league_lines(session, season_year, players)
     except Exception:
         _swallowed_log.warning("minor-league career archive failed", exc_info=True)
+    try:
+        from services.moneyball import close_season
+
+        close_season(session, int(season_year))
+    except Exception:
+        _swallowed_log.warning("moneyball season copy failed", exc_info=True)
     arch = dict(getattr(session, "player_season_archive", None) or {})
     arch[str(season_year)] = compact
     # No season cap: older blocks from saves made before compaction are slimmed in place.

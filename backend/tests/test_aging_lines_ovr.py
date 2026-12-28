@@ -53,7 +53,7 @@ def test_modifier_is_a_badge_not_the_overall():
         {"source": "conduct", "cause_type": "CONDUCT_INCIDENT", "amount": -3, "reason": "suspension", "resolved": False}
     ]
     assert get_base_ovr_display(player) == engine_ovr99(player)
-    assert format_ovr_modifier_badge(player) == "−3 conduct"
+    assert format_ovr_modifier_badge(player) == "−3"
 
 
 def test_elite_decline_is_smaller_than_depth():

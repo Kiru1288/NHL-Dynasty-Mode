@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import functools
+import inspect
 import logging
 import os
 import random
@@ -15,6 +17,7 @@ from fastapi import BackgroundTasks, Body, FastAPI, Header, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
+from fastapi.routing import APIRoute
 from pydantic import BaseModel, Field
 
 import services.franchise_sim as franchise_sim
@@ -37,6 +40,8 @@ from services.franchise_scouting import (
     get_scouting_state,
     get_scouting_world,
 )
+from services.compact_payload import wants_compact
+from services.foreground import action as _player_action
 import logging as _logging_swallow
 _swallowed_log = _logging_swallow.getLogger(__name__)
 
@@ -60,8 +65,9 @@ app.add_middleware(
     allow_headers=["*"],
     expose_headers=["X-API-Instance-Id", "X-API-Code-Revision"],
 )
-# State and roster payloads are megabytes of repetitive JSON; gzip cuts them ~10x.
-app.add_middleware(GZipMiddleware, minimum_size=2048, compresslevel=5)
+# State and roster payloads are megabytes of repetitive JSON; gzip cuts them ~5x. Level 1:
+# compression runs on the event loop, and the client is on this machine.
+app.add_middleware(GZipMiddleware, minimum_size=2048, compresslevel=1)
 
 
 @app.middleware("http")
@@ -73,7 +79,18 @@ async def _stamp_backend_identity(request, call_next):
     import time
 
     t0 = time.perf_counter()
-    response = await call_next(request)
+    try:
+        from services.payload_sections import note_request
+
+        note_request(request.headers)
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
+    if request.method == "POST" and request.url.path.startswith("/api/franchise/"):
+        # Background screen builds pause while this runs.
+        with _player_action():
+            response = await call_next(request)
+    else:
+        response = await call_next(request)
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
     try:
         response.headers["X-API-Instance-Id"] = str(api_instance_id())
@@ -94,6 +111,61 @@ async def _stamp_backend_identity(request, call_next):
     except Exception:
         _swallowed_log.debug("suppressed exception", exc_info=True)
     return response
+
+
+def _slim_response(payload: dict[str, Any], x_compact: Any, *, safe: bool = False) -> Any:
+    """``payload``, with repeated blocks sent once when the client asked for it.
+
+    ``safe`` runs json_safe first, for payloads that can carry engine objects.
+    """
+    from services.json_safe import json_safe
+
+    if not wants_compact(x_compact):
+        return json_safe(payload) if safe else payload
+    from fastapi.responses import Response as _Resp
+    from services.compact_payload import compact
+    from services import payload_sections as _ps
+
+    if isinstance(payload.get("state"), dict):
+        payload = {**payload, "state": _ps.slim_state(payload["state"])}
+    slim = compact(payload)
+    if isinstance(slim.get("draft"), dict):
+        slim = _ps.slim_picks(slim)
+        slim["draft"] = _ps.slim_draft(slim["draft"])
+    if safe:
+        slim = json_safe(slim)
+    return _Resp(
+        content=_ps.render(slim, franchise_sim.fast_json_bytes, _ps.client_have.get()),
+        media_type="application/json",
+    )
+
+
+class _SlimRoute(APIRoute):
+    """Every endpoint that answers with the franchise ``state`` sends it through the slim path."""
+
+    def __init__(self, path: str, endpoint: Any, **kwargs: Any) -> None:
+        if not inspect.iscoroutinefunction(endpoint) and "/franchise" in path:
+            inner = endpoint
+
+            @functools.wraps(inner)
+            def endpoint(*args: Any, **kw: Any) -> Any:  # type: ignore[misc]
+                from services import payload_sections as _ps
+
+                result = inner(*args, **kw)
+                if (
+                    isinstance(result, dict)
+                    and isinstance(result.get("state"), dict)
+                    and _ps.client_compact.get()
+                ):
+                    return _slim_response(result, "1", safe=True)
+                if path == "/api/franchise/state" and isinstance(result, dict) and _ps.client_compact.get():
+                    return _slim_response({"state": result, "_root": "state"}, "1", safe=True)
+                return result
+
+        super().__init__(path, endpoint, **kwargs)
+
+
+app.router.route_class = _SlimRoute
 
 
 @app.get("/api/perf/snapshot")
@@ -119,10 +191,10 @@ class FranchiseStartBody(BaseModel):
     )
     seed: Optional[int] = None
     games_per_team: int = Field(
-        default=82,
+        default=84,
         ge=4,
-        le=82,
-        description="Regular-season games per team (e.g. 82, 42, 15)",
+        le=84,
+        description="Regular-season games per team (e.g. 84, 42, 15)",
     )
     season_start_year: Optional[int] = Field(
         default=None,
@@ -138,6 +210,12 @@ class FranchiseStartBody(BaseModel):
         default="generated",
         description='Player universe mode: "generated" (default) or "real_nhl".',
     )
+    fantasy_draft: bool = Field(
+        default=False,
+        description="Put every player in one pool and let the 32 clubs draft from scratch before the season.",
+    )
+    new_club: Optional[dict[str, Any]] = Field(default=None, description="Start as a 33rd club: {abbr, nickname, look} (GET /api/franchise/new-club).")
+    challenge: str = Field(default="", max_length=40, description="Id of a challenge start (GET /api/franchise/challenges).")
 
 
 class FranchiseAdvanceBody(BaseModel):
@@ -158,6 +236,10 @@ class FranchiseAdvanceBody(BaseModel):
     auto_fill_lines: bool = Field(
         default=False,
         description="If true, open Edit Lines slots are auto-filled instead of blocking the sim.",
+    )
+    background: bool = Field(
+        default=False,
+        description="Run the sim in the background and answer with a job_id; poll /advance/result.",
     )
 
 
@@ -189,9 +271,16 @@ class FranchiseTradeFindBody(BaseModel):
 
 
 class FranchiseNtcWaiveBody(BaseModel):
+    preview: bool = False
     player_id: str = Field(..., min_length=1)
     source_team_id: str = Field(..., min_length=1)
     destination_team_id: str = Field(..., min_length=1)
+
+
+class FranchiseClauseAskBody(BaseModel):
+    player_id: str = Field(..., min_length=1)
+    scope: str = "any"
+    team_ids: list[str] = Field(default_factory=list)
 
 
 class FranchiseStorylineChoiceBody(BaseModel):
@@ -213,6 +302,12 @@ def _session_or_404(session_id: Optional[str]):
     s = get_session(session_id)
     if s is None:
         raise HTTPException(status_code=404, detail="Unknown or expired franchise session")
+    try:
+        from services.contract_economy import set_transaction_clock
+
+        set_transaction_clock(s)
+    except Exception:
+        pass
     return s
 
 
@@ -289,6 +384,64 @@ def _api_code_fingerprint() -> dict[str, Any]:
     _api_code_fingerprint._cache = {"at": now, "value": value}  # type: ignore[attr-defined]
     set_live_code_revision(revision)
     return value
+
+
+# Loaded on first use inside requests; together they added ~2-3 s to the first state load.
+_PRELOAD_MODULES = (
+    "app.sim_engine.franchise.serialization",
+    "app.sim_engine.franchise.storyline_engine",
+    "app.sim_engine.franchise.storyline_coverage",
+    "app.sim_engine.franchise.storyline_stat_bridge",
+    "app.sim_engine.franchise.player_agent_engine",
+    "app.sim_engine.franchise.trade_stability_engine",
+    "app.sim_engine.gameplay.game_analytics_ledger",
+    "app.sim_engine.generation.player_analytics",
+    "app.sim_engine.generation.prospect_identity",
+    "app.sim_engine.generation.prospect_league_scoring",
+    "app.sim_engine.league_hierarchy_bootstrap",
+    "app.sim_engine.progression.development",
+    "app.sim_engine.systems.line_fit",
+    "app.sim_engine.trades.cpu_trade_proposer",
+    "app.sim_engine.trades.team_assessment",
+    "services.ahl_league",
+    "services.contract_economy",
+    "services.cpu_inbound_offers",
+    "services.cpu_roster_moves",
+    "services.draft_prospect_profile",
+    "services.draft_ranking_logic",
+    "services.drama_events",
+    "services.echl_league",
+    "services.euro_leagues",
+    "services.fa_market_engine",
+    "services.franchise_command",
+    "services.franchise_entry_draft",
+    "services.franchise_offseason",
+    "services.franchise_playoffs",
+    "services.franchise_retirement",
+    "services.gm_powers",
+    "services.international_tournaments",
+    "services.league_governance",
+    "services.league_operations",
+    "services.legacy_hall",
+    "services.player_social_engine",
+    "services.player_tracking_sim",
+    "services.social_feed_engine",
+    "services.team_identity_service",
+    "services.trade_demand_engine",
+)
+
+
+@app.on_event("startup")
+def _preload_modules() -> None:
+    """Import the lazy modules before the first request. Done inline, not on a thread:
+    a request racing a background import can see a half-loaded module."""
+    import importlib
+
+    for name in _PRELOAD_MODULES:
+        try:
+            importlib.import_module(name)
+        except Exception:
+            log.debug("preload of %s failed", name, exc_info=True)
 
 
 @app.on_event("startup")
@@ -386,6 +539,7 @@ def post_franchise_start(body: FranchiseStartBody, background_tasks: BackgroundT
             injuries_enabled=bool(body.injuries_enabled),
             player_universe=str(getattr(body, "player_universe", None) or "generated"),
             warm_draft_cache=False,
+            new_club=body.new_club,
         )
         transcendent = None
         if force_transcendent and _transcendent_on_league(session) is None:
@@ -406,6 +560,18 @@ def post_franchise_start(body: FranchiseStartBody, background_tasks: BackgroundT
             adopt_pending(session)
         except Exception:
             log.debug("franchise command adopt failed", exc_info=True)
+        if body.new_club:
+            from services.expansion_club import begin as begin_expansion
+
+            begin_expansion(session, start=True, look=str(body.new_club.get("look") or ""))
+        elif body.challenge:
+            from services.challenges import begin as begin_challenge
+
+            begin_challenge(session, body.challenge)
+        elif body.fantasy_draft:
+            from services.fantasy_draft import begin as begin_fantasy_draft
+
+            begin_fantasy_draft(session)
     except ValueError as e:
         log.warning("POST /api/franchise/start validation: %s", e)
         return JSONResponse(
@@ -606,11 +772,34 @@ def post_puckgpt_llm(body: dict[str, Any] = Body(default=None)) -> dict[str, Any
 
 
 @app.get("/api/franchise/stats-central")
-def get_franchise_stats_central(x_franchise_session: Optional[str] = Header(default=None)) -> dict[str, Any]:
+def get_franchise_stats_central(
+    scope: str = "regular_season",
+    x_franchise_session: Optional[str] = Header(default=None),
+    x_compact: Optional[str] = Header(default=None),
+) -> Any:
+    """Stats Central payload. ``scope=playoffs`` returns the same shape for the postseason.
+    ``X-Compact: 1`` sends repeated lists once, listed in ``_aliases``."""
+    from fastapi.responses import Response as _Resp
+
+    s = _session_or_404(x_franchise_session)
+    sc = "playoffs" if str(scope or "").lower() in ("playoffs", "playoff", "postseason") else "regular_season"
+    return _Resp(
+        content=franchise_sim.get_cached_stats_central_json(s, scope=sc, compact=wants_compact(x_compact)),
+        media_type="application/json",
+    )
+
+
+@app.get("/api/franchise/stats-central/trends")
+def get_franchise_stats_trends(
+    scope: str = "regular_season",
+    x_franchise_session: Optional[str] = Header(default=None),
+) -> dict[str, Any]:
+    """Recent form for every club and player, from this season's stored box scores."""
+    from app.sim_engine.franchise.serialization import get_trends_payload  # noqa: WPS433
     from services.json_safe import json_safe
 
     s = _session_or_404(x_franchise_session)
-    return json_safe(franchise_sim.get_cached_stats_central_payload(s))
+    return json_safe(get_trends_payload(s, "playoffs" if str(scope or "").lower().startswith("playoff") else "regular_season"))
 
 
 @app.get("/api/franchise/draft-class/detail")
@@ -663,6 +852,45 @@ def get_franchise_state_heavy(
             save_session(s)
         head = _json.dumps(out, separators=(",", ":"))[:-1]
         return _Resp(content=head.encode("utf-8") + b',"roster_browser":' + rb_bytes + b"}", media_type="application/json")
+    draft_only = (
+        not include_roster_browser
+        and not include_nhl_calendar_full
+        and (include_draft_class_rankings or include_draft_class_hud)
+    )
+    if draft_only:
+        # Draft Class open: splice the cached, pre-serialized board in — no re-encoding
+        # ~7 MB through FastAPI on every request once the background warm has finished.
+        import json as _json
+        from fastapi.responses import Response as _Resp
+
+        draft_board = franchise_sim.get_cached_draft_class_rankings(s, sim)
+        parts = [
+            b'{"session_id":',
+            _json.dumps(out["session_id"]).encode("utf-8"),
+            b',"stats_revision":',
+            str(int(out["stats_revision"])).encode("ascii"),
+            b',"prospect_revision":',
+            str(int(out["prospect_revision"])).encode("ascii"),
+        ]
+        if include_draft_class_rankings:
+            parts.extend(
+                [
+                    b',"draft_class_rankings":',
+                    franchise_sim.get_cached_draft_class_rankings_json(s, sim),
+                ]
+            )
+        if include_draft_class_hud:
+            user_team = getattr(s, "team_by_id", {}).get(str(getattr(s, "user_team_id", "") or ""))
+            hud = franchise_sim.get_cached_draft_class_hud(
+                s,
+                user_team,
+                {},
+                [],
+                (draft_board or {}).get("entries"),
+            )
+            parts.extend([b',"draft_class_hud":', franchise_sim.fast_json_bytes(hud)])
+        parts.append(b"}")
+        return _Resp(content=b"".join(parts), media_type="application/json")
     if include_roster_browser:
         out["roster_browser"] = franchise_sim.get_cached_roster_browser(
             s, sim, str(getattr(s, "user_team_id", "") or "")
@@ -728,7 +956,8 @@ def post_franchise_notifications(body: dict[str, Any] = Body(default={}), x_fran
     from services.notification_prefs import set_prefs
 
     s = _session_or_404(x_franchise_session)
-    out = set_prefs(s, mode=(body or {}).get("mode"), cats=(body or {}).get("cats"))
+    out = set_prefs(s, mode=(body or {}).get("mode"), cats=(body or {}).get("cats"),
+                    call_ups=(body or {}).get("call_ups"))
     save_session(s)
     return out
 
@@ -1011,7 +1240,7 @@ def get_franchise_captaincy(team_id: Optional[str] = None, x_franchise_session: 
     s = _session_or_404(x_franchise_session)
     tid = _legacy_team(s, team_id)
     reconcile_captaincy(s)
-    return json_safe({**current_captains(s, tid), **captain_candidates(s, tid, limit=12)})
+    return json_safe({**current_captains(s, tid), **captain_candidates(s, tid, limit=99)})
 
 
 @app.post("/api/franchise/identity/captaincy")
@@ -1027,6 +1256,51 @@ def post_franchise_captaincy(body: dict[str, Any] = Body(default=None), x_franch
         raise HTTPException(status_code=422, detail=str(e)) from e
     save_session(s)
     return json_safe(out)
+
+
+@app.get("/api/franchise/captain-choice")
+def get_captain_choice(x_franchise_session: Optional[str] = Header(default=None)) -> dict[str, Any]:
+    from services import captain_choice
+    from services.json_safe import json_safe
+
+    return json_safe(captain_choice.options(_session_or_404(x_franchise_session)))
+
+
+@app.post("/api/franchise/captain-choice")
+def post_captain_choice(body: dict[str, Any] = Body(default=None), x_franchise_session: Optional[str] = Header(default=None)) -> dict[str, Any]:
+    """Name this season's captain; an empty captain_id starts the season without one."""
+    from services import captain_choice
+    from services.json_safe import json_safe
+
+    s = _session_or_404(x_franchise_session)
+    b = body or {}
+    try:
+        out = captain_choice.decide(s, b.get("captain_id") or None, list(b.get("alternate_ids") or []))
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e)) from e
+    save_session(s)
+    return json_safe({**out, "state": franchise_sim.build_state_payload_safe(s, include_heavy=False)})
+
+
+@app.get("/api/franchise/identity/brand")
+def get_franchise_brand(team_id: Optional[str] = None, x_franchise_session: Optional[str] = Header(default=None)) -> dict[str, Any]:
+    """Jersey sales book, brand grade, league merch table and the 50 brand hooks."""
+    from services.json_safe import json_safe
+    from services.legacy_hall import brand_payload
+
+    s = _session_or_404(x_franchise_session)
+    return json_safe(brand_payload(s, _legacy_team(s, team_id)))
+
+
+@app.post("/api/franchise/identity/brand/preview")
+def post_franchise_brand_preview(body: dict[str, Any] = Body(default=None), x_franchise_session: Optional[str] = Header(default=None)) -> dict[str, Any]:
+    """Projected jersey sales for a draft look (Studio), without saving anything."""
+    from services.json_safe import json_safe
+    from services.legacy_hall import brand_preview
+
+    s = _session_or_404(x_franchise_session)
+    b = body or {}
+    return json_safe(brand_preview(s, _legacy_team(s, b.get("team_id")), b.get("identity") or {}))
 
 
 @app.get("/api/franchise/player/{player_id}/awards")
@@ -1086,6 +1360,27 @@ def get_storyline_rankings(team_id: Optional[str] = None, x_franchise_session: O
 
     s = _session_or_404(x_franchise_session)
     return json_safe(build_rankings(s, team_id=team_id or None))
+
+
+@app.get("/api/franchise/legacy/living")
+def get_living_history(page: str = "pulse", team_id: Optional[str] = None, player_id: Optional[str] = None,
+                       x_franchise_session: Optional[str] = Header(default=None)):
+    from services.json_safe import json_safe
+    from services.legacy_views import profile, view
+    s = _session_or_404(x_franchise_session)
+    return json_safe(profile(s, player_id) if player_id else view(s, _legacy_team(s, team_id), page))
+
+
+@app.post("/api/franchise/legacy/ceremony")
+def schedule_legacy_ceremony(body: dict[str, Any] = Body(...), x_franchise_session: Optional[str] = Header(default=None)):
+    from services.legacy_living import schedule
+    s = _session_or_404(x_franchise_session)
+    try:
+        result = schedule(s, _legacy_user_team(s, body.get("team_id")), body)
+    except (TypeError, ValueError) as e:
+        raise HTTPException(status_code=422, detail=str(e)) from e
+    save_session(s)
+    return result
 
 
 @app.get("/api/franchise/legacy/franchise")
@@ -1156,6 +1451,35 @@ def get_legacy_rivalries(team_id: Optional[str] = None, x_franchise_session: Opt
     from services.legacy_hall import rivalries
 
     return json_safe(rivalries(_session_or_404(x_franchise_session), team_id))
+
+
+@app.get("/api/franchise/films")
+def get_films(x_franchise_session: Optional[str] = Header(default=None)) -> dict[str, Any]:
+    from services.json_safe import json_safe
+    from services.season_film import shelf
+
+    return json_safe(shelf(_session_or_404(x_franchise_session)))
+
+
+@app.get("/api/franchise/films/{season}")
+def get_film(season: int, x_franchise_session: Optional[str] = Header(default=None)) -> dict[str, Any]:
+    from services.json_safe import json_safe
+    from services.season_film import film
+
+    try:
+        return json_safe(film(_session_or_404(x_franchise_session), season))
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="No film for that season.") from exc
+
+
+@app.post("/api/franchise/films/{season}/voice")
+def post_film_voice(season: int, x_franchise_session: Optional[str] = Header(default=None)) -> dict[str, Any]:
+    from services.season_film import narrate
+
+    try:
+        return narrate(_session_or_404(x_franchise_session), season)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="No film for that season.") from exc
 
 
 @app.get("/api/franchise/legacy/timeline")
@@ -1250,7 +1574,26 @@ def get_franchise_contract_office(x_franchise_session: Optional[str] = Header(de
     from services.contract_economy import get_cached_contract_office
 
     s = _session_or_404(x_franchise_session)
-    return get_cached_contract_office(s)
+    office = get_cached_contract_office(s)
+    if str(getattr(s, "phase", "") or "") == "offseason" and str(getattr(s, "offseason_stage", "") or "") == "re_sign":
+        # The re-sign desk has its own list. After a reload the bare office lost the players whose rights you hold.
+        from services.franchise_offseason import _prepare_resign_payload
+
+        try:
+            return {**office, "re_sign": _prepare_resign_payload(s, force=False)["re_sign"]}
+        except Exception:
+            _swallowed_log.exception("re-sign desk payload failed")
+    return office
+
+
+@app.get("/api/franchise/contracts/upcoming-free-agents")
+def get_franchise_upcoming_free_agents(x_franchise_session: Optional[str] = Header(default=None)) -> dict[str, Any]:
+    """Next July's free agents league-wide, and who already extended / re-signed."""
+    from services.contract_economy import build_upcoming_free_agents
+    from services.json_safe import json_safe
+
+    s = _session_or_404(x_franchise_session)
+    return json_safe(build_upcoming_free_agents(s))
 
 
 @app.get("/api/franchise/free-agents/{player_id}")
@@ -1275,7 +1618,10 @@ def _sync_user_lines_after_roster_change(s: Any, reason: str) -> Optional[dict[s
 
 
 # Contract actions that add or remove a player from the NHL roster.
-_ROSTER_CHANGING_CONTRACT_ACTIONS = {"sign-free-agent", "waive", "bury", "buyout"}
+_ROSTER_CHANGING_CONTRACT_ACTIONS = {"sign-free-agent", "waive", "bury", "buyout", "sign-elc", "submit-elc-offer", "match-offer-sheet"}
+# These leave the lines alone but change who is listed, or the deal shown beside him.
+_ROSTER_SHOWING_CONTRACT_ACTIONS = {"re-sign", "offer", "qualify-rfa", "release-rights", "prospect-rights", "offer-sheet",
+                                    "decline-offer-sheet", "arbitration-file", "arbitration-settle", "arbitration-room"}
 
 
 def _contract_action_route(action: str, body: dict[str, Any], session_header: Optional[str]) -> dict[str, Any]:
@@ -1298,11 +1644,21 @@ def _contract_action_route(action: str, body: dict[str, Any], session_header: Op
     if action in _ROSTER_CHANGING_CONTRACT_ACTIONS:
         _sync_user_lines_after_roster_change(s, f"contract_{action}")
         franchise_sim.invalidate_session_payload_caches(s, reason="roster_move")
+    elif action in _ROSTER_SHOWING_CONTRACT_ACTIONS:
+        franchise_sim.invalidate_session_payload_caches(s, reason="roster_move")
 
     save_session(s)
+    # One office rebuild for the action — resign reuses get_cached_contract_office
+    # instead of build_contract_office + a second forced rebuild.
+    try:
+        s._cached_contract_office_payload = None
+        s._cached_fa_desk = None
+        s.resign_payload = None
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
     try:
         from services.franchise_offseason import _prepare_resign_payload
-        resign = _prepare_resign_payload(s, force=True)
+        resign = _prepare_resign_payload(s, force=False)
         result["re_sign"] = resign.get("re_sign") or resign.get("contracts")
         result["contracts"] = result["re_sign"]
         save_session(s)
@@ -1321,7 +1677,6 @@ def _contract_action_route(action: str, body: dict[str, Any], session_header: Op
             _swallowed_log.debug("suppressed exception", exc_info=True)
     from services.contract_economy import get_cached_contract_office
 
-    s._cached_contract_office_payload = None
     office = get_cached_contract_office(s)
     result["office"] = office
     if action in ("waive", "bury"):
@@ -1398,6 +1753,7 @@ def post_roster_move(body: dict[str, Any] = Body(...), x_franchise_session: Opti
     if result.get("ok"):
         try:
             s._cached_roster_browser_payload = None
+            s._roster_epoch = int(getattr(s, "_roster_epoch", 0) or 0) + 1
         except Exception:
             pass
         save_session(s)
@@ -1535,7 +1891,8 @@ def post_gm_office_action(body: dict[str, Any] = Body(...), x_franchise_session:
         res = run_action(s, body or {})
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
-    save_session(s)
+    if (body or {}).get("do") not in ("try", "tape", "load"):   # only looking changes nothing, and a goal tape is saved with the game
+        save_session(s)
     return json_safe(res)
 
 
@@ -1603,6 +1960,8 @@ def post_franchise_command(body: dict[str, Any] = Body(...), x_franchise_session
             res = fc.randomize(s, float(b.get("intensity") or 0.5))
         else:
             res = fc.set_values(s, dict(b.get("values") or {}))
+    except fc.SeasonLocked as e:
+        raise HTTPException(status_code=423, detail=str(e)) from e
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     save_session(s)
@@ -1630,7 +1989,7 @@ def get_franchise_saves() -> dict[str, Any]:
 
 
 @app.post("/api/franchise/load")
-def post_franchise_load(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
+def post_franchise_load(background_tasks: BackgroundTasks, body: dict[str, Any] = Body(...)) -> dict[str, Any]:
     from services.franchise_command import load_from_disk
 
     try:
@@ -1641,6 +2000,7 @@ def post_franchise_load(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
         log.error("load failed: %s", e)
         raise HTTPException(status_code=500, detail=f"Load failed: {e}") from e
     save_session(s)
+    background_tasks.add_task(franchise_sim._schedule_draft_class_cache_warm, s)
     return {"ok": True, "session_id": s.session_id}
 
 
@@ -1671,6 +2031,97 @@ def post_disaster_draft_pick(body: dict[str, Any] = Body(...), x_franchise_sessi
     s = _session_or_404(x_franchise_session)
     b = body or {}
     res = auto_finish(s) if b.get("auto") else make_pick(s, str(b.get("player_id") or ""))
+    save_session(s)
+    return json_safe(res)
+
+
+@app.get("/api/franchise/challenges")
+def get_challenges() -> dict[str, Any]:
+    from services.challenges import catalogue
+
+    return catalogue()
+
+
+@app.get("/api/franchise/new-club")
+def get_new_club_options() -> dict[str, Any]:
+    from services.expansion_club import options
+
+    return options()
+
+
+@app.get("/api/franchise/series-room")
+def get_series_room(x_franchise_session: Optional[str] = Header(default=None)) -> dict[str, Any]:
+    from services.series_room import payload
+
+    return {"room": payload(_session_or_404(x_franchise_session))}
+
+
+@app.post("/api/franchise/series-room")
+def post_series_room(body: dict[str, Any] = Body(...), x_franchise_session: Optional[str] = Header(default=None)) -> Any:
+    from services.series_room import act
+
+    s = _session_or_404(x_franchise_session)
+    try:
+        return act(s, body)
+    except ValueError as e:
+        return JSONResponse(status_code=400, content={"message": str(e)})
+
+
+@app.get("/api/franchise/arbitration-room")
+def get_arbitration_room(player_id: str, x_franchise_session: Optional[str] = Header(default=None)) -> Any:
+    from services.arbitration_room import payload
+
+    try:
+        return {"room": payload(_session_or_404(x_franchise_session), player_id)}
+    except ValueError as e:
+        return JSONResponse(status_code=400, content={"message": str(e)})
+
+
+@app.post("/api/franchise/arbitration-room")
+def post_arbitration_room(body: dict[str, Any] = Body(...), x_franchise_session: Optional[str] = Header(default=None)) -> Any:
+    return _contract_action_route("arbitration-room", body, x_franchise_session)
+
+
+@app.get("/api/franchise/expansion-draft")
+def get_expansion_draft(x_franchise_session: Optional[str] = Header(default=None)) -> dict[str, Any]:
+    from services.expansion_club import payload
+    from services.json_safe import json_safe
+
+    return json_safe(payload(_session_or_404(x_franchise_session)))
+
+
+@app.post("/api/franchise/expansion-draft")
+def post_expansion_draft(body: dict[str, Any] = Body(...), x_franchise_session: Optional[str] = Header(default=None)) -> Any:
+    from services.expansion_club import act
+    from services.json_safe import json_safe
+
+    s = _session_or_404(x_franchise_session)
+    try:
+        res = act(s, body or {})
+    except ValueError as e:
+        return JSONResponse(status_code=400, content={"ok": False, "message": str(e)})
+    save_session(s)
+    return json_safe(res)
+
+
+@app.get("/api/franchise/fantasy-draft")
+def get_fantasy_draft(x_franchise_session: Optional[str] = Header(default=None)) -> dict[str, Any]:
+    from services.fantasy_draft import payload
+    from services.json_safe import json_safe
+
+    return json_safe(payload(_session_or_404(x_franchise_session)))
+
+
+@app.post("/api/franchise/fantasy-draft")
+def post_fantasy_draft(body: dict[str, Any] = Body(...), x_franchise_session: Optional[str] = Header(default=None)) -> Any:
+    from services.fantasy_draft import act
+    from services.json_safe import json_safe
+
+    s = _session_or_404(x_franchise_session)
+    try:
+        res = act(s, body or {})
+    except ValueError as e:
+        return JSONResponse(status_code=400, content={"ok": False, "message": str(e)})
     save_session(s)
     return json_safe(res)
 
@@ -1774,6 +2225,17 @@ def post_franchise_lines(
     save_session(s)
     result["lineup_gaps"] = franchise_sim._even_strength_lineup_gaps(s)
     return result
+
+
+@app.get("/api/franchise/wjc/archive")
+def get_wjc_archive(year: int, x_franchise_session: Optional[str] = Header(default=None)) -> dict[str, Any]:
+    """A finished World Juniors, whole: bracket, results, rosters, stats, medals."""
+    from services.wjc_tournament import archived_tournament
+
+    found = archived_tournament(_session_or_404(x_franchise_session), year)
+    if found is None:
+        raise HTTPException(status_code=404, detail="That tournament was played before full records were kept.")
+    return found
 
 
 @app.get("/api/franchise/history/last-season")
@@ -1890,6 +2352,51 @@ def get_franchise_ahl_lines(x_franchise_session: Optional[str] = Header(default=
     return build_ahl_lines_payload(_session_or_404(x_franchise_session))
 
 
+@app.post("/api/franchise/farm/deal")
+def post_franchise_farm_deal(body: dict[str, Any] = Body(default_factory=dict), x_franchise_session: Optional[str] = Header(default=None)) -> dict[str, Any]:
+    """Re-sign desk: one farm player gets an AHL deal, a two-way deal, or is let go."""
+    from services.farm_desk import farm_deal
+    from services.franchise_offseason import _prepare_resign_payload
+    from services.json_safe import json_safe
+
+    s = _session_or_404(x_franchise_session)
+    if str(getattr(s, "offseason_stage", "") or "") != "re_sign":
+        raise HTTPException(status_code=422, detail="Farm deals are signed during the re-sign phase.")
+    try:
+        message = farm_deal(s, str((body or {}).get("player_id") or ""), str((body or {}).get("action") or ""), int((body or {}).get("years") or 1))
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    out = {"ok": True, "message": message, "re_sign": _prepare_resign_payload(s, force=True)["re_sign"]}
+    save_session(s)
+    return json_safe(out)
+
+
+@app.post("/api/franchise/ahl/development")
+def post_franchise_ahl_development(body: dict[str, Any] = Body(default_factory=dict), x_franchise_session: Optional[str] = Header(default=None)) -> dict[str, Any]:
+    from services.ahl_league import set_ahl_development
+
+    s = _session_or_404(x_franchise_session)
+    try:
+        out = set_ahl_development(s, body or {})
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    save_session(s)
+    return out
+
+
+@app.post("/api/franchise/ahl/leadership")
+def post_franchise_ahl_leadership(body: dict[str, Any] = Body(default_factory=dict), x_franchise_session: Optional[str] = Header(default=None)) -> dict[str, Any]:
+    from services.ahl_league import set_ahl_leaders
+
+    s = _session_or_404(x_franchise_session)
+    try:
+        out = set_ahl_leaders(s, str((body or {}).get("captain_id") or ""), list((body or {}).get("alternate_ids") or []))
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    save_session(s)
+    return out
+
+
 @app.post("/api/franchise/ahl/lines")
 def post_franchise_ahl_lines(body: dict[str, Any] = Body(default_factory=dict), x_franchise_session: Optional[str] = Header(default=None)) -> dict[str, Any]:
     from services.ahl_league import reset_user_ahl_lines, save_user_ahl_lines
@@ -2001,16 +2508,6 @@ def _post_franchise_advance_impl(
     s = _session_or_404(x_franchise_session)
     from services.player_tracking_sim import has_open_live_game
 
-    live_id = has_open_live_game(str(x_franchise_session or ""))
-    if live_id:
-        raise HTTPException(
-            status_code=409,
-            detail={
-                "reason": "live_game_open",
-                "live_id": live_id,
-                "message": "Finish or abort the live game first.",
-            },
-        )
     b = body or FranchiseAdvanceBody()
     mode = (b.mode or "day").strip().lower()
     allowed = {"day", "days", "game", "games", "season", "next_game", "to_date"}
@@ -2023,6 +2520,21 @@ def _post_franchise_advance_impl(
         raise HTTPException(status_code=400, detail="mode 'to_date' requires target_iso (YYYY-MM-DD).")
 
     simple_one_day = mode == "day" and int(b.count) == 1
+
+    # A game left half-watched used to refuse every later sim. Simming on means "finish it": play it out from
+    # where it stood, keep that score, then carry on with whatever was asked for.
+    finished_live = None
+    if has_open_live_game(str(x_franchise_session or "")):
+        from services.player_tracking_sim import finish_open_live_game
+
+        finished_live = finish_open_live_game(s, str(x_franchise_session or ""))
+    if finished_live:
+        left = int(b.count) - 1 if mode in ("day", "days") else None
+        if simple_one_day or mode in ("next_game", "game") or left == 0 or (mode == "games" and int(b.count) == 1):
+            state = franchise_sim.build_state_payload_safe(s, include_heavy=False)
+            return {"step": {**(finished_live.get("day_result") or {}), "finished_live_game": finished_live["score"]}, "state": state}
+        if left is not None or mode == "games":
+            b = b.model_copy(update={"count": int(b.count) - 1})
 
     # A sim the GM starts with holes in his saved lines (send-down, trade, incomplete
     # save) stops here so the UI can route to Edit Lines — unless he chose auto-fill.
@@ -2076,7 +2588,7 @@ def _post_franchise_advance_impl(
     state = franchise_sim.build_state_payload_safe(s, include_heavy=False)
     if isinstance(step, dict):
         if step.get("bulk"):
-            if int(step.get("steps_completed") or 0) > 0:
+            if int(step.get("steps_completed") or 0) > 0 and not step.get("stopped_by_user"):
                 try:
                     snapshot_draft_rank_prev(s, s.sim)
                 except Exception:
@@ -2098,16 +2610,51 @@ def post_franchise_advance(
     body: Optional[FranchiseAdvanceBody] = Body(default=None),
     x_franchise_session: Optional[str] = Header(default=None),
 ) -> dict[str, Any]:
-    from services.sim_guard import exclusive_sim
+    from services import sim_jobs
+    from services.sim_guard import waiting_sim
 
-    with exclusive_sim(x_franchise_session) as owned:
+    if body is not None and body.background:
+        _session_or_404(x_franchise_session)
+        for _ in range(3):
+            job_id = sim_jobs.start(
+                str(x_franchise_session),
+                lambda: _post_franchise_advance_impl(body=body, x_franchise_session=x_franchise_session),
+            )
+            if job_id is not None:
+                return {"job_id": job_id, "status": "running"}
+            # Double click, or the page was refreshed mid-sim: follow the sim that is running. It can finish
+            # between the two calls; then the slot is free and the next round starts this one.
+            job_id = sim_jobs.running(str(x_franchise_session))
+            if job_id is not None:
+                return {"job_id": job_id, "status": "running", "joined": True}
+        raise HTTPException(status_code=409, detail="A sim is already running for this franchise.")
+
+    with waiting_sim(x_franchise_session, sim_jobs.WAIT_FOR_SLOT_SEC) as owned:
         if not owned:
             raise HTTPException(status_code=409, detail="A sim is already running for this franchise.")
         return _post_franchise_advance_impl(body=body, x_franchise_session=x_franchise_session)
 
 
+@app.get("/api/franchise/advance/result")
+def get_franchise_advance_result(
+    job_id: str,
+    x_franchise_session: Optional[str] = Header(default=None),
+) -> dict[str, Any]:
+    """Answer of a background sim. Safe to ask again: the result stays until the next sim."""
+    from services import sim_jobs
+
+    job = sim_jobs.get(str(x_franchise_session or ""), job_id)
+    if job is None:
+        raise HTTPException(status_code=410, detail="That sim is no longer on the server.")
+    if job["status"] == "running":
+        return {"status": "running", "progress": franchise_sim.peek_sim_progress(x_franchise_session)}
+    if job["status"] == "failed":
+        raise HTTPException(status_code=int(job["code"] or 500), detail=job["error"])
+    return {"status": "done", **(job["result"] or {})}
+
+
 @app.post("/api/franchise/advance/stop")
-def post_franchise_advance_stop(
+async def post_franchise_advance_stop(
     x_franchise_session: Optional[str] = Header(default=None),
 ) -> dict[str, Any]:
     """Ask the running bulk sim to stop at the next day boundary (no-op when nothing is running)."""
@@ -2117,10 +2664,16 @@ def post_franchise_advance_stop(
 
 
 @app.get("/api/franchise/advance/progress")
-def get_franchise_advance_progress(
+async def get_franchise_advance_progress(
     x_franchise_session: Optional[str] = Header(default=None),
 ) -> dict[str, Any]:
     """Cheap progress snapshot (day X of Y, current date) for the sim overlay."""
+    from services import sim_jobs
+
+    snap = franchise_sim.peek_sim_progress(x_franchise_session)
+    if snap:
+        snap["job_id"] = sim_jobs.running(str(x_franchise_session or ""))
+        return snap
     s = _session_or_404(x_franchise_session)
     return franchise_sim.get_sim_progress(s)
 
@@ -2240,6 +2793,12 @@ def post_franchise_playoff_action(
     action = str(b.get("action") or b.get("mode") or "").strip()
     if not action:
         raise HTTPException(status_code=400, detail="action is required")
+    # A playoff game left half-watched is played out and kept before anything else is simmed.
+    from services.player_tracking_sim import finish_open_live_game, has_open_live_game
+
+    if action not in ("mark_intro_seen", "enter", "start") and has_open_live_game(str(x_franchise_session or "")):
+        if finish_open_live_game(s, str(x_franchise_session or "")) and action in ("sim_one_game", "sim_game", "play_user_game", "sim_user_game", "advance_day"):
+            action = "mark_intro_seen"      # that game was tonight's: nothing more to play
     try:
         result = handle_playoff_action(s, action, b)
     except ValueError as e:
@@ -2293,6 +2852,7 @@ def post_franchise_advance_phase(
 def post_franchise_offseason_continue(
     body: dict[str, Any] = Body(default=None),
     x_franchise_session: Optional[str] = Header(default=None),
+    x_compact: Optional[str] = Header(default=None),
 ) -> dict[str, Any]:
     from services.json_safe import json_safe
 
@@ -2312,7 +2872,7 @@ def post_franchise_offseason_continue(
     except Exception:
         _swallowed_log.debug("suppressed exception", exc_info=True)
     # step may include awards/retirements blobs with non-JSON leftovers.
-    return json_safe({"step": step, "state": state})
+    return _slim_response({"step": step, "state": state}, x_compact, safe=True)
 
 
 @app.post("/api/franchise/offseason/reopen-stage")
@@ -2362,6 +2922,7 @@ def get_franchise_free_agency_desk(
 @app.post("/api/franchise/free-agency/sim-to-season")
 def post_franchise_fa_sim_to_season(
     x_franchise_session: Optional[str] = Header(default=None),
+    x_compact: Optional[str] = Header(default=None),
 ) -> dict[str, Any]:
     from services.json_safe import json_safe
     from services.franchise_offseason import sim_free_agency_to_season_start
@@ -2373,46 +2934,119 @@ def post_franchise_fa_sim_to_season(
         raise HTTPException(status_code=400, detail=str(e)) from e
     except RuntimeError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
+    franchise_sim.invalidate_session_payload_caches(s, reason="roster_move")
     save_session(s)
     state = franchise_sim.build_state_payload_safe(s, include_heavy=False)
-    return json_safe({**result, "state": state})
+    return _slim_response({**result, "state": state}, x_compact, safe=True)
 
 
 def _post_franchise_fa_advance_day_impl(
     body: dict[str, Any] = Body(default_factory=dict),
     x_franchise_session: Optional[str] = Header(default=None),
+    x_compact: Optional[str] = Header(default=None),
 ) -> dict[str, Any]:
     from services.json_safe import json_safe
     from services.franchise_offseason import advance_free_agency_day
 
     s = _session_or_404(x_franchise_session)
+    from services.fa_live_event import is_running
+
+    if is_running(s):
+        raise HTTPException(status_code=409, detail="The Free Agent Frenzy is live. Its own clock moves the days.")
     days = int((body or {}).get("days") or (body or {}).get("count") or 1)
     try:
         result = advance_free_agency_day(s, days=days)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
+    franchise_sim.invalidate_session_payload_caches(s, reason="roster_move")  # offers were answered overnight
     save_session(s)
     state = franchise_sim.build_state_payload_safe(s, include_heavy=False)
-    return json_safe(__import__("services.fa_slim", fromlist=["x"]).slim_fa_payload({**result, "state": state}))
+    return _slim_response(__import__("services.fa_slim", fromlist=["x"]).slim_fa_payload({**result, "state": state}), x_compact, safe=True)
 
 
 @app.post("/api/franchise/free-agency/advance-day")
 def post_franchise_fa_advance_day(
     body: dict[str, Any] = Body(default_factory=dict),
     x_franchise_session: Optional[str] = Header(default=None),
+    x_compact: Optional[str] = Header(default=None),
 ) -> dict[str, Any]:
-    from services.sim_guard import exclusive_sim
+    from services.sim_guard import waiting_sim
 
-    with exclusive_sim(x_franchise_session) as owned:
+    with waiting_sim(x_franchise_session, 45.0) as owned:
         if not owned:
             raise HTTPException(status_code=409, detail="A sim is already running for this franchise.")
-        return _post_franchise_fa_advance_day_impl(body=body, x_franchise_session=x_franchise_session)
+        return _post_franchise_fa_advance_day_impl(body=body, x_franchise_session=x_franchise_session, x_compact=x_compact)
+
+
+def _fa_live_call(session_header: Optional[str], move: Any) -> dict[str, Any]:
+    from services.fa_live_event import LiveError
+    from services.json_safe import json_safe
+
+    s = _session_or_404(session_header)
+    try:
+        out = move(s)
+    except LiveError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    live = getattr(s, "fa_live", None)
+    if isinstance(live, dict) and live.pop("user_signed", False):
+        _sync_user_lines_after_roster_change(s, "fa_live_signing")
+        franchise_sim.invalidate_session_payload_caches(s, reason="roster_move")
+        s._cached_contract_office_payload = None
+        s._cached_fa_desk = None
+        out = {**out, "roster_changed": True} if isinstance(out, dict) else out
+    save_session(s)
+    return json_safe(out)
+
+
+@app.get("/api/franchise/free-agency/live")
+def get_franchise_fa_live(x_franchise_session: Optional[str] = Header(default=None)) -> dict[str, Any]:
+    from services import fa_live_event as live
+
+    return _fa_live_call(x_franchise_session, live.view)
+
+
+@app.get("/api/franchise/free-agency/live/pool")
+def get_franchise_fa_live_pool(q: str = "", pos: str = "", x_franchise_session: Optional[str] = Header(default=None)) -> dict[str, Any]:
+    from services import fa_live_event as live
+
+    return _fa_live_call(x_franchise_session, lambda s: live.pool(s, query=q, pos=pos))
+
+
+@app.post("/api/franchise/free-agency/live/{move}")
+def post_franchise_fa_live(
+    move: str,
+    body: dict[str, Any] = Body(default_factory=dict),
+    x_franchise_session: Optional[str] = Header(default=None),
+) -> dict[str, Any]:
+    """The Free Agent Frenzy: start, beat (moves the clock), call, bid, trick, whistle, pause."""
+    from services import fa_live_event as live
+
+    b = body or {}
+    pid = str(b.get("player_id") or "")
+    try:
+        cap = float(b["max_aav_m"]) if b.get("max_aav_m") is not None else None
+        since, years, day = int(b.get("since") or 0), int(b.get("years") or 1), int(b.get("day", -1))
+    except (TypeError, ValueError) as e:
+        raise HTTPException(status_code=400, detail="Bad numbers in the request.") from e
+    moves = {
+        "start": live.start,
+        "beat": lambda s: live.beat(s, since=since, skip=bool(b.get("skip")), focus=str(b.get("focus") or ""), day=day),
+        "bid": lambda s: live.bid(s, player_id=pid, years=years, punch=str(b.get("punch") or "jab"), max_aav_m=cap),
+        "trick": lambda s: live.trick(s, player_id=pid, kind=str(b.get("kind") or "")),
+        "whistle": lambda s: live.whistle(s, player_id=pid),
+        "call": lambda s: live.call(s, player_id=pid),
+        "pause": lambda s: live.pause(s, on=b.get("on") is not False),
+    }
+    if move not in moves:
+        raise HTTPException(status_code=404, detail="Unknown move.")
+    return _fa_live_call(x_franchise_session, moves[move])
 
 
 @app.post("/api/franchise/contracts/advance-day")
 def post_franchise_contracts_advance_day(
     body: dict[str, Any] = Body(default_factory=dict),
     x_franchise_session: Optional[str] = Header(default=None),
+    x_compact: Optional[str] = Header(default=None),
 ) -> dict[str, Any]:
     """Sim one (or more) days in the exclusive own-FA negotiating window."""
     from services.json_safe import json_safe
@@ -2426,12 +3060,13 @@ def post_franchise_contracts_advance_day(
         raise HTTPException(status_code=400, detail=str(e)) from e
     save_session(s)
     state = franchise_sim.build_state_payload_safe(s, include_heavy=False)
-    return json_safe({**result, "state": state})
+    return _slim_response({**result, "state": state}, x_compact, safe=True)
 
 
 @app.post("/api/franchise/next-season/generate")
 def post_franchise_generate_next_season(
     x_franchise_session: Optional[str] = Header(default=None),
+    x_compact: Optional[str] = Header(default=None),
 ) -> dict[str, Any]:
     from services.json_safe import json_safe
 
@@ -2445,7 +3080,7 @@ def post_franchise_generate_next_season(
 
     state = franchise_sim.build_state_payload_safe(s, include_heavy=False)
     save_session(s)
-    return json_safe({"step": step, "state": state})
+    return _slim_response({"step": step, "state": state}, x_compact, safe=True)
 
 
 @app.post("/api/franchise/decision")
@@ -2580,6 +3215,7 @@ def post_franchise_trade_find(
             target_team_id=body.target_team_id,
             exclude_ids=list(body.exclude_ids or []),
             limit=int(body.limit),
+            structures=True,
         )
         if isinstance(res, dict) and res.get("offers") is not None:
             # keep the cache small: only this window's entries
@@ -2619,6 +3255,51 @@ class CbaStanceBody(BaseModel):
 
 class CbaActionBody(BaseModel):
     action: str
+
+
+class LocalTvBody(BaseModel):
+    action: str
+    bidder: Optional[str] = None
+    fee: Optional[float] = None
+    term: Optional[int] = None
+
+
+@app.get("/api/franchise/negotiations")
+def get_negotiations(x_franchise_session: Optional[str] = Header(default=None)) -> dict[str, Any]:
+    """The negotiation table: local TV, national TV and the CBA."""
+    from services import tv_rights
+    from services.cap_growth_model import tv_deal_options
+    from services.json_safe import json_safe
+    from services.league_governance import cba_payload
+
+    s = _session_or_404(x_franchise_session)
+    return json_safe({"local": tv_rights.payload(s), "national": tv_deal_options(s), "cba": cba_payload(s)})
+
+
+@app.post("/api/franchise/negotiations/local-tv")
+def post_local_tv(body: LocalTvBody, x_franchise_session: Optional[str] = Header(default=None)) -> dict[str, Any]:
+    from services import tv_rights
+    from services.json_safe import json_safe
+
+    s = _session_or_404(x_franchise_session)
+    signed = None
+    try:
+        if body.action == "open":
+            tv_rights.open_table(s)
+        elif body.action == "counter":
+            tv_rights.counter(s, str(body.bidder or ""), float(body.fee or 0), int(body.term or 1))
+        elif body.action == "squeeze":
+            tv_rights.squeeze(s, str(body.bidder or ""))
+        elif body.action == "sign":
+            signed = tv_rights.sign(s, str(body.bidder or ""))
+        else:
+            raise ValueError("Unknown action.")
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e)) from e
+    if signed:
+        franchise_sim.invalidate_session_payload_caches(s, reason="tv_deal")
+    save_session(s)
+    return json_safe({"local": tv_rights.payload(s), "signed": signed})
 
 
 @app.get("/api/franchise/cba")
@@ -2815,11 +3496,43 @@ def post_franchise_ntc_waive(
             player_id=str(body.player_id),
             source_team_id=str(body.source_team_id),
             destination_team_id=str(body.destination_team_id),
+            preview=body.preview,
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
-    save_session(s)
+    if not body.preview:
+        save_session(s)
     return {"ok": True, "decision": decision}
+
+
+@app.get("/api/franchise/trade/clause-desk")
+def get_franchise_clause_desk(
+    player_id: str = "",
+    x_franchise_session: Optional[str] = Header(default=None),
+) -> dict[str, Any]:
+    from services.trade_service import clause_desk
+
+    s = _session_or_404(x_franchise_session)
+    try:
+        return clause_desk(s, player_id)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+
+
+@app.post("/api/franchise/trade/clause-desk/ask")
+def post_franchise_clause_desk_ask(
+    body: FranchiseClauseAskBody,
+    x_franchise_session: Optional[str] = Header(default=None),
+) -> dict[str, Any]:
+    from services.trade_service import ask_clause_waiver
+
+    s = _session_or_404(x_franchise_session)
+    try:
+        out = ask_clause_waiver(s, body.player_id, scope=body.scope, team_ids=body.team_ids)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    save_session(s)
+    return out
 
 
 @app.post("/api/franchise/trade/counter")
@@ -2865,6 +3578,69 @@ def get_franchise_trade_history_route(
     return get_franchise_trade_history(s, team_id=team_id, limit=limit)
 
 
+@app.get("/api/franchise/trade/trees")
+def get_trade_trees(team_id: str = "", q: str = "", x_franchise_session: Optional[str] = Header(default=None)) -> dict[str, Any]:
+    """Every trade on file, newest first. One tree at a time comes from /trade/trees/{trade_id}."""
+    from services.json_safe import json_safe
+    from services.trade_trees import list_trades
+
+    return json_safe(list_trades(_session_or_404(x_franchise_session), team_id=team_id, query=q))
+
+
+@app.get("/api/franchise/trade/trees/{trade_id}")
+def get_trade_tree(trade_id: str, x_franchise_session: Optional[str] = Header(default=None)) -> dict[str, Any]:
+    from services.json_safe import json_safe
+    from services.trade_trees import trade_tree
+
+    try:
+        return json_safe(trade_tree(_session_or_404(x_franchise_session), trade_id))
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e)) from e
+
+
+@app.get("/api/franchise/player/{player_id}/outlook")
+def get_player_outlook(player_id: str, x_franchise_session: Optional[str] = Header(default=None)) -> dict[str, Any]:
+    from services.career_outlook import career_outlook
+    from services.json_safe import json_safe
+
+    return json_safe(career_outlook(_session_or_404(x_franchise_session), player_id))
+
+
+@app.get("/api/franchise/player/{player_id}/transactions")
+def get_player_transactions(player_id: str, x_franchise_session: Optional[str] = Header(default=None)) -> dict[str, Any]:
+    from services.json_safe import json_safe
+    from services.trade_trees import career_transactions
+
+    return json_safe({"transactions": career_transactions(_session_or_404(x_franchise_session), player_id)})
+
+
+@app.get("/api/franchise/player/{player_id}/file")
+def get_player_file(player_id: str, year: Optional[int] = None, scope: str = "", x_franchise_session: Optional[str] = Header(default=None)) -> dict[str, Any]:
+    """Season lines, analytics and how he ranks at his position, for every stored season."""
+    from services.json_safe import json_safe
+    from services.player_file import player_file
+
+    return json_safe(player_file(_session_or_404(x_franchise_session), player_id, year, scope))
+
+
+@app.get("/api/franchise/contracts/clubs")
+def get_club_contracts(team_id: str = "", x_franchise_session: Optional[str] = Header(default=None)) -> dict[str, Any]:
+    """Every club's cap room and expiring deals, or one club's full contract list."""
+    from services import league_contracts
+    from services.json_safe import json_safe
+
+    s = _session_or_404(x_franchise_session)
+    return json_safe(league_contracts.club(s, team_id) if team_id else league_contracts.overview(s))
+
+
+@app.get("/api/franchise/playoffs/board")
+def get_playoff_board(year: Optional[int] = None, x_franchise_session: Optional[str] = Header(default=None)) -> dict[str, Any]:
+    from services.json_safe import json_safe
+    from services.player_file import playoff_board
+
+    return json_safe(playoff_board(_session_or_404(x_franchise_session), year))
+
+
 @app.get("/api/franchise/trade/assets")
 def get_franchise_trade_assets(
     force: bool = False,
@@ -2890,6 +3666,7 @@ class FranchiseDraftPickBody(BaseModel):
 def post_franchise_draft_pick(
     body: FranchiseDraftPickBody,
     x_franchise_session: Optional[str] = Header(default=None),
+    x_compact: Optional[str] = Header(default=None),
 ) -> dict[str, Any]:
     s = _session_or_404(x_franchise_session)
     team_id = str(body.drafting_team_id or s.user_team_id or "")
@@ -2905,27 +3682,29 @@ def post_franchise_draft_pick(
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     save_session(s)
-    return {
+    return _slim_response({
         "ok": True,
         "pick_result": result.get("pick_result") or result,
         "draft": result.get("draft"),
         "state": franchise_sim.build_state_payload(s, include_heavy=False),
-    }
+    }, x_compact)
 
 
 @app.get("/api/franchise/entry-draft/state")
 def get_entry_draft_state_route(
     x_franchise_session: Optional[str] = Header(default=None),
+    x_compact: Optional[str] = Header(default=None),
 ) -> dict[str, Any]:
     from services.franchise_entry_draft import get_entry_draft_state
 
     s = _session_or_404(x_franchise_session)
-    return {"draft": get_entry_draft_state(s)}
+    return _slim_response({"draft": get_entry_draft_state(s)}, x_compact)
 
 
 @app.post("/api/franchise/entry-draft/start")
 def post_entry_draft_start(
     x_franchise_session: Optional[str] = Header(default=None),
+    x_compact: Optional[str] = Header(default=None),
 ) -> dict[str, Any]:
     """Start live Entry Draft — source of truth is backend/services/franchise_entry_draft.py (not SimEngine franchise mirror)."""
     from services.franchise_entry_draft import initialize_entry_draft
@@ -2936,12 +3715,13 @@ def post_entry_draft_start(
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     save_session(s)
-    return {"draft": payload, "state": franchise_sim.build_state_payload(s, include_heavy=False)}
+    return _slim_response({"draft": payload, "state": franchise_sim.build_state_payload(s, include_heavy=False)}, x_compact)
 
 
 @app.post("/api/franchise/entry-draft/cpu-pick")
 def post_entry_draft_cpu_pick(
     x_franchise_session: Optional[str] = Header(default=None),
+    x_compact: Optional[str] = Header(default=None),
 ) -> dict[str, Any]:
     from services.franchise_entry_draft import execute_cpu_draft_pick
 
@@ -2951,17 +3731,18 @@ def post_entry_draft_cpu_pick(
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     save_session(s)
-    return {
+    return _slim_response({
         "ok": True,
         "pick_result": result.get("pick_result"),
         "draft": result.get("draft"),
         "state": franchise_sim.build_state_payload(s, include_heavy=False),
-    }
+    }, x_compact)
 
 
 @app.post("/api/franchise/entry-draft/sim-to-user-pick")
 def post_entry_draft_sim_to_user(
     x_franchise_session: Optional[str] = Header(default=None),
+    x_compact: Optional[str] = Header(default=None),
 ) -> dict[str, Any]:
     from services.franchise_entry_draft import sim_entry_draft_to_user_pick
 
@@ -2971,12 +3752,13 @@ def post_entry_draft_sim_to_user(
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     save_session(s)
-    return {**result, "state": franchise_sim.build_state_payload(s, include_heavy=False)}
+    return _slim_response({**result, "state": franchise_sim.build_state_payload(s, include_heavy=False)}, x_compact)
 
 
 @app.post("/api/franchise/entry-draft/sim-round")
 def post_entry_draft_sim_round(
     x_franchise_session: Optional[str] = Header(default=None),
+    x_compact: Optional[str] = Header(default=None),
 ) -> dict[str, Any]:
     from services.franchise_entry_draft import sim_entry_draft_round
 
@@ -2986,12 +3768,13 @@ def post_entry_draft_sim_round(
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     save_session(s)
-    return {**result, "state": franchise_sim.build_state_payload(s, include_heavy=False)}
+    return _slim_response({**result, "state": franchise_sim.build_state_payload(s, include_heavy=False)}, x_compact)
 
 
 @app.post("/api/franchise/entry-draft/complete")
 def post_entry_draft_complete(
     x_franchise_session: Optional[str] = Header(default=None),
+    x_compact: Optional[str] = Header(default=None),
 ) -> dict[str, Any]:
     from services.franchise_entry_draft import complete_entry_draft
 
@@ -3001,7 +3784,7 @@ def post_entry_draft_complete(
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     save_session(s)
-    return {**result, "state": franchise_sim.build_state_payload(s, include_heavy=False)}
+    return _slim_response({**result, "state": franchise_sim.build_state_payload(s, include_heavy=False)}, x_compact)
 
 
 class DraftDayTradeAcceptBody(BaseModel):
@@ -3012,6 +3795,7 @@ class DraftDayTradeAcceptBody(BaseModel):
 def post_entry_draft_accept_trade(
     body: DraftDayTradeAcceptBody,
     x_franchise_session: Optional[str] = Header(default=None),
+    x_compact: Optional[str] = Header(default=None),
 ) -> dict[str, Any]:
     from services.franchise_entry_draft import accept_draft_day_trade_offer
 
@@ -3021,7 +3805,7 @@ def post_entry_draft_accept_trade(
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     save_session(s)
-    return {**result, "state": franchise_sim.build_state_payload(s, include_heavy=False)}
+    return _slim_response({**result, "state": franchise_sim.build_state_payload(s, include_heavy=False)}, x_compact)
 
 
 @app.post("/api/franchise/entry-draft/trade-quote")
@@ -3038,7 +3822,7 @@ def post_entry_draft_trade_quote(body: dict[str, Any] = Body(default=None), x_fr
 
 
 @app.post("/api/franchise/entry-draft/trade-for-pick")
-def post_entry_draft_trade_for_pick(body: dict[str, Any] = Body(default=None), x_franchise_session: Optional[str] = Header(default=None)) -> dict[str, Any]:
+def post_entry_draft_trade_for_pick(body: dict[str, Any] = Body(default=None), x_franchise_session: Optional[str] = Header(default=None), x_compact: Optional[str] = Header(default=None)) -> dict[str, Any]:
     from services.franchise_entry_draft import execute_draft_pick_trade
     from services.json_safe import json_safe
 
@@ -3049,7 +3833,7 @@ def post_entry_draft_trade_for_pick(body: dict[str, Any] = Body(default=None), x
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     save_session(s)
-    return json_safe({**result, "state": franchise_sim.build_state_payload(s, include_heavy=False)})
+    return _slim_response({**result, "state": franchise_sim.build_state_payload(s, include_heavy=False)}, x_compact, safe=True)
 
 
 @app.get("/api/franchise/search/players")
@@ -3101,15 +3885,16 @@ def get_franchise_prospect_stats(x_franchise_session: Optional[str] = Header(def
 @app.get("/api/franchise/entry-draft/results")
 def get_entry_draft_results(
     x_franchise_session: Optional[str] = Header(default=None),
+    x_compact: Optional[str] = Header(default=None),
 ) -> dict[str, Any]:
     from services.franchise_entry_draft import get_draft_recap, get_entry_draft_payload
 
     s = _session_or_404(x_franchise_session)
-    return {
+    return _slim_response({
         "draft": get_entry_draft_payload(s),
         "recap": get_draft_recap(s),
         "state": franchise_sim.build_state_payload(s, include_heavy=False),
-    }
+    }, x_compact)
 
 
 @app.get("/api/franchise/draft-combine/state")

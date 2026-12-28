@@ -1,4 +1,8 @@
+import LiveDraftBar from "../components/tradehub/LiveDraftBar";
+import DealOdds from "../components/tradehub/DealOdds";
+import LegacyLink from "../components/legacy/LegacyLink";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { applyTradeToRosterBrowser } from "../utils/rosterBrowser";
 import { useGameUI } from "../game/GameUIContext";
 import { SCREENS, normalizeNhlAbbr, teamNameToNhlAbbr, NHL_ABBR_SET } from "../game/constants";
 import {
@@ -10,7 +14,6 @@ import {
   peekTradeAssets,
   getTradeHistory,
   getTradeMarket,
-  requestNtcWaive,
   submitTradePackage,
   getDeadlineDay,
   startDeadlineDay,
@@ -25,6 +28,8 @@ import {
 import { resolveFranchiseTeamLogo } from "../utils/teamLogos";
 import { ensurePlayerHeadshotFields, nationalityCode } from "../utils/playerHeadshots";
 import { nearestFlagApiSize } from "../utils/countryFlags";
+import TradeClauseMeeting, { protectionOf, useTradeMeetings } from "./TradeClauseMeeting";
+import ClauseWaiverDesk from "./ClauseWaiverDesk";
 import PlayerHeadshot from "../components/PlayerHeadshot";
 import { EventMediaBar } from "../components/franchise/social/PlayerSocial";
 import BackRoom from "../components/game/BackRoom";
@@ -36,12 +41,12 @@ import {
   AssetIntelPanel,
   GmNegotiationPanel,
   MarketIntelPanel,
-  MarketableAssets,
   PackageList,
   TradeAnalysisBoard,
   TradeValueHero,
   useAssetIntel,
 } from "../components/tradehub/TradeWarRoom";
+import "../components/tradehub/TradeTalk.css";
 import {
   getBaseOverall,
   getOverallDrop,
@@ -49,6 +54,7 @@ import {
   getOverallTooltip,
   getUniversalOverall,
 } from "../utils/playerOverall";
+import "./overallChange.css";
 
 function buildIceholeBuzzMap(franchiseState) {
   const threads = franchiseState?.narrative_universe?.reddit_threads;
@@ -77,7 +83,8 @@ function buildTradeRumorGroups(franchiseState, exploredTradeIds) {
   return [...groups.entries()].filter(([tid]) => explored.includes(tid));
 }
 
-const SLOTS = 5;
+const SLOTS = 10;
+const MAX_TRADE_TEAMS = 6;
 const DRAG_MIME = "application/x-nhl-trade-asset";
 
 const clamp = (n, lo, hi) => Math.max(lo, Math.min(hi, n));
@@ -333,6 +340,7 @@ function resolveFlagIso2(player) {
     nationalityCode(enriched.nationality || enriched.country || "") ||
     "";
   const u = String(raw).toUpperCase();
+  if (u === "UK") return "GB";
   if (/^[A-Z]{2}$/.test(u)) return u;
   return FLAG_ISO3_TO_ISO2[u] || null;
 }
@@ -686,6 +694,12 @@ function roleFromOverall(ovr, pos) {
   return "PROSPECT";
 }
 
+/** A pick by its real number once the draft is live, by round before that. */
+function pickTitle(p, tail = "") {
+  if (p?.overall_pick) return `${p.year} #${p.overall_pick} overall`;
+  return `${p?.year || ""} ${roundLabel(p?.round)}${tail}`.trim();
+}
+
 function roundLabel(r) {
   const n = Number(r) || 0;
   if (n === 1) return "1ST";
@@ -710,30 +724,10 @@ function displayOvr(player) {
   const conf = String(player?.ovr_confidence || "");
   if (!player?.is_user_roster && (conf === "hidden" || pct < 25)) return "??";
   const badge = getOverallModifierBadge(player);
-  if (badge) return `${ovr} · ${badge}`;
+  if (badge) return `${ovr} ${badge}`;
   const drop = getOverallDrop(player);
   if (drop >= 1) return `${ovr}↓${drop}`;
   return String(ovr);
-}
-
-function activeTradeRumorModifier(player) {
-  const mods = safeArray(player?.ovr_modifiers);
-  for (const mod of mods) {
-    const source = String(mod?.source || "").toLowerCase();
-    const cause = String(mod?.cause_type || "").toUpperCase();
-    if (
-      source === "trade_rumor" ||
-      cause === "TRADE_REJECTED" ||
-      cause === "PLAYER_REPEATEDLY_SHOPPED" ||
-      cause === "TRADE_ATTEMPTED_BY_USER"
-    ) {
-      return {
-        amount: Number(mod?.amount) || 0,
-        gamesRemaining: Number(mod?.games_remaining) || 0,
-      };
-    }
-  }
-  return null;
 }
 
 function clauseProtectionKind(raw) {
@@ -1022,6 +1016,7 @@ function normalizePickFromBackend(pick, ownerTeamId) {
     value_hint: pick?.value_hint != null ? Number(pick.value_hint) : tradeValue,
     tradeValue,
     valueTier: pick?.value_tier || pick?.valueTier || null,
+    overall_pick: Number(pick?.overall_pick) || null,
     projectedSlot: pick?.projected_slot ?? pick?.projectedSlot ?? null,
     projectedRange: pick?.projected_range || pick?.projectedRange || null,
     pickValueContext: pick?.pick_value_context || pick?.value_context || pick?.pickValueContext || null,
@@ -1615,25 +1610,17 @@ function numericPotential(row) {
   return Math.round(v <= 1.5 ? v * 99 : v);
 }
 
-/** Young players and draft rights show their ceiling next to OVR. */
 /** Unsigned draftees show a scouting grade, never the exact potential. */
 function potShown(item) {
   const pot = Number(item?.potentialScore) || 0;
   const unsigned = item?.isDraftRights || item?.unsigned || item?.draft_rights;
-  if (!unsigned) return { text: String(item?.potentialScore ?? ""), title: "Potential (projected peak)" };
+  if (!unsigned) return { text: String(Math.max(pot, Math.round(Number(item?.ovr) || 0))), title: "Potential (projected peak)" };
   const g = pot >= 90 ? "A" : pot >= 84 ? "B+" : pot >= 78 ? "B" : pot >= 72 ? "C+" : "C";
   return { text: g, title: "Scouting grade — unsigned draftee, exact ceiling unknown" };
 }
 
 function showPotFor(item) {
-  const pot = Number(item?.potentialScore);
-  if (!pot) return false;
-  return (
-    item?.type === "prospect" ||
-    item?.isDraftRights ||
-    item?.isRfaRights ||
-    (Number(item?.age) || 99) <= 24
-  );
+  return Number(item?.potentialScore) > 0;
 }
 
 function potentialGradeFromPlayer(row, ovr, age) {
@@ -1715,8 +1702,9 @@ function buildProspectsForTeam(org, teamId, franchiseState, isUser, tradeAssets)
   const add = (row, source, index) => {
     const isRfaRights = source === "rfa_rights" || row?.is_rfa_rights === true;
     const age = Number(row?.age) || 99;
-    // RFA rights holders are often 25+ — still show them; draft prospects keep the age gate.
-    if (!isRfaRights && age > PROSPECT_MAX_AGE) return;
+    // The age gate is for rostered youth. Rights you own (RFA or drafted) stay tradeable at any
+    // age: every summer the drafted players who turned 22 used to vanish from the finder.
+    if (!isRfaRights && source !== "prospect" && age > PROSPECT_MAX_AGE) return;
     const pid = String(row?.player_id || row?.id || "");
     if (pid && seen.has(pid)) return;
     if (pid) seen.add(pid);
@@ -1920,6 +1908,29 @@ function buildAssetsByTeam(userTeamId, partnerTeamId, userOutgoing, partnerOutgo
     [String(partnerTeamId)]: safeArray(userOutgoing).filter(Boolean).map(assetToPayload).filter(Boolean),
     [String(userTeamId)]: safeArray(partnerOutgoing).filter(Boolean).map(assetToPayload).filter(Boolean),
   };
+}
+
+function buildRoutedAssetsByTeam(teamIds, sends) {
+  const ids = [...new Set(safeArray(teamIds).map(String).filter(Boolean))];
+  const out = {};
+  ids.forEach((tid) => { out[tid] = []; });
+  ids.forEach((src) => {
+    safeArray(sends?.[src]).filter(Boolean).forEach((asset) => {
+      const dest = String(asset.destTeamId || "");
+      if (!dest || dest === src || !out[dest]) return;
+      const row = assetToPayload({ ...asset, teamId: src, team: src });
+      if (row) out[dest].push(row);
+    });
+  });
+  return out;
+}
+
+function clubSends(sends, tid) {
+  return safeArray(sends?.[String(tid)]).filter(Boolean);
+}
+
+function clubReceives(routed, tid) {
+  return safeArray(routed?.[String(tid)]);
 }
 
 function tagReason(reason) {
@@ -2149,11 +2160,11 @@ function AssetCard({
     return (
       <div className={`kd-card kd-card--pick${compact ? " is-compact" : ""}`} draggable={draggable} onDragStart={onDragStart}>
         <span className="kd-pick-ticket" aria-hidden="true">
-          <b>{roundLabel(asset.round)}</b>
+          <b>{asset.overall_pick ? `#${asset.overall_pick}` : roundLabel(asset.round)}</b>
           <i>{asset.year}</i>
         </span>
         <span className="kd-card-main">
-          <b className="kd-card-name">{asset.year} {roundLabel(asset.round)} round</b>
+          <b className="kd-card-name">{pickTitle(asset, " round")}</b>
           <span className="kd-card-meta">
             <span>{orig ? `Orig. ${orig}` : "Draft pick"}</span>
             <span className="kd-term tone-free" title={valueTitle}>VAL {valueTxt}</span>
@@ -2176,8 +2187,8 @@ function AssetCard({
     headshot_url: asset.headshot_url,
   });
   const clauseMini = clauseTimingText(asset);
-  const rumorMod = activeTradeRumorModifier(asset);
   const ovrText = displayOvr(asset);
+  const ovrChange = ovrText.split(" ")[1] || "";
   const ovrNum = parseInt(ovrText, 10) || 0;
   const ovrTier = ovrNum >= 90 ? "s" : ovrNum >= 84 ? "a" : ovrNum >= 78 ? "b" : ovrNum ? "c" : "u";
 
@@ -2205,15 +2216,11 @@ function AssetCard({
         </span>
         {protectedWarning ? <span className="kd-card-warn">{protectedWarning}</span> : null}
         {clauseMini ? <span className="kd-card-warn is-clause">{clauseMini}</span> : null}
-        {rumorMod ? (
-          <span className="kd-card-warn" title="Trade rumours are weighing on him">
-            Rumours {rumorMod.amount} OVR · {rumorMod.gamesRemaining} GP
-          </span>
-        ) : null}
       </span>
       <span className={`kd-ovr tier-${ovrTier}`} title={getOverallTooltip(asset)}>
         <em>OVR</em>
-        <b>{ovrText}</b>
+        <b>{ovrText.split(" ")[0]}</b>
+        {ovrChange ? <i className={`ovr-change ${ovrChange[0] === "+" ? "is-up" : "is-down"}`}>{ovrChange}</i> : null}
       </span>
       {showPotFor(asset) ? (
         <span className="kd-pot" title={potShown(asset).title}>
@@ -2763,6 +2770,19 @@ function PlayerValueFocus({ item, peakValue = null }) {
   );
 }
 
+// Quick picks for retained salary, up to whatever the league rule allows.
+function retentionChoices(maxPct) {
+  const max = Number.isFinite(Number(maxPct)) && Number(maxPct) > 0 ? Math.round(Number(maxPct)) : 50;
+  return [...new Set([0, 25, 50, max])].filter((p) => p <= max).sort((a, b) => a - b);
+}
+
+// Big values read as whole numbers; small ones keep a decimal so depth pieces stay distinct.
+function formatDeskValue(v) {
+  const n = Number(v);
+  if (v == null || !Number.isFinite(n)) return "—";
+  return Math.abs(n) >= 100 ? Math.round(n).toLocaleString("en-US") : n.toFixed(1);
+}
+
 function AssetPoolRow({
   item,
   side,
@@ -2780,11 +2800,11 @@ function AssetPoolRow({
   const key = `${item.type}-${item.id}`;
   const used = usedIds.has(key);
   const isAhlProspect = item.type === "prospect" && item.tradeable === false;
-  const blocked = item.tradeable === false;
+  const blocked = item.tradeable === false && !protectionOf(item);
   const affiliateLevel = String(item.orgLevel || item.assignment_level || "").toLowerCase();
   const isAffiliate = affiliateLevel === "ahl" || affiliateLevel === "echl";
   const clauseUpper = String(item.protection || item.clauseLabel || "").toUpperCase();
-  const ntcLocked = blocked && (item.requiresNtcWaive || /NTC|NMC/.test(clauseUpper)) && !item.ntcWaived;
+  const ntcLocked = Boolean(protectionOf(item));
   const draggable = !used && !blocked;
   const originalTeamId = String(item?.original_team_id || "");
   const originalTeamById = teamLookup?.[originalTeamId] || null;
@@ -2824,7 +2844,7 @@ function AssetPoolRow({
 
   const statusPill = used ? (
     <span className="trade-pool-status-pill in-deal">IN DEAL</span>
-  ) : item.ntcWaived ? (
+  ) : item.ntcWaived && !ntcLocked ? (
     <span className="trade-pool-status-pill waived" title={blockTitle}>
       WAIVED
     </span>
@@ -2833,11 +2853,11 @@ function AssetPoolRow({
       className="trade-pool-status-pill locked"
       title={
         /M-NTC/.test(clauseUpper) && !/NMC/.test(clauseUpper)
-          ? `${blockTitle ? `${blockTitle} — ` : ""}Can only be traded to his approved list`
-          : `${blockTitle ? `${blockTitle} — ` : ""}Click to ask him to waive`
+          ? `${blockTitle ? `${blockTitle} — ` : ""}Add to check his approved destinations`
+          : `${blockTitle ? `${blockTitle} — ` : ""}Add to the draft to discuss this destination`
       }
     >
-      {/NMC/.test(clauseUpper) ? "NMC · ASK" : /M-NTC/.test(clauseUpper) ? "M-NTC · LIST" : "NTC · ASK"}
+      {/NMC/.test(clauseUpper) ? "NMC" : /M-NTC/.test(clauseUpper) ? "M-NTC" : "NTC"}
     </span>
   ) : item.conductTradeRestricted ? (
     <span className="trade-pool-status-pill locked" title={blockTitle || "Restricted trade market after conduct matter"}>
@@ -2865,7 +2885,7 @@ function AssetPoolRow({
     item.type !== "pick" && (item.gp != null || item.pts != null)
       ? [
           item.gp != null ? `${item.gp} GP` : null,
-          item.g != null || item.a != null || item.pts != null
+          posGroupOf(item.pos || item.position) !== "G" && (item.g != null || item.a != null || item.pts != null)
             ? `${Number(item.g) || 0}G ${Number(item.a) || 0}A ${Number(item.pts) || 0}P`
             : null,
         ]
@@ -2876,6 +2896,7 @@ function AssetPoolRow({
   const valueNum = Number.isFinite(Number(valueRaw)) ? Number(valueRaw) : null;
   const valuePct = tradeValueBarPct(valueNum || 0, peakValue);
   const ovrText = item.type === "pick" ? "" : displayOvr(item);
+  const ovrChange = ovrText.split(" ")[1] || "";
   const ovrNum = parseInt(ovrText, 10) || 0;
   const ovrTier = ovrNum >= 90 ? "s" : ovrNum >= 84 ? "a" : ovrNum >= 78 ? "b" : ovrNum ? "c" : "u";
   const termRaw = formatPlayerTermLabel(item);
@@ -2897,11 +2918,11 @@ function AssetPoolRow({
       {item.type === "pick" ? (
         <>
           <span className="kd-pick-ticket" aria-hidden="true">
-            <b>{roundLabel(item.round)}</b>
+            <b>{item.overall_pick ? `#${item.overall_pick}` : roundLabel(item.round)}</b>
             <i>{item.year}</i>
           </span>
           <span className="kd-row-main">
-            <b className="kd-row-name">{item.year} {roundLabel(item.round)} round</b>
+            <b className="kd-row-name">{pickTitle(item, " round")}</b>
             <span className="kd-row-meta">
               {pickOrigLogo ? <img className="kd-pick-logo" src={pickOrigLogo} alt="" /> : null}
               <span>{pickOrigAbbr && String(originalTeam?.id || "") !== String(teamId) ? `via ${pickOrigAbbr}` : "Own pick"}</span>
@@ -2910,8 +2931,8 @@ function AssetPoolRow({
             </span>
           </span>
           <span className="kd-row-value" title="Trade value">
-            <em>TRADE VALUE</em>
-            <b>{valueNum != null ? valueNum.toFixed(1) : "—"}</b>
+            <em>VALUE</em>
+            <b>{formatDeskValue(valueNum)}</b>
             <i><s style={{ width: `${valuePct}%` }} /></i>
           </span>
         </>
@@ -2929,7 +2950,8 @@ function AssetPoolRow({
           </span>
           <span className="kd-row-main">
             <b className="kd-row-name">
-              {item.name}
+              <span className="kd-row-nm">{item.name}</span>
+              {statusPill ? <span className="kd-row-tag">{statusPill}</span> : null}
               {iceholeThread ? (
                 <button
                   type="button"
@@ -2954,13 +2976,13 @@ function AssetPoolRow({
                   via {normalizeNhlAbbr(rightsInfo(item).via) || normalizeNhlAbbr(teamLookup?.[String(rightsInfo(item).via)]?.abbr) || "trade"}
                 </span>
               ) : null}
-              {statusPill ? <span className="kd-row-tag">{statusPill}</span> : null}
             </span>
             {seasonLine ? <span className="kd-row-season">{seasonLine}</span> : null}
           </span>
           <span className={`kd-ovr tier-${ovrTier}`} title="Overall">
             <em>OVR</em>
-            <b>{ovrText}</b>
+            <b>{ovrText.split(" ")[0]}</b>
+            {ovrChange ? <i className={`ovr-change ${ovrChange[0] === "+" ? "is-up" : "is-down"}`}>{ovrChange}</i> : null}
           </span>
           {showPotFor(item) ? (
             <span className="kd-pot" title={potShown(item).title}>
@@ -2969,8 +2991,8 @@ function AssetPoolRow({
             </span>
           ) : null}
           <span className="kd-row-value" title="Trade value">
-            <em>TRADE VALUE</em>
-            <b>{valueNum != null ? valueNum.toFixed(1) : "—"}</b>
+            <em>VALUE</em>
+            <b>{formatDeskValue(valueNum)}</b>
             <i><s style={{ width: `${valuePct}%` }} /></i>
           </span>
         </>
@@ -3518,18 +3540,13 @@ function AssetContextMenu({
   onRetain,
   onAskPrice,
   onAskNtcWaive,
-  waiveBusy,
+  onTradeProtection,
   onClose,
 }) {
   if (!asset) return null;
   const isPick = asset.type === "pick";
-  const canAskWaive =
-    !isPick &&
-    Boolean(onAskNtcWaive) &&
-    !asset.ntcWaived &&
-    (asset.requiresNtcWaive ||
-      /NTC|NMC/.test(String(asset.protection || asset.clauseLabel || "").toUpperCase()));
-  const clauseWord = /NMC/.test(String(asset.protection || asset.clauseLabel || "").toUpperCase()) ? "NMC" : "NTC";
+  const clauseWord = protectionOf(asset);
+  const canAskWaive = onAskNtcWaive && inPackage;
 
   return (
     <div className="trade-ctx-overlay" onClick={onClose}>
@@ -3538,7 +3555,7 @@ function AssetContextMenu({
           <div className="trade-ctx-head pick">
             <PickIcon round={asset.round} year={asset.year} />
             <div>
-              <strong>{asset.year} {roundLabel(asset.round)}</strong>
+              <strong>{pickTitle(asset)}</strong>
               <span>{inferLogoAbbr(asset.original_team_id, asset.original_team_id)}</span>
             </div>
           </div>
@@ -3590,12 +3607,17 @@ function AssetContextMenu({
           <span key={i} className="trade-ctx-risk-tag">{f}</span>
         ))}
         <div className="trade-ctx-actions">
-          {!inPackage && asset.tradeable !== false && (
+          {!inPackage && (asset.tradeable !== false || clauseWord) && (
             <button type="button" onClick={onAdd}>Add</button>
           )}
           {canAskWaive && (
-            <button type="button" className="primary" disabled={waiveBusy} onClick={onAskNtcWaive}>
-              {waiveBusy ? "Asking…" : `Ask him to waive his ${clauseWord}`}
+            <button type="button" className="primary" onClick={onAskNtcWaive}>
+              Meet about {clauseWord}
+            </button>
+          )}
+          {onTradeProtection && (
+            <button type="button" className={canAskWaive ? "" : "primary"} onClick={onTradeProtection}>
+              Ask to waive {clauseWord}
             </button>
           )}
           <button type="button" onClick={onCompare}>Compare</button>
@@ -3786,7 +3808,7 @@ function AssetDetailDrawer({
           <div className="trade-asset-hero-main">
             <div className="trade-asset-hero-identity">
               {!isPick && <TradeFlagBadge player={asset} size="lg" />}
-              <strong>{isPick ? `${asset.year} ${roundLabel(asset.round)}` : asset.name}</strong>
+              <strong>{isPick ? pickTitle(asset) : asset.name}</strong>
               <span>
                 {isPick
                   ? `ORIG ${inferLogoAbbr(asset.original_team_id, asset.original_team_id)}`
@@ -4688,9 +4710,10 @@ function buildFixSuggestions(evaluation, rd) {
 }
 
 function isHardProtectedTradeAsset(player) {
+  if (player?.clauseCleared) return false;
   if (!player || player.type === "pick") return false;
   const kind = clauseProtectionKind(player.protection || player.clauseLabel);
-  const isNmc = kind === "NMC";
+  const isNmc = kind === "NMC" && !player.ntcWaived;
   const needsNtcWaive = !player.ntcWaived && kind === "NTC";
   const mntcHard = !player.ntcWaived && kind === "M-NTC" && player.canTradeToPartner === false;
   if (isNmc || needsNtcWaive || mntcHard) return true;
@@ -5598,13 +5621,6 @@ const TRADE_JUDGING_STEPS = [
   ["Mood", "GM style, leverage, and fan heat decide close calls."],
 ];
 
-function marketTempTone(temp) {
-  const t = String(temp || "").toLowerCase();
-  if (t === "hot") return "hot";
-  if (t === "warm") return "warm";
-  return "cool";
-}
-
 function tradeRecordHeadline(t) {
   if (t?.headline) return String(t.headline);
   const teams = safeArray(t?.participating_teams).map((id) => inferLogoAbbr(id, id));
@@ -5870,49 +5886,41 @@ function CapPlanner({ meta, userTeam, partnerTeam, leftAssets, rightAssets, onRe
 }
 
 function MarketPulseStrip({ tradeMarket, teams, userTeamId }) {
-  const temp = tradeMarket?.market_temperature || "Cool";
-  const tone = marketTempTone(temp);
   const phase = clamp(Number(tradeMarket?.deadline_phase) || 0, 0, 1);
   const others = safeArray(teams).filter((t) => String(t.id) !== String(userTeamId));
   const buyers = others.filter((t) => marketSideOf(t) === "buyer").length;
   const sellers = others.filter((t) => marketSideOf(t) === "seller").length;
+  const share = buyers + sellers > 0 ? buyers / (buyers + sellers) : 0.5;
+  const [head, tip] = share >= 0.62
+    ? ["Seller's market", "More clubs are buying, so your veterans fetch more."]
+    : share <= 0.38
+      ? ["Buyer's market", "More clubs are selling, so players cost less."]
+      : ["Balanced market", "Prices are normal. Fit decides close deals."];
   const recent = safeArray(tradeMarket?.recent_trades).slice(0, 6);
   return (
-    <div className="th-pulse">
-      <span className={`th-pulse-temp tone-${tone}`}>
-        <i aria-hidden="true" />
-        Market {temp}
-      </span>
-      <div className="th-pulse-deadline" title="Progress toward the trade deadline">
-        <span>Deadline</span>
-        <div className="th-pulse-track"><div style={{ width: `${Math.round(phase * 100)}%` }} /></div>
-        <strong className="th-num">{Math.round(phase * 100)}%</strong>
+    <div className="kd-pulse">
+      <p><strong>{head}</strong> {tip}</p>
+      <div className="kd-pulse-deadline">
+        <span>Trade deadline</span>
+        <i aria-hidden="true"><s style={{ width: `${Math.round(phase * 100)}%` }} /></i>
+        <b>{phase >= 1 ? "Passed" : phase > 0 ? `${Math.round(phase * 100)}% of the way` : "Far off"}</b>
       </div>
-      <span className="th-pulse-count"><strong className="th-num">{buyers}</strong> buyers</span>
-      <span className="th-pulse-count"><strong className="th-num">{sellers}</strong> sellers</span>
-      <div className="th-pulse-wire">
-        <span className="th-pulse-wire-tag">Wire</span>
-        <div className="th-pulse-wire-feed">
-          {recent.length ? (
-            recent.map((t, i) => (
-              <span key={t.trade_id || i} className={t.user_involved ? "is-user" : ""}>
-                {tradeRecordHeadline(t)}
-              </span>
-            ))
-          ) : (
-            <span className="is-quiet">No trades yet this season. The market is waiting on a first mover.</span>
-          )}
-        </div>
+      <div className="kd-pulse-wire">
+        {recent.length ? (
+          <>
+            <b>Latest trades</b>
+            {recent.map((t, i) => (
+              <span key={t.trade_id || i} className={t.user_involved ? "is-user" : ""}>{tradeRecordHeadline(t)}</span>
+            ))}
+          </>
+        ) : (
+          <span>No trades yet this season</span>
+        )}
       </div>
     </div>
   );
 }
 
-const GM_OPENERS = {
-  seller: "We're retooling. Bring me picks, kids or cap room and I'll listen.",
-  buyer: "We're going for it this year. Show me players who help right now.",
-  neutral: "I'll do a hockey trade if it fills a hole. Don't try to fleece me.",
-};
 
 /** GM-to-GM talk before you propose: feel them out, sell a player, get a showcase request. */
 function TradeTalkPanel({ meta, partnerId, partnerTeam }) {
@@ -5958,71 +5966,54 @@ function TradeTalkPanel({ meta, partnerId, partnerTeam }) {
   const tactics = safeArray(talk?.tactics);
   const pickList = picking ? rosterFor(picking.pick === "mine" ? userTid : String(partnerId)) : [];
   return (
-    <section className={`kd-talk${open ? " is-open" : ""}`} aria-label="Talk to their GM">
-      <button type="button" className="kd-talk__head" onClick={() => setOpen((v) => !v)} aria-expanded={open}>
-        <span className="kd-talk__phone" aria-hidden="true">☎</span>
-        <span className="kd-talk__title">
-          <b>Talk to {talk?.gm || `${partnerTeam.abbr || partnerTeam.name} GM`}</b>
-          <small>{open ? "Work them before you put an offer down" : "Feel them out, sell a player, earn a better price"}</small>
-        </span>
-        {talk ? (
-          <span className="kd-talk__meta">
-            <em className={`kd-talk__rel tier-${String(talk.relation?.tier || "").toLowerCase().replace(/\s+/g, "-")}`}>{talk.relation?.tier}</em>
-            <i>{talk.moves_left}/{talk.moves_max} moves</i>
-          </span>
-        ) : null}
-        <span className="kd-talk__chev" aria-hidden="true">{open ? "▴" : "▾"}</span>
+    <section className={`kd-talk tt${open ? " is-open" : ""}`} aria-label="Talk to their GM">
+      <button type="button" className="tt-head" onClick={() => setOpen((v) => !v)} aria-expanded={open}>
+        <span><b>Talk to {talk?.gm || `the ${partnerTeam.abbr || partnerTeam.name} GM`}</b><small>{talk ? `${talk.relation?.tier || "Neutral"}. ${talk.moves_left} of ${talk.moves_max} talks left` : "A good talk can earn a better price"}</small></span>
+        <i>{open ? "Hang up" : "Call"}</i>
       </button>
       {open ? (
-        <div className="kd-talk__body">
-          <div className="kd-talk__log" ref={logRef} aria-live="polite">
-            {safeArray(talk?.log).length ? safeArray(talk.log).map((l, i) => (
-              <p key={i} className={`kd-talk__line is-${l.who}`}>{l.text}</p>
-            )) : <p className="kd-talk__line is-note">Pick an approach. You get {talk?.moves_max ?? 3} moves with each GM every {talk?.window_days ?? 14} days.</p>}
+        <div className="tt-body">
+          <div className="tt-log" ref={logRef} aria-live="polite">
+            {safeArray(talk?.log).length
+              ? safeArray(talk.log).map((l, i) => <p key={i} className={`is-${l.who}`}>{l.text}</p>)
+              : <p className="is-note">Pick something to say. You get {talk?.moves_max ?? 3} talks with each GM every {talk?.window_days ?? 14} days.</p>}
           </div>
-          {safeArray(talk?.effects).length || safeArray(talk?.showcases).length ? (
-            <div className="kd-talk__effects">
-              {safeArray(talk.effects).map((e, i) => <span key={i} className={e.good ? "is-good" : "is-bad"}>{e.text}</span>)}
-              {safeArray(talk.showcases).map((sc) => (
-                <span key={sc.player_id} className={`is-show is-${sc.result || "live"}`} title="Play him in a bigger role; it's checked against his real games">
-                  Showcase {sc.name}: {sc.result ? sc.result : `${sc.played || 0}/${sc.games} games${sc.points ? ` · ${sc.got || 0}/${sc.points} pts` : ""}`}
-                </span>
+          <div className="tt-say">
+            {err ? <p className="tt-err" role="alert">{err}</p> : null}
+            {picking ? (
+              <div className="tt-pick">
+                <label>{picking.label}
+                  <select value={pick} onChange={(e) => setPick(e.target.value)}>
+                    <option value="">Choose a player</option>
+                    {pickList.map((p) => <option key={p.id} value={p.id}>{p.name}, {p.pos || p.position}, {Math.round(Number(p.ovr) || 0)}</option>)}
+                  </select>
+                </label>
+                <button type="button" className="is-go" disabled={busy || !pick} onClick={() => run(picking.id, pick)}>Say it</button>
+                <button type="button" onClick={() => { setPicking(null); setPick(""); }}>Back</button>
+              </div>
+            ) : tactics.map((t) => (
+              <button key={t.id} type="button" disabled={busy || Boolean(t.locked)} onClick={() => (t.pick ? setPicking(t) : run(t.id))}>
+                <b>{t.label}</b>
+                <small>{t.locked || t.hint}</small>
+              </button>
+            ))}
+          </div>
+          {safeArray(talk?.effects).length || safeArray(talk?.showcases).length || talk?.revealed?.needs ? (
+            <ul className="tt-know">
+              {talk?.revealed?.needs ? (
+                <li>
+                  They are {talk.revealed.direction === "contend" ? "buying" : talk.revealed.direction === "rebuild" ? "selling" : "undecided"}
+                  {talk.revealed.needs.length ? `, short at ${talk.revealed.needs.join(", ")}` : ""}
+                  {safeArray(talk.revealed.movable).length ? `, and would move ${talk.revealed.movable.map((m) => m.name).join(", ")}` : ""}
+                </li>
+              ) : null}
+              {safeArray(talk?.effects).map((e, i) => <li key={i} className={e.good ? "is-good" : "is-bad"}>{e.text}</li>)}
+              {safeArray(talk?.showcases).map((sc) => (
+                <li key={sc.player_id} className={sc.result === "passed" ? "is-good" : sc.result === "failed" ? "is-bad" : ""}>
+                  They are watching {sc.name}. {sc.result === "passed" ? "He passed." : sc.result === "failed" ? "He did not impress them." : `${sc.played || 0} of ${sc.games} games played${sc.points ? `, ${sc.got || 0} of ${sc.points} points` : ""}.`}
+                </li>
               ))}
-            </div>
-          ) : null}
-          {err ? <p className="kd-talk__err">{err}</p> : null}
-          {picking ? (
-            <div className="kd-talk__pick">
-              <span>{picking.label}:</span>
-              <select value={pick} onChange={(e) => setPick(e.target.value)} aria-label="Choose a player">
-                <option value="">Choose a player…</option>
-                {pickList.map((p) => <option key={p.id} value={p.id}>{Math.round(Number(p.ovr) || 0)} · {p.name} ({p.pos || p.position})</option>)}
-              </select>
-              <button type="button" disabled={busy || !pick} onClick={() => run(picking.id, pick)}>Go</button>
-              <button type="button" className="is-ghost" onClick={() => { setPicking(null); setPick(""); }}>Cancel</button>
-            </div>
-          ) : (
-            <div className="kd-talk__tactics">
-              {tactics.map((t) => (
-                <button
-                  key={t.id}
-                  type="button"
-                  disabled={busy || Boolean(t.locked)}
-                  title={t.locked || t.hint}
-                  onClick={() => (t.pick ? setPicking(t) : run(t.id))}
-                >
-                  <b>{t.label}</b>
-                  <small>{t.locked || t.hint}</small>
-                </button>
-              ))}
-            </div>
-          )}
-          {talk?.revealed?.needs ? (
-            <p className="kd-talk__note">
-              Their read: {talk.revealed.direction === "contend" ? "buying" : talk.revealed.direction === "rebuild" ? "selling" : "on the fence"}
-              {talk.revealed.needs.length ? ` · short at ${talk.revealed.needs.join(", ")}` : ""}
-              {safeArray(talk.revealed.movable).length ? ` · would move ${talk.revealed.movable.map((m) => m.name).join(", ")}` : ""}
-            </p>
+            </ul>
           ) : null}
         </div>
       ) : null}
@@ -6030,7 +6021,7 @@ function TradeTalkPanel({ meta, partnerId, partnerTeam }) {
   );
 }
 
-function PartnerReadCard({ team, interest, info }) {
+function PartnerReadCard({ team, interest, info, children = null }) {
   if (!team) return null;
   const side = marketSideOf(team);
   const appetite = MARKET_APPETITE[side];
@@ -6040,37 +6031,33 @@ function PartnerReadCard({ team, interest, info }) {
   const hue = Number.isFinite(Number(team.hue)) ? Number(team.hue) : 210;
   return (
     <div className={`kd-gm side-${side}`} style={{ "--kd-team": `hsl(${hue} 62% 46%)` }}>
-      <div className="kd-gm-face" aria-hidden="true">
-        <TradeLogo team={team} size={58} />
-        <span className="kd-gm-tag">{team.abbr} GM</span>
-      </div>
       <div className="kd-gm-body">
         <div className="kd-gm-who">
           <strong>{team.gmPersonality || "Pragmatic Dealer"}</strong>
           <span className={`kd-gm-side side-${side}`}>{side === "seller" ? "Seller" : side === "buyer" ? "Buyer" : "On the fence"}</span>
+          {leverage ? <span className="kd-gm-lev">{leverage}</span> : null}
+          <details className="kd-gm-how">
+            <summary>How he judges</summary>
+            <ol>
+              {TRADE_JUDGING_STEPS.map(([k, v]) => (
+                <li key={k}><strong>{k}</strong><span>{v}</span></li>
+              ))}
+            </ol>
+          </details>
           {interest != null ? (
             <span className="kd-gm-interest" title="How close their GM is to yes">
               Interest <b>{Math.round(interest * 100)}%</b>
             </span>
           ) : null}
         </div>
-        <p className="kd-bubble">“{GM_OPENERS[side] || GM_OPENERS.neutral}”</p>
-        <div className="kd-gm-chips">
-          <span className="kd-tagchip is-want"><em>Wants</em>{appetite.wants}</span>
-          <span className="kd-tagchip is-avoid"><em>Avoids</em>{appetite.avoids}</span>
-          {leverage ? <span className="kd-tagchip"><em>Leverage</em>{leverage}</span> : null}
-          {needs.map((n) => <span key={`n-${n}`} className="kd-tagchip is-need"><em>Needs</em>{n}</span>)}
-          {surplus.map((n) => <span key={`s-${n}`} className="kd-tagchip is-has"><em>Has</em>{n}</span>)}
-        </div>
+        <dl className="kd-gm-read">
+          <div className="is-want"><dt>Wants</dt><dd>{appetite.wants}</dd></div>
+          <div className="is-avoid"><dt>Avoids</dt><dd>{appetite.avoids}</dd></div>
+          {needs.length ? <div className="is-need"><dt>Needs</dt><dd>{needs.join(", ")}</dd></div> : null}
+          {surplus.length ? <div className="is-has"><dt>Can spare</dt><dd>{surplus.join(", ")}</dd></div> : null}
+        </dl>
       </div>
-      <details className="kd-gm-how">
-        <summary>How he judges</summary>
-        <ol>
-          {TRADE_JUDGING_STEPS.map(([k, v]) => (
-            <li key={k}><strong>{k}</strong><span>{v}</span></li>
-          ))}
-        </ol>
-      </details>
+      {children}
     </div>
   );
 }
@@ -6082,11 +6069,16 @@ function marketBlockPlayers(meta, teamId, limit = 2) {
     .slice(0, limit);
 }
 
-function MarketTeamRow({ team, onOpenTalks, isPartner, info, meta, capPeak = 15 }) {
+// "3 yrs" / "Entry-level" / "RFA": contract length in plain words.
+function plainTerm(asset) {
+  const t = assetCardTermLabel(asset);
+  return t === "ELC" ? "Entry-level" : t.replace(/ YRS?$/, (m) => m.toLowerCase());
+}
+
+function MarketTeamRow({ team, onOpenTalks, isPartner, info, meta }) {
   const side = marketSideOf(team);
   const hue = Number.isFinite(Number(team.hue)) ? Number(team.hue) : 210;
   const cap = Number(team.capSpace);
-  const capPct = Number.isFinite(cap) ? Math.max(3, Math.min(100, (Math.max(cap, 0) / Math.max(capPeak, 1)) * 100)) : 0;
   const needs = safeArray(info?.needs).slice(0, 3);
   const surplus = safeArray(info?.surplus).slice(0, 2);
   const block = marketBlockPlayers(meta, team.id, 2);
@@ -6101,40 +6093,30 @@ function MarketTeamRow({ team, onOpenTalks, isPartner, info, meta, capPeak = 15 
           <strong>{team.name}</strong>
           <em>{team.tradeDirectionLabel || team.direction || "—"}{team.record ? ` · ${team.record}` : ""}</em>
         </span>
-        <span className="kd-mcard-odds" title="Playoff odds"><em>PO%</em><b>{team.playoffOdds != null ? team.playoffOdds : "—"}</b></span>
+        <span className="kd-mcard-odds"><b>{team.playoffOdds != null ? `${team.playoffOdds}%` : "—"}</b><em>playoff odds</em></span>
       </header>
-      <div className="kd-mcard-cap" title="Cap space">
-        <em>Cap space</em>
-        <i><s style={{ width: `${capPct}%` }} /></i>
-        <b className={cap < 1 ? "is-tight" : ""}>{Number.isFinite(cap) ? formatMoneyM(cap) : "—"}</b>
-      </div>
-      <div className="kd-mcard-tags">
-        <span className="kd-tagchip"><em>GM</em>{team.gmPersonality || "Pragmatic Dealer"}</span>
-        <TeamIdentityTag teamId={team.id} abbr={team.abbr} name={team.name} compact />
-      </div>
-      {needs.length || surplus.length ? (
-        <div className="kd-mcard-tags">
-          {needs.map((n) => <span key={`n-${n}`} className="kd-tagchip is-need"><em>Needs</em>{n}</span>)}
-          {surplus.map((n) => <span key={`s-${n}`} className="kd-tagchip is-has"><em>Has</em>{n}</span>)}
-        </div>
-      ) : (
-        <div className="kd-mcard-tags"><span className="kd-tagchip is-want"><em>Lineup</em>No glaring holes</span></div>
-      )}
+      <dl className="kd-mcard-facts">
+        <div><dt>Cap space</dt><dd className={cap < 1 ? "is-tight" : ""}>{Number.isFinite(cap) ? formatMoneyM(cap) : "—"}</dd></div>
+        <div><dt>Needs</dt><dd>{needs.length ? needs.join(", ") : "No clear holes"}</dd></div>
+        {surplus.length ? <div><dt>Can spare</dt><dd>{surplus.join(", ")}</dd></div> : null}
+        <div><dt>GM</dt><dd>{team.gmPersonality || "Pragmatic Dealer"}</dd></div>
+        <div><dt>Style</dt><dd><TeamIdentityTag teamId={team.id} abbr={team.abbr} name={team.name} compact /></dd></div>
+      </dl>
       {block.length ? (
         <div className="kd-mcard-block">
-          <span className="kd-kicker">{side === "seller" ? "On the block" : "Top trade chips"}</span>
+          <strong>{side === "seller" ? "On the block" : "Best assets"}</strong>
           {block.map((p) => (
             <span key={p.id} className="kd-mcard-chip">
-              <i className="kd-pos">{p.pos || "—"}</i>
               <b>{p.name}</b>
+              <span>{p.pos || "—"}</span>
               <span>{displayOvr(p)} OVR</span>
-              <span className="kd-term tone-mid">{assetCardTermLabel(p)}</span>
+              <span>{plainTerm(p)}</span>
             </span>
           ))}
         </div>
       ) : null}
       <button type="button" className="kd-go is-sm is-wide" onClick={() => onOpenTalks(team.id)}>
-        {isPartner ? "Back to talks" : "Open talks"}
+        {isPartner ? "Back to deal" : "Start a deal"}
       </button>
     </article>
   );
@@ -6150,7 +6132,6 @@ function MarketBoard({ teams, userTeamId, partnerId, tradeMarket, onOpenTalks, n
   const buyers = others.filter((t) => marketSideOf(t) === "buyer").sort(sorter);
   const sellers = others.filter((t) => marketSideOf(t) === "seller").sort(sorter);
   const neutral = others.filter((t) => marketSideOf(t) === "neutral").sort(sorter);
-  const capPeak = Math.max(1, ...others.map((t) => Number(t.capSpace) || 0));
   const column = (title, blurb, list, side) => (
     <section className={`kd-mcol side-${side}`}>
       <header className="kd-mcol-head">
@@ -6165,7 +6146,6 @@ function MarketBoard({ teams, userTeamId, partnerId, tradeMarket, onOpenTalks, n
               key={t.id}
               team={t}
               meta={meta}
-              capPeak={capPeak}
               info={needsIndex[t.id]}
               onOpenTalks={onOpenTalks}
               isPartner={String(t.id) === String(partnerId)}
@@ -6180,16 +6160,16 @@ function MarketBoard({ teams, userTeamId, partnerId, tradeMarket, onOpenTalks, n
   return (
     <div className="kd-board">
       <div className="kd-board-bar">
-        <span className="kd-kicker">League market · click a club to open talks</span>
+        <span className="kd-board-sort">Sort clubs by</span>
         <div className="kd-seg" role="group" aria-label="Sort clubs">
           <button type="button" className={sort === "cap" ? "is-on" : ""} onClick={() => setSort("cap")}>Cap room</button>
           <button type="button" className={sort === "odds" ? "is-on" : ""} onClick={() => setSort("odds")}>Playoff odds</button>
         </div>
       </div>
       <div className="kd-board-cols">
-        {column("Buyers", "Pushing for a run. They want NHL help and pay in futures.", buyers, "buyer")}
-        {column("On the fence", "Bubble clubs. They trade for fit, not direction.", neutral, "neutral")}
-        {column("Sellers", "Retooling. Veterans out for picks, prospects and cap relief.", sellers, "seller")}
+        {column("Buyers", "Want NHL help now. Pay with picks and prospects.", buyers, "buyer")}
+        {column("On the fence", "Only trade for a player who fills a hole.", neutral, "neutral")}
+        {column("Sellers", "Moving veterans. Want picks, prospects and cap relief.", sellers, "seller")}
       </div>
     </div>
   );
@@ -6315,75 +6295,50 @@ function NeedChips({ info, limit = 3, showSurplus = false }) {
   );
 }
 
-function ShopPlayerPanel({ meta, index, onShop }) {
-  const roster = useMemo(
-    () =>
-      safeArray(meta?.players?.[meta?.userTeamId])
-        .filter((p) => p.tradeable !== false)
-        .slice()
-        .sort((a, b) => (Number(b.tradeValue) || 0) - (Number(a.tradeValue) || 0)),
-    [meta],
-  );
-  const [pid, setPid] = useState("");
-  const player = roster.find((p) => String(p.id) === String(pid)) || null;
-  const matches = useMemo(() => {
-    if (!player) return [];
-    const cap = Number(player.capHit) || 0;
-    return safeArray(meta.teams)
-      .filter((t) => String(t.id) !== String(meta.userTeamId))
-      .map((t) => {
-        const info = index[t.id];
-        const up = info ? playerUpgradeFor(player, info.depth) : null;
-        if (!up) return null;
-        const bucket = info.buckets[up.bucket.key];
-        const capFits = !Number.isFinite(Number(t.capSpace)) || Number(t.capSpace) >= cap;
-        const age = Number(player.age) || 26;
-        const sideFit =
-          (info.side === "buyer" && age >= 25) || (info.side === "seller" && age <= 24) || info.side === "neutral";
-        const score =
-          up.delta * 2 + (bucket.tier === "need" ? 10 : bucket.tier === "ok" ? 4 : 0) + (capFits ? 6 : -12) + (sideFit ? 5 : 0);
-        return { team: t, info, up, bucket, capFits, sideFit, score };
-      })
-      .filter(Boolean)
-      .sort((a, b) => b.score - a.score)
-      .slice(0, 8);
-  }, [player, meta, index]);
+// Clubs a player would crack the depth chart of, best fit first.
+function clubsForPlayer(player, meta, index) {
+  if (!player) return [];
+  const cap = Number(player.capHit) || 0;
+  return safeArray(meta?.teams)
+    .filter((t) => String(t.id) !== String(meta?.userTeamId))
+    .map((t) => {
+      const info = index?.[t.id];
+      const up = info ? playerUpgradeFor(player, info.depth) : null;
+      if (!up) return null;
+      const bucket = info.buckets[up.bucket.key];
+      const capFits = t.capSpace == null || !Number.isFinite(Number(t.capSpace)) || Number(t.capSpace) >= cap;
+      const age = Number(player.age) || 26;
+      const sideFit =
+        (info.side === "buyer" && age >= 25) || (info.side === "seller" && age <= 24) || info.side === "neutral";
+      const score =
+        up.delta * 2 + (bucket.tier === "need" ? 10 : bucket.tier === "ok" ? 4 : 0) + (capFits ? 6 : -12) + (sideFit ? 5 : 0);
+      return { team: t, info, up, bucket, capFits, sideFit, score };
+    })
+    .filter(Boolean)
+    .sort((a, b) => b.score - a.score);
+}
 
+function ShopPlayerPanel({ player, meta, index, onShop, onClose }) {
+  const matches = useMemo(() => clubsForPlayer(player, meta, index).slice(0, 8), [player, meta, index]);
   return (
     <section className="th-shop">
-      <div className="th-section-head"><h3>Shop a player</h3></div>
-      <p className="th-section-meta">Pick one of your players to see which clubs he'd actually upgrade.</p>
-      <select className="th-input" value={pid} onChange={(e) => setPid(e.target.value)} aria-label="Player to shop">
-        <option value="">Choose a player…</option>
-        {roster.map((p) => (
-          <option key={p.id} value={p.id}>
-            {p.name} · {p.pos} · {p.ovr} OVR{p.capHit ? ` · ${formatMoneyShort(p.capHit)}` : ""}
-          </option>
-        ))}
-      </select>
+      <div className="th-section-head">
+        <h3>Best fits for {player.name}</h3>
+        <button type="button" className="tf-link" onClick={onClose}>Close</button>
+      </div>
       <div className="th-shop-list">
-        {!player ? (
-          <p className="th-empty">No player selected.</p>
-        ) : !matches.length ? (
-          <p className="th-empty">No club would slot him above their current depth at that spot.</p>
+        {!matches.length ? (
+          <p className="th-empty">No club would play him ahead of who they have.</p>
         ) : (
           matches.map((m) => (
             <div key={m.team.id} className="th-shop-row">
-              <TradeLogo team={m.team} size={26} />
+              <TradeLogo team={m.team} size={30} />
               <div className="th-shop-main">
                 <strong>{m.team.name}</strong>
-                <div className="th-shop-why">
-                  <span className={`th-chip ${m.bucket.tier === "need" ? "is-need" : ""}`}>
-                    {m.up.bucket.label} {rankOrdinal(m.bucket.rank)}
-                  </span>
-                  <span className="th-chip">+{Math.round(m.up.delta)} OVR</span>
-                  <span className={`th-chip ${m.capFits ? "is-surplus" : "is-need"}`}>{m.capFits ? "Cap fits" : "Cap short"}</span>
-                  {m.sideFit && <span className={`th-side-pill side-${m.info.side}`}>{m.info.side === "neutral" ? "Fit" : m.info.side}</span>}
-                </div>
+                <span>{m.up.bucket.label}, +{Math.round(m.up.delta)} OVR on their current player</span>
+                {!m.capFits ? <span className="is-need">Not enough cap space</span> : null}
               </div>
-              <button type="button" className="th-ghost-btn" onClick={() => onShop(m.team.id, player)}>
-                Shop
-              </button>
+              <button type="button" className="th-ghost-btn" onClick={() => onShop(m.team.id, player)}>Offer him</button>
             </div>
           ))
         )}
@@ -6400,6 +6355,16 @@ function NeedsFinder({ meta, index, partnerId, onOpenTalks, onShop }) {
   const [minCap, setMinCap] = useState(0);
   const [query, setQuery] = useState("");
   const [sortKey, setSortKey] = useState("");
+  const [shopId, setShopId] = useState("");
+  const roster = useMemo(
+    () =>
+      safeArray(meta?.players?.[meta?.userTeamId])
+        .filter((p) => p.tradeable !== false)
+        .slice()
+        .sort((x, y) => (Number(y.tradeValue) || 0) - (Number(x.tradeValue) || 0)),
+    [meta],
+  );
+  const shopPlayer = roster.find((p) => String(p.id) === String(shopId)) || null;
 
   const toggleWant = (w) => setWants((prev) => (prev.includes(w) ? prev.filter((x) => x !== w) : [...prev, w]));
   const q = query.trim().toLowerCase();
@@ -6426,7 +6391,7 @@ function NeedsFinder({ meta, index, partnerId, onOpenTalks, onShop }) {
     });
 
   return (
-    <div className="th-finder">
+    <div className={`th-finder${shopPlayer ? " has-shop" : ""}`}>
       <aside className="th-finder-filters">
         <input
           className="th-input"
@@ -6487,20 +6452,30 @@ function NeedsFinder({ meta, index, partnerId, onOpenTalks, onShop }) {
             ))}
           </div>
         </div>
-        <p className="th-finder-legend">
-          Ranks compare each lineup slot against all 32 clubs. <span className="is-need">Red</span> = bottom of the league (a need),{" "}
-          <span className="is-surplus">green</span> = top 8 (depth to spare).
-        </p>
       </aside>
 
       <section className="th-finder-table-wrap">
         <div className="th-section-head">
-          <h3>Needs &amp; wants</h3>
-          <span className="th-num">{rows.length} clubs</span>
+          <h3>{rows.length} clubs</h3>
+          <p className="th-finder-legend">
+            League rank at each spot. <b className="is-need">Red: they need help.</b> <b className="is-surplus">Green: they have extra.</b>
+          </p>
+          <label className="th-shop-pick">
+            <span>Who fits my player?</span>
+            <select className="th-input" value={shopId} onChange={(e) => setShopId(e.target.value)}>
+              <option value="">Choose a player…</option>
+              {roster.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}, {p.pos}, {p.ovr} OVR{p.capHit ? `, ${formatMoneyShort(p.capHit)}` : ""}
+                </option>
+              ))}
+            </select>
+          </label>
         </div>
         <div className="th-finder-table" role="table" aria-label="Team needs and wants">
           <div className="th-ft-row th-ft-head" role="row">
             <span role="columnheader">Club</span>
+            <span role="columnheader">Status</span>
             {NEED_BUCKETS.map((b) => (
               <button
                 key={b.key}
@@ -6510,11 +6485,11 @@ function NeedsFinder({ meta, index, partnerId, onOpenTalks, onShop }) {
                 onClick={() => setSortKey(sortKey === b.key ? "" : b.key)}
                 title={`Sort by ${b.label}`}
               >
-                {b.short}
+                {b.label}
               </button>
             ))}
             <span role="columnheader">Wants</span>
-            <span role="columnheader" className="th-ft-num">Cap</span>
+            <span role="columnheader" className="th-ft-num">Cap space</span>
           </div>
           {rows.length ? (
             rows.map(({ team, info }) => (
@@ -6527,10 +6502,10 @@ function NeedsFinder({ meta, index, partnerId, onOpenTalks, onShop }) {
                 title={`Open talks with ${team.name}`}
               >
                 <span className="th-ft-club">
-                  <TradeLogo team={team} size={22} />
-                  <strong>{team.abbr}</strong>
-                  <em className={`th-side-pill side-${info.side}`}>{team.tradeDirectionLabel || team.direction || "—"}</em>
+                  <TradeLogo team={team} size={26} />
+                  <strong>{team.name}</strong>
                 </span>
+                <span className={`th-ft-side side-${info.side}`}>{String(team.tradeDirectionLabel || team.direction || "—").toLowerCase()}</span>
                 {NEED_BUCKETS.map((b) => {
                   const c = info.buckets[b.key];
                   return (
@@ -6540,7 +6515,7 @@ function NeedsFinder({ meta, index, partnerId, onOpenTalks, onShop }) {
                   );
                 })}
                 <span className="th-ft-wants">
-                  {info.wants.map((w) => <i key={w} className={wants.includes(w) ? "is-on" : ""}>{w}</i>)}
+                  {info.wants.join(", ")}
                 </span>
                 <span className="th-ft-num th-num">{team.capSpace != null ? formatMoneyM(team.capSpace) : "—"}</span>
               </button>
@@ -6551,7 +6526,7 @@ function NeedsFinder({ meta, index, partnerId, onOpenTalks, onShop }) {
         </div>
       </section>
 
-      <ShopPlayerPanel meta={meta} index={index} onShop={onShop} />
+      {shopPlayer ? <ShopPlayerPanel player={shopPlayer} meta={meta} index={index} onShop={onShop} onClose={() => setShopId("")} /> : null}
     </div>
   );
 }
@@ -6563,7 +6538,7 @@ function finderAssetLabel(a) {
   if (a.type === "pick") {
     const ab = a.original_team_id ? inferLogoAbbr(a.original_team_id, a.original_team_id) : "";
     const orig = ab && !/^\?+$/.test(ab) && String(a.original_team_id) !== String(a.team || "") ? ` (${ab})` : "";
-    return `${a.year || ""} ${roundLabel(a.round)}${orig}`.trim();
+    return `${pickTitle(a)}${orig}`;
   }
   return a.name || "?";
 }
@@ -6882,7 +6857,7 @@ export function FinderOfferCard({ offer, team, onLoad, onDecline = null, lookup 
   );
 }
 
-function TradeFinder({ meta, partnerId, onLoadOffer, tradeHistory = [], onOpenTalks, autoFind }) {
+function TradeFinder({ meta, partnerId, onLoadOffer, tradeHistory = [], onOpenTalks, autoFind, needsIndex = {} }) {
   const [mode, setMode] = useState("sell");
   const [kind, setKind] = useState("player");
   const [targetTeam, setTargetTeam] = useState(partnerId || "");
@@ -6893,7 +6868,9 @@ function TradeFinder({ meta, partnerId, onLoadOffer, tradeHistory = [], onOpenTa
   const [error, setError] = useState("");
   const [inbound, setInbound] = useState([]);
   const [inboundToday, setInboundToday] = useState(null);
-  const [callsOpen, setCallsOpen] = useState(true);
+  const [callsOpen, setCallsOpen] = useState(false);
+  const [posFilter, setPosFilter] = useState("ALL");
+  const [sort, setSort] = useState({ key: "value", dir: -1 });
 
   useEffect(() => {
     let alive = true;
@@ -6959,12 +6936,57 @@ function TradeFinder({ meta, partnerId, onLoadOffer, tradeHistory = [], onOpenTa
   const others = safeArray(meta?.teams).filter((t) => String(t.id) !== String(meta?.userTeamId));
   const sourceTid = mode === "sell" ? meta?.userTeamId : targetTeam;
   const { players, picks } = orgAssetsFor(meta, sourceTid);
+  const isPlayer = kind === "player";
+  const valueOf = (a) => {
+    const v = a?.tradeValue ?? a?.value_hint;
+    return v != null && Number.isFinite(Number(v)) ? Number(v) : null;
+  };
+  // Selling: which clubs he'd help. Buying: where he'd slot into your lineup.
+  const fitById = useMemo(() => {
+    const m = {};
+    if (!isPlayer) return m;
+    players.forEach((p) => {
+      if (mode === "sell") {
+        const clubs = clubsForPlayer(p, meta, needsIndex).filter((x) => x.capFits);
+        m[String(p.id)] = { n: clubs.length, text: clubs.slice(0, 3).map((x) => x.team.abbr).join(", ") };
+      } else {
+        const up = playerUpgradeFor(p, needsIndex?.[meta?.userTeamId]?.depth);
+        m[String(p.id)] = { n: up ? up.delta : 0, text: up ? up.bucket.label : "" };
+      }
+    });
+    return m;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [meta, needsIndex, mode, isPlayer, sourceTid]);
   const q = query.trim().toLowerCase();
-  const list = (kind === "player" ? players : picks).filter((a) => {
-    if (!q) return true;
-    const text = kind === "player" ? `${a.name} ${a.pos}` : `${a.year} ${roundLabel(a.round)} ${a.originalTeamAbbr || ""}`;
-    return text.toLowerCase().includes(q);
-  });
+  const sortValue = {
+    name: (a) => (isPlayer ? String(a.name || "") : `${a.year}-${a.round}`),
+    age: (a) => Number(a.age) || 0,
+    ovr: (a) => parseInt(displayOvr(a), 10) || 0,
+    pot: (a) => (showPotFor(a) ? Number(a.potentialScore) || 0 : 0),
+    cap: (a) => Number(a.capHit) || 0,
+    term: (a) => Number(a.years) || 0,
+    pts: (a) => Number(a.pts) || 0,
+    fit: (a) => fitById[String(a.id)]?.n || 0,
+    value: (a) => valueOf(a) ?? -1,
+  }[sort.key];
+  const list = (isPlayer ? players : picks)
+    .filter((a) => {
+      if (isPlayer && posFilter !== "ALL" && posGroupOf(a.pos) !== posFilter) return false;
+      if (!q) return true;
+      const text = isPlayer ? `${a.name} ${a.pos}` : `${a.year} ${roundLabel(a.round)} ${a.originalTeamAbbr || ""}`;
+      return text.toLowerCase().includes(q);
+    })
+    .sort((a, b) => {
+      const x = sortValue(a);
+      const y = sortValue(b);
+      return (typeof x === "string" ? x.localeCompare(y) : x - y) * sort.dir;
+    });
+  const columns = isPlayer
+    ? [
+        ["name", "Player"], ["", "Pos"], ["age", "Age"], ["ovr", "OVR"], ["pot", "Potential"], ["cap", "Cap hit"],
+        ["term", "Contract"], ["pts", "This season"], ["fit", mode === "sell" ? "Clubs he helps" : "Role on your club"], ["value", "Trade value"],
+      ]
+    : [["name", "Pick"], ["", "From"], ["", "Outlook"], ["value", "Trade value"]];
 
   const reset = () => {
     setAssetId("");
@@ -7017,91 +7039,21 @@ function TradeFinder({ meta, partnerId, onLoadOffer, tradeHistory = [], onOpenTa
     ? Number(selectedFinderAsset.tradeValue ?? selectedFinderAsset.value_hint)
     : null;
 
-  return (
-    <div className="kd-finder">
-      <aside className="kd-finder-pick">
-        <div className="kd-step"><b>1</b><span>What's the plan?</span></div>
-        <div className="kd-seg">
-          <button type="button" className={mode === "sell" ? "is-on" : ""} onClick={() => { setMode("sell"); reset(); }}>Sell an asset</button>
-          <button type="button" className={mode === "buy" ? "is-on" : ""} onClick={() => { setMode("buy"); reset(); }}>Acquire one</button>
-        </div>
-        {mode === "buy" && (
-          <select className="kd-select" value={targetTeam} onChange={(e) => { setTargetTeam(e.target.value); reset(); }} aria-label="Team to acquire from">
-            <option value="">Choose a club…</option>
-            {others.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
-          </select>
-        )}
-        <div className="kd-step"><b>2</b><span>{mode === "sell" ? "Who are you shopping?" : "Who do you want?"}</span></div>
-        <div className="kd-chips">
-          <button type="button" className={`kd-chip${kind === "player" ? " is-on" : ""}`} onClick={() => { setKind("player"); reset(); }}>Players</button>
-          <button type="button" className={`kd-chip${kind === "pick" ? " is-on" : ""}`} onClick={() => { setKind("pick"); reset(); }}>Picks</button>
-        </div>
-        <input className="kd-search" type="search" placeholder={kind === "player" ? "Search players" : "Search picks"} value={query} onChange={(e) => setQuery(e.target.value)} aria-label="Search assets" />
-        <div className="kd-finder-list" role="listbox" aria-label="Choose an asset">
-          {mode === "buy" && !targetTeam ? (
-            <p className="kd-empty">Choose a club first.</p>
-          ) : list.length ? (
-            list.map((a) => {
-              const id = String(a.id || a.pick_id);
-              const val = a.tradeValue != null ? Number(a.tradeValue) : a.value_hint != null ? Number(a.value_hint) : null;
-              const ovr = kind === "player" ? parseInt(displayOvr(a), 10) || 0 : 0;
-              return (
-                <button
-                  key={id}
-                  type="button"
-                  role="option"
-                  aria-selected={assetId === id}
-                  className={`kd-frow${assetId === id ? " is-on" : ""}`}
-                  onClick={() => { setAssetId(id); setResult(null); setStatus("idle"); setShowIntel(false); }}
-                >
-                  {kind === "player" ? (
-                    <span className="kd-row-face is-sm">
-                      <PlayerHeadshot player={ensurePlayerHeadshotFields({ ...a, position: a.pos })} size="sm" className="kd-face" flag={null} number={null} />
-                    </span>
-                  ) : (
-                    <span className="kd-pick-ticket is-sm" aria-hidden="true"><b>{roundLabel(a.round)}</b><i>{a.year}</i></span>
-                  )}
-                  <span className="kd-row-main">
-                    <b className="kd-row-name">{kind === "player" ? a.name : `${a.year} ${roundLabel(a.round)} round`}</b>
-                    <span className="kd-row-meta">
-                      {kind === "player" ? (
-                        <>
-                          <i className="kd-pos">{a.pos || "—"}</i>
-                          {a.age ? <span>Age {a.age}</span> : null}
-                          <span className="kd-cap">{formatPlayerCapLabel(a)}</span>
-                          <span className="kd-term tone-mid">{assetCardTermLabel(a)}</span>
-                        </>
-                      ) : (
-                        <span>via {a.originalTeamAbbr || "—"}</span>
-                      )}
-                    </span>
-                  </span>
-                  {kind === "player" ? (
-                    <span className={`kd-ovr tier-${ovr >= 90 ? "s" : ovr >= 84 ? "a" : ovr >= 78 ? "b" : "c"}`}><em>OVR</em><b>{ovr || "—"}</b></span>
-                  ) : null}
-                  <span className="kd-row-value"><em>TRADE VALUE</em><b>{val != null && Number.isFinite(val) ? val.toFixed(1) : "—"}</b></span>
-                </button>
-              );
-            })
-          ) : (
-            <p className="kd-empty">No matching assets.</p>
-          )}
-        </div>
-        <button type="button" className="kd-go" disabled={!assetId || status === "loading"} onClick={run}>
-          {status === "loading" ? "Calling GMs…" : mode === "sell" ? "Find buyers" : "Build offers"}
-        </button>
-      </aside>
+  const pickAsset = (id) => { setAssetId(assetId === id ? "" : id); setResult(null); setStatus("idle"); setShowIntel(false); };
+  const selFit = selectedFinderAsset ? fitById[String(selectedFinderAsset.id)] : null;
+  const needClub = mode === "buy" && !targetTeam;
 
-      <section className="kd-finder-main">
-        {inbound.length > 0 && (
-          <div className="kd-inbound">
-            <button type="button" className="kd-banner is-red kd-inbound-toggle" onClick={() => setCallsOpen((v) => !v)}>
-              <strong>☎ Incoming calls · {inbound.length}</strong>
-              <span>CPU GMs phoned with offers — players they want, players they're shopping, and asks for your futures. Each call stays open a few days.</span>
-              <i>{callsOpen ? "Hide" : "Show"}</i>
-            </button>
-            {callsOpen ? (
-              <div className="kd-offers">
+  return (
+    <div className="tf">
+      {inbound.length > 0 ? (
+        <button type="button" className="tf-calls" onClick={() => setCallsOpen((v) => !v)} aria-expanded={callsOpen}>
+          <strong>{inbound.length} GM{inbound.length === 1 ? " has" : "s have"} called with an offer</strong>
+          <span>{callsOpen ? "Back to the finder" : "See the offers"}</span>
+        </button>
+      ) : null}
+      {inbound.length > 0 && callsOpen ? (
+        <section className="tf-results">
+          <div className="kd-offers">
                 {inbound.map((o) => (
                   <FinderOfferCard
                     key={o.offer_id}
@@ -7113,70 +7065,30 @@ function TradeFinder({ meta, partnerId, onLoadOffer, tradeHistory = [], onOpenTa
                     callInfo={{ daysLeft: inboundToday != null && o.expires_day != null ? Number(o.expires_day) - inboundToday : null }}
                   />
                 ))}
-              </div>
-            ) : null}
           </div>
-        )}
-
-        {!searched && !selectedFinderAsset ? (
-          <>
-            <div className="kd-banner">
-              <strong>{mode === "sell" ? "Shop a player or pick to all 31 clubs" : "Pick a target and we'll price it from your organization"}</strong>
-              <span>Every offer runs through the partner GM's real evaluation and respects cap room, roster limits, clauses and each club's direction.</span>
-            </div>
-            <div className="kd-finder-grid">
-              {mode === "sell" ? (
-                <MarketableAssets
-                  meta={meta}
-                  teamId={meta?.userTeamId}
-                  onPick={(p) => { setKind("player"); setAssetId(String(p.id)); setResult(null); setStatus("idle"); }}
-                />
-              ) : null}
-              <MarketIntelPanel meta={meta} tradeHistory={tradeHistory} renderLogo={renderTradeLogo} onOpenTalks={onOpenTalks} />
-            </div>
-          </>
-        ) : null}
-
-        {!searched && selectedFinderAsset ? (
-          <>
-            <AssetIntelPanel
-              asset={selectedFinderAsset}
-              teamId={sourceTid}
-              meta={meta}
-              tradeHistory={tradeHistory}
-              renderLogo={renderTradeLogo}
-              onOpenTalks={onOpenTalks}
-              title={mode === "sell" ? "Who wants him" : "Target intel"}
-            />
-            <div className="kd-banner is-yellow">
-              <strong>Ready when you are</strong>
-              <span>Hit <b>{mode === "sell" ? "Find buyers" : "Build offers"}</b> and we'll call every GM with a real package.</span>
-            </div>
-          </>
-        ) : null}
-
-        {searched ? (
-          <>
+        </section>
+      ) : searched ? (
+        <section className="tf-results">
             <div className="kd-finder-summary">
               <span className="kd-finder-sum-who">
-                <span className="kd-kicker">{mode === "sell" ? "Shopping" : "Targeting"}</span>
+                <em>{mode === "sell" ? "Trading away" : "Going after"}</em>
                 <strong>{selectedFinderAsset ? finderAssetLabel({ ...selectedFinderAsset, type: kind }) : "Asset"}</strong>
               </span>
               {selValue != null && Number.isFinite(selValue) ? (
-                <span className="kd-finder-sum-stat"><em>Value</em><b>{selValue.toFixed(1)}</b></span>
+                <span className="kd-finder-sum-stat"><em>Value</em><b>{formatDeskValue(selValue)}</b></span>
               ) : null}
               {result ? (
                 <>
-                  <span className="kd-finder-sum-stat is-green"><em>Accepted</em><b>{offers.length}</b></span>
+                  <span className="kd-finder-sum-stat is-green"><em>Offers</em><b>{offers.length}</b></span>
                   <span className="kd-finder-sum-stat"><em>Clubs checked</em><b>{result.evaluated}</b></span>
                   {Number(result.filtered_illegal) > 0 ? (
-                    <span className="kd-finder-sum-stat is-dim" title="Hidden: cap, roster or contract limits"><em>Impossible</em><b>{result.filtered_illegal}</b></span>
+                    <span className="kd-finder-sum-stat is-dim" title="Hidden: cap, roster or contract limits"><em>Blocked by cap or roster</em><b>{result.filtered_illegal}</b></span>
                   ) : null}
                 </>
               ) : null}
               <span className="kd-finder-sum-actions">
-                <button type="button" className="kd-mini" onClick={() => setShowIntel((v) => !v)}>{showIntel ? "Hide market intel" : "Market intel"}</button>
-                <button type="button" className="kd-mini" onClick={reset}>New search</button>
+                <button type="button" className="kd-mini" onClick={() => setShowIntel((v) => !v)}>{showIntel ? "Hide bidders" : "Who is interested"}</button>
+                <button type="button" className="kd-mini" onClick={reset}>Back to the list</button>
               </span>
             </div>
             {showIntel && selectedFinderAsset ? (
@@ -7187,7 +7099,7 @@ function TradeFinder({ meta, partnerId, onLoadOffer, tradeHistory = [], onOpenTa
                 tradeHistory={tradeHistory}
                 renderLogo={renderTradeLogo}
                 onOpenTalks={onOpenTalks}
-                title={mode === "sell" ? "Who wants him" : "Target intel"}
+                title={mode === "sell" ? "Who is interested" : "Target intel"}
               />
             ) : null}
             {status === "loading" && <div className="kd-banner is-yellow"><strong>Calling around the league…</strong><span>Every GM is running the numbers.</span></div>}
@@ -7196,7 +7108,7 @@ function TradeFinder({ meta, partnerId, onLoadOffer, tradeHistory = [], onOpenTa
             {result?.note && <div className="kd-banner"><strong>{result.note}</strong></div>}
             {status === "done" && !offers.length && !result?.note && (
               <div className="kd-banner is-red">
-                <strong>No GM accepts a deal built around this asset right now.</strong>
+                <strong>{mode === "sell" ? "No club will make an offer right now" : "Nothing you have gets this deal done right now"}</strong>
                 {near.length > 0 && (
                   <ul className="kd-near">
                     {near.map((o, i) => (
@@ -7211,9 +7123,127 @@ function TradeFinder({ meta, partnerId, onLoadOffer, tradeHistory = [], onOpenTa
                 <FinderOfferCard key={`${o.partner_team_id}-${o.user_gets.map((a) => a.id).join(".")}-${o.user_gives.map((a) => a.id).join(".")}`} offer={o} team={teamById[String(o.partner_team_id)]} onLoad={onLoadOffer} lookup={assetLookup} />
               ))}
             </div>
-          </>
-        ) : null}
-      </section>
+        </section>
+      ) : (
+        <div className={`tf-body${selectedFinderAsset ? " has-pick" : ""}`}>
+          <section className="tf-list">
+            <div className="tf-tools">
+              <div className="kd-seg">
+                <button type="button" className={mode === "sell" ? "is-on" : ""} onClick={() => { setMode("sell"); reset(); }}>Trade one away</button>
+                <button type="button" className={mode === "buy" ? "is-on" : ""} onClick={() => { setMode("buy"); reset(); }}>Go get one</button>
+              </div>
+              {mode === "buy" ? (
+                <select className="kd-select" value={targetTeam} onChange={(e) => { setTargetTeam(e.target.value); reset(); }} aria-label="Team to acquire from">
+                  <option value="">Choose a club…</option>
+                  {others.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+                </select>
+              ) : null}
+              <div className="kd-seg">
+                {[["ALL", "All"], ["F", "Forwards"], ["D", "Defence"], ["G", "Goalies"]].map(([key, label]) => (
+                  <button key={key} type="button" className={isPlayer && posFilter === key ? "is-on" : ""} onClick={() => { if (!isPlayer) reset(); setKind("player"); setPosFilter(key); if (sort.key === "name" && !isPlayer) setSort({ key: "value", dir: -1 }); }}>{label}</button>
+                ))}
+                <button type="button" className={!isPlayer ? "is-on" : ""} onClick={() => { setKind("pick"); setSort({ key: "name", dir: 1 }); reset(); }}>Picks</button>
+              </div>
+              <input className="kd-search" type="search" placeholder={isPlayer ? "Search players" : "Search picks"} value={query} onChange={(e) => setQuery(e.target.value)} aria-label="Search assets" />
+            </div>
+            <div className={`tf-table${isPlayer ? "" : " is-picks"}`}>
+              <div className="tf-row tf-head">
+                {columns.map(([key, label]) => (
+                  key ? (
+                    <button
+                      key={label}
+                      type="button"
+                      className={sort.key === key ? "is-sorted" : ""}
+                      title={`Sort by ${label.toLowerCase()}`}
+                      onClick={() => setSort((v) => ({ key, dir: v.key === key ? -v.dir : key === "name" || key === "age" ? 1 : -1 }))}
+                    >
+                      {label}{sort.key === key ? (sort.dir < 0 ? " ▼" : " ▲") : ""}
+                    </button>
+                  ) : <span key={label}>{label}</span>
+                ))}
+              </div>
+              {needClub ? (
+                <p className="kd-empty">Choose a club above to see who they have.</p>
+              ) : list.length ? list.map((a) => {
+                const id = String(a.id || a.pick_id);
+                const on = assetId === id;
+                if (!isPlayer) {
+                  return (
+                    <button key={id} type="button" aria-pressed={on} className={`tf-row${on ? " is-on" : ""}`} onClick={() => pickAsset(id)}>
+                      <span className="tf-who"><strong>{pickTitle(a, " round")}</strong></span>
+                      <span>{a.originalTeamAbbr || "—"}</span>
+                      <span>{pickOutlookLabel(a)}</span>
+                      <b className="tf-value">{formatDeskValue(valueOf(a))}</b>
+                    </button>
+                  );
+                }
+                const ovr = parseInt(displayOvr(a), 10) || 0;
+                const fit = fitById[id] || { n: 0, text: "" };
+                const clause = protectionOf(a) ? String(a.protection || a.clauseLabel || "NTC").toUpperCase() : "";
+                return (
+                  <button key={id} type="button" aria-pressed={on} className={`tf-row${on ? " is-on" : ""}`} onClick={() => pickAsset(id)}>
+                    <span className="tf-who">
+                      <span className="kd-row-face">
+                        <PlayerHeadshot player={ensurePlayerHeadshotFields({ ...a, position: a.pos })} size="sm" className="kd-face" flag={null} number={null} />
+                      </span>
+                      <span>
+                        <strong>{a.name}</strong>
+                        <em>{[a.archetype, clause ? `${clause}: he can say no` : ""].filter(Boolean).join(" · ")}</em>
+                      </span>
+                    </span>
+                    <span>{a.pos || "—"}</span>
+                    <span>{a.age || "—"}</span>
+                    <b className={`tf-ovr tier-${ovr >= 90 ? "s" : ovr >= 84 ? "a" : ovr >= 78 ? "b" : "c"}`}>{ovr || "—"}</b>
+                    <span>{showPotFor(a) ? potShown(a).text : "—"}</span>
+                    <span>{formatPlayerCapLabel(a)}</span>
+                    <span>{plainTerm(a)}</span>
+                    <span>{Number(a.gp) > 0 ? (posGroupOf(a.pos) === "G" ? `${a.gp} GP` : `${a.gp} GP, ${Number(a.g) || 0} G, ${Number(a.a) || 0} A`) : "No games yet"}</span>
+                    <span className="tf-fit">
+                      {mode === "sell"
+                        ? fit.n ? <><b>{fit.n} club{fit.n === 1 ? "" : "s"}</b><em>{fit.n > 3 ? `Best: ${fit.text}` : fit.text}</em></> : "None"
+                        : fit.text ? `${fit.text}, +${Math.round(fit.n)} OVR` : "Depth"}
+                    </span>
+                    <b className="tf-value">{formatDeskValue(valueOf(a))}</b>
+                  </button>
+                );
+              }) : <p className="kd-empty">Nobody matches that.</p>}
+            </div>
+          </section>
+          {selectedFinderAsset ? (
+            <div className="tf-side">
+              <AssetIntelPanel
+                asset={selectedFinderAsset}
+                teamId={sourceTid}
+                meta={meta}
+                tradeHistory={tradeHistory}
+                renderLogo={renderTradeLogo}
+                onOpenTalks={onOpenTalks}
+                title={mode === "sell" ? "Who is interested" : "Who else is interested"}
+              />
+            </div>
+          ) : null}
+        </div>
+      )}
+      {!searched && !(callsOpen && inbound.length) ? (
+        <footer className="kd-dealbar" aria-label="Selected asset">
+          {selectedFinderAsset ? (
+            <>
+              <span className="kd-dealbar-n"><em>{mode === "sell" ? "Trading away" : "Going after"}</em><b>{isPlayer ? selectedFinderAsset.name : pickTitle(selectedFinderAsset, " round")}</b></span>
+              <span className="kd-dealbar-n"><em>Trade value</em><b>{formatDeskValue(valueOf(selectedFinderAsset))}</b></span>
+            </>
+          ) : null}
+          <p className="kd-dealbar-next">
+            <em>Next step</em>
+            <b>
+              {needClub ? "Choose a club"
+                : !selectedFinderAsset ? (mode === "sell" ? "Click who you want to trade away" : "Click who you want")
+                  : mode === "sell" ? "Ask all 31 clubs what they'd pay" : "See what it would cost you"}
+            </b>
+            {selectedFinderAsset && mode === "sell" && isPlayer && selFit ? <span>{selFit.n ? `He'd make ${selFit.n} club${selFit.n === 1 ? "" : "s"} with the cap space better` : "No club with the cap space would play him ahead of who they have"}</span> : null}
+          </p>
+          <button type="button" className="kd-go" disabled={!assetId} onClick={run}>{mode === "sell" ? "Find offers" : "Build offers"}</button>
+        </footer>
+      ) : null}
     </div>
   );
 }
@@ -7222,7 +7252,7 @@ function TeamDetailDrawer({ team, meta, partnerId, onClose }) {
   if (!team) return null;
   const st = team.standings || {};
   const capDetail = team.capDetail || {};
-  const picks = safeArray(meta?.picks?.[team.id]).slice(0, 8);
+  const picks = safeArray(meta?.picks?.[team.id]);
   const youth = safeArray(meta?.prospects?.[team.id]).slice(0, 5);
 
   return (
@@ -7275,7 +7305,7 @@ function TeamDetailDrawer({ team, meta, partnerId, onClose }) {
             <>
               <div className="trade-hub-panel-title">Picks</div>
               {picks.map((p) => (
-                <p key={p.id} className="trade-drawer-line">{p.year} {roundLabel(p.round)} · {inferLogoAbbr(p.original_team_id, p.original_team_id)}</p>
+                <p key={p.id} className="trade-drawer-line">{pickTitle(p)} · {inferLogoAbbr(p.original_team_id, p.original_team_id)}</p>
               ))}
             </>
           )}
@@ -7492,6 +7522,8 @@ function TeamBrowserPanel({
   projectedCapSpace = null,
   iceholeByPlayerId = null,
   onOpenIcehole = null,
+  teamPicker = null,
+  headAction = null,
 }) {
   if (!team) return null;
   const baseCap = Number(team.capSpace);
@@ -7508,34 +7540,28 @@ function TeamBrowserPanel({
       style={{ "--kd-team": `hsl(${hue} 62% 46%)`, "--kd-team-dk": `hsl(${hue} 60% 24%)` }}
     >
       <header className="kd-rail-head">
-        <button type="button" className="kd-rail-team" onClick={() => onTeamClick?.(team)} title="Team details">
-          <span className="kd-rail-logo"><TradeLogo team={team} size={56} /></span>
-          <span className="kd-rail-name">
-            <small>{side === "left" ? "Your club" : "Trade partner"}</small>
-            <strong>{team.name || team.abbr}</strong>
-            <em>{sidebarStatusLabel(team)}{team.record ? ` · ${team.record}` : ""}</em>
-          </span>
+        <button type="button" className="kd-rail-logo" onClick={() => onTeamClick?.(team)} title="Team details" aria-label={`${team.name || team.abbr} details`}>
+          <TradeLogo team={team} size={44} />
         </button>
-        <button type="button" className="kd-rail-full" onClick={() => onViewPlayers?.()} title="Open the full roster view">
-          Full roster
-        </button>
+        <div className="kd-rail-name">
+          <small>{side === "left" ? "Your club" : "Trading with"}</small>
+          {teamPicker || <strong>{team.name || team.abbr}</strong>}
+          <em>{sidebarStatusLabel(team)}{team.record ? ` · ${team.record}` : ""}</em>
+        </div>
+        <div className="kd-rail-acts">
+          <button type="button" className="kd-rail-full" onClick={() => onViewPlayers?.()} title="Open the full roster view">
+            Full roster
+          </button>
+          {headAction}
+        </div>
       </header>
-      <div className="kd-rail-stats">
-        <div className={`kd-stat${capTone ? ` tone-${capTone}` : ""}`}>
-          <em>Cap space</em>
+      <div className="kd-rail-line">
+        <span className={capTone ? `tone-${capTone}` : ""}>
+          <em>{Math.abs(capDelta) >= 0.005 ? "Cap after" : "Cap space"}</em>
           <b>{Number.isFinite(liveCap) ? formatCapCompact(liveCap) : "—"}</b>
-          {Math.abs(capDelta) >= 0.005 ? <small>{capDelta > 0 ? "+" : ""}{formatCapCompact(capDelta)} after deal</small> : <small>today</small>}
-        </div>
-        <div className="kd-stat">
-          <em>NHL roster</em>
-          <b>{nhlLine ? nhlLine.replace(/\s*NHL$/i, "") : "—"}</b>
-          <small>max 23</small>
-        </div>
-        <div className="kd-stat">
-          <em>Depth</em>
-          <b className="is-small">{composition || "—"}</b>
-          <small>F · D · G</small>
-        </div>
+        </span>
+        <span><em>Roster</em><b>{nhlLine ? nhlLine.replace(/\s*NHL$/i, "") : "—"}</b></span>
+        {composition ? <span><b className="is-small">{composition}</b></span> : null}
       </div>
       <AssetPool
         teamId={team.id}
@@ -7745,7 +7771,7 @@ function buildTradeDecisionToast({
   const detailMessage = String(blockDetail.message || "").trim();
   const detailUnblock = String(blockDetail.unblock_hint || "").trim();
   const rejectionList = safeArray(evaluation?.rejection_reasons)
-    .map((r) => String(r || "").trim())
+    .map((r) => String(r || "").replace(/Package net value \([^)]*\) is too unfavorable/, "you are asking for more than you give").trim())
     .filter(Boolean);
   const reasonsText = rejectionList.join(" ").toLowerCase();
   const rawError = String(errorMessage || "").toLowerCase();
@@ -8181,6 +8207,15 @@ export function DeadlineDayScreen() {
     if (done) resumeInterruptedSim?.();
   };
 
+  if (dd && (!dd.status || dd.status === "none")) {
+    return (
+      <div className="ddw is-loading">
+        <div className="ddw-loading"><b>☎</b><strong>Deadline Day isn't today</strong><span>The war room opens on the trade deadline.</span>
+          <button type="button" className="ddw-btn" onClick={leave}>◀ Back to the hub</button></div>
+      </div>
+    );
+  }
+
   if (!dd || !dd.status || dd.status === "none" || dd.status === "invite") {
     return (
       <div className="ddw is-loading">
@@ -8389,8 +8424,9 @@ export function DeadlineDayScreen() {
 }
 
 export default function TradeHub() {
-  const { setScreen, franchiseState, setFranchiseState, setPendingSocialNav, hydrateFranchiseNarrative, pendingPromiseNav, setPendingPromiseNav, pendingTradeSeed, setPendingTradeSeed } = useGameUI();
+  const { setScreen, franchiseState, setFranchiseState, hydrateFranchiseHeavyState, setPendingSocialNav, hydrateFranchiseNarrative, pendingPromiseNav, setPendingPromiseNav, pendingTradeSeed, setPendingTradeSeed, setFranchiseEventForceOpen } = useGameUI();
   const [backRoomOpen, setBackRoomOpen] = useState(false);
+  const [clauseDesk, setClauseDesk] = useState(null);
 
   useEffect(() => {
     hydrateFranchiseNarrative?.();
@@ -8421,9 +8457,13 @@ export default function TradeHub() {
   const [assetsError, setAssetsError] = useState(false);
 
   const [partnerId, setPartnerId] = useState("");
+  const [extraPartnerIds, setExtraPartnerIds] = useState([]);
+  const [extraAssets, setExtraAssets] = useState({});
+  const [addClubOpen, setAddClubOpen] = useState(false);
   const [leagueSearch, setLeagueSearch] = useState(false);
   const [assetsReloadTick, setAssetsReloadTick] = useState(0);
   const [hubView, setHubView] = useState("negotiate");
+  const [deskPane, setDeskPane] = useState("left"); // narrow windows show one roster at a time
   const [leftAssets, setLeftAssets] = useState(emptySlots());
   const [rightAssets, setRightAssets] = useState(emptySlots());
 
@@ -8449,8 +8489,6 @@ export default function TradeHub() {
   const [exploredTradeIds, setExploredTradeIds] = useState([]);
   const [comparedAssets, setComparedAssets] = useState([]);
   const [teamPlayersMenu, setTeamPlayersMenu] = useState(null);
-  const [waiveBusy, setWaiveBusy] = useState(false);
-  const [waiveResult, setWaiveResult] = useState(null);
 
   const decisionToastTimer = useRef(null);
 
@@ -8473,6 +8511,25 @@ export default function TradeHub() {
     () => meta?.teams?.find((t) => String(t.id) === String(partnerId)) || null,
     [meta, partnerId],
   );
+
+  const extraTeams = useMemo(
+    () => extraPartnerIds.map((id) => meta?.teams?.find((t) => String(t.id) === String(id))).filter(Boolean),
+    [meta, extraPartnerIds],
+  );
+  const multiClub = extraPartnerIds.length > 0;
+  const dealTeamIds = useMemo(() => {
+    const ids = [meta?.userTeamId, partnerId, ...extraPartnerIds].map((x) => String(x || "")).filter(Boolean);
+    return [...new Set(ids)].slice(0, MAX_TRADE_TEAMS);
+  }, [meta?.userTeamId, partnerId, extraPartnerIds]);
+  const teamsById = useMemo(() => {
+    const map = {};
+    safeArray(meta?.teams).forEach((t) => { map[String(t.id)] = t; });
+    return map;
+  }, [meta]);
+  const destChoices = useCallback((fromTid) => dealTeamIds
+    .filter((tid) => String(tid) !== String(fromTid))
+    .map((tid) => teamsById[tid])
+    .filter(Boolean), [dealTeamIds, teamsById]);
 
   const needsIndex = useMemo(() => buildNeedsIndex(meta), [meta]);
 
@@ -8547,6 +8604,12 @@ export default function TradeHub() {
 
   useEffect(() => {
     setRightAssets(emptySlots());
+    setExtraPartnerIds((prev) => prev.filter((id) => String(id) !== String(partnerId)));
+    setExtraAssets((prev) => {
+      const next = { ...prev };
+      delete next[String(partnerId)];
+      return next;
+    });
     setEvaluation(null);
     setSubmitStatus("idle");
     setHasProposed(false);
@@ -8573,7 +8636,7 @@ export default function TradeHub() {
     if (String(partnerId) === tid) {
       setRightAssets(slots);
     } else {
-      pendingRightRef.current = slots;
+      pendingRightRef.current = { tid, slots };
       setPartnerId(tid);
     }
   }, [pendingTradeSeed, meta]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -8585,7 +8648,7 @@ export default function TradeHub() {
     if (!pick.id) return;
     const slots = emptySlots();
     slots[0] = pick;
-    pendingRightRef.current = slots;
+    pendingRightRef.current = { tid: String(seed.partnerId), slots };
     setHubView(seed.finder ? "finder" : "negotiate");
     if (seed.finder?.assetId) {
       setFinderAuto({
@@ -8606,15 +8669,33 @@ export default function TradeHub() {
     setPendingTradeSeed(null);
   }, [pendingTradeSeed, setPendingTradeSeed]);
   useEffect(() => {
-    if (pendingRightRef.current) {
-      setRightAssets(pendingRightRef.current);
+    // Only for the club these belong to: on opening, this ran once before the club had changed and lost them.
+    if (pendingRightRef.current && pendingRightRef.current.tid === String(partnerId)) {
+      setRightAssets(pendingRightRef.current.slots);
       pendingRightRef.current = null;
     }
   }, [partnerId]);
 
+  const meetingRoutes = useMemo(() => {
+    if (!multiClub) return null;
+    const routes = [];
+    const push = (assets, from, fallback) => {
+      safeArray(assets).filter(Boolean).forEach((player) => {
+        routes.push({ assets: [player], from, to: player.destTeamId || fallback });
+      });
+    };
+    push(leftAssets, meta?.userTeamId, partnerId);
+    push(rightAssets, partnerId, meta?.userTeamId);
+    extraPartnerIds.forEach((tid) => push(extraAssets[String(tid)], tid, meta?.userTeamId));
+    return routes;
+  }, [multiClub, leftAssets, rightAssets, extraAssets, extraPartnerIds, meta?.userTeamId, partnerId]);
+  const meeting = useTradeMeetings(leftAssets, rightAssets, meta?.userTeamId, partnerId,
+    franchiseState?.current_date || franchiseState?.calendar_cursor, meetingRoutes);
+  const { decisions } = meeting;
+  const permissionSignature = JSON.stringify(meeting.moves.map(m => [m.key, !!m.decision?.accepted]));
   const packageSignature = useMemo(
-    () => JSON.stringify({ left: leftAssets, right: rightAssets }),
-    [leftAssets, rightAssets],
+    () => JSON.stringify({ left: leftAssets, right: rightAssets, extra: extraAssets, clubs: extraPartnerIds, permissionSignature }),
+    [leftAssets, rightAssets, extraAssets, extraPartnerIds, permissionSignature],
   );
 
   useEffect(() => {
@@ -8631,7 +8712,8 @@ export default function TradeHub() {
   const quoteSeq = useRef(0);
   useEffect(() => {
     const uid = String(meta?.userTeamId || "");
-    const anyAssets = leftAssets.some(Boolean) || rightAssets.some(Boolean);
+    const extraFilled = extraPartnerIds.some((tid) => safeArray(extraAssets[String(tid)]).some(Boolean));
+    const anyAssets = leftAssets.some(Boolean) || rightAssets.some(Boolean) || extraFilled;
     if (!uid || !partnerId || !anyAssets) {
       setQuote(null);
       return undefined;
@@ -8639,8 +8721,17 @@ export default function TradeHub() {
     const seq = ++quoteSeq.current;
     const timer = setTimeout(async () => {
       try {
+        const sends = {
+          [uid]: leftAssets.filter(Boolean).map((a) => ({ ...a, destTeamId: a.destTeamId || partnerId })),
+          [String(partnerId)]: rightAssets.filter(Boolean).map((a) => ({ ...a, destTeamId: a.destTeamId || uid })),
+        };
+        extraPartnerIds.forEach((tid) => {
+          sends[String(tid)] = safeArray(extraAssets[String(tid)]).filter(Boolean).map((a) => ({ ...a, destTeamId: a.destTeamId || uid }));
+        });
         const res = await evaluateTradePackage({
-          assets_by_team: buildAssetsByTeam(uid, partnerId, leftAssets.filter(Boolean), rightAssets.filter(Boolean)),
+          assets_by_team: multiClub
+            ? buildRoutedAssetsByTeam(dealTeamIds, sends)
+            : buildAssetsByTeam(uid, partnerId, leftAssets.filter(Boolean), rightAssets.filter(Boolean)),
           quote: true,
         });
         if (seq === quoteSeq.current) setQuote({ ...(res?.evaluation || res || {}), signature: packageSignature, partnerId });
@@ -8654,6 +8745,12 @@ export default function TradeHub() {
   const liveQuote = quote && quote.signature === packageSignature && quote.partnerId === partnerId ? quote : null;
   const quotedAsset = useCallback(
     (asset, acquirerId) => {
+      const consent = protectionOf(asset) && Object.values(decisions).find(d =>
+        d.payload.player_id === String(asset.id) && d.payload.destination_team_id === String(acquirerId));
+      if (consent) asset = { ...asset, clauseCleared: !!consent.accepted,
+        ntcWaived: !!consent.accepted && consent.waived !== false,
+        tradeable: !!consent.accepted, canTradeToPartner: !!consent.accepted,
+        tradeBlockReason: consent.accepted ? "" : consent.reason, ntcWaiverReason: consent.reason };
       if (!asset || !liveQuote) return asset;
       const rows = safeArray(liveQuote.value_breakdown?.[String(acquirerId)]?.incoming);
       const aid = String(asset.id || asset.pick_id || asset.player_id || "");
@@ -8668,19 +8765,51 @@ export default function TradeHub() {
         quotedFor: String(acquirerId),
       };
     },
-    [liveQuote],
+    [liveQuote, decisions],
   );
   const leftShown = useMemo(
-    () => leftAssets.map((a) => (a ? quotedAsset(a, partnerId) : a)),
+    () => leftAssets.map((a) => (a ? quotedAsset(a, a.destTeamId || partnerId) : a)),
     [leftAssets, quotedAsset, partnerId],
   );
   const rightShown = useMemo(
-    () => rightAssets.map((a) => (a ? quotedAsset(a, meta?.userTeamId) : a)),
+    () => rightAssets.map((a) => (a ? quotedAsset(a, a.destTeamId || meta?.userTeamId) : a)),
     [rightAssets, quotedAsset, meta?.userTeamId],
   );
+  const extraShown = useMemo(() => {
+    const out = {};
+    extraPartnerIds.forEach((tid) => {
+      out[String(tid)] = safeArray(extraAssets[String(tid)]).map((a) => (
+        a ? quotedAsset(a, a.destTeamId || meta?.userTeamId) : a
+      ));
+    });
+    return out;
+  }, [extraPartnerIds, extraAssets, quotedAsset, meta?.userTeamId]);
   const userOutgoing = useMemo(() => leftShown.filter(Boolean), [leftShown]);
   const partnerOutgoing = useMemo(() => rightShown.filter(Boolean), [rightShown]);
-  const bothSidesHaveAssets = userOutgoing.length > 0 && partnerOutgoing.length > 0;
+  const routedPackage = useMemo(() => {
+    if (!multiClub || !meta?.userTeamId || !partnerId) return null;
+    const uid = String(meta.userTeamId);
+    const sends = {
+      [uid]: userOutgoing.map((a) => ({ ...a, destTeamId: a.destTeamId || partnerId })),
+      [String(partnerId)]: partnerOutgoing.map((a) => ({ ...a, destTeamId: a.destTeamId || uid })),
+    };
+    extraPartnerIds.forEach((tid) => {
+      sends[String(tid)] = clubSends(extraShown, tid).map((a) => ({ ...a, destTeamId: a.destTeamId || uid }));
+    });
+    return buildRoutedAssetsByTeam(dealTeamIds, sends);
+  }, [multiClub, meta?.userTeamId, partnerId, userOutgoing, partnerOutgoing, extraShown, extraPartnerIds, dealTeamIds]);
+  const userIncoming = useMemo(() => {
+    if (!multiClub) return partnerOutgoing;
+    return clubReceives(routedPackage, meta?.userTeamId);
+  }, [multiClub, partnerOutgoing, routedPackage, meta?.userTeamId]);
+  const bothSidesHaveAssets = (() => {
+    if (!multiClub) return userOutgoing.length > 0 && partnerOutgoing.length > 0;
+    if (!routedPackage) return false;
+    return dealTeamIds.every((tid) => clubSends(
+      { [String(meta?.userTeamId)]: userOutgoing, [String(partnerId)]: partnerOutgoing, ...Object.fromEntries(extraPartnerIds.map((id) => [String(id), clubSends(extraShown, id)])) },
+      tid,
+    ).length > 0 && clubReceives(routedPackage, tid).length > 0);
+  })();
 
   const fanMeter = useMemo(
     () =>
@@ -8697,13 +8826,34 @@ export default function TradeHub() {
 
   const assetsPayload = useMemo(() => {
     if (!meta?.userTeamId || !partnerId || !bothSidesHaveAssets) return null;
+    if (multiClub) return routedPackage;
     return buildAssetsByTeam(meta.userTeamId, partnerId, userOutgoing, partnerOutgoing);
-  }, [meta?.userTeamId, partnerId, userOutgoing, partnerOutgoing, bothSidesHaveAssets]);
+  }, [meta?.userTeamId, partnerId, userOutgoing, partnerOutgoing, bothSidesHaveAssets, multiClub, routedPackage]);
+
+  const slotsForSide = useCallback((side) => {
+    if (side === "left") return leftAssets;
+    if (side === "right") return rightAssets;
+    if (String(side).startsWith("x:")) return padSlots(extraAssets[String(side).slice(2)]);
+    return emptySlots();
+  }, [leftAssets, rightAssets, extraAssets]);
+
+  const writeSide = useCallback((side, updater) => {
+    if (side === "left") setLeftAssets(updater);
+    else if (side === "right") setRightAssets(updater);
+    else if (String(side).startsWith("x:")) {
+      const tid = String(side).slice(2);
+      setExtraAssets((prev) => ({ ...prev, [tid]: updater(padSlots(prev[tid])) }));
+    }
+  }, []);
+
+  const defaultDestForSide = useCallback((side) => {
+    if (side === "left") return partnerId;
+    return meta?.userTeamId;
+  }, [partnerId, meta?.userTeamId]);
 
   const addToSide = useCallback(
     (side, slotIndex, asset) => {
-      const setter = side === "left" ? setLeftAssets : setRightAssets;
-      const current = side === "left" ? leftAssets : rightAssets;
+      const current = slotsForSide(side);
       const filled = current.filter(Boolean).length;
       if (filled >= SLOTS && !current[slotIndex]) {
         setToast("PACKAGE FULL");
@@ -8714,28 +8864,26 @@ export default function TradeHub() {
         (a) => a && a.type === asset.type && String(a.id) === String(asset.id),
       );
       if (dup) return;
-
-      setter((prev) => {
+      const stamped = asset && !asset.destTeamId ? { ...asset, destTeamId: defaultDestForSide(side) } : asset;
+      writeSide(side, (prev) => {
         const next = [...prev];
-        next[slotIndex] = asset;
+        next[slotIndex] = stamped;
         return next;
       });
     },
-    [leftAssets, rightAssets],
+    [slotsForSide, writeSide, defaultDestForSide],
   );
 
   const removeFromSide = useCallback((side, slotIndex) => {
-    const setter = side === "left" ? setLeftAssets : setRightAssets;
-    setter((prev) => {
+    writeSide(side, (prev) => {
       const next = [...prev];
       next[slotIndex] = null;
       return next;
     });
-  }, []);
+  }, [writeSide]);
 
   const setRetained = useCallback((side, slotIndex, pct) => {
-    const setter = side === "left" ? setLeftAssets : setRightAssets;
-    setter((prev) => {
+    writeSide(side, (prev) => {
       const next = [...prev];
       const a = next[slotIndex];
       if (!a || a.type !== "player") return prev;
@@ -8743,7 +8891,17 @@ export default function TradeHub() {
       return next;
     });
     setRetMenu(null);
-  }, []);
+  }, [writeSide]);
+
+  const setAssetDest = useCallback((side, slotIndex, destTeamId) => {
+    writeSide(side, (prev) => {
+      const next = [...prev];
+      const a = next[slotIndex];
+      if (!a) return prev;
+      next[slotIndex] = { ...a, destTeamId: String(destTeamId) };
+      return next;
+    });
+  }, [writeSide]);
 
   const leftUsedIds = useMemo(
     () => new Set(leftAssets.filter(Boolean).map((a) => `${a.type}-${a.id}`)),
@@ -8759,12 +8917,7 @@ export default function TradeHub() {
     if (item.type === "pick") {
       return { ...item, type: "pick", teamId };
     }
-    const kind = clauseProtectionKind(item.protection || item.clauseLabel);
-    const isNmc = kind === "NMC" && !item.ntcWaived;
-    const needsFullWaive = kind === "NTC" && !item.ntcWaived;
-    const mntcBlocked = kind === "M-NTC" && !item.ntcWaived && item.canTradeToPartner === false;
-    if (isNmc || needsFullWaive || mntcBlocked) return null;
-    if (item.tradeable === false && !(kind === "M-NTC" && item.canTradeToPartner === true)) return null;
+    if (item.tradeable === false && !protectionOf(item)) return null;
     return {
       ...item,
       type: "player",
@@ -8774,119 +8927,11 @@ export default function TradeHub() {
     };
   }, []);
 
-  const patchPlayerNtcDecision = useCallback((sourceTeamId, playerId, decision) => {
-    const accepted = Boolean(decision?.accepted);
-    const reason = String(decision?.reason || "");
-    const penalty = Number(decision?.value_penalty_pct || 0.08);
-    setTradeAssets((prev) => {
-      if (!prev?.teams) return prev;
-      const tid = String(sourceTeamId);
-      const team = prev.teams[tid];
-      if (!team?.players?.[String(playerId)]) return prev;
-      const prevPlayer = team.players[String(playerId)];
-      const nextVal =
-        accepted && Number.isFinite(Number(prevPlayer.trade_value))
-          ? Math.max(1, Math.round(Number(prevPlayer.trade_value) * (1 - penalty)))
-          : prevPlayer.trade_value;
-      return {
-        ...prev,
-        teams: {
-          ...prev.teams,
-          [tid]: {
-            ...team,
-            players: {
-              ...team.players,
-              [String(playerId)]: {
-                ...prevPlayer,
-                tradeable: accepted ? true : prevPlayer.tradeable,
-                trade_block_reason: accepted ? "" : prevPlayer.trade_block_reason || decision?.value_note || "",
-                requires_ntc_waive: !accepted,
-                ntc_waived: accepted,
-                ntc_waiver_reason: reason,
-                trade_value: nextVal,
-                explain: accepted
-                  ? [...safeArray(prevPlayer.explain), "NTC waived — slightly reduced trade value"].slice(0, 6)
-                  : prevPlayer.explain,
-                risk_flags: accepted
-                  ? [...safeArray(prevPlayer.risk_flags), "NTC waived — slightly reduced trade value"].slice(0, 6)
-                  : prevPlayer.risk_flags,
-              },
-            },
-          },
-        },
-      };
-    });
-    const patchAsset = (asset) => {
-      if (!asset || String(asset.id) !== String(playerId)) return asset;
-      const nextVal =
-        accepted && Number.isFinite(Number(asset.tradeValue))
-          ? Math.max(1, Math.round(Number(asset.tradeValue) * (1 - penalty)))
-          : asset.tradeValue;
-      return {
-        ...asset,
-        tradeable: accepted ? true : asset.tradeable,
-        tradeBlockReason: accepted ? "" : asset.tradeBlockReason || reason,
-        requiresNtcWaive: !accepted,
-        ntcWaived: accepted,
-        ntcWaiverReason: reason,
-        tradeValue: nextVal,
-        tradeRiskFlags: accepted
-          ? [...safeArray(asset.tradeRiskFlags), "NTC waived — slightly reduced trade value"].slice(0, 6)
-          : asset.tradeRiskFlags,
-      };
-    };
-    setSelectedAsset((prev) => patchAsset(prev));
-    setLeftAssets((prev) => prev.map(patchAsset));
-    setRightAssets((prev) => prev.map(patchAsset));
-  }, []);
-
-  const handleAskNtcWaive = useCallback(async () => {
-    if (!selectedAsset || selectedAsset.type === "pick" || waiveBusy) return;
-    const sourceTeamId = String(selectedAsset.teamId || selectedAssetTeamId || "");
-    const userId = String(meta?.userTeamId || "");
-    const partner = String(partnerId || "");
-    if (!sourceTeamId || !userId || !partner) {
-      setToast("Pick a trade partner first");
-      setTimeout(() => setToast(""), 1800);
-      return;
-    }
-    const destinationTeamId = sourceTeamId === userId ? partner : userId;
-    setWaiveBusy(true);
-    try {
-      const res = await requestNtcWaive({
-        player_id: String(selectedAsset.id),
-        source_team_id: sourceTeamId,
-        destination_team_id: destinationTeamId,
-      });
-      const decision = res?.decision || res || {};
-      patchPlayerNtcDecision(sourceTeamId, selectedAsset.id, decision);
-      setWaiveResult({
-        playerName: selectedAsset.name,
-        accepted: Boolean(decision.accepted),
-        reason: String(decision.reason || decision.value_note || ""),
-        chance: decision.accept_chance,
-        valueNote: decision.value_note,
-      });
-    } catch (e) {
-      setToast(e?.response?.data?.detail || e?.message || "Waiver request failed");
-      setTimeout(() => setToast(""), 2200);
-    } finally {
-      setWaiveBusy(false);
-    }
-  }, [
-    selectedAsset,
-    selectedAssetTeamId,
-    waiveBusy,
-    meta?.userTeamId,
-    partnerId,
-    patchPlayerNtcDecision,
-  ]);
-
   const findOpenSlot = useCallback((side) => {
-    const current = side === "left" ? leftAssets : rightAssets;
+    const current = slotsForSide(side);
     const idx = current.findIndex((a) => !a);
     return idx >= 0 ? idx : null;
-  }, [leftAssets, rightAssets]);
+  }, [slotsForSide]);
 
   const handleDragStart = useCallback((event, item, source, side, slotIndex, teamId) => {
     event.dataTransfer.setData(
@@ -8923,8 +8968,7 @@ export default function TradeHub() {
       if (source === "slot" && fromSide === side && fromSlot === slotIndex) return;
 
       if (source === "slot" && fromSide === side) {
-        const setter = side === "left" ? setLeftAssets : setRightAssets;
-        setter((prev) => {
+        writeSide(side, (prev) => {
           const next = [...prev];
           const moving = next[fromSlot];
           next[fromSlot] = next[slotIndex];
@@ -8942,7 +8986,7 @@ export default function TradeHub() {
 
       addToSide(side, slotIndex, prepared);
     },
-    [addToSide, prepareAssetForSide],
+    [addToSide, prepareAssetForSide, writeSide],
   );
 
   const handleQuickAdd = useCallback(
@@ -8963,6 +9007,21 @@ export default function TradeHub() {
     [addToSide, findOpenSlot, prepareAssetForSide],
   );
 
+  useEffect(() => {
+    const id = pendingTradeSeed?.waiverPlayerId;
+    if (!id || !meta?.userTeamId || assetsLoading) return;
+    const tid = String(meta.userTeamId);
+    const item = [...safeArray(meta.players?.[tid]), ...safeArray(meta.affiliates?.[tid])]
+      .find(p => String(p.id) === id);
+    setPendingTradeSeed(null);
+    setHubView("negotiate");
+    if (item) handleQuickAdd("left", tid, item);
+    else {
+      setToast("Player unavailable for trade");
+      setTimeout(() => setToast(""), 2000);
+    }
+  }, [pendingTradeSeed, meta, assetsLoading, handleQuickAdd, setPendingTradeSeed]);
+
   const handleAssetClick = useCallback((item, side, teamId) => {
     setSelectedAsset(item);
     setSelectedAssetSide(side);
@@ -8972,6 +9031,11 @@ export default function TradeHub() {
   const handleResetPackage = useCallback(() => {
     setLeftAssets(emptySlots());
     setRightAssets(emptySlots());
+    setExtraAssets((prev) => {
+      const next = {};
+      Object.keys(prev).forEach((tid) => { next[tid] = emptySlots(); });
+      return next;
+    });
     setEvaluation(null);
     setSubmitStatus("idle");
     setHasProposed(false);
@@ -8980,11 +9044,22 @@ export default function TradeHub() {
     setDetailAsset(null);
   }, []);
 
-  const packageLoc = useMemo(
-    () => findAssetInPackage(selectedAsset, leftAssets, rightAssets),
-    [selectedAsset, leftAssets, rightAssets],
-  );
+  const packageLoc = useMemo(() => {
+    const found = findAssetInPackage(selectedAsset, leftAssets, rightAssets);
+    if (found || !selectedAsset) return found;
+    const key = `${selectedAsset.type}-${selectedAsset.id}`;
+    for (const tid of extraPartnerIds) {
+      const rows = padSlots(extraAssets[String(tid)]);
+      for (let i = 0; i < rows.length; i++) {
+        const a = rows[i];
+        if (a && `${a.type}-${a.id}` === key) return { side: `x:${tid}`, slotIndex: i };
+      }
+    }
+    return null;
+  }, [selectedAsset, leftAssets, rightAssets, extraPartnerIds, extraAssets]);
 
+  const selectedMove = meeting.moves.find(m => m.payload.player_id === String(selectedAsset?.id)
+    && m.payload.source_team_id === String(selectedAssetTeamId));
   const isUserAssetSide = selectedAssetSide === "left";
 
   const partnerProtection = useMemo(
@@ -8994,7 +9069,7 @@ export default function TradeHub() {
 
 
   const protectedConflict = useMemo(
-    () => partnerHardProtectedConflict(partnerOutgoing, partnerProtection.hardNames),
+    () => partnerHardProtectedConflict(partnerOutgoing.filter(a => !a.clauseCleared), partnerProtection.hardNames),
     [partnerOutgoing, partnerProtection.hardNames],
   );
 
@@ -9029,8 +9104,8 @@ export default function TradeHub() {
     )));
   }, []);
 
-  const partnerAfterCap = projectedTeamCapSpace(partnerTeam, partnerOutgoing, userOutgoing);
-  const userAfterCap = projectedTeamCapSpace(userTeam, userOutgoing, partnerOutgoing);
+  const partnerAfterCap = projectedTeamCapSpace(partnerTeam, partnerOutgoing, multiClub ? clubReceives(routedPackage, partnerId) : userOutgoing);
+  const userAfterCap = projectedTeamCapSpace(userTeam, userOutgoing, multiClub ? userIncoming : partnerOutgoing);
   const partnerSlotsAfter = (() => {
     const used = Number(partnerTeam?.contractSlots?.used);
     const limit = Number(partnerTeam?.contractSlots?.limit ?? 50);
@@ -9048,7 +9123,9 @@ export default function TradeHub() {
     return { used: used - out + inn, limit };
   })();
 
+  const meetingNeeded = meeting.pending.length > 0 && (bothSidesHaveAssets || (multiClub && (userOutgoing.length + partnerOutgoing.length + extraPartnerIds.reduce((n, tid) => n + clubSends(extraAssets, tid).length, 0)) > 0));
   const hardIllegalReason = (() => {
+    if (meetingNeeded) return "Meet with the protected player before proposing.";
     const pickOnly =
       safeArray(userOutgoing).every((a) => a?.type === "pick") &&
       safeArray(partnerOutgoing).every((a) => a?.type === "pick") &&
@@ -9107,7 +9184,9 @@ export default function TradeHub() {
       : submitting
         ? "Waiting for their GM's answer…"
         : !bothSidesHaveAssets
-      ? userOutgoing.length === 0 && partnerOutgoing.length === 0
+      ? multiClub
+        ? "Every club in a multi-club deal has to send and receive something. Fix: route an asset to any club that is sitting out."
+        : userOutgoing.length === 0 && partnerOutgoing.length === 0
         ? "Nothing on the table. Fix: add at least one asset you send and one you receive."
         : userOutgoing.length === 0
           ? "You aren't sending anything. Fix: use + Add Asset under Assets You Send."
@@ -9143,6 +9222,30 @@ export default function TradeHub() {
       partnerOutgoing,
     ],
   );
+
+  // The one line in the bottom bar: what to do next, or what is stopping the deal.
+  const dealStep = (() => {
+    const theirs = partnerTeam?.abbr || "their";
+    if (meetingNeeded) return { label: "Next step", text: `Ask ${meeting.pending[0].player.name} about his trade clause` };
+    if (submitting) return { label: "Waiting", text: `${theirs} GM is thinking it over` };
+    if (!multiClub && !userOutgoing.length && !partnerOutgoing.length) return { label: "Next step", text: "Click a player on each side" };
+    if (hardIllegalReason) {
+      const [why, fix] = String(hardIllegalReason).split(/\s*Fix:\s*/);
+      return { label: "Can't propose yet", text: why, fix: fix ? `Fix: ${fix}` : "", bad: true };
+    }
+    if (multiClub && !bothSidesHaveAssets) return { label: "Next step", text: "Every club has to send and receive something" };
+    if (!userOutgoing.length && !partnerOutgoing.length) return { label: "Next step", text: "Click a player on each side" };
+    if (!userOutgoing.length) return { label: "Next step", text: "Click one of your players to send" };
+    if (!partnerOutgoing.length) return { label: "Next step", text: `Click a player on the ${theirs} roster` };
+    if (!assetsPayload) return { label: "Can't propose yet", text: "Remove the last asset and add it again", bad: true };
+    if (hasProposed && evaluation) {
+      return evaluation.accepted && evaluation.can_execute
+        ? { label: "Answer", text: "They said yes" }
+        : { label: "Answer", text: "They said no. Change the deal and try again", bad: true };
+    }
+    if (softProtectedConflict.length) return { label: "Risky ask", text: `${playerLastName(softProtectedConflict[0])} is a core player, so they may say no` };
+    return { label: "Next step", text: multiClub ? "Propose it to the other GMs" : `Propose it to the ${theirs} GM` };
+  })();
 
   const proposeLabel = submitting ? "PROPOSING…" : "PROPOSE TRADE";
 
@@ -9182,7 +9285,7 @@ export default function TradeHub() {
 
   const assetToastLabel = (asset) => {
     if (!asset) return "";
-    if (asset.type === "pick") return `${asset.year} ${roundLabel(asset.round)}`;
+    if (asset.type === "pick") return pickTitle(asset);
     return playerLastName(asset.name) || asset.name || "Player";
   };
 
@@ -9228,11 +9331,12 @@ export default function TradeHub() {
 
       try {
         const sentLine = userOutgoing.map(assetToastLabel).filter(Boolean).join(" · ");
-        const gotLine = partnerOutgoing.map(assetToastLabel).filter(Boolean).join(" · ");
+        const gotLine = (multiClub ? userIncoming : partnerOutgoing).map(assetToastLabel).filter(Boolean).join(" · ");
+        const clubNames = [partnerTeam, ...extraTeams].map((t) => t?.name || t?.abbr).filter(Boolean).join(" · ");
 
         // U23: they said yes — confirm before the deal is final.
         const confirmed = await new Promise((resolve) => {
-          setConfirmDeal({ sentLine, gotLine, partnerName: partnerTeam?.name || partnerTeam?.abbr || "Partner", resolve });
+          setConfirmDeal({ sentLine, gotLine, partnerName: clubNames || partnerTeam?.name || partnerTeam?.abbr || "Partner", resolve });
         });
         setConfirmDeal(null);
         if (!confirmed) {
@@ -9244,8 +9348,22 @@ export default function TradeHub() {
 
         const res = await submitTradePackage({ assets_by_team: assetsPayload });
         if (res?.state) {
-          setFranchiseState((prev) => (prev ? { ...prev, ...res.state } : res.state));
+          const record = res.trade_result?.history_record || res.trade_result?.execution?.history_record;
+          setFranchiseState((prev) => {
+            const next = prev ? { ...prev, ...res.state } : res.state;
+            return next?.roster_browser
+              ? { ...next, roster_browser: applyTradeToRosterBrowser(next.roster_browser, record?.moved_players) }
+              : next;
+          });
         }
+        // Rosters, lines and the call-up desk all read this list; without a refetch they kept
+        // showing (and counting) the players who just left.
+        hydrateFranchiseHeavyState?.({
+          includeRosterBrowser: true,
+          includeDraftClassRankings: false,
+          includeDraftClassHud: false,
+          forceRosterBrowser: true,
+        });
 
         const execFan = res?.trade_result?.fan_reaction || ev?.fan_reaction;
         const acceptedFan = execFan
@@ -9286,6 +9404,11 @@ export default function TradeHub() {
         setSubmitStatus("accepted");
         setLeftAssets(emptySlots());
         setRightAssets(emptySlots());
+        setExtraAssets((prev) => {
+          const next = {};
+          Object.keys(prev).forEach((tid) => { next[tid] = emptySlots(); });
+          return next;
+        });
         setEvaluation(null);
         setHasProposed(false);
         setSelectedTradeReview(false);
@@ -9365,8 +9488,12 @@ export default function TradeHub() {
     submitting,
     hardIllegalReason,
     setFranchiseState,
+    hydrateFranchiseHeavyState,
     userOutgoing,
     partnerOutgoing,
+    userIncoming,
+    multiClub,
+    extraTeams,
     fanMeter,
     userTeam,
     franchiseState,
@@ -9443,7 +9570,7 @@ export default function TradeHub() {
     }
     const slots = emptySlots();
     slots[0] = prepared;
-    pendingRightRef.current = slots;
+    pendingRightRef.current = { tid: String(tid), slots };
     setPartnerId(tid);
   };
 
@@ -9494,7 +9621,7 @@ export default function TradeHub() {
     if (String(partnerId) === targetTid) {
       setRightAssets(toSlots(right));
     } else {
-      pendingRightRef.current = toSlots(right);
+      pendingRightRef.current = { tid: String(targetTid), slots: toSlots(right) };
       setPartnerId(targetTid);
     }
     setHubView("negotiate");
@@ -9506,12 +9633,12 @@ export default function TradeHub() {
 
   const leftPadded = padSlots(leftShown);
   const deskValues = hasProposed && evaluation
-    ? packageValuesFromEvaluation(evaluation, userOutgoing, partnerOutgoing)
+    ? packageValuesFromEvaluation(evaluation, userOutgoing, multiClub ? userIncoming : partnerOutgoing)
     : liveQuote
-      ? packageValuesFromEvaluation(liveQuote, userOutgoing, partnerOutgoing)
+      ? packageValuesFromEvaluation(liveQuote, userOutgoing, multiClub ? userIncoming : partnerOutgoing)
       : {
         userGive: Math.round(packageDisplayValue(userOutgoing) * 10) / 10,
-        partnerGive: Math.round(packageDisplayValue(partnerOutgoing) * 10) / 10,
+        partnerGive: Math.round(packageDisplayValue(multiClub ? userIncoming : partnerOutgoing) * 10) / 10,
       };
   const deskFocusAsset =
     selectedAsset || partnerOutgoing[partnerOutgoing.length - 1] || userOutgoing[userOutgoing.length - 1] || null;
@@ -9519,7 +9646,7 @@ export default function TradeHub() {
     ? selectedAssetTeamId
     : deskFocusAsset?.teamId || (partnerOutgoing.length ? partnerId : meta?.userTeamId);
   const dropIntoPackage = (e, side, teamId) => {
-    const current = side === "left" ? leftAssets : rightAssets;
+    const current = slotsForSide(side);
     const payload = parseDragPayload(e);
     // Re-dropping a card already in this list keeps its place.
     if (payload?.source === "slot" && payload?.side === side) {
@@ -9589,83 +9716,53 @@ export default function TradeHub() {
         </p>
       ) : null}
       <header className="kd-top">
-        <button type="button" className="kd-back" onClick={() => setScreen(SCREENS.HUB)}>
-          ◀ Hub
-        </button>
-        <button type="button" className="kd-back kd-gmoffice" onClick={() => setScreen(SCREENS.GM_OFFICE)} title="Pick terms, three-team deals, NTC lists, pro scouts, owner and coach">
+        <button type="button" className="kd-nav" onClick={() => setScreen(SCREENS.HUB)}>◀ Hub</button>
+        <button type="button" className="kd-nav" onClick={() => setScreen(SCREENS.GM_OFFICE)} title="Pick terms, three-team deals, NTC lists, pro scouts, owner and coach">
           GM Office
         </button>
         <div className="kd-plate" aria-hidden="true">
           <span>TRADE</span>
           <b>DESK</b>
         </div>
-        <div className="kd-you">
-          <span className="kd-you-logo">{renderTradeLogo(userTeam, 34)}</span>
-          <span className="kd-you-text">
-            <strong>{userTeam?.name}</strong>
-            <em>
-              {userTeam?.tradeDirectionLabel || userTeam?.direction || "—"} ·{" "}
-              {userTeam?.capSpace != null ? formatMoneyM(userTeam.capSpace) : "—"} cap room
-            </em>
-          </span>
+        <nav className="kd-tabs" aria-label="Trade desk view">
+          {[
+            ["negotiate", "Deal"],
+            ["finder", "Trade finder"],
+            ["needs", "Team needs"],
+            ["market", "Market"],
+          ].map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              aria-current={hubView === key ? "page" : undefined}
+              className={`kd-tab${hubView === key ? " is-on" : ""}`}
+              onClick={() => setHubView(key)}
+            >
+              {label}
+            </button>
+          ))}
+          <LegacyLink page="trees" className="kd-tab">Trade trees</LegacyLink>
+        </nav>
+        <span className="kd-top-cap">
+          {hubView !== "negotiate" && userTeam?.capSpace != null ? <>Your cap space <b>{formatMoneyM(userTeam.capSpace)}</b></> : null}
+        </span>
+        <div className="kd-find">
+          <PlayerJump meta={meta} onPick={jumpToPlayer} />
+          <button type="button" className="kd-find-more" onClick={() => setLeagueSearch(true)} title="Search every player in the league by OVR, age, cap hit, contract and more">Filters</button>
         </div>
         <button type="button" className="kd-backroom" title="The back room" aria-label="The back room" onClick={() => setBackRoomOpen(true)}>
           🕵️
         </button>
         {backRoomOpen ? <BackRoom onClose={() => setBackRoomOpen(false)} /> : null}
-        <nav className="kd-tabs" role="tablist" aria-label="Trade desk view">
-          {[
-            ["negotiate", "Deal desk", "⇄"],
-            ["finder", "Trade finder", "★"],
-            ["needs", "Who needs what", "✚"],
-            ["market", "League market", "◆"],
-          ].map(([key, label, icon]) => (
-            <button
-              key={key}
-              type="button"
-              role="tab"
-              aria-selected={hubView === key}
-              className={`kd-tab${hubView === key ? " is-on" : ""}`}
-              onClick={() => setHubView(key)}
-            >
-              <i aria-hidden="true">{icon}</i>
-              {label}
-            </button>
-          ))}
-        </nav>
-        <PlayerJump meta={meta} onPick={jumpToPlayer} />
-        <button type="button" className="kd-ls-open" onClick={() => setLeagueSearch(true)} title="Search every player in the league by OVR, age, cap hit, contract and more">🔎 Search league</button>
         {leagueSearch ? <LeagueSearch meta={meta} onPick={jumpToPlayer} onClose={() => setLeagueSearch(false)} /> : null}
-        <label className="kd-partner">
-          <span>Talking to</span>
-          {partnerTeam ? <span className="kd-partner-logo">{renderTradeLogo(partnerTeam, 28)}</span> : null}
-          <select
-            value={partnerId}
-            onChange={(e) => {
-              setPartnerId(e.target.value);
-              setHubView("negotiate");
-            }}
-          >
-            {!partnerId && <option value="">Select trade partner</option>}
-            {partnerOptions.map((t) => {
-              const dir = t.tradeDirectionLabel || t.direction || "";
-              const room = t.capSpace != null && Number.isFinite(Number(t.capSpace)) ? `${formatMoneyM(t.capSpace)} room` : "";
-              const status = [dir, room].filter(Boolean).join(" · ");
-              return (
-                <option key={t.id} value={t.id}>
-                  {status ? `${t.name} — ${status}` : t.name}
-                </option>
-              );
-            })}
-          </select>
-        </label>
       </header>
 
+      {(tradeAssets?.live_draft) ? <LiveDraftBar draft={tradeAssets.live_draft} onBack={() => { setFranchiseEventForceOpen?.(true); setScreen(SCREENS.HUB); }} /> : null}
       {hubView === "market" ? <MarketPulseStrip tradeMarket={tradeMarket} teams={meta.teams} userTeamId={meta.userTeamId} /> : null}
 
       {hubView === "finder" ? (
         <main className="kd-main">
-          <TradeFinder meta={meta} partnerId={partnerId} onLoadOffer={loadFinderOffer} tradeHistory={tradeHistory} onOpenTalks={openTalks} autoFind={finderAuto} />
+          <TradeFinder meta={meta} needsIndex={needsIndex} partnerId={partnerId} onLoadOffer={loadFinderOffer} tradeHistory={tradeHistory} onOpenTalks={openTalks} autoFind={finderAuto} />
         </main>
       ) : hubView === "needs" ? (
         <main className="kd-main">
@@ -9706,7 +9803,14 @@ export default function TradeHub() {
           </div>
         </main>
       ) : (
-        <main className="kd-desk">
+        <main className={`kd-desk show-${deskPane}`}>
+          <div className="kd-pane-tabs" role="group" aria-label="Roster shown">
+            {[["left", userTeam?.abbr || "You"], ["right", partnerTeam?.abbr || "Them"]].map(([key, label]) => (
+              <button key={key} type="button" aria-pressed={deskPane === key} className={deskPane === key ? "is-on" : ""} onClick={() => setDeskPane(key)}>
+                {label} roster
+              </button>
+            ))}
+          </div>
           <TeamBrowserPanel
             iceholeByPlayerId={iceholeByPlayerId}
             onOpenIcehole={openIceholeThread}
@@ -9727,6 +9831,11 @@ export default function TradeHub() {
               handleDragStart(e, item, source, "left", null, meta.userTeamId)
             }
             onQuickAdd={(item) => handleQuickAdd("left", meta.userTeamId, item)}
+            headAction={
+              <button type="button" className="kd-rail-full" onClick={() => setClauseDesk({ playerId: "" })} title="Ask your NTC / NMC players to waive, for any trade or for clubs you pick">
+                Waive clauses
+              </button>
+            }
           />
 
 
@@ -9735,26 +9844,65 @@ export default function TradeHub() {
               team={partnerTeam}
               info={needsIndex[partnerId]}
               interest={hasProposed && evaluation ? evaluation.interest_level?.[partnerId] ?? null : null}
-            />
-            <TradeTalkPanel meta={meta} partnerId={partnerId} partnerTeam={partnerTeam} />
-            <CapPlanner
-              meta={meta}
-              userTeam={userTeam}
-              partnerTeam={partnerTeam}
-              leftAssets={leftAssets}
-              rightAssets={rightAssets}
-              onRetain={setRetained}
-              onAddUser={(p) => handleQuickAdd("left", meta.userTeamId, p)}
-              onAddPartner={(p) => handleQuickAdd("right", partnerId, p)}
-            />
-            <div className="kd-trays">
+            >
+              <TradeTalkPanel meta={meta} partnerId={partnerId} partnerTeam={partnerTeam} />
+            </PartnerReadCard>
+            <div className="kd-clubs">
+              <span>{multiClub ? `${dealTeamIds.length} clubs in this deal` : "Two clubs in this deal"}</span>
+              {extraTeams.map((t) => (
+                <button
+                  type="button"
+                  key={t.id}
+                  className="kd-club-chip"
+                  onClick={() => {
+                    setExtraPartnerIds((prev) => prev.filter((id) => String(id) !== String(t.id)));
+                    setExtraAssets((prev) => {
+                      const next = { ...prev };
+                      delete next[String(t.id)];
+                      return next;
+                    });
+                    const drop = (list, fallback) => list.map((a) => (a && String(a.destTeamId) === String(t.id) ? { ...a, destTeamId: fallback } : a));
+                    setLeftAssets((prev) => drop(prev, partnerId));
+                    setRightAssets((prev) => drop(prev, meta.userTeamId));
+                  }}
+                >
+                  Drop {t.abbr}
+                </button>
+              ))}
+              {dealTeamIds.length < MAX_TRADE_TEAMS ? (
+                <button type="button" className="kd-club-add" onClick={() => setAddClubOpen((v) => !v)}>
+                  Add a club
+                </button>
+              ) : null}
+              {addClubOpen ? (
+                <select
+                  value=""
+                  onChange={(e) => {
+                    const tid = e.target.value;
+                    if (!tid) return;
+                    setExtraPartnerIds((prev) => (prev.includes(tid) || prev.length + 2 >= MAX_TRADE_TEAMS ? prev : [...prev, tid]));
+                    setExtraAssets((prev) => ({ ...prev, [tid]: emptySlots() }));
+                    setLeftAssets((prev) => prev.map((a) => (a && !a.destTeamId ? { ...a, destTeamId: partnerId } : a)));
+                    setRightAssets((prev) => prev.map((a) => (a && !a.destTeamId ? { ...a, destTeamId: meta.userTeamId } : a)));
+                    setAddClubOpen(false);
+                  }}
+                >
+                  <option value="">Pick a club…</option>
+                  {partnerOptions.filter((t) => String(t.id) !== String(partnerId) && !extraPartnerIds.includes(String(t.id))).map((t) => (
+                    <option key={t.id} value={t.id}>{t.name}</option>
+                  ))}
+                </select>
+              ) : null}
+              {multiClub ? <em>Choose where each piece goes. Every club has to send and get something.</em> : <em>Up to 10 pieces per club.</em>}
+            </div>
+            <div className={multiClub ? "kd-trays is-multi" : "kd-trays"}>
               <PackageList
                 title="You send"
                 side="left"
                 team={userTeam}
                 slots={leftPadded}
                 maxSlots={SLOTS}
-                totalValue={deskValues.userGive}
+                totalValue={multiClub ? deskValues.userGive : null}
                 renderLogo={renderTradeLogo}
                 emptyHint="Click your players to add"
                 onAdd={() => setTeamPlayersMenu({ teamId: meta.userTeamId, side: "left" })}
@@ -9770,21 +9918,27 @@ export default function TradeHub() {
                       onRetained={asset?.type === "player" ? () => setRetMenu({ side: "left", slot: i }) : undefined}
                       onDragStart={(e) => handleDragStart(e, asset, "slot", "left", i, meta.userTeamId)}
                     />
+                    {multiClub ? (
+                      <label className="kd-dest" onClick={(e) => e.stopPropagation()}>
+                        Goes to
+                        <select value={asset.destTeamId || partnerId} onChange={(e) => setAssetDest("left", i, e.target.value)}>
+                          {destChoices(meta.userTeamId).map((t) => <option key={t.id} value={t.id}>{t.abbr}</option>)}
+                        </select>
+                      </label>
+                    ) : null}
                   </div>
                 )}
               />
 
-              <div className="kd-swap" aria-hidden="true">
-                <span>⇄</span>
-              </div>
+              {multiClub ? null : <div className="kd-swap" aria-hidden="true"><span>⇄</span></div>}
 
               <PackageList
-                title="You get"
+                title={multiClub ? `${partnerTeam?.abbr || "Partner"} sends` : "You get"}
                 side="right"
                 team={partnerTeam}
                 slots={rightPadded}
                 maxSlots={SLOTS}
-                totalValue={deskValues.partnerGive}
+                totalValue={multiClub ? Math.round(packageDisplayValue(partnerOutgoing) * 10) / 10 : null}
                 renderLogo={renderTradeLogo}
                 emptyHint={`Pick from ${partnerTeam?.abbr || "their"} roster`}
                 onAdd={() => setTeamPlayersMenu({ teamId: partnerId, side: "right" })}
@@ -9801,20 +9955,88 @@ export default function TradeHub() {
                       onRetained={asset?.type === "player" ? () => setRetMenu({ side: "right", slot: i }) : undefined}
                       onDragStart={(e) => handleDragStart(e, asset, "slot", "right", i, partnerId)}
                     />
+                    {multiClub ? (
+                      <label className="kd-dest" onClick={(e) => e.stopPropagation()}>
+                        Goes to
+                        <select value={asset.destTeamId || meta.userTeamId} onChange={(e) => setAssetDest("right", i, e.target.value)}>
+                          {destChoices(partnerId).map((t) => <option key={t.id} value={t.id}>{t.abbr}</option>)}
+                        </select>
+                      </label>
+                    ) : null}
                   </div>
                 )}
               />
+              {multiClub && extraTeams.map((t) => {
+                const side = `x:${t.id}`;
+                const slots = padSlots(extraShown[String(t.id)]);
+                return (
+                  <PackageList
+                    key={t.id}
+                    title={`${t.abbr} sends`}
+                    side="right"
+                    team={t}
+                    slots={slots}
+                    maxSlots={SLOTS}
+                    totalValue={Math.round(packageDisplayValue(clubSends(extraShown, t.id)) * 10) / 10}
+                    renderLogo={renderTradeLogo}
+                    emptyHint={`Pick from ${t.abbr} roster`}
+                    onAdd={() => setTeamPlayersMenu({ teamId: t.id, side })}
+                    onDropAsset={(e) => dropIntoPackage(e, side, t.id)}
+                    renderAsset={(asset, i) => (
+                      <div className="kd-slot-card" onClick={() => handleAssetClick(asset, side, t.id)}>
+                        <AssetCard
+                          asset={asset}
+                          side="right"
+                          slotIndex={i}
+                          accentHue={t.hue || 200}
+                          onRemove={(e) => { e?.stopPropagation?.(); removeFromSide(side, i); }}
+                          onRetained={asset?.type === "player" ? () => setRetMenu({ side, slot: i }) : undefined}
+                          onDragStart={(e) => handleDragStart(e, asset, "slot", side, i, t.id)}
+                        />
+                        <label className="kd-dest" onClick={(e) => e.stopPropagation()}>
+                          Goes to
+                          <select value={asset.destTeamId || meta.userTeamId} onChange={(e) => setAssetDest(side, i, e.target.value)}>
+                            {destChoices(t.id).map((club) => <option key={club.id} value={club.id}>{club.abbr}</option>)}
+                          </select>
+                        </label>
+                      </div>
+                    )}
+                  />
+                );
+              })}
             </div>
+            {multiClub ? (
+              <div className="kd-gets">
+                {dealTeamIds.map((tid) => {
+                  const got = clubReceives(routedPackage, tid);
+                  const club = String(tid) === String(meta.userTeamId) ? null : [partnerTeam, ...extraTeams].find((x) => String(x?.id) === String(tid));
+                  return (
+                    <p key={tid} className={got.length ? "" : "is-none"}>
+                      <b>{club ? `${club.abbr} get` : "You get"}</b>
+                      <span>{got.length ? got.map(assetToastLabel).filter(Boolean).join(", ") : "Nothing yet"}</span>
+                    </p>
+                  );
+                })}
+              </div>
+            ) : null}
+
+            <CapPlanner
+              meta={meta}
+              userTeam={userTeam}
+              partnerTeam={partnerTeam}
+              leftAssets={leftAssets}
+              rightAssets={rightAssets}
+              onRetain={setRetained}
+              onAddUser={(p) => handleQuickAdd("left", meta.userTeamId, p)}
+              onAddPartner={(p) => handleQuickAdd("right", partnerId, p)}
+            />
 
             <TradeAnalysisBoard
               userGive={deskValues.userGive}
               partnerGive={deskValues.partnerGive}
               userOutgoing={userOutgoing}
-              partnerOutgoing={partnerOutgoing}
-              partnerAbbr={partnerTeam?.abbr}
-              userAbbr={userTeam?.abbr || "You"}
-              userAfterCap={userAfterCap}
-              partnerAfterCap={projectedTeamCapSpace(partnerTeam, partnerOutgoing, userOutgoing)}
+              partnerOutgoing={multiClub ? userIncoming : partnerOutgoing}
+              partnerAbbr={multiClub ? extraTeams.concat(partnerTeam).filter(Boolean).map((t) => t.abbr).join("/") : partnerTeam?.abbr}
               evaluation={hasProposed ? evaluation : null}
               hasProposed={hasProposed}
               onReviewClick={() => setSelectedTradeReview(true)}
@@ -9823,46 +10045,9 @@ export default function TradeHub() {
             <TradeImpactPreview
               userTeam={userTeam}
               userOutgoing={userOutgoing}
-              partnerOutgoing={partnerOutgoing}
+              partnerOutgoing={multiClub ? userIncoming : partnerOutgoing}
               userAfterCap={userAfterCap}
             />
-
-            <div className="kd-propose">
-              {proposeOutcomeBadge && !shortReason ? (
-                <span className={`trade-outcome-badge trade-outcome-${proposeOutcomeTone}`}>
-                  {proposeOutcomeBadge}
-                </span>
-              ) : null}
-              <div
-                className={`trade-hub-propose-tip-wrap${proposeDisabled && proposeHoverReason ? " is-blocked" : ""}`}
-                title={proposeDisabled && proposeHoverReason ? proposeHoverReason : undefined}
-              >
-                <button
-                  type="button"
-                  className={`trade-hub-propose-btn ${submitStatus === "accepted" ? "accepted" : ""} ${submitStatus === "rejected" && hasProposed ? "rejected" : ""} ${proposeSoftBlocked ? "soft-blocked" : ""} ${proposeDisabled && hardIllegalReason ? "hard-blocked" : ""}`}
-                  disabled={proposeDisabled}
-                  onClick={handlePropose}
-                  aria-disabled={proposeDisabled}
-                >
-                  {proposeLabel}
-                </button>
-                {proposeDisabled && proposeHoverReason ? (
-                  <div className="trade-hub-propose-tooltip" role="tooltip">
-                    <strong>Propose locked</strong>
-                    <span>{proposeHoverReason}</span>
-                  </div>
-                ) : null}
-              </div>
-              {proposeDisabled && proposeHoverReason && (safeArray(userOutgoing).some(Boolean) || safeArray(partnerOutgoing).some(Boolean)) ? (() => {
-                const [why, fix] = String(proposeHoverReason).split(/\s*Fix:\s*/);
-                return (
-                  <p className="twr-propose-why" role="status">
-                    <strong>Can&apos;t propose yet:</strong> {why}
-                    {fix ? <span className="twr-propose-fix">How to fix: {fix}</span> : null}
-                  </p>
-                );
-              })() : null}
-            </div>
 
             {shortReason && deskBlockDetail?.code !== "INCOMPLETE" && submitStatus !== "accepted" && !(decisionToast?.modal) && (
               <div className={`trade-hub-block-reason trade-hub-warning-reason tone-${deskBlockDetail?.tone || "warn"}`}>
@@ -9941,13 +10126,83 @@ export default function TradeHub() {
               handleDragStart(e, item, source, "right", null, partnerId)
             }
             onQuickAdd={(item) => handleQuickAdd("right", partnerId, item)}
+            teamPicker={
+              <select
+                className="kd-rail-pick"
+                aria-label="Trade partner"
+                value={partnerId}
+                onChange={(e) => {
+                  setPartnerId(e.target.value);
+                  setHubView("negotiate");
+                }}
+              >
+                {!partnerId && <option value="">Select trade partner</option>}
+                {partnerOptions.map((t) => {
+                  const dir = t.tradeDirectionLabel || t.direction || "";
+                  const room = t.capSpace != null && Number.isFinite(Number(t.capSpace)) ? `${formatMoneyM(t.capSpace)} room` : "";
+                  const status = [dir, room].filter(Boolean).join(" · ");
+                  return (
+                    <option key={t.id} value={t.id}>
+                      {status && String(t.id) !== String(partnerId) ? `${t.name} — ${status}` : t.name}
+                    </option>
+                  );
+                })}
+              </select>
+            }
           />
+          <footer className="kd-dealbar" aria-label="Deal summary">
+            <span className="kd-dealbar-n"><em>You send</em><b>{formatDeskValue(userOutgoing.length ? deskValues.userGive : 0)}</b></span>
+            <span className="kd-dealbar-n"><em>You get</em><b>{formatDeskValue((multiClub ? userIncoming : partnerOutgoing).length ? deskValues.partnerGive : 0)}</b></span>
+            <span className={`kd-dealbar-n${Number(userAfterCap) < 0 ? " is-bad" : ""}`}><em>Your cap after</em><b>{Number.isFinite(Number(userAfterCap)) ? formatMoneyM(userAfterCap) : "—"}</b></span>
+            {["preseason", "regular"].includes(String(franchiseState?.phase || "")) ? <DealOdds out={userOutgoing} back={userIncoming} /> : null}
+            <p className={`kd-dealbar-next${dealStep.bad ? " is-bad" : ""}`} role="status">
+              <em>{dealStep.label}</em>
+              <b>{dealStep.text}</b>
+              {dealStep.fix ? <span>{dealStep.fix}</span> : null}
+              {liveQuote?.room_note ? <span className="kd-room">{liveQuote.room_note}</span> : null}
+            </p>
+            <div className="kd-propose">
+              {proposeOutcomeBadge && !shortReason ? (
+                <span className={`trade-outcome-badge trade-outcome-${proposeOutcomeTone}`}>
+                  {proposeOutcomeBadge}
+                </span>
+              ) : null}
+              {meetingNeeded ? (
+                <button type="button" className="trade-hub-propose-btn is-meet" onClick={() => meeting.open(meeting.pending[0].key)}>
+                  Meet · {meeting.pending[0].player.name} ({meeting.pending[0].label})
+                </button>
+              ) : <div
+                className={`trade-hub-propose-tip-wrap${proposeDisabled && proposeHoverReason ? " is-blocked" : ""}`}
+                title={proposeDisabled && proposeHoverReason ? proposeHoverReason : undefined}
+              >
+                <button
+                  type="button"
+                  className={`trade-hub-propose-btn ${submitStatus === "accepted" ? "accepted" : ""} ${submitStatus === "rejected" && hasProposed ? "rejected" : ""} ${proposeSoftBlocked ? "soft-blocked" : ""} ${proposeDisabled && hardIllegalReason ? "hard-blocked" : ""}`}
+                  disabled={proposeDisabled}
+                  onClick={handlePropose}
+                  aria-disabled={proposeDisabled}
+                >
+                  {proposeLabel}
+                </button>
+                {proposeDisabled && proposeHoverReason ? (
+                  <div className="trade-hub-propose-tooltip" role="tooltip">
+                    <strong>Propose locked</strong>
+                    <span>{proposeHoverReason}</span>
+                  </div>
+                ) : null}
+              </div>}
+            </div>
+          </footer>
         </main>
       )}
 
       {teamPlayersMenu && meta && (() => {
         const menuTeam = meta.teams?.find((t) => String(t.id) === String(teamPlayersMenu.teamId));
-        const menuUsedIds = teamPlayersMenu.side === "left" ? leftUsedIds : rightUsedIds;
+        const menuUsedIds = teamPlayersMenu.side === "left"
+          ? leftUsedIds
+          : teamPlayersMenu.side === "right"
+            ? rightUsedIds
+            : new Set(clubSends(extraAssets, String(teamPlayersMenu.side).replace(/^x:/, "")).map((a) => `${a.type}-${a.id}`));
         if (!menuTeam) return null;
         return (
           <TeamPlayersDrawer
@@ -9976,6 +10231,20 @@ export default function TradeHub() {
         );
       })()}
 
+      {clauseDesk && (
+        <ClauseWaiverDesk
+          initialPlayerId={clauseDesk.playerId}
+          onClose={() => setClauseDesk(null)}
+          onChanged={() => {
+            meeting.retry();
+            getTradeAssets().then((a) => { if (a) setTradeAssets(a); }).catch(() => {});
+          }}
+        />
+      )}
+      {meeting.current && (bothSidesHaveAssets || multiClub) && userTeam && partnerTeam && (
+        <TradeClauseMeeting key={meeting.current.key} meeting={meeting} userTeam={userTeam}
+          partnerTeam={partnerTeam} left={userOutgoing} right={partnerOutgoing} teamsById={teamsById} />
+      )}
       {selectedAsset && !detailAsset && (
         <AssetContextMenu
           asset={selectedAsset}
@@ -9984,7 +10253,9 @@ export default function TradeHub() {
           isUserSide={isUserAssetSide}
           inPackage={Boolean(packageLoc)}
           onAdd={() => {
-            const side = selectedAssetSide === "left" ? "left" : "right";
+            const side = selectedAssetSide === "left" || selectedAssetSide === "right" || String(selectedAssetSide || "").startsWith("x:")
+              ? selectedAssetSide
+              : "right";
             handleQuickAdd(side, selectedAssetTeamId, selectedAsset);
           }}
           onCompare={() => {
@@ -10020,8 +10291,20 @@ export default function TradeHub() {
                 }
               : undefined
           }
-          onAskNtcWaive={handleAskNtcWaive}
-          waiveBusy={waiveBusy}
+          onTradeProtection={
+            selectedAsset?.type !== "pick" && protectionOf(selectedAsset)
+              && String(selectedAssetTeamId) === String(meta?.userTeamId)
+              ? () => {
+                  setClauseDesk({ playerId: String(selectedAsset.id) });
+                  setSelectedAsset(null);
+                }
+              : null
+          }
+          onAskNtcWaive={selectedMove && bothSidesHaveAssets ? () => {
+            setSelectedAsset(null);
+            setTeamPlayersMenu(null);
+            meeting.open(selectedMove.key);
+          } : null}
           onClose={() => setSelectedAsset(null)}
         />
       )}
@@ -10037,45 +10320,10 @@ export default function TradeHub() {
             </div>
             <p className="trade-confirm-line"><b>You send:</b> {confirmDeal.sentLine || "—"}</p>
             <p className="trade-confirm-line"><b>You get:</b> {confirmDeal.gotLine || "—"}</p>
+            {evaluation?.room_note ? <p className="trade-confirm-line"><b>Your room:</b> {evaluation.room_note}</p> : null}
             <div className="trade-confirm-actions">
               <button type="button" className="trade-hub-back-btn" onClick={() => confirmDeal.resolve(false)}>NOT YET</button>
               <button type="button" className="th-cta-btn" onClick={() => confirmDeal.resolve(true)}>CONFIRM TRADE</button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {waiveResult && (
-        <div className="trade-ctx-overlay" onClick={() => setWaiveResult(null)}>
-          <div className="trade-ctx-menu trade-ntc-waive-result" onClick={(e) => e.stopPropagation()}>
-            <div className="trade-ctx-head">
-              <div>
-                <strong>{waiveResult.accepted ? "NTC WAIVED" : "WAIVER DECLINED"}</strong>
-                <span>{waiveResult.playerName}</span>
-              </div>
-            </div>
-            <div className={waiveResult.accepted ? "trade-ctx-block trade-ctx-waive-ok" : "trade-ctx-block"}>
-              {waiveResult.reason || (waiveResult.accepted ? "Player agreed to waive." : "Player refused to waive.")}
-            </div>
-            {waiveResult.accepted ? (
-              <p className="trade-ntc-waive-note">You can add them to the package. Trade value is slightly reduced.</p>
-            ) : (
-              <p className="trade-ntc-waive-note">They stay untradeable to this destination unless the situation changes.</p>
-            )}
-            <div className="trade-ctx-actions">
-              {waiveResult.accepted && selectedAsset?.ntcWaived && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    handleQuickAdd(selectedAssetSide === "left" ? "left" : "right", selectedAssetTeamId, selectedAsset);
-                    setWaiveResult(null);
-                    setSelectedAsset(null);
-                  }}
-                >
-                  Add to Package
-                </button>
-              )}
-              <button type="button" className="ghost" onClick={() => setWaiveResult(null)}>Close</button>
             </div>
           </div>
         </div>
@@ -10150,7 +10398,7 @@ export default function TradeHub() {
         <div className="trade-hub-ret-overlay" onClick={() => setRetMenu(null)}>
           <div className="trade-hub-ret-menu" onClick={(e) => e.stopPropagation()}>
             <div className="trade-hub-ret-title">RETAINED SALARY</div>
-            {[0, 25, 50].map((pct) => (
+            {retentionChoices(userTeam?.capDetail?.retention_max_pct).map((pct) => (
               <button
                 key={pct}
                 type="button"
@@ -10185,8 +10433,8 @@ export default function TradeHub() {
                   <em>What would unblock:</em> {decisionToast.unblockHint}
                 </p>
               ) : null}
-              {decisionToast.valueGap != null && Number.isFinite(Number(decisionToast.valueGap)) ? (
-                <p className="trade-decision-gap">Value gap · {Number(decisionToast.valueGap).toFixed(1)}</p>
+              {decisionToast.valueGap != null && deskValues.partnerGive > deskValues.userGive ? (
+                <p className="trade-decision-gap">You offer {formatDeskValue(deskValues.userGive)} · You ask for {formatDeskValue(deskValues.partnerGive)}</p>
               ) : null}
               {safeArray(decisionToast.reasons).length > 1 ? (
                 <ul className="trade-decision-reasons">

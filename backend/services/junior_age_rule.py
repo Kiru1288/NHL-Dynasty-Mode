@@ -27,7 +27,10 @@ _swallowed_log = _logging_swallow.getLogger(__name__)
 
 MAX_AGE_DEC31 = 20
 MAX_OVERAGERS = 3
-AHL_FULL = 27
+# The AHL is the first stop after junior. It stays open for drafted prospects
+# past a normal 23-man lineup; only a packed affiliate pushes a lesser player to the ECHL.
+AHL_ROOMY = 28
+AHL_FULL = 36
 ECHL_TARGET = 21
 
 
@@ -122,8 +125,57 @@ def _sign_minor(p: Any, team: Any, league: Any, sy: int, level: str, years: int 
         return False
 
 
-def _farm_level(team: Any) -> str:
-    return "ahl" if len(list(getattr(team, "ahl_roster", None) or [])) < AHL_FULL else "echl"
+def _age(p: Any) -> int:
+    try:
+        return int(getattr(getattr(p, "identity", None), "age", 0) or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _living(team: Any, attr: str) -> List[Any]:
+    return [p for p in list(getattr(team, attr, None) or []) if not getattr(p, "retired", False)]
+
+
+def _demote_to_echl(team: Any, player: Any) -> None:
+    """A lesser AHLer steps down so a prospect can play in the AHL."""
+    ahl = list(getattr(team, "ahl_roster", None) or [])
+    if player in ahl:
+        ahl.remove(player)
+        team.ahl_roster = ahl
+    echl = list(getattr(team, "echl_roster", None) or [])
+    if player not in echl:
+        echl.append(player)
+        team.echl_roster = echl
+    try:
+        player.in_minors = True
+        player.roster_location = "echl"
+        player.current_league_id = "ECHL"
+        player.development_path = "ECHL"
+    except Exception:
+        pass
+
+
+def _farm_level(team: Any, player: Any) -> str:
+    """Drafted and signed prospects report to the AHL. The ECHL gets the overflow."""
+    ovr, pot = _ovr(player), _pot(player)
+    ahl = _living(team, "ahl_roster")
+    prospect = bool(getattr(player, "drafted", False)) or pot >= 68.0 or ovr >= 64.0
+    if prospect and len(ahl) >= AHL_ROOMY:
+        spare = sorted(
+            (
+                q for q in ahl
+                if q is not player and _age(q) >= 25 and _pot(q) < 74.0 and _ovr(q) + 3.0 <= max(ovr, 62.0)
+            ),
+            key=lambda q: (_ovr(q), -_age(q)),
+        )
+        if spare:
+            _demote_to_echl(team, spare[0])
+            ahl = _living(team, "ahl_roster")
+    if len(ahl) >= AHL_FULL and not (pot >= 78.0 or ovr >= 72.0):
+        return "echl"
+    if not prospect and len(ahl) >= AHL_ROOMY:
+        return "echl"
+    return "ahl"
 
 
 def _pick_org_for(league: Any, level: str, rng: random.Random) -> Optional[Any]:
@@ -148,7 +200,7 @@ def _route(session: Any, p: Any, owner: Optional[Any], sy: int, rng: random.Rand
         tid = str(getattr(owner, "team_id", "") or "")
         yours = tid == user_tid
         if _signed_nhl(p):
-            lvl = _farm_level(owner)
+            lvl = _farm_level(owner, p)
             moved = _sign_minor_level_keep_contract(p, owner, lvl)
             row["dest"] = f"{'AHL' if lvl == 'ahl' else 'ECHL'} (NHL contract)"
         elif not yours and pot >= 72.0:
@@ -159,7 +211,7 @@ def _route(session: Any, p: Any, owner: Optional[Any], sy: int, rng: random.Rand
                 ok = bool((assign_elc_contract(p, owner, league, sy) or {}).get("ok"))
             except Exception:
                 ok = False
-            lvl = _farm_level(owner)
+            lvl = _farm_level(owner, p)
             if ok:
                 _sign_minor_level_keep_contract(p, owner, lvl)
                 row["dest"] = "Signed ELC, assigned to the farm"
@@ -167,7 +219,7 @@ def _route(session: Any, p: Any, owner: Optional[Any], sy: int, rng: random.Rand
                 _sign_minor(p, owner, league, sy, lvl)
                 row["dest"] = f"{lvl.upper()} contract"
         else:
-            lvl = _farm_level(owner)
+            lvl = _farm_level(owner, p)
             _sign_minor(p, owner, league, sy, lvl, years=2 if pot >= 70 else 1)
             row["dest"] = f"{lvl.upper()} contract with the affiliate"
         row["team"] = str(getattr(owner, "name", "") or tid)
@@ -175,20 +227,27 @@ def _route(session: Any, p: Any, owner: Optional[Any], sy: int, rng: random.Rand
         return "org"
 
     # undrafted
-    if o >= 66.0 or pot >= 76.0:
+    if o >= 62.0 or pot >= 72.0:
         team = _pick_org_for(league, "ahl", rng) or _pick_org_for(league, "echl", rng)
-        if team is not None and _sign_minor(p, team, league, sy, "ahl" if o >= 66.0 else "echl", years=2):
-            row["dest"] = f"{'AHL' if o >= 66.0 else 'ECHL'} · {getattr(team, 'name', '')}"
+        if team is not None and _sign_minor(p, team, league, sy, "ahl", years=2):
+            row["dest"] = f"AHL · {getattr(team, 'name', '')}"
             report["undrafted"].append(row)
             return "pro"
     if o >= 56.0:
-        if rng.random() < 0.55:
+        # A real prospect of this tier still gets an AHL look. The rest fill the ECHL.
+        if pot >= 64.0 or rng.random() < 0.45:
+            team = _pick_org_for(league, "ahl", rng)
+            if team is not None and _sign_minor(p, team, league, sy, "ahl", years=1):
+                row["dest"] = f"AHL · {getattr(team, 'name', '')}"
+                report["undrafted"].append(row)
+                return "pro"
+        if rng.random() < 0.70:
             team = _pick_org_for(league, "echl", rng)
             if team is not None and _sign_minor(p, team, league, sy, "echl"):
                 row["dest"] = f"ECHL · {getattr(team, 'name', '')}"
                 report["undrafted"].append(row)
                 return "echl"
-        if rng.random() < 0.6 and league is not None:
+        if rng.random() < 0.45 and league is not None:
             pool = list(getattr(league, "overseas_free_agents", None) or [])
             pool.append(p)
             league.overseas_free_agents = pool
@@ -203,6 +262,26 @@ def _route(session: Any, p: Any, owner: Optional[Any], sy: int, rng: random.Rand
             row["dest"] = "Europe"
             report["undrafted"].append(row)
             return "europe"
+        # Remaining aged-out juniors land on the open Wire as AHL/ECHL depth instead of retiring.
+        if league is not None:
+            pool = list(getattr(league, "free_agents", None) or [])
+            if p not in pool:
+                pool.append(p)
+            league.free_agents = pool
+            try:
+                p.context.current_team_id = "UFA"
+                p.retired = False
+                meta = dict(getattr(p, "_franchise_assignment", None) or {})
+                meta.update({"overseas": False, "level": "ufa", "fa_origin": "junior_aged_out", "club": "Unsigned"})
+                p._franchise_assignment = meta
+                p._fa_wire_tags = {"origin": "junior_aged_out", "preferred_deals": ["ahl", "echl"]}
+                p.ufa_exclusive = False
+                p.current_league_id = "FA"
+            except Exception:
+                pass
+            row["dest"] = "Free agent (AHL / ECHL market)"
+            report["undrafted"].append(row)
+            return "fa"
     try:
         p.retired = True
         p.retirement_reason = "aged_out_of_junior"
@@ -250,6 +329,10 @@ def enforce_chl_age_rule(session: Any, *, force: bool = False) -> Dict[str, Any]
     rng = _rng("chl-age", getattr(session, "session_id", ""), sy)
     owners = _owner_index(league)
     report: Dict[str, List[Dict[str, Any]]] = {"yours": [], "cpu": [], "undrafted": [], "done": []}
+    on_pro_roster = {
+        id(p) for t in list(getattr(league, "teams", None) or [])
+        for attr in ("roster", "ahl_roster", "echl_roster") for p in list(getattr(t, attr, None) or [])
+    }
     moved = 0
     for blk in list(getattr(league, "development_leagues", None) or []):
         if not _is_chl(blk.get("league_code")):
@@ -266,6 +349,10 @@ def enforce_chl_age_rule(session: Any, *, force: bool = False) -> Dict[str, Any]
             keep = [p for p in players if p not in leaving]
             tm["players"] = keep
             for p in leaving:
+                # He already made a pro club: he only comes off the junior list. Routing him
+                # pulled players out of the NHL lineup (the GM's saved lines included).
+                if id(p) in on_pro_roster:
+                    continue
                 _route(session, p, owners.get(id(p)), sy, rng, report)
                 moved += 1
     session.chl_age_report = {"season": sy, **{k: v[:80] for k, v in report.items()}, "moved": moved}

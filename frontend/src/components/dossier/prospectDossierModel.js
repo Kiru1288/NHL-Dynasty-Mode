@@ -285,7 +285,9 @@ function buildPeak(player, profile, ovr) {
   return { value, low, high, exact, hidden: false };
 }
 
-function riskLevel(volatility, filePct, peak) {
+function riskLevel(volatility, filePct, peak, odds) {
+  // It sits under his NHL odds, so it has to agree with them once you know him.
+  if (odds != null && filePct >= 36) return odds >= 80 ? "Low" : odds >= 50 ? "Medium" : "High";
   const vol = String(volatility || "").toLowerCase();
   const spread = !peak?.hidden && peak?.low != null && peak?.high != null ? peak.high - peak.low : 0;
   const wide = spread >= 8;
@@ -890,7 +892,7 @@ function buildFindings({ skills, character, intel, peak, identity, display }) {
   const trConf = intel?.confidence?.translation?.level || null;
   if (tr?.context_band && tr.observed?.gp) {
     const line = tr.nhle != null
-      ? `${tr.nhle} NHLe pts/82 · ${tr.observed.gp} GP`
+      ? `${tr.nhle} NHLe pts/84 · ${tr.observed.gp} GP`
       : `${tr.observed.save_pct != null ? String(tr.observed.save_pct).replace(/^0/, "") : "—"} SV% · ${tr.observed.gp} GP`;
     const f = {
       key: "translation",
@@ -1121,7 +1123,7 @@ export function buildProspectDossierModel(player, profile, options = {}) {
     tierOf,
     role,
     rank,
-    risk: riskLevel(volatility, pct, peak),
+    risk: riskLevel(volatility, pct, peak, odds),
     strengths: notes.strengths,
     concerns: notes.concerns,
     character,

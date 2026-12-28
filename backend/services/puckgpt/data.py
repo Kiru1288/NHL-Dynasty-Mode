@@ -141,9 +141,11 @@ class LiveView:
         self.world = self._world()
 
     def _world(self) -> World:
+        from services.sweater_numbers import shown_number
+
         people = []
         for pid, p in self.players.items():
-            num = getattr(p, "sweater_number", None)
+            num = shown_number(p)
             people.append(Person(pid, p_name(p), self.where[pid][0], p_pos(p), int(num) if str(num or "").isdigit() else None, "", ""))
         return World(people=people, teams=self.team_meta, user_team_id=self.user_tid).index()
 

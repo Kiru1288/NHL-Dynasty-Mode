@@ -1,4 +1,4 @@
-import React, { useLayoutEffect, useMemo, useRef, useState } from "react";
+import React, { useMemo, useState } from "react";
 import { useGameUI } from "../../game/GameUIContext";
 import { SCREENS } from "../../game/constants";
 import { getTeamLogoSrc } from "../../utils/teamLogos";
@@ -452,22 +452,6 @@ function seasonLabel(franchiseState) {
   return y ? `${y}–${String(Number(y) + 1).slice(-2)} offseason` : "Offseason";
 }
 
-/** How many fixed-height rows fit in a box, re-measured on resize (the screen never scrolls). */
-function useFitCount(rowPx) {
-  const ref = useRef(null);
-  const [n, setN] = useState(8);
-  useLayoutEffect(() => {
-    const el = ref.current;
-    if (!el || typeof ResizeObserver === "undefined") return undefined;
-    const measure = () => setN(Math.max(1, Math.floor(el.clientHeight / rowPx)));
-    measure();
-    const ro = new ResizeObserver(measure);
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, [rowPx]);
-  return [ref, n];
-}
-
 export default function ProspectDevelopmentMenu({
   franchiseState = {},
   eventData = {},
@@ -523,17 +507,6 @@ export default function ProspectDevelopmentMenu({
   }, [rows, scoped, selectedId]);
 
   const handleSelect = (p) => setSelectedId(p.id);
-  const [rowsRef, perPage] = useFitCount(76);
-  const [pageRaw, setPage] = useState(0);
-  const pageCount = Math.max(1, Math.ceil(rows.length / perPage));
-  const page = Math.min(pageRaw, pageCount - 1);
-  const pageRows = rows.slice(page * perPage, page * perPage + perPage);
-  const filterKey = `${view}|${group}|${pos}|${sort.id}|${sort.dir}`;
-  const lastKey = useRef(filterKey);
-  if (lastKey.current !== filterKey) {
-    lastKey.current = filterKey;
-    if (pageRaw !== 0) setPage(0);
-  }
   const handleBack = () => {
     if (onBack) {
       onBack();
@@ -550,21 +523,6 @@ export default function ProspectDevelopmentMenu({
 
   return (
     <div className="dev2-root">
-      <nav className="dev2-rail" aria-label="Franchise navigation">
-        <button type="button" className="dev2-railitem" onClick={() => navigate(SCREENS.HUB)}>
-          <span aria-hidden>▦</span>Office
-        </button>
-        <button type="button" className="dev2-railitem" onClick={() => navigate(SCREENS.CALENDAR)}>
-          <span aria-hidden>◫</span>Calendar
-        </button>
-        <span className="dev2-railitem is-active" aria-current="page">
-          <span aria-hidden>▲</span>Development
-        </span>
-        <button type="button" className="dev2-railitem" onClick={() => navigate(SCREENS.ROSTER)}>
-          <span aria-hidden>◉</span>Roster
-        </button>
-      </nav>
-
       <main className="dev2-main">
         <header className="dev2-top">
           <div className="dev2-brand">
@@ -574,8 +532,7 @@ export default function ProspectDevelopmentMenu({
             <div>
               <div className="dev2-heading" role="heading" aria-level={1}>Player development</div>
               <div className="dev2-sub">
-                {seasonLabel(franchiseState)} · year-end growth review
-                {!empty ? ` · ${summary.improved} improved, ${summary.regressed} regressed across ${summary.total} in the organization` : ""}
+                {!empty ? `${summary.improved} of your ${summary.total} players got better, ${summary.regressed} got worse` : seasonLabel(franchiseState)}
               </div>
             </div>
           </div>
@@ -686,9 +643,9 @@ export default function ProspectDevelopmentMenu({
                   )}
                 </div>
 
-                <div className="dev2-rows" ref={rowsRef}>
+                <div className="dev2-rows">
                   {rows.length ? (
-                    pageRows.map((p) => (
+                    rows.map((p) => (
                       <PlayerRow
                         key={p.id}
                         player={p}
@@ -702,22 +659,6 @@ export default function ProspectDevelopmentMenu({
                     <p className="dev2-quiet dev2-pad">No players match these filters.</p>
                   )}
                 </div>
-                {pageCount > 1 ? (
-                  <div className="dev2-pager" role="group" aria-label="Pages">
-                    <span>
-                      {page * perPage + 1}–{Math.min(rows.length, (page + 1) * perPage)} of {rows.length} players
-                    </span>
-                    <button type="button" className="dev2-pager-step" disabled={page <= 0} onClick={() => setPage(page - 1)} aria-label="Previous page">
-                      ‹
-                    </button>
-                    <span>
-                      Page <b>{page + 1}</b> of {pageCount}
-                    </span>
-                    <button type="button" className="dev2-pager-step" disabled={page >= pageCount - 1} onClick={() => setPage(page + 1)} aria-label="Next page">
-                      ›
-                    </button>
-                  </div>
-                ) : null}
               </div>
 
               <DetailView player={selected} fallbackTeam={fallbackTeam} franchiseLabel={franchiseLabel} />

@@ -224,6 +224,7 @@ def ensure_trade_stability_state(session: Any) -> Dict[str, Any]:
 @dataclass
 class PlayerConcernSnapshot:
     role_satisfaction: float = 50.0
+    special_teams_pressure: float = 0.0
     deploy_gp: int = 0
     gm_trust: float = 50.0
     coach_trust: float = 50.0
@@ -724,17 +725,8 @@ def _expected_toi_from_deployment(
     elif ovr >= 86 and rank >= 4:
         base += 1.0
 
-    if deploy.pp_unit == 1:
-        base += 1.8
-    elif deploy.pp_unit == 2:
-        base += 0.9
-    elif deploy.pp_toi_min_pg >= 1.2:
-        base += min(1.5, deploy.pp_toi_min_pg * 0.45)
-
-    if deploy.pk_unit == 1:
-        base += 0.6
-    elif deploy.pk_toi_min_pg >= 0.8:
-        base += 0.4
+    # Special-teams minutes are already part of total TOI. Assigning a unit
+    # must not raise the threshold and make the same ice time less satisfying.
 
     return base
 
@@ -1151,16 +1143,74 @@ def _infer_media_stress(pst: Dict[str, Any], psych: Dict[str, Any], trade_exposu
     return _clamp(ms * 0.55 + float(trade_exposure) * 0.45, 0.0, 100.0)
 
 
+def team_rebuild_level(team: Any) -> float:
+    """0..1: how plainly this club is rebuilding. A rebuild label, or an opening-night
+    projection well under .500 (``expected_points`` from the season expectations)."""
+    window = str(getattr(team, "gm_window", "") or getattr(team, "window", "") or "").lower()
+    lvl = 1.0 if ("rebuild" in window or "tank" in window) else 0.0
+    try:
+        exp_pts = float(getattr(team, "expected_points", 0) or 0)
+    except (TypeError, ValueError):
+        exp_pts = 0.0
+    if exp_pts > 0:
+        # Opening-night projection (an average club projects ~92): 90 starts to read as
+        # a building year, 80 or less is an open rebuild.
+        lvl = max(lvl, _clamp((90.0 - exp_pts) / 10.0, 0.0, 1.0))
+    # A young core: the room knows the good years are ahead, not now.
+    try:
+        sk = [p for p in (getattr(team, "roster", None) or []) if not getattr(p, "retired", False) and _pos_code(p) != "G"]
+        core = sorted(sk, key=_player_ovr, reverse=True)[:9]
+        if len(core) >= 6:
+            ages = [int(getattr(getattr(p, "identity", None), "age", None) or getattr(p, "age", 27) or 27) for p in core]
+            avg_age = sum(ages) / len(ages)
+            if avg_age <= 26.0:
+                lvl = max(lvl, _clamp((26.5 - avg_age) / 2.0, 0.0, 0.8))
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
+    return lvl
+
+
+def rebuild_acceptance(player: Any, team: Any, *, character: float, age: int) -> float:
+    """0..0.95: how much of a losing season this player accepts because the club is
+    openly rebuilding. Kids who are getting the minutes expect it and buy in; a veteran in
+    his prime-to-late years wants to win now. Character and a long contract add patience."""
+    lvl = team_rebuild_level(team)
+    if lvl <= 0.0:
+        return 0.0
+    if age <= 22:
+        base = 0.88
+    elif age <= 25:
+        base = 0.74
+    elif age <= 29:
+        base = 0.50
+    elif age <= 32:
+        base = 0.30
+    else:
+        base = 0.16
+    base += _clamp((float(character) - 70.0) * 0.01, -0.15, 0.15)
+    contract = getattr(player, "contract", None)
+    try:
+        yrs = int(_get(contract, "years_remaining", 0) or _get(contract, "term", 0) or 0) if contract is not None else 0
+    except (TypeError, ValueError):
+        yrs = 0
+    if yrs >= 4:
+        base += 0.10  # he signed on for the long build
+    return round(_clamp(base, 0.0, 0.95) * lvl, 3)
+
+
 def _infer_organizational_direction(
     winning_sat: float,
     gm_trust: float,
     coach_trust: float,
     team: Any,
+    rebuild_acc: float = 0.0,
 ) -> float:
     window = str(getattr(team, "gm_window", "") or getattr(team, "window", "") or "").lower()
     score = winning_sat * 0.42 + gm_trust * 0.33 + coach_trust * 0.25
     if "rebuild" in window or "tank" in window or "declin" in window:
-        score -= 10.0
+        # Players who buy into the plan see a direction, not a problem.
+        score -= 10.0 * (1.0 - rebuild_acc)
+        score += 8.0 * rebuild_acc
     elif "contend" in window or "win" in window:
         score += 5.0
     return _clamp(score, 0.0, 100.0)
@@ -1177,6 +1227,7 @@ def gather_player_concerns(session: Any, player: Any, team: Any) -> PlayerConcer
     gm_rel = get_agent_gm_relationship(session, str(agent.get("id") or ""))
 
     role = _to_0_100(psych.get("role_satisfaction", 0.5) * 100.0 if psych.get("role_satisfaction", 0.5) <= 1.5 else psych.get("role_satisfaction", 50))
+    from .special_teams_roles import pressure
     deployment_role = infer_role_satisfaction_from_deployment(player, team, session, deploy=deploy)
     if deployment_role is not None:
         role = deployment_role
@@ -1213,6 +1264,16 @@ def gather_player_concerns(session: Any, player: Any, team: Any) -> PlayerConcer
     age = int(getattr(getattr(player, "identity", None), "age", None) or getattr(player, "age", 27) or 27)
     ovr = _player_ovr(player)
 
+    # Losing on a rebuild everyone signed up for is not the same grievance as losing on a
+    # club that promised to win. Accepted losing is pulled back toward neutral.
+    rebuild_acc = rebuild_acceptance(player, team, character=character, age=age)
+    try:
+        setattr(player, "_rebuild_acceptance", rebuild_acc)
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
+    if rebuild_acc > 0 and winning_sat < 62.0:
+        winning_sat = winning_sat + rebuild_acc * (62.0 - winning_sat)
+
     contract = getattr(player, "contract", None)
     has_ntc = False
     contract_sat = _infer_contract_satisfaction(player, contract, ovr)
@@ -1248,7 +1309,7 @@ def gather_player_concerns(session: Any, player: Any, team: Any) -> PlayerConcer
     family_sat = _infer_family_satisfaction(pst, psych)
     relocation = _infer_relocation_strain(pst)
     media_stress = _infer_media_stress(pst, psych, trade_exposure)
-    org_direction = _infer_organizational_direction(winning_sat, gm_trust, coach_trust, team)
+    org_direction = _infer_organizational_direction(winning_sat, gm_trust, coach_trust, team, rebuild_acc)
     broken_promises = float(int(pst.get("broken_promises") or 0) * 18.0)
     if bool(pst.get("captaincy_stripped")):
         broken_promises = min(100.0, broken_promises + 12.0)
@@ -1297,6 +1358,7 @@ def gather_player_concerns(session: Any, player: Any, team: Any) -> PlayerConcer
 
     snap = PlayerConcernSnapshot(
         role_satisfaction=role,
+        special_teams_pressure=pressure(session, getattr(player, "id", "")),
         deploy_gp=int(getattr(deploy, "gp", 0) or 0),
         gm_trust=gm_trust,
         coach_trust=coach_trust,
@@ -1384,7 +1446,7 @@ def _role_pressure(snap: PlayerConcernSnapshot) -> float:
         dissat *= 1.12
     elif snap.character >= 85:
         dissat *= 0.82
-    return dissat * sens * 0.22
+    return dissat * sens * 0.22 + snap.special_teams_pressure
 
 
 def _management_pressure(snap: PlayerConcernSnapshot) -> float:
@@ -1649,9 +1711,11 @@ def formal_demand_eligible(stability_row: Dict[str, Any]) -> bool:
     # because the power play dried up for a month.
     if character >= 85 and score > 14:
         return False
-    if age <= 23 and character >= 75 and score > 12:
+    # Young players are still proving themselves: only a genuinely low-character kid
+    # (under 55) goes to his agent. Mid-20s players need real character problems too.
+    if age <= 23 and character >= 55:
         return False
-    if age <= 23 and character >= 65 and score > 8:
+    if age <= 25 and character >= 65 and score > 8:
         return False
     level = stability_to_escalation_level(score)
     if level < 3:

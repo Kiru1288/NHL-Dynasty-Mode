@@ -1883,10 +1883,11 @@ def _run_league_retirements(
     return retired_list
 
 
-def _run_player_progression_pass(teams: List[Any], rng: random.Random, logger: Any = None) -> None:
+def _run_player_progression_pass(teams: List[Any], rng: random.Random, logger: Any = None, retire: bool = True) -> None:
     """
     Run progression pipeline for every roster player (development, potential, regression, role, retirement).
     Sets player.retired and player.retirement_reason when progression retirement check returns True.
+    ``retire=False``: nobody leaves here. Franchise mode has its own Retirements stage, with talks, honours and cap.
     """
     if _run_player_progression is None:
         return
@@ -1898,7 +1899,7 @@ def _run_player_progression_pass(teams: List[Any], rng: random.Random, logger: A
                 continue
             try:
                 _, retired = _run_player_progression(player, rng)
-                if retired:
+                if retired and retire:
                     player.retired = True
                     if not getattr(player, "retirement_reason", None):
                         try:

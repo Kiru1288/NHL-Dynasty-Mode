@@ -275,6 +275,85 @@ def test_player_meetings_catalog_and_ovr_explanation():
     assert "ask_ntc_waiver" not in ids
 
 
+def _situation_session(position="C", affiliate=False):
+    from types import SimpleNamespace
+
+    session = _Session()
+    player = _Player()
+    player.position = position
+    session.team_by_id["T1"] = SimpleNamespace(
+        team_id="T1", roster=[] if affiliate else [player], ahl_roster=[player] if affiliate else []
+    )
+    return session
+
+
+def test_game_situations_dialogue_and_eligibility(monkeypatch):
+    from app.sim_engine.franchise import meeting_conversation as conv, meeting_situations as situations
+    from app.sim_engine.franchise import storyline_engine as engine
+
+    monkeypatch.setattr(conv, "_roll_reaction", lambda *args: "receptive")
+    covered = set()
+    for pos, affiliate in (("C", False), ("G", False), ("D", False), ("LW", True), ("G", True)):
+        session = _situation_session(pos, affiliate)
+        ctx = engine._gm_build_context(session, "p_test_1")
+        rows = engine.get_available_gm_interactions(session, "p_test_1")
+        ids = {r["id"] for r in rows if r["category"] == "situations"}
+        assert ("situ_goalie_hook" in ids) == (pos == "G" and not affiliate)
+        assert ("situ_ahl_wait" in ids) == affiliate
+        assert ("situ_second_unit" in ids) == (pos != "G" and not affiliate)
+        assert ("situ_point" in ids) == (pos == "D")
+        assert ("situ_forward" in ids) == (pos in ("C", "LW"))
+        for iid in ids - covered:
+            scene = situations.SCENES[iid]
+            for answer in (scene.first, scene.second):
+                meeting = engine._gm_build_interaction(session, ctx, iid)
+                conv.dress_opening(session, ctx, meeting, "room", {})
+                assert [line["text"] for line in meeting["dialogue"][-2:]] == [scene.gm, scene.player]
+                choice = next(c for c in meeting["choices"] if c["id"] == answer.action)
+                conv.react(session, ctx, meeting, choice, "room", {})
+                assert meeting["dialogue"][-2]["speaker"] == "narration"
+                assert meeting["dialogue"][-1]["text"] == answer.reply
+                assert choice["detail"] and choice["detail"] != choice["say"]
+                assert meeting["dialogue"][-3]["text"] == answer.say
+                commit, push, back = meeting["choices"]
+                assert commit["outcome"] != push["outcome"]
+                meeting["conversation"]["tension"] = 100
+                final, verdict = conv.finalize(session, ctx, meeting, push)
+                assert verdict["walked_out"]
+                assert not {"promise", "gm_program", "gm_directive"}.intersection(final["outcome"])
+                assert not {"promise", "gm_program", "gm_directive"}.intersection(back["outcome"])
+        covered.update(ids)
+    assert len(covered) == len(situations.SCENES) == 20
+
+
+def test_situation_commit_or_back_out(monkeypatch):
+    from app.sim_engine.franchise import meeting_conversation as conv, storyline_engine as engine
+
+    monkeypatch.setattr(conv, "_roll_reaction", lambda *args: "receptive")
+    for iid, choice, finish in (
+        ("situ_last_minute", "habit_focus_defense", "lock"),
+        ("situ_wall", "program_skill_skating", "lock"),
+        ("situ_second_unit", "power_play_opportunity", "lock"),
+        ("situ_second_unit", "power_play_opportunity", "leave"),
+        ("situ_noise", "calm", "lock"),
+    ):
+        session = _situation_session()
+        meeting = engine.start_gm_player_meeting(session, "p_test_1", iid)["meeting"]
+        mid = meeting["id"]
+        first = engine.resolve_gm_player_meeting(session, mid, choice)
+        assert first["continued"] and not getattr(session, "universe_promises", [])
+        result = engine.resolve_gm_player_meeting(session, mid, choice + "__" + finish)
+        assert result["ok"] and mid not in session.gm_active_meetings
+        if choice.startswith("habit_"):
+            assert result["directive"]
+        if choice.startswith("program_"):
+            assert result["program"]
+        if choice.endswith("_opportunity"):
+            promises = [p for p in session.universe_promises if p["type"] == choice]
+            assert len(promises) == (1 if finish == "lock" else 0)
+        assert iid not in {r["id"] for r in engine.get_available_gm_interactions(session, "p_test_1")}
+
+
 def test_default_traits_get_diversified_and_custom_traits_stay():
     from app.sim_engine.engine import diversify_player_personality_and_psych, ensure_player_character_initialized
     from app.sim_engine.entities.player import PersonalityTraits

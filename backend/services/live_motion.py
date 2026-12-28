@@ -39,13 +39,13 @@ CREASE_R, MIN_SEP = 7.0, 5.0  # 5 ft: markers and name tags stay readable, bodie
 BENCH_DOOR = {"home": (-12.0, 39.0), "away": (12.0, 39.0)}
 BOX_SEAT = {"home": (-7.0, -42.0), "away": (7.0, -42.0)}
 BOX_DOOR = {"home": (-7.0, -39.0), "away": (7.0, -39.0)}
-ANCHOR_TYPES = frozenset({"attempt", "goal", "penalty", "period_start", "period_end", "shootout_attempt", "final"})
+ANCHOR_TYPES = frozenset({"attempt", "goal", "penalty", "period_start", "period_end", "shootout_attempt", "penalty_shot", "final"})
 DEAD_KINDS = frozenset({"dead", "faceoff"})
 TERMINAL_PT = 10.0
 
 
 A_BRAKE = 22.0  # hard stops decelerate faster than skaters accelerate ("snow spray")
-SHOT_V = {"slap": 110.0, "one_timer": 105.0, "snap": 95.0, "wrist": 85.0, "backhand": 70.0, "tip": 75.0, "wraparound": 38.0,
+SHOT_V = {"slap": 120.0, "one_timer": 104.0, "snap": 108.0, "wrist": 98.0, "backhand": 52.0, "tip": 75.0, "wraparound": 38.0,
           "deke": 60.0}
 SHOT_LIFT = {"slap": 1.2, "one_timer": 1.0, "snap": 1.4, "wrist": 1.8, "backhand": 2.0, "tip": 0.8, "wraparound": 0.3, "deke": 1.5}
 
@@ -239,10 +239,13 @@ class MotionV2:
         return self.loop.clock_at(max(0.0, gc - 1e-6))[0]
 
     def _so_gc(self) -> Optional[float]:
-        for r in self._anchors:
-            if r.get("type") == "period_start" and int(r.get("period") or 0) == 5:
-                return float(r["t"])
-        return None
+        # asked for every coordinate of every skater: look the anchors up once per anchor list
+        hit = self.__dict__.get("_so_hit")
+        if hit is not None and hit[0] is self._anchors and hit[1] == len(self._anchors):
+            return hit[2]
+        t = next((float(r["t"]) for r in self._anchors if r.get("type") == "period_start" and int(r.get("period") or 0) == 5), None)
+        self._so_hit = (self._anchors, len(self._anchors), t)
+        return t
 
     def dir(self, side: str, gc: float, period: Optional[int] = None) -> float:
         p = period if period is not None else self._period(gc)
@@ -302,6 +305,7 @@ class MotionV2:
                         # change during the whistle (the clock is stopped at the call), not on the ice after the draw
                         sw = min(sw, float(r["t"]) - 0.01)
                         break
+                sw = self._order_switch(gc, sw, tn)
                 if gc >= sw:
                     use = nxt
             a = use.get("att") or {}
@@ -310,44 +314,16 @@ class MotionV2:
                 out[s] = list(a.get("atk_ids") or [])
                 out[opp(s)] = list(a.get("def_ids") or [])
         lines = self.loop.lines
-        # Long stretch with no attempt: the engine only tells us who was out at each attempt, so without this one
-        # unit would play the whole gap (5-6 minute shifts). Rotate the other lines through the middle of the gap;
-        # the units at both attempts are still exactly the engine's.
-        if prev is not None and nxt is not None and self.live_mode:
-            tp, tn = float(prev["t"]), float(nxt["t"])
-            # only while a penalty is actually being served (special-teams units come from the engine); the
-            # even-strength stretch either side of it rotates like any other
-            pen_gap = self.loop._cap is not None and any(pen["start"] - 2.0 <= gc < pen["start"] + pen["dur"] + 2.0 for pen in self.loop._cap.penalties)
+        # The engine only says who was out at each attempt. Between two attempts the shift plan decides who changes and
+        # when, so nobody plays a two-minute shift just because no shot came; the engine's units are still on for each one.
+        if self.live_mode and use is not None:
             for side in SIDES:
-                if pen_gap or gc >= 3600.0 or tn - tp < 45.0 or not (tp + 8.0 <= gc <= tn - 20.0):   # at least a 15 s shift for the fresh unit
+                if self._live_orders("next_line", gc) or self._live_orders("rest", gc):
                     break
-                # how long has this unit been out? walk back through earlier attempts that list the same players
-                unit = set(out[side])
-                t0 = tp
-                for r_ in reversed(self._atts[:i_prev]):
-                    a2 = r_.get("att") or {}
-                    ids2 = set((a2.get("atk_ids") if a2.get("side") == side else a2.get("def_ids")) or [])
-                    if len(unit & ids2) >= 3 and tp - float(r_["t"]) < 200.0:
-                        t0 = float(r_["t"])
-                    else:
-                        break
-                long_gap = tn - tp > 75.0 and gc >= tp + 42.0
-                tired = (gc - t0) > 55.0
-                if not (long_gap or tired):
-                    continue
-                k_ = int((gc - (tp + 8.0)) // 42.0)          # a fresh unit every ~42 s off the change
-                if True:
-                    ln = lines[side]
-                    Fl = [list(g) for g in (ln.get("F") or []) if g]
-                    Dl = [list(g) for g in (ln.get("D") or []) if g]
-                    if len(Fl) < 2 or len(Dl) < 2 or len(out[side]) != 5:
-                        continue
-                    cur_ = set(out[side])
-                    fi = next((i for i, g in enumerate(Fl) if cur_ & set(g)), 0)
-                    di = next((i for i, g in enumerate(Dl) if cur_ & set(g)), 0)
-                    nF = Fl[(fi + 1 + k_) % min(len(Fl), 4)]
-                    nD = Dl[(di + 1 + k_) % min(len(Dl), 3)]
-                    out[side] = (nF + nD)[:5]
+                f_, d_ = self._shift_at(side, "F", gc), self._shift_at(side, "D", gc)
+                if f_ and d_:
+                    out[side] = list(f_) + list(d_)
+        self._order_units(gc, out, lines)
         for side in SIDES:
             if not out[side]:
                 ln = lines[side]
@@ -356,12 +332,16 @@ class MotionV2:
         boxed = set()
         if gc >= 3600.0 and not self.loop.lg.is_playoff and (self.loop._result or {}).get("overtime"):
             need = {"home": 3, "away": 3}
+            sh = self._ot_short(gc)
+            if sh in SIDES:
+                need[opp(sh)] = 4
         elif self.loop._cap is not None:
             for pen in self.loop._cap.penalties:
                 if pen["start"] <= gc < pen["start"] + pen["dur"]:
                     need[pen["side"]] = max(3, need[pen["side"]] - 1)
-                    if pen.get("player_id") and not self._pen_conflict(pen):
-                        boxed.add(pen["player_id"])
+            for pen in self.loop._cap.in_box():
+                if pen["start"] <= gc < pen["start"] + pen["dur"] and pen.get("player_id") and not self._pen_conflict(pen):
+                    boxed.add(pen["player_id"])
         for side in SIDES:
             ids = [p for p in out[side] if p not in boxed]
             pool = [p for grp in (lines[side].get("F") or []) + (lines[side].get("D") or []) for p in grp]
@@ -378,10 +358,84 @@ class MotionV2:
                 rest = [p for p in ids if p != keep]
                 ids.remove(fw[-1] if len(fw) > 1 else rest[-1])
             out[side] = ids
+        if gc < 3600.0 and need["home"] != need["away"]:
+            self._second_unit(gc, out, need, boxed, prev, nxt)
+        self._right_men(gc, out, need, boxed, use)
         if len(self._lineup_cache) > 6000:
             self._lineup_cache.clear()
         self._lineup_cache[k] = out
         return out
+
+    def culprit(self, side: str, gc: float) -> Optional[Dict[str, Any]]:
+        """The penalty this side is about to take: the guilty man has to be out there to take it."""
+        if self.loop._cap is None:
+            return None
+        for pen in self.loop._cap.penalties + [{**f, "side": s, "player_id": f[k]} for f in self.loop._cap.fights for s, k in (("home", "player_id"), ("away", "rival_id"))]:
+            t = float(pen["start"])
+            if pen["side"] != side or not t - 14.0 <= gc < t or not pen.get("player_id") or int(gc // 1200) != int((t - 0.01) // 1200):
+                continue
+            pid = pen["player_id"]
+            if self.loop.book.side.get(pid) != side or self._book_pos(pid) == "G":
+                continue
+            last = max((float(r["t"]) for r in self._atts if float(r["t"]) < t - 1e-6), default=-9.0)
+            if gc > last + 0.3:
+                return pen
+        return None
+
+    def _second_unit(self, gc: float, out: Dict[str, List[str]], need: Dict[str, int], boxed: set, prev: Any, nxt: Any) -> None:
+        """A power play belongs to two units: about a minute each. The first one stays only when a shot the engine gave
+        it is coming up soon, or has just been taken."""
+        up = "home" if need["home"] > need["away"] else "away"
+        cap = self.loop._cap
+        run = [p for p in (cap.penalties if cap is not None else []) if p["side"] == opp(up) and p["start"] <= gc < p["start"] + p["dur"]]
+        if not run or len(out[up]) != 5:
+            return
+        t0, end = min(float(p["start"]) for p in run), max(float(p["start"]) + float(p["dur"]) for p in run)
+        turn = int((gc - t0) // 58.0) % 2
+        mine = lambda r: r is not None and (r.get("att") or {}).get("side") in SIDES  # noqa: E731
+        if not turn or end - gc < 8.0 or mine(prev) and gc - float(prev["t"]) < 1.5 and gc - t0 > 58.0 + 1.5:
+            return
+        if mine(nxt) and float(nxt["t"]) - gc < 27.0:
+            return
+        us = self.loop.special_units(up)
+        ids = [list(us.get(k) or []) for k in ("pp1", "pp2")]
+        if len(ids[0]) != 5 or len(ids[1]) != 5:
+            return
+        now = set(out[up])
+        two = max(ids, key=lambda u: len(set(u) - now))      # whoever has been sitting
+        if len(set(two) - now) >= 3 and not boxed & set(two):
+            out[up] = list(two)
+
+    def _right_men(self, gc: float, out: Dict[str, List[str]], need: Dict[str, int], boxed: set, use: Any) -> None:
+        """Who is out there for a penalty: the man who takes it, and two forwards with two defencemen to kill it."""
+        att = (use or {}).get("att") or {}
+        busy = {att.get("shooter_id"), att.get("blocker_id"), *(att.get("assist_ids") or [])}
+        D = lambda p: self._book_pos(p) == "D"  # noqa: E731
+        for side in SIDES:
+            ids = out[side]
+            short = need[side] < need[opp(side)]
+            nd = sum(1 for p in ids if D(p))
+            if gc < 3600.0 and (short and len(ids) in (3, 4) and nd != 2 or len(ids) == 5 and nd > 2):
+                lines = self.loop.lines[side]
+                pool = [p for grp in (lines.get("F" if nd > 2 else "D") or []) for p in grp if p not in ids and p not in boxed]
+                sk = getattr(self, "skills", None)
+                if sk is not None and short:
+                    pool.sort(key=lambda p: -(sk.get(p).get("dfr", 0.5) + 0.6 * sk.get(p).get("stk", 0.5)))
+                    k = int(gc // 45.0) % 2 * 2 if len(pool) >= 4 else 0
+                    pool = pool[k:] + pool[:k]
+                ids = list(ids)
+                for p in [p for p in reversed(ids) if D(p) == (nd > 2) and p not in busy][: abs(nd - 2)]:
+                    if pool:
+                        ids[ids.index(p)] = pool.pop(0)
+                out[side] = ids
+            pen = self.culprit(side, gc)
+            if pen is not None and pen["player_id"] not in ids and pen["player_id"] not in boxed:
+                q = pen["player_id"]
+                same = [p for p in ids if D(p) == D(q)] or ids
+                if same:
+                    ids = list(ids)
+                    ids[ids.index(same[-1])] = q
+                    out[side] = ids
 
     def _goalie_wanted(self, side: str, gc: float, seg: Optional[Dict[str, Any]]) -> Optional[str]:
         if seg is not None and seg.get("delayed") == side:
@@ -1015,7 +1069,175 @@ class MotionV2:
             return segs, {"g": g, "puck": tgt, "side": None, "car": None}
         return [], state
 
+    # ── coach orders the picture has to follow
+    def _live_orders(self, kind: str, gc: float) -> List[Dict[str, Any]]:
+        return [e for e in getattr(self.loop, "_effects", None) or [] if e.get("kind") == kind and float(e.get("t0", -1.0)) <= gc and (
+            kind == "next_line" and self._order_held(e, gc) or gc < float(e.get("t1", -1.0)))]
+
+    def _order_held(self, e: Dict[str, Any], gc: float) -> bool:
+        """The time is up, but the men change one by one and the line has not stood on the ice together yet: the call holds."""
+        met = self.__dict__.setdefault("_order_met", set())
+        side, L = e.get("side"), self.loop.lines.get(e.get("side")) or {}
+        want = {p for g in ("F", "D") if e.get(g) is not None and int(e[g]) < len(L.get(g) or []) for p in L[g][int(e[g])]}
+        if e.get("id") not in met and want <= set(self.onice.get(side) or ()):
+            met.add(e.get("id"))
+        if e.get("id") in met or e.get("replaced"):
+            return False
+        # A penalty stops the order's clock: the line is still owed when the teams are even again.
+        clock = self.__dict__.setdefault("_order_clock", {}).setdefault(e.get("id"), [gc, float(e.get("sp") or 0.0)])
+        if gc > clock[0]:
+            mp, dt = self._manpower(gc), gc - clock[0]
+            if mp["home"] != mp["away"] and dt < 30.0:
+                paid = min(dt, clock[1])                 # a penalty running when he called is in the order already
+                clock[1] -= paid
+                e["t1"] = float(e["t1"]) + dt - paid
+            clock[0] = gc
+        return gc < float(e.get("t1", -1.0)) + 60.0
+
+    def _order_switch(self, gc: float, sw: float, tn: float) -> float:
+        """An ordered line jumps on right away when the next shot is already its own."""
+        for e in self._live_orders("next_line", gc) + self._live_orders("rest", gc):
+            if tn < float(e["t1"]):
+                sw = min(sw, float(e["t0"]) + 0.5)
+        return sw
+
+    def _order_units(self, gc: float, out: Dict[str, List[str]], lines: Dict[str, Any]) -> None:
+        mp = self._manpower(gc)
+        if gc >= 3600.0 or mp["home"] != mp["away"]:
+            return
+        for kind in ("rest", "next_line"):
+            for e in self._live_orders(kind, gc):
+                side = e.get("side")
+                nt = self._next_att_t(gc)
+                if side not in SIDES or len(out[side]) != 5 or (nt is not None and (nt < float(e["t1"]) or gc >= float(e["t1"])) and any(p for p in out[side])
+                                                               and gc >= float(e["t0"]) + 0.5 and nt - gc < 20.0):
+                    continue
+                F, D = lines[side].get("F") or [], lines[side].get("D") or []
+                fi, di = (0, 0) if kind == "rest" else (e.get("F"), e.get("D"))
+                fw = [p for p in out[side] if self._book_pos(p) != "D"]
+                df = [p for p in out[side] if self._book_pos(p) == "D"]
+                if fi is not None and int(fi) < len(F) and len(F[int(fi)]) == 3:
+                    fw = list(F[int(fi)])
+                if di is not None and int(di) < len(D) and len(D[int(di)]) == 2:
+                    df = list(D[int(di)])
+                out[side] = fw + df
+
+    def _shift_at(self, side: str, grp: str, gc: float) -> Optional[Tuple[str, ...]]:
+        """The forward line or defence pair out at ``gc``, or None where the special-teams rules decide."""
+        plan = self._lineup_cache.get("plan")  # type: ignore[call-overload]
+        if plan is None:                       # thrown away with the cache whenever the timeline changes
+            plan = {(sd, g): self._plan_shifts(sd, g) for sd in SIDES for g in ("F", "D")}
+            self._lineup_cache["plan"] = plan  # type: ignore[index]
+        row = plan[(side, grp)]
+        i = bisect_right(row[0], gc) - 1
+        return row[1][i] if i >= 0 else None
+
+    def _plan_shifts(self, side: str, grp: str) -> Tuple[List[float], List[Optional[Tuple[str, ...]]]]:
+        """Shifts of about 45 s. A unit the engine names is on from before its first attempt to just after its last
+        one; the rest of the time goes to whoever is freshest, the top units a little more often."""
+        pens = self.loop._cap.penalties if self.loop._cap is not None else []
+        rows: List[Tuple[float, Optional[Tuple[str, ...]]]] = []
+        for r in self._atts:
+            t, at = float(r["t"]), r.get("att") or {}
+            ids = [p for p in ((at.get("atk_ids") if at.get("side") == side else at.get("def_ids")) or []) if (self._book_pos(p) == "D") == (grp == "D")]
+            n = (2 if grp == "F" else 1) if t >= 3600.0 else (3 if grp == "F" else 2)
+            short = any(p["start"] - 2.0 <= t < p["start"] + p["dur"] + 2.0 for p in pens)
+            rows.append((t, tuple(ids) if len(ids) == n and not short else None))
+        units = [tuple(g) for g in (self.loop.lines[side].get(grp) or []) if g]
+        ts: List[float] = []
+        us: List[Optional[Tuple[str, ...]]] = []
+        off = {i: -60.0 + 9.0 * i for i in range(len(units))}
+
+        def put(t: float, u: Optional[Tuple[str, ...]]) -> None:
+            if us and us[-1]:
+                for i, g in enumerate(units):
+                    if set(g) & set(us[-1]):
+                        off[i] = t
+            ts.append(t)
+            us.append(u)
+
+        def alike(x: Optional[Tuple[str, ...]], y: Optional[Tuple[str, ...]]) -> bool:
+            return bool(x and y) and len(set(x) & set(y)) >= max(1, len(x) - 1)
+
+        def fill(t0: float, t1: float, n: int, x: Any, y: Any) -> None:
+            k = max(1, round((t1 - t0) / 42.0))
+            for j in range(k):
+                t = t0 + (t1 - t0) * j / k
+                pool = [i for i in range(self._depth(side, t, min(len(units), 4 if grp == "F" else 3), 3 if grp == "F" else 2))
+                        if len(units[i]) >= n and not set(units[i][:n]) & (set(us[-1] or ()) | set((x or ()) if j == 0 else ()) | set((y or ()) if j == k - 1 else ()))]
+                if not pool:
+                    return
+                w = (1.15, 1.05, 0.95, 0.75) if grp == "F" else (1.1, 1.0, 0.85)
+                put(t, units[max(pool, key=lambda i: (t - off[i]) * w[min(i, len(w) - 1)])][:n])
+
+        def clamp(x: float, lo_: float, hi_: float) -> float:
+            return max(lo_, min(hi_, x))
+
+        c = 0.0                                        # when the unit out now came on
+        for j, (tn, b) in enumerate(rows):
+            if j == 0:
+                put(-1.0, b)
+                continue
+            tp, a = rows[j - 1]
+            if a is None or b is None or any(p["start"] - 2.0 <= tn and p["start"] + p["dur"] + 2.0 > tp for p in pens):
+                put(tp + 0.01, None)                   # special teams somewhere in between
+                put(tn - 0.01, b)
+                c = tn - 12.0
+                continue
+            last = tn                                  # the engine keeps b out until here
+            for t2, u2 in rows[j + 1:]:
+                if not alike(b, u2) or t2 - tn > 90.0:
+                    break
+                last = t2
+            brk = next((x for x in (1200.0, 2400.0, 3600.0) if tp < x <= tn), None)
+            lo, hi = tp + 1.5, max(tp + 1.5, tn - 12.0)
+            if brk is not None:                        # everybody is fresh after the intermission
+                if brk - c > 58.0 and brk - lo > 18.0:
+                    fill(clamp(c + 44.0, lo, brk - 16.0), brk, len(a), a, None)
+                if last - brk > 58.0 and hi - brk > 16.0:
+                    fill(brk, hi, len(b), None, b)
+                    put(hi, b)
+                    c = hi
+                else:
+                    put(brk - 0.01, b)
+                    c = brk
+                continue
+            if alike(a, b):
+                if last - c > 60.0 and hi - lo > 18.0:
+                    t0 = clamp(c + 40.0, lo, hi - 18.0)
+                    fill(t0, hi, len(b), a, b)
+                    put(hi, b)
+                    c = hi
+                elif a != b:
+                    put(hi, b)
+                continue
+            on = clamp(max(last - 42.0, min((c + last) / 2.0, tn - 12.0)), lo, hi)      # b comes on
+            leave = clamp(c + 44.0, lo, on)                                             # a goes off
+            if on - leave > 16.0:
+                fill(leave, on, len(b), a, b)
+            put(on, b)
+            c = on
+        return ts, us
+
+    def _depth(self, side: str, gc: float, full: int, short: int) -> int:
+        """How many lines (or pairs) the bench is rolling."""
+        if side == self.loop.lg.user_side and getattr(self.loop, "deploy_mode", "normal") == "short":
+            return max(1, min(full, short))
+        return max(1, full)
+
+    def _ot_short(self, gc: float) -> Optional[str]:
+        """The team a man down in overtime (they skate 4 on 3), read from the engine's own strength on the shots around now."""
+        if gc < 3600.0 or self.loop._cap is None:
+            return None
+        for pen in self.loop._cap.penalties:
+            if pen["start"] <= gc < pen["start"] + pen["dur"]:
+                return pen["side"]
+        return None
+
     def _manpower(self, gc: float) -> Dict[str, Any]:
+        if gc >= 3600.0 and self.loop._cap is not None and not self.loop.lg.is_playoff and (self.loop._result or {}).get("overtime"):
+            sh = self._ot_short(gc)
+            return {"home": 4 if sh == "away" else 3, "away": 4 if sh == "home" else 3, "short": sh}
         h = a = 5
         if self.loop._cap is not None:
             for pen in self.loop._cap.penalties:
@@ -1199,7 +1421,9 @@ class MotionV2:
             per = int(A.get("period") or 1)
             p0 = state["puck"]
             last = nxt is not None and nxt.get("type") == "final" and abs(float(nxt["t"]) - g) < 1e-6
-            if last:  # game over: everyone to the benches, no intermission
+            if nxt is not None and nxt.get("type") == "period_start" and int(nxt.get("period") or 0) == 5:   # straight into the shootout
+                segs.append(_dead(g, 7.0, p0, (0.0, 0.0), ph="stoppage", why=("period_end", {}), per=per, to_bench=True))
+            elif last:  # game over: everyone to the benches, no intermission
                 segs.append(_dead(g, 6.0, p0, p0, ph="stoppage", why=("final", {}), per=per, to_bench=True))
             else:
                 segs.append(_dead(g, 60.0, p0, (0.0, 0.0), ph="intermission", why=("period_end", {}), per=per, to_bench=True))
@@ -1218,13 +1442,18 @@ class MotionV2:
             segs.append(sh)
             segs.append(_dead(g, 2.0, net, net, k="dead", ph="shootout", so=r))
             return segs, {"g": g, "puck": net, "side": None, "car": None}
+        if typ == "penalty_shot":      # hauled down from behind: the whistle, and everybody clears the ice for the shooter
+            r = A.get("ps") or {}
+            wh = _dead(g, 8.0, state["puck"], (0.0, 0.0), ph="stoppage", why=("penalty_shot", {"player_id": r.get("shooter_id")}), reason="penalty_shot")
+            wh["ev"].append({"type": "stoppage", "meta": {"reason": "penalty_shot", "side": r.get("side"), "player_id": r.get("shooter_id"), "by_id": r.get("player_id")}})
+            return [wh], {"g": g, "puck": (0.0, 0.0), "side": None, "car": None}
         if typ == "penalty":
             pen = A.get("pen") or {}
             P = pen.get("side") if pen.get("side") in SIDES else "home"
             p0 = state["puck"]
             dot = self.ab(P, g, -ZONE_DOT_U, DOT_V if rng.random() < 0.5 else -DOT_V)
             wh = _dead(g, rng.uniform(12.0, 16.0), p0, dot, fo=dot, why=("penalty", {"player_id": pen.get("player_id")}), reason="penalty",
-                       to_box=pen.get("player_id"), box_side=P)
+                       to_box=pen.get("player_id"), box_side=P, rival_box=pen.get("rival_id"))
             segs.append(wh)
             fos, st = self._faceoff(g, dot, opp(P), rng, "penalty", offender=P)
             return segs + fos, st
@@ -1352,9 +1581,11 @@ class MotionV2:
             pass
         segs, st = self._aftermath(A, gB, B, rng, state)
         gend = float(st.get("g", gA))
+        if hasattr(self, "_min_gap"):
+            gB = self._min_gap(A, B, gend, gB, segs[-1] if segs else None)
         live = None
         if B is not None and gB > gend + 0.05 and not any(s.get("term") for s in segs):
-            if self.live_mode and B["type"] in ("attempt", "goal", "penalty", "period_end", "final"):
+            if self.live_mode and B["type"] in ("attempt", "goal", "penalty", "penalty_shot", "period_end", "final"):
                 if segs and segs[-1]["k"] == "loose" and segs[-1].get("ptype") == "rim":
                     px_ = float(segs[-1]["p1"][0])   # the rim carries on up the wall toward the point
                     st = dict(st)
@@ -1469,6 +1700,16 @@ class MotionV2:
                 s["p1"] = (s["p0"][0] + (s["p1"][0] - s["p0"][0]) * frac, s["p0"][1] + (s["p1"][1] - s["p0"][1]) * frac)
                 s["g1"] = s["g0"] + (head_pt - s["pt0"])
                 s["pt1"] = head_pt
+        note, self.loop.motion_note = getattr(self.loop, "motion_note", None), None
+        # a whistle that is already being shown keeps its own faceoff: a new plan starts after the draw, never in the middle
+        tail: List[Dict[str, Any]] = []
+        held = next((s for s in cur["segs"] if s["k"] == "live" and s["pt0"] > head_pt + 1e-9), None)
+        if segs and segs[-1]["k"] in DEAD_KINDS and (note or {}).get("kind") != "lost_challenge":
+            for s in cur["segs"]:
+                if s["pt0"] > head_pt + 1e-9:
+                    if s["k"] not in DEAD_KINDS and not s.get("draw"):
+                        break
+                    tail.append(s)
         cur["segs"] = segs
         self.plans = keep_plans
         self.flat = [s for pl in self.plans for s in pl["segs"]]
@@ -1478,6 +1719,9 @@ class MotionV2:
         for i, r in enumerate(self._anchors):
             if float(r["t"]) <= g_head + 1e-6:
                 ai = i
+        at = next((i for i, r in enumerate(self._anchors) if cur.get("A") and r.get("key") == cur["A"]), None)
+        if at is not None and at + 1 < len(self._anchors) and float(self._anchors[at + 1]["t"]) >= g_head - 1e-6:
+            ai = at                                   # two events at the same second (a foul and its penalty shot): neither is skipped
         B = self._next_anchor(ai)
         last = self.flat[-1] if self.flat else None
         state = {"g": g_head, "puck": last["p1"] if last else (0.0, 0.0),
@@ -1487,9 +1731,24 @@ class MotionV2:
         if B is not None and state["side"] is None:
             state["side"] = (B.get("att") or {}).get("side")
             state["car"] = self._role_pid(state["side"], g_head, "C") if state["side"] in SIDES else None
+        if (note or {}).get("kind") == "no_goal":     # the goal came off the board: a draw outside the line instead of at centre
+            dot = self.ab(note["side"], g_head, 20.0, DOT_V if rng.random() < 0.5 else -DOT_V)
+            fos, state = self._faceoff(g_head, dot, None, rng, "challenge")
+            tail = [_dead(g_head, 6.0, last["p1"] if last else dot, dot, fo=dot, ph="stoppage", reason="challenge")] + fos
+        elif tail and held is not None:
+            state = dict(held["state"])
         self.plans[-1]["end"] = state
         self.plans[-1]["ai"] = ai
-        if B is not None and self.live_mode and B["type"] in ("attempt", "goal", "penalty", "period_end", "final"):
+        if tail and self.live_mode:
+            g1 = max(s["g1"] for s in tail)
+            if B is not None and float(B["t"]) > g1 + 0.05 and B["type"] in ("attempt", "goal", "penalty", "penalty_shot", "period_end", "final"):
+                live = {"k": "live", "g0": g1, "g1": float(B["t"]), "B": B, "ph": "play", "state": dict(state), "side": state.get("side"),
+                        "car": None, "rcv": None, "fo": None, "why": None, "ev": [], "p0": state["puck"], "p1": state["puck"]}
+                self._commit_plan(ai, None, B, tail, live=live)
+            else:
+                self._commit_plan(ai, None, B, tail)
+            return
+        if B is not None and self.live_mode and B["type"] in ("attempt", "goal", "penalty", "penalty_shot", "period_end", "final"):
             live = {"k": "live", "g0": g_head, "g1": float(B["t"]), "B": B, "ph": "play", "state": dict(state), "side": state.get("side"),
                     "car": None, "rcv": None, "fo": None, "why": None, "ev": [], "p0": state["puck"], "p1": state["puck"]}
             self._commit_plan(ai, None, B, [], live=live)
@@ -1552,6 +1811,16 @@ class MotionV2:
             if typ in ("final", "period_end"):
                 p = self.pt_at(gc)
                 return round(p + (12.5 if self._goal_at(gc) else 0.0) + (0.5 if typ == "final" else 0.0), 2)
+            if typ in ("attempt", "goal") and raw.get("ps"):
+                self._ensure(gc)
+                for s in self.flat:
+                    if s.get("shot_dead") and s.get("so") is raw["ps"]:
+                        return round(s["pt0"], 2)
+            if typ in ("penalty", "penalty_shot"):        # the call belongs to the whistle, not to the faceoff that follows it
+                self._ensure(gc)
+                dead = [s["pt0"] for s in self.flat if abs(s["g0"] - gc) < 0.06 and s["k"] in DEAD_KINDS]
+                if dead:
+                    return round(min(dead), 2)
             return round(self.pt_at(gc), 2)
         except Exception:
             logger.warning("pt_for_raw failed", exc_info=True)
@@ -1991,7 +2260,7 @@ class MotionV2:
             g = self._goalie_wanted(side, gc, seg)
             if g is None and want[side]:
                 pool = [p for grp in (self.loop.lines[side].get("F") or []) for p in grp if p not in want[side] and p not in self.boxed]
-                if pool:
+                if pool and len(want[side]) <= len(self.lineup_at(gc)[side]):       # one extra attacker, never a second one
                     want[side].append(pool[0])
         return want
 
@@ -2012,6 +2281,11 @@ class MotionV2:
         going the right way (own possession heading up ice, or a dump deep into the other end), forwards first and
         the D pair a couple of seconds later. The engine's unit is always on before its next attempt."""
         dead = seg["k"] in DEAD_KINDS
+        pt = float(getattr(self, "_pt_now", 0.0))
+        if not dead:
+            self._dead_from = None
+        elif getattr(self, "_dead_from", None) is None:
+            self._dead_from = pt
         early = self.__dict__.setdefault("_early_chg", {})
         hold = self.__dict__.setdefault("_chg_hold", {})
         since = self.__dict__.setdefault("_unit_since", {})
@@ -2030,6 +2304,9 @@ class MotionV2:
                     want[side] = list(e["want"])
             if dead:
                 hold.pop(side, None)
+                if side == "home" and pt - self._dead_from < 1.8 and len(want[side]) == len(cur) and float(seg.get("d", 0.0)) > 6.4:
+                    want[side] = cur                       # last change: the home bench looks at what the visitors send out first
+                    continue
                 if set(want[side]) != set(cur) or nt is None or gc - since.get(side, -99.0) < 18.0:
                     continue
                 # the clock is stopped: a change due in the next ~25 s of play happens now instead of on the fly
@@ -2044,32 +2321,50 @@ class MotionV2:
                             want[side] = fut
                         break
                 continue
+            if pl is None:
+                continue
+            pu = pl.rel(side, *pl.puck)[0]
+            own = pl.side == side and pl.mode in ("carry", "pass")
+            theirs = pl.side == opp(side) and pl.mode in ("carry", "pass")
+            # safe: we have it past centre with nobody on a rush, or it is buried in their end
+            good = (own and pu > 4.0 and getattr(pl, "rush", None) is None) or (pl.mode == "loose" and pu > BLUE + 14.0) or (theirs and pu > BLUE + 34.0)
+            if good and set(want[side]) == set(cur) and nt is not None and gc - since.get(side, -99.0) > 22.0:
+                for d in (4.0, 8.0, 12.0, 16.0):          # a change that is coming anyway goes now, while it is safe
+                    tf = gc + d
+                    if tf >= nt - 0.5 or any(gc - 2.0 <= pen["start"] <= tf + 2.0 or pen["start"] <= gc < pen["start"] + pen["dur"] + 2.0 for pen in pens):
+                        break
+                    fut = list(self.lineup_at(tf)[side])
+                    if set(fut) != set(cur):
+                        if len(fut) == len(cur):
+                            early[side] = {"from": set(cur), "to": set(fut), "want": fut, "until": tf + 0.5}
+                            want[side] = fut
+                        break
             leave = [p for p in cur if p not in want[side]]
             enter = [p for p in want[side] if p not in cur]
             if not leave and not enter:
                 hold.pop(side, None)
                 continue
-            if len(leave) != len(enter) or pl is None:
+            if len(leave) != len(enter):
                 continue            # a penalty or the goalie: no waiting
             h = hold.setdefault(side, {"t0": gc, "f": None})
-            deadline = h["t0"] + 9.0 if nt is None else min(h["t0"] + 9.0, nt - 3.5)
-            if nt is not None and self._next_shooter(gc) in enter:
-                deadline = min(deadline, h["t0"] + 2.0, nt - 9.0)   # the man the next chance is for needs time to get into it
-            if gc >= deadline:
+            isd = lambda q: self._book_pos(q) == "D"
+            mine = self._next_shooter(gc) in enter        # the man our next chance is for has to get on in time
+            if mine and gc >= nt - (6.5 if not theirs else 4.0):
                 continue
-            pu = pl.rel(side, *pl.puck)[0]
-            own = pl.side == side and pl.mode in ("carry", "pass")
-            good = (own and pu > -BLUE + 5.0) or (pl.mode == "loose" and pu > BLUE + 12.0) or (not own and pl.mode != "loose" and pu > BLUE + 20.0)
-            if not good and h["f"] is None:
-                want[side] = cur
+            waited = gc - h["t0"] + (8.0 if self._live_orders("next_line", gc) else 0.0)
+            if waited > 9.0 and not good:                  # the perfect moment is not coming: the first decent one will do
+                good = own and pu > (-8.0 if waited < 18.0 else -60.0) or pl.mode == "loose" and pu > (0.0 if waited < 18.0 else -20.0)
+            if theirs and pu < (BLUE + 20.0 if waited < 18.0 else -5.0) or not good and h["f"] is None and not (theirs and waited > 18.0):
+                want[side] = cur                           # nobody leaves while they are coming
+                h["f"] = None
                 continue
             if h["f"] is None:
                 h["f"] = gc
-            isd = lambda q: self._book_pos(q) == "D"
             lf = [q for q in leave if not isd(q)]
             ef = [q for q in enter if not isd(q)]
-            if gc - h["f"] < 2.5 and lf and len(lf) == len(ef) and len(lf) < len(leave):
-                # forwards go first; the D pair waits for them to get on, then goes
+            pair = any(e.get("side") == side and e.get("D") is not None for e in self._live_orders("next_line", gc))       # the coach called for them
+            if lf and len(lf) == len(ef) and len(lf) < len(leave) and not pair and (gc - h["f"] < 2.5 or not (own and pu > BLUE or pl.mode == "loose" and pu > 60.0)):
+                # forwards go first; the D pair waits until the puck is deep, then goes
                 want[side] = [q for q in cur if q not in lf] + ef
 
     def _sync(self, gc: float, seg: Dict[str, Any], dead: bool) -> None:
@@ -2083,7 +2378,7 @@ class MotionV2:
                     self._send_off(g, side)
                     self.goalie_on[side] = None
             return
-        if seg.get("ph") == "shootout":
+        if seg.get("ph") in ("shootout", "pshot"):
             so = seg.get("so") or {}
             sh = so.get("shooter_id") or seg.get("carry_by")
             for side in SIDES:
@@ -2168,11 +2463,11 @@ class MotionV2:
         if not pid or pid in self.boxed:
             return
         if self.loop._cap is not None and any(pen.get("player_id") == pid and pen["start"] - 1.0 <= gc <= pen["start"] + pen["dur"] and self._pen_conflict(pen)
-                                              for pen in self.loop._cap.penalties):
+                                              for pen in self.loop._cap.in_box()):
             return
         until = gc
         if self.loop._cap is not None:
-            for pen in self.loop._cap.penalties:
+            for pen in self.loop._cap.in_box():
                 if pen.get("player_id") == pid and pen["start"] <= gc + 0.5 < pen["start"] + pen["dur"] + 0.5:
                     until = pen["start"] + pen["dur"]
         self.boxed[pid] = {"side": side, "until": until, "walk": True}
@@ -2194,6 +2489,8 @@ class MotionV2:
         self._sync(gc, seg, dead)
         if seg.get("to_box") and seg.get("pt0", 0) <= pt:
             self._box(seg["to_box"], seg.get("box_side") or "home", gc)
+            if seg.get("rival_box"):
+                self._box(seg["rival_box"], opp(seg.get("box_side") or "home"), gc)
         for pid in [p for p, b in self.boxed.items() if gc >= b["until"] - 1e-6 and not dead]:
             b = self.boxed.pop(pid)
             self.pos[pid] = [BOX_DOOR[b["side"]][0], BOX_DOOR[b["side"]][1], 0.0, 0.0]
@@ -2868,10 +3165,10 @@ class MotionV2:
     def _mp_code(self, gc: float) -> str:
         m = self._manpower(gc)
         sh = m.get("short")
-        if gc >= 3600.0 and (self.loop._result or {}).get("overtime") and not self.loop.lg.is_playoff:
-            return "3v3"
         if sh:
             return f"PP:{opp(sh)}"
+        if gc >= 3600.0 and (self.loop._result or {}).get("overtime") and not self.loop.lg.is_playoff:
+            return "3v3"
         return "EV" if m["home"] == 5 else f"{m['home']}v{m['away']}"
 
     def _emit_seg_events(self, seg: Dict[str, Any]) -> None:

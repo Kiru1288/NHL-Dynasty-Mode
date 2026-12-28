@@ -1112,6 +1112,12 @@ def schedule_real_nhl_landing_career_bootstrap(session: Any) -> None:
         try:
             bootstrap_real_nhl_player_landings(league)
             try:
+                from services.rating_shapes import shape_league
+
+                shape_league(session)
+            except Exception:
+                _swallowed_log.debug("sub-rating shaping failed", exc_info=True)
+            try:
                 session._cached_roster_browser_payload = None
             except Exception:
                 _swallowed_log.debug("suppressed exception", exc_info=True)
@@ -1502,6 +1508,11 @@ def _attach_career_stats(
                     "pts": _int(entry, "points", "pts") or (goals + assists),
                     "plus_minus": _int(entry, "plusMinus", "plus_minus"),
                     "pim": _int(entry, "penaltyMinutes", "pim"),
+                    "shots": _int(entry, "shots"),
+                    "ppp": _int(entry, "powerPlayPoints"),
+                    "shp": _int(entry, "shorthandedPoints"),
+                    "fo_pct": _flt(entry, "faceoffWinningPctg"),
+                    "toi_avg": str(entry.get("avgToi") or "") or None,
                 }
             )
         seasons_out.append(row)
@@ -1870,6 +1881,7 @@ def _build_player_from_roster_row(
     pos_code = str(row.get("positionCode") or "C").upper()
     pos = _position_from_code(pos_code)
     is_goalie = pos_code == "G"
+    stats = None  # hand-set players skip the stats lookup below
 
     birth = str(row.get("birthDate") or "")[:10]
     if not birth and isinstance(landing, dict):
@@ -2693,6 +2705,14 @@ def _same_person_name(a: str, b: str) -> bool:
         return False
     if na == nb or sorted(na) == sorted(nb):
         return True
+    try:  # Silaev / Silayev: one Russian name, two spellings
+        from services.dynasty_ratings_parser import fold_transliteration
+
+        fa = fold_transliteration(a)
+        if fa and fa == fold_transliteration(b):
+            return True
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
     if na[-1] == nb[-1] and na[0][:1] == nb[0][:1]:
         if na[0].startswith(nb[0]) or nb[0].startswith(na[0]) or min(len(na[0]), len(nb[0])) <= 2:
             return True
@@ -3243,7 +3263,7 @@ def build_real_nhl_league_players(
     # Second pass: players the txt lists under another club (trades / stale headers).
     if dynasty_registry is not None and _dynasty_unmatched:
         try:
-            from services.dynasty_ratings_parser import apply_dynasty_entry_to_player, normalize_player_name
+            from services.dynasty_ratings_parser import apply_dynasty_entry_to_player, entry_from_pay, normalize_player_name
 
             claimed = set()
             used_keys = {
@@ -3261,11 +3281,31 @@ def build_real_nhl_league_players(
             for p, nm, nid in _dynasty_unmatched:
                 entry = dynasty_registry.match_anywhere(str(nm), claimed=claimed, unmatched_last_counts=last_counts)
                 if entry is None:
+                    from services.contract_economy import _contract_cap_hit_m, _player_age, _position_bucket
+
+                    entry = entry_from_pay(str(nm), "", _contract_cap_hit_m(p), _player_age(p), _position_bucket(p))
+                    if entry is None or not getattr(p, "real_nhl_contract", False):
+                        continue
+                    apply_dynasty_entry_to_player(p, entry, seed=nid, align_rounds=40)
+                    p.real_nhl_rating_note = "from_contract"
                     continue
                 apply_dynasty_entry_to_player(p, entry, seed=nid, align_rounds=40)
                 claimed.add(id(entry))
                 dynasty_applied += 1
                 dynasty_missing = max(0, dynasty_missing - 1)
+            # The 23-man cut ran before these ratings: bring back anyone cut on the placeholder.
+            from services.cpu_roster_moves import _bucket, _call_up, _send_down
+            from services.contract_economy import _player_ovr
+
+            late = {id(p) for p, _nm, _i in _dynasty_unmatched}
+            for t in teams:
+                cut = [p for p in list(getattr(t, "ahl_roster", None) or []) if id(p) in late]
+                for up in sorted(cut, key=_player_ovr, reverse=True):
+                    same = [p for p in list(getattr(t, "roster", None) or []) if _bucket(p) == _bucket(up)]
+                    down = min(same, key=_player_ovr, default=None)
+                    if down is not None and _player_ovr(up) >= _player_ovr(down) + 2.0:
+                        _send_down(t, down)
+                        _call_up(t, up)
         except Exception as _dyn_err:
             failures.append(f"dynasty second pass failed: {_dyn_err}")
 

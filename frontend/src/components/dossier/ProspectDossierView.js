@@ -683,7 +683,7 @@ export function DossierCommandSheet({
               <h4>Stats in context</h4>
               <p>
                 {tr.observed?.gp ? `${tr.observed.gp} GP` : "No games on record"}
-                {tr.nhle != null ? ` · ${tr.nhle} NHLe pts/82` : ""}
+                {tr.nhle != null ? ` · ${tr.nhle} NHLe pts/84` : ""}
                 {tr.context_band ? ` · ${tr.context_band} for position` : ""}
               </p>
               {tr.nhle_factor != null ? <p className="ws-muted">League translation factor {tr.nhle_factor}. {tr.context_basis}.</p> : null}

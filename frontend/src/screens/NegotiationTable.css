@@ -1,0 +1,77 @@
+/* The negotiation table: TV rights and the CBA */
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .nt.dk { position: relative !important; z-index: 3 !important; display: flex !important; flex-direction: column !important; width: 100% !important; height: 100% !important; min-height: 0 !important; background: #1b2e63 !important; color: #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .nt .nt-top { display: flex !important; flex-wrap: wrap !important; align-items: center !important; gap: 12px 20px !important; padding: 14px 24px !important; background: #fbf5e4 !important; border-bottom: 5px solid #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .nt .nt-top h1 { margin: 0 !important; padding-top: 6px !important; font-size: 36px !important; line-height: 1 !important; color: #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .nt .nt-top .dk-tabs { margin-left: auto !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .nt .nt-error { margin: 0 !important; padding: 14px 24px 10px !important; font-size: 18px !important; color: #fff !important; background: #c4271b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .nt .nt-body { flex: 1 1 auto !important; min-height: 0 !important; overflow: auto !important; display: flex !important; flex-direction: column !important; gap: 20px !important; padding: 24px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .nt .nt-body > * { flex: 0 0 auto !important; width: min(1440px, 100%) !important; margin-inline: auto !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .nt .nt-body > .dk-none { color: #fff !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .nt .nt-brief { display: grid !important; gap: 6px !important; padding: 18px 22px 14px !important; background: #ffcf1f !important; border: 4px solid #15112b !important; box-shadow: 6px 6px 0 #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .nt .nt-brief p { margin: 0 !important; font-size: 20px !important; line-height: 1.3 !important; color: #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .nt .nt-brief.is-hot { background: #c4271b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .nt .nt-brief.is-hot p, html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .nt .nt-brief.is-hot .nt-meter span, html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .nt .nt-brief.is-hot .nt-meter b { color: #fff !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .nt .nt-card { padding: 20px 22px !important; background: #fbf5e4 !important; border: 4px solid #15112b !important; box-shadow: 6px 6px 0 #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .nt .nt-card h2 { margin: 0 0 8px !important; font-size: 28px !important; line-height: 1.1 !important; color: #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .nt .nt-card p { margin: 0 0 14px !important; font-size: 19px !important; line-height: 1.35 !important; color: #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .nt .nt-big { margin: 0 !important; font-size: 34px !important; line-height: 1 !important; color: #157a33 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .nt .nt-card .nt-big { font-size: 40px !important; color: #157a33 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .nt .nt-big small { font-size: 17px !important; color: #57507a !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .nt .nt-bidders { display: grid !important; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)) !important; gap: 20px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .nt .nt-bidder { display: flex !important; flex-direction: column !important; gap: 12px !important; padding: 0 18px 18px !important; background: #fbf5e4 !important; border: 4px solid #15112b !important; box-shadow: 6px 6px 0 #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .nt .nt-bidder > header { margin: 0 -18px 4px !important; padding: 14px 18px 9px !important; background: #2350ad !important; border-bottom: 4px solid #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .nt .nt-bidder > header h2 { margin: 0 !important; font-size: 25px !important; line-height: 1.05 !important; color: #fff !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .nt .nt-bidder > header small { font-size: 16px !important; color: #ffe684 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .nt .nt-bidder.is-gone > header { background: #57507a !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .nt .nt-said { margin: 0 !important; flex: 1 1 auto !important; min-height: 50px !important; font-size: 18px !important; line-height: 1.3 !important; color: #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .nt .nt-facts { margin: 0 !important; padding: 0 !important; list-style: none !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .nt .nt-facts li { display: flex !important; justify-content: space-between !important; gap: 12px !important; padding: 7px 0 3px !important; border-top: 2px solid #d6cfba !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .nt .nt-facts span { font-size: 17px !important; color: #57507a !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .nt .nt-facts b { font-size: 18px !important; text-align: right !important; color: #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .nt .is-up { color: #157a33 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .nt .is-down { color: #c4271b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .nt .nt-facts b.is-up { color: #157a33 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .nt .nt-facts b.is-down { color: #c4271b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .nt .nt-ask { display: flex !important; flex-wrap: wrap !important; align-items: end !important; gap: 8px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .nt .nt-ask label { display: grid !important; gap: 4px !important; flex: 1 1 86px !important; font-size: 16px !important; color: #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .nt .nt-ask input, html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .nt .nt-ask select { width: 100% !important; min-height: 46px !important; padding: 9px 10px 5px !important; font-size: 19px !important; color: #15112b !important; background: #fff !important; border: 3px solid #15112b !important; border-radius: 0 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .nt .nt-log ol { margin: 0 !important; padding: 0 !important; list-style: none !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .nt .nt-log li { padding: 8px 0 4px !important; font-size: 18px !important; line-height: 1.3 !important; color: #15112b !important; border-top: 2px solid #d6cfba !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .nt .nt-log li b { color: #2350ad !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .nt .nt-past { width: 100% !important; margin-top: 18px !important; border-collapse: collapse !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .nt .nt-past caption { padding-bottom: 6px !important; font-size: 20px !important; text-align: left !important; color: #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .nt .nt-past th, html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .nt .nt-past td { padding: 8px 10px 4px 0 !important; font-size: 18px !important; text-align: left !important; color: #15112b !important; background: transparent !important; border: 0 !important; border-top: 2px solid #d6cfba !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .nt .nt-meters { display: grid !important; grid-template-columns: 1fr 1fr !important; gap: 24px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .nt .nt-meter { display: grid !important; grid-template-columns: auto 1fr auto !important; align-items: center !important; gap: 12px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .nt .nt-meter span, html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .nt .nt-meter b { padding-top: 5px !important; font-size: 18px !important; color: #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .nt .nt-meter i { height: 20px !important; background: #fff !important; border: 3px solid #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .nt .nt-meter em { display: block !important; height: 100% !important; background: #157a33 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .nt .nt-meter.is-hot em { background: #6b34dc !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .nt .nt-issues { display: grid !important; gap: 14px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .nt .nt-issue { display: grid !important; grid-template-columns: minmax(220px, 1fr) minmax(260px, 1.2fr) minmax(240px, .9fr) !important; align-items: center !important; gap: 26px !important; padding: 16px 20px !important; background: #fbf5e4 !important; border: 4px solid #15112b !important; box-shadow: 5px 5px 0 #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .nt .nt-issue h2 { margin: 0 !important; font-size: 23px !important; line-height: 1.1 !important; color: #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .nt .nt-issue p { margin: 4px 0 0 !important; font-size: 17px !important; line-height: 1.3 !important; color: #57507a !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .nt .nt-issue .nt-big { font-size: 30px !important; color: #2350ad !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .nt .nt-rope__line { position: relative !important; height: 14px !important; margin: 8px 12px !important; background: #e4dcc4 !important; border: 3px solid #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .nt .nt-rope__line i { position: absolute !important; top: -9px !important; width: 14px !important; height: 26px !important; margin-left: -7px !important; border: 3px solid #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .nt .nt-rope__line .is-owner { background: #2350ad !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .nt .nt-rope__line .is-union { background: #c4271b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .nt .nt-rope__line .is-now { width: 8px !important; margin-left: -4px !important; background: #ffcf1f !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .nt .nt-rope p { display: flex !important; justify-content: space-between !important; gap: 10px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .nt .nt-rope p b.is-owner { color: #2350ad !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .nt .nt-rope p b.is-union { color: #c4271b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .nt .nt-stance { display: grid !important; gap: 6px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .nt .nt-stance button { min-height: 44px !important; padding: 9px 14px 5px !important; font-size: 17px !important; text-align: left !important; color: #15112b !important; background: #fff !important; border: 3px solid #15112b !important; border-radius: 0 !important; cursor: pointer !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .nt .nt-stance button:hover { background: #fff3bf !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .nt .nt-stance button[aria-checked="true"] { color: #fff !important; background: #2350ad !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .nt .nt-levers { display: flex !important; flex-wrap: wrap !important; align-items: center !important; gap: 14px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .nt .nt-levers p { flex: 1 1 380px !important; margin: 0 !important; font-size: 18px !important; line-height: 1.3 !important; color: #fff !important; }
+@media (max-width: 1000px) {
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .nt .nt-issue { grid-template-columns: 1fr !important; gap: 12px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .nt .nt-meters { grid-template-columns: 1fr !important; gap: 8px !important; }
+}
+@media (max-width: 640px) {
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .nt .nt-top, html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .nt .nt-body { padding: 14px 12px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .nt .nt-top h1 { font-size: 26px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .nt .nt-top .dk-tabs { margin-left: 0 !important; width: 100% !important; }
+}

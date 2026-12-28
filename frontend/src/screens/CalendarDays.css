@@ -1,0 +1,53 @@
+/* Month squares: a flat colour, the club, the score. Nothing sits on the logo. */
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .cld-root .cld-day { container-type: size !important; background: #fbf5e4 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .cld-root .cld-day::before { display: none !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .cld-root .cld-day::after { display: none !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .cld-root .cld-day.is-past:not(.is-home):not(.is-away) { background: #cfc8b4 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .cld-root .cld-day:is(.is-home, .is-away) { background: color-mix(in srgb, var(--opp) 62%, #15112b) !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .cld-root .cld-day.is-home:not(.is-w):not(.is-l):not(.is-ot) { background: color-mix(in srgb, var(--opp) 30%, #fff) !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .cld-root .cld-day.is-w { background: #2fa84f !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .cld-root .cld-day.is-l { background: #cf4238 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .cld-root .cld-day.is-ot { background: #d98a1c !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .cld-root .cld-day.is-out { filter: saturate(.35) brightness(.72) !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .cld-root .cld-day__top { align-items: stretch !important; gap: 0 !important; position: relative !important; z-index: 2 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .cld-root .cld-day__top b { font-size: 24px !important; min-width: 40px !important; padding: 8px 8px 3px !important; color: #fff !important; background: #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .cld-root .cld-day.is-past .cld-day__top b { color: #fbf5e4 !important; background: #57507a !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .cld-root .cld-day__top span { flex: 1 1 0 !important; margin: 9px 6px 0 !important; font-size: 13px !important; text-align: left !important; overflow: hidden !important; text-overflow: ellipsis !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .cld-root .cld-day__top i { margin-left: auto !important; align-self: flex-start !important; font-style: normal !important; font-size: 15px !important; line-height: 1 !important; padding: 6px 7px 2px !important; color: #fff !important; background: #6b34dc !important; border: 3px solid #15112b !important; border-width: 0 0 3px 3px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .cld-root .cld-day .pxa, html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .cld-root .cld-day > svg { opacity: .55; }
+/* Today: a full yellow square with a banner across the top */
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .cld-root .cld-day.is-today { background: #ffcf1f !important; box-shadow: inset 0 0 0 6px #ffcf1f, 0 0 0 4px #15112b, 0 0 0 9px #ffcf1f !important; z-index: 5 !important; overflow: visible !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .cld-root .cld-day.is-today .cld-day__top { background: #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .cld-root .cld-day.is-today .cld-day__top b { font-size: 32px !important; min-width: 50px !important; color: #15112b !important; background: #ffcf1f !important; padding: 9px 9px 3px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .cld-root .cld-day.is-today .cld-day__top strong { flex: 1 1 0 !important; align-self: center !important; font-size: clamp(18px, 17cqw, 32px) !important; line-height: 1 !important; padding: 6px 0 0 9px !important; color: #ffcf1f !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .cld-root .cld-day.is-picked:not(.is-today) { box-shadow: inset 0 0 0 5px #6b34dc !important; }
+/* The club */
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .cld-root .cld-day .cld-day__game { --logo: clamp(40px, min(70cqw, 100cqh - 72px), 170px); margin-top: -12px !important; padding-bottom: 8px !important; order: 2 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .cld-root .cld-day.has-event:is(.is-home, .is-away) .cld-day__game { --logo: clamp(40px, min(70cqw, 100cqh - 72px), 170px); margin-top: -12px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .cld-root .cld-day.is-today:is(.is-home, .is-away) .cld-day__game { --logo: clamp(34px, min(64cqw, 100cqh - 88px), 150px); margin-top: 0 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .cld-root .cld-day:is(.is-home, .is-away):has(.cld-day__event) .cld-day__game { --logo: clamp(30px, min(56cqw, 100cqh - 104px), 130px); margin-top: 0 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .cld-root .cld-day .cld-day__game > span:last-child { gap: 7px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .cld-root .cld-day .cld-day__game b { font-size: clamp(16px, 9cqw, 24px) !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .cld-root .cld-day .cld-day__game strong { font-size: clamp(17px, 10cqw, 27px) !important; }
+/* One real event, readable */
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .cld-root .cld-day .cld-day__event { margin: 6px 6px 0 !important; font-size: 15px !important; line-height: 1.1 !important; padding: 6px 7px 3px !important; box-shadow: none !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .cld-root .cld-day:not(.is-home):not(.is-away) .cld-day__event { white-space: normal !important; display: -webkit-box !important; -webkit-line-clamp: 2 !important; -webkit-box-orient: vertical !important; font-size: 16px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .cld-root .cld-day .cld-day__more { order: 3 !important; margin: auto 6px 6px !important; }
+@media (max-width: 720px) {
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .cld-root .cld-grid { grid-auto-rows: 98px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .cld-root .cld-day__top b { font-size: 16px !important; min-width: 24px !important; padding: 5px 4px 1px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .cld-root .cld-day.is-today .cld-day__top b { font-size: 17px !important; min-width: 22px !important; padding: 6px 4px 2px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .cld-root .cld-day.is-today .cld-day__top strong { font-size: 9px !important; padding: 3px 0 0 2px !important; letter-spacing: 0 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .cld-root .cld-day.is-today { box-shadow: inset 0 0 0 3px #ffcf1f, 0 0 0 2px #15112b, 0 0 0 5px #ffcf1f !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .cld-root .cld-day__top span, html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .cld-root .cld-day.is-today .cld-day__top i { display: none !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .cld-root .cld-day__top i { font-size: 11px !important; padding: 4px 4px 1px !important; border-width: 0 0 2px 2px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .cld-root .cld-day .cld-day__game, html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .cld-root .cld-day.has-event:is(.is-home, .is-away) .cld-day__game { --logo: 40px !important; margin-top: -4px !important; padding-bottom: 4px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .cld-root .cld-day:is(.is-home, .is-away):has(.cld-day__event) .cld-day__game { --logo: 28px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .cld-root .cld-day .cld-day__game > span:last-child { gap: 1px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .cld-root .cld-day .cld-day__game b { font-size: 11px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .cld-root .cld-day .cld-day__game strong { font-size: 12px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .cld-root .cld-day .cld-day__event, html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .cld-root .cld-day:not(.is-home):not(.is-away) .cld-day__event { font-size: 10px !important; padding: 3px 2px 1px !important; margin: 2px 2px 0 !important; -webkit-line-clamp: 3 !important; }
+}
+@media (min-width: 1500px) {
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .cld-root .cld-grid { grid-auto-rows: minmax(166px, 1fr) !important; }
+}

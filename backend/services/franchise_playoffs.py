@@ -103,7 +103,57 @@ def sanitize_first_round_matchups(matchups: Any) -> List[Dict[str, Any]]:
     return rows
 
 
+def _session_season_year(session: Any) -> int:
+    try:
+        return int(getattr(session, "season_calendar_year", 0) or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _stale_season(blob: Any, session: Any) -> bool:
+    """True when a playoff dict was stamped for another season than the session's."""
+    if not isinstance(blob, dict):
+        return False
+    try:
+        sy = int(blob.get("season_year") or 0)
+    except (TypeError, ValueError):
+        return False
+    cur = _session_season_year(session)
+    return bool(sy and cur and sy != cur)
+
+
+def current_season_playoff_live(session: Any) -> Optional[Dict[str, Any]]:
+    """This season's live bracket, or None. Last year's bracket is dropped, never served."""
+    live = getattr(session, "playoff_live", None)
+    if not isinstance(live, dict) or not live:
+        return None
+    if _stale_season(live, session):
+        try:
+            session.playoff_live = None
+        except Exception:
+            _swallowed_log.debug("suppressed exception", exc_info=True)
+        return None
+    return live
+
+
+def current_season_playoff_payload(session: Any) -> Dict[str, Any]:
+    """This season's playoff payload (copy), stamped with season_year; {} if stale."""
+    payload = getattr(session, "playoff_payload", None)
+    if not isinstance(payload, dict) or not payload:
+        return {}
+    if _stale_season(payload, session):
+        try:
+            session.playoff_payload = {}
+        except Exception:
+            _swallowed_log.debug("suppressed exception", exc_info=True)
+        return {}
+    out = dict(payload)
+    out.setdefault("season_year", _session_season_year(session))
+    return out
+
+
 def ensure_playoff_live(session: FranchiseSession) -> Dict[str, Any]:
+    current_season_playoff_live(session)
     live = getattr(session, "playoff_live", None)
     if isinstance(live, dict) and live.get("started"):
         _ensure_calendar(live)
@@ -391,7 +441,7 @@ def _play_series_game(
 
 def start_live_playoffs(session: FranchiseSession) -> Dict[str, Any]:
     """Enter interactive playoffs from playoff_ready (does not crown a champion yet)."""
-    existing = getattr(session, "playoff_live", None)
+    existing = current_season_playoff_live(session)
     if isinstance(existing, dict) and existing.get("started"):
         session.phase = "playoffs" if not session.playoffs_simulated else session.phase
         session.season_phase = session.phase
@@ -408,7 +458,7 @@ def start_live_playoffs(session: FranchiseSession) -> Dict[str, Any]:
             "champion_id": session.champion_id,
         }
 
-    payload = dict(getattr(session, "playoff_payload", None) or {})
+    payload = current_season_playoff_payload(session)
     if not payload.get("first_round") and not payload.get("first_round_matchups"):
         from services.franchise_offseason import _build_playoff_payload
 
@@ -567,6 +617,7 @@ def _sync_payload_from_live(session: FranchiseSession, live: Dict[str, Any]) -> 
     payload["champion_id"] = live.get("champion_id")
     payload["finalist_ids"] = list(live.get("finalist_ids") or [])
     payload["completed"] = bool(live.get("completed"))
+    payload["season_year"] = int(live.get("season_year") or _session_season_year(session) or 0)
     session.playoff_payload = payload
 
 
@@ -664,6 +715,72 @@ def _cache_playoff_strength_map(session: FranchiseSession, live: Dict[str, Any])
     live["playoff_strength_map"] = smap
 
 
+# How much of the season record (points %, goal diff, xG) tilts a playoff matchup on
+# top of roster talent. 1.0 used the record blend as the absolute strength: playoff
+# clubs sat at 0.8-0.99 on a 0.5-0.75 talent scale, so every game was scored at the
+# talent ceiling (inflated goals) and the better record won ~67% of series.
+PLAYOFF_RECORD_TILT_W = 0.5
+# Per-series form: one club simply plays better over a series (a hot goalie, health,
+# a matchup that suits it). Without it every game was an independent coin with the same
+# bias, so sweeps were ~9% and game 7s ~30% (NHL: ~15-20% each).
+PLAYOFF_SERIES_FORM_SD = 0.08
+
+
+def _playoff_game_strength_map(session: FranchiseSession, row: Dict[str, Any]) -> Dict[str, float]:
+    """Strength map for one playoff game: talent level kept, record + series form tilt the gap."""
+    import random as _random
+
+    smap = dict(getattr(session, "strength_map", None) or {})
+    hi = str(row.get("team_high_id") or "")
+    lo = str(row.get("team_low_id") or "")
+    if not hi or not lo:
+        return smap
+    b_hi = float(smap.get(hi, 0.5) or 0.5)
+    b_lo = float(smap.get(lo, 0.5) or 0.5)
+    try:
+        e_hi = float(_effective_playoff_strength(session, hi))
+        e_lo = float(_effective_playoff_strength(session, lo))
+    except Exception:
+        _swallowed_log.debug("playoff strength blend failed", exc_info=True)
+        e_hi, e_lo = b_hi, b_lo
+    w = float(PLAYOFF_RECORD_TILT_W)
+    gap = (1.0 - w) * (b_hi - b_lo) + w * (e_hi - e_lo)
+    form_rng = _random.Random(
+        f"{getattr(session, 'session_id', '')}|{_session_season_year(session)}|form|{row.get('series_id')}"
+    )
+    gap += 2.0 * form_rng.gauss(0.0, float(PLAYOFF_SERIES_FORM_SD))
+    mid = 0.5 * (b_hi + b_lo)
+    smap[hi] = mid + 0.5 * gap
+    smap[lo] = mid - 0.5 * gap
+    return smap
+
+
+def _playoff_team_scale(session: FranchiseSession, sim: Any, team: Any) -> float:
+    """Same team-state scale as a regular-season game: momentum, chemistry and morale
+    (all clamped to +/-7%) times injury depth. Playoff games used injuries only, so the
+    room the GM built (chemistry, morale meetings, a hot run) stopped counting in April."""
+    mult = 1.0
+    try:
+        from services import franchise_sim as _fs  # noqa: WPS433
+
+        if bool(getattr(session, "use_world", False)):
+            for mod, fn in (
+                (getattr(_fs, "world_momentum", None), "team_strength_modifier"),
+                (getattr(_fs, "world_chemistry", None), "team_strength_modifier"),
+                (getattr(_fs, "world_morale", None), "team_morale_strength_factor"),
+            ):
+                if mod is not None and hasattr(mod, fn):
+                    mult *= float(getattr(mod, fn)(team))
+    except Exception:
+        _swallowed_log.debug("playoff team scale failed", exc_info=True)
+        mult = 1.0
+    try:
+        inj = float(sim._roster_injury_depth_penalty(team))
+    except Exception:
+        inj = 1.0
+    return max(0.93, min(1.07, mult)) * inj
+
+
 def _live_game_p_high(session: FranchiseSession, hi: str, lo: str) -> float:
     s_hi = _effective_playoff_strength(session, hi)
     s_lo = _effective_playoff_strength(session, lo)
@@ -747,6 +864,65 @@ def _legacy_playoff_score(
     return int(hs), int(as_), bool(ot), int(ot_periods)
 
 
+def user_playoff_game(session: FranchiseSession) -> Optional[Dict[str, Any]]:
+    """The user's next playoff game, for the live game to play: same teams, strengths and lineups as the simulated one."""
+    live = getattr(session, "playoff_live", None)
+    if not isinstance(live, dict) or live.get("completed"):
+        return None
+    uid = str(live.get("user_team_id") or getattr(session, "user_team_id", "") or "")
+    row = next(
+        (
+            s for s in live.get("series") or []
+            if s.get("status") == "active" and not _series_complete(s) and uid and uid in (str(s.get("team_high_id")), str(s.get("team_low_id")))
+        ),
+        None,
+    )
+    if row is None or not row.get("team_high_id") or not row.get("team_low_id"):
+        return None
+    from services.cpu_roster_moves import fill_playoff_lineup  # noqa: WPS433
+    from services.franchise_sim import _repair_team_by_id  # noqa: WPS433
+
+    _repair_team_by_id(session)
+    hi, lo = str(row["team_high_id"]), str(row["team_low_id"])
+    game_no = len(row.get("game_log") or []) + 1
+    home_id, away_id = (hi, lo) if _home_is_high(game_no) else (lo, hi)
+    home, away = session.team_by_id.get(home_id), session.team_by_id.get(away_id)
+    if home is None or away is None:
+        return None
+    for club in (home, away):
+        try:
+            fill_playoff_lineup(session, club)
+        except Exception:
+            _swallowed_log.debug("playoff recall failed", exc_info=True)
+    from services import series_room  # noqa: WPS433
+
+    series_room.arm(session, row)
+    wins = {hi: int(row.get("wins_high") or 0), lo: int(row.get("wins_low") or 0)}
+    return {
+        "series_id": str(row.get("series_id") or ""),
+        "game_no": game_no,
+        "home_id": home_id,
+        "away_id": away_id,
+        "day": max(int(row.get("scheduled_day") or 0), int(live.get("playoff_day") or 0)),
+        "strength_map": dict(_playoff_game_strength_map(session, row) or {}),
+        "home_scale": _playoff_team_scale(session, session.sim, home),
+        "away_scale": _playoff_team_scale(session, session.sim, away),
+        "series": {
+            "series_id": str(row.get("series_id") or ""), "game_no": game_no, "round": int(row.get("round_index") or 1),
+            "home_wins": wins[home_id], "away_wins": wins[away_id],
+        },
+    }
+
+
+def _live_result(session: FranchiseSession, home_id: str, away_id: str, series_id: Any, game_no: int) -> Any:
+    """The score of this game if the user has just watched it, so the bracket keeps exactly that game."""
+    ov = getattr(session, "_live_score_override", None)
+    if not ov or ov.get("key") != (str(home_id), str(away_id), "po", str(series_id), int(game_no)):
+        return None
+    session._live_score_override = None
+    return ov["score_result"]
+
+
 def _simulate_one_game(
     session: FranchiseSession,
     row: Dict[str, Any],
@@ -787,25 +963,28 @@ def _simulate_one_game(
         import random as _random
         import zlib as _zlib
 
+        from services.cpu_roster_moves import fill_playoff_lineup  # noqa: WPS433
+
+        for club in (home, away):
+            try:
+                fill_playoff_lineup(session, club)
+            except Exception:
+                _swallowed_log.debug("playoff recall failed", exc_info=True)
+
         from services.franchise_sim import (  # noqa: WPS433
             _accumulate_franchise_game_stats,
             _attach_franchise_saved_lineups,
             _clear_franchise_saved_lineups,
         )
 
-        seed = _zlib.crc32(
-            f"{getattr(session, 'session_id', '')}|po|{row.get('series_id')}|{game_no}".encode()
-        ) & 0xFFFFFFFF
-        rng = _random.Random(seed)
-        smap = dict(getattr(session, "strength_map", None) or {})
-        # The regular-season map is roster talent only. A 1-seed and an 8-seed
-        # often sit close on that number, so the lower seed won about 40% of
-        # series. Fold the season record in before the game is scored.
-        for _tid in (home_id, away_id):
-            try:
-                smap[_tid] = _effective_playoff_strength(session, _tid)
-            except Exception:
-                _swallowed_log.debug("playoff strength blend failed", exc_info=True)
+        # Season in the seed: series ids repeat every year, so game N of the same
+        # bracket slot replayed the same random draws each postseason. String seed
+        # (SHA-512 inside Random): crc32 seeds of near-identical keys (only the game
+        # number differs) gave visibly correlated games within a series.
+        rng = _random.Random(
+            f"{getattr(session, 'session_id', '')}|{_session_season_year(session)}|po|{row.get('series_id')}|{game_no}"
+        )
+        smap = _playoff_game_strength_map(session, row)
         po_day = int(day)
         po_scope = _franchise_stat_scope(session, is_playoff=True)
         po_gid = _stable_franchise_game_id_for(
@@ -851,10 +1030,16 @@ def _simulate_one_game(
             _attach_franchise_saved_lineups(
                 session, home, away, home_id=home_id, away_id=away_id, user_tid=user_tid
             )
-            h_scale = max(0.93, min(1.07, float(sim._roster_injury_depth_penalty(home))))
-            a_scale = max(0.93, min(1.07, float(sim._roster_injury_depth_penalty(away))))
+            h_scale = _playoff_team_scale(session, sim, home)
+            a_scale = _playoff_team_scale(session, sim, away)
             try:
                 sim._gm_season_ledger_ref = getattr(session, "player_season_stats", None)
+            except Exception:
+                pass
+            try:
+                # Regular-season games set this; without it playoff-ineligible players
+                # (e.g. signed after the deadline) could dress in the playoffs.
+                sim._gm_playoff_game_active = True
             except Exception:
                 pass
             try:
@@ -865,7 +1050,11 @@ def _simulate_one_game(
                 sim._locked_away_goalie = away_g
             except Exception:
                 home_g = away_g = None
-            score_res = sim._simulate_game(
+            seen = _live_result(session, home_id, away_id, row.get("series_id"), game_no)
+            from services import series_room  # noqa: WPS433
+
+            series_room.arm(session, row)
+            score_res = seen or sim._simulate_game(
                 rng,
                 home,
                 away,
@@ -912,6 +1101,8 @@ def _simulate_one_game(
                 )
             finally:
                 _clear_franchise_saved_lineups(home, away)
+                if not isinstance(box, dict):
+                    series_room.clear(session)
             winner_id = home_id if int(hs) > int(as_) else away_id
             entry = {
                 "game": game_no,
@@ -926,6 +1117,13 @@ def _simulate_one_game(
                 "gid": po_gid,
             }
             entries_by_gid[po_gid] = entry
+            series_room.after(session, row, entry, box)
+            try:
+                from services.medical_room import after_playoff_game  # noqa: WPS433
+
+                after_playoff_game(session, home, away, rng)
+            except Exception:
+                _swallowed_log.exception("playoff injuries failed")
             try:
                 stars = _playoff_stars_from_box(box)
                 if stars:
@@ -1261,10 +1459,10 @@ def get_playoff_hub_payload(session: FranchiseSession) -> Dict[str, Any]:
     live = ensure_playoff_live(session) if str(getattr(session, "phase", "")) in (
         "playoffs",
         "playoff_ready",
-    ) else (getattr(session, "playoff_live", None) or {})
+    ) else (current_season_playoff_live(session) or {})
     if not live and str(getattr(session, "phase", "")) == "playoff_ready":
         # preview from static payload without mutating to live until enter
-        payload = dict(getattr(session, "playoff_payload", None) or {})
+        payload = current_season_playoff_payload(session)
         return {
             "mode": "ready",
             "payload": payload,
@@ -1323,6 +1521,12 @@ def handle_playoff_action(
     if isinstance(live0, dict):
         live0.pop("_events", None)
     result = _handle_playoff_action_inner(session, action, body)
+    try:
+        from services.sweater_numbers import tick as number_tick
+
+        number_tick(session)                      # a spring call-up may not wear a teammate's number either
+    except Exception:
+        _swallowed_log.debug("playoff numbers failed", exc_info=True)
     live1 = getattr(session, "playoff_live", None)
     events = live1.pop("_events", None) if isinstance(live1, dict) else None
     if isinstance(result, dict):
@@ -1337,7 +1541,7 @@ def _handle_playoff_action_inner(
 ) -> Dict[str, Any]:
     """
     Actions:
-      enter | sim_game | play_user_game | sim_user_game | sim_series |
+      enter | sim_game | sim_one_game | play_user_game | sim_user_game | sim_series |
       sim_round | sim_cpu_games | advance_day | sim_rest | finish
     """
     from services.franchise_sim import invalidate_session_payload_caches
@@ -1424,6 +1628,68 @@ def _handle_playoff_action_inner(
             "game": game,
             "games": night,
             "series": _slim_series(row),
+            "playoff_day": live.get("playoff_day"),
+            "finish": finish,
+            "playoff": get_playoff_hub_payload(session),
+        }
+
+    if action == "sim_one_game":
+        # One night, every series together. Off days are skipped so the step is always a game night.
+        # The user's series (or the one asked for) plays first; every other series due that night plays too.
+        _sync_same_night_slate(live)
+        guard = 0
+        while guard < 12 and not live.get("completed"):
+            if _due_active_series(live, cpu_only=False):
+                break
+            active = [
+                s for s in (live.get("series") or [])
+                if s.get("status") == "active" and s.get("team_high_id")
+            ]
+            if not active:
+                _try_advance_bracket(session, live)
+                _sync_same_night_slate(live)
+                if not any(
+                    s.get("status") == "active" and s.get("team_high_id")
+                    for s in (live.get("series") or [])
+                ):
+                    break
+            else:
+                live["playoff_day"] = int(live.get("playoff_day") or 0) + 1
+                _try_advance_bracket(session, live)
+                _sync_same_night_slate(live)
+            guard += 1
+        due = _due_active_series(live, cpu_only=False)
+        if not due:
+            session.playoff_live = live
+            _sync_payload_from_live(session, live)
+            finish = _maybe_finish(session, live)
+            invalidate_session_payload_caches(session, "playoffs_sim")
+            return {
+                "ok": True,
+                "action": action,
+                "note": "No games left",
+                "games": [],
+                "playoff_day": live.get("playoff_day"),
+                "finish": finish,
+                "playoff": get_playoff_hub_payload(session),
+            }
+        first = None
+        if series_id:
+            first = next((s for s in due if str(s.get("series_id") or "") == series_id), None)
+        if first is None:
+            first = _user_series_blocking(live)
+        games = _play_full_night(session, live, first=first)
+        played = next((g for g in games if first is not None and g.get("series_id") == first.get("series_id")), None)
+        session.playoff_live = live
+        _sync_payload_from_live(session, live)
+        finish = _maybe_finish(session, live)
+        invalidate_session_payload_caches(session, "playoffs_sim")
+        return {
+            "ok": True,
+            "action": action,
+            "games": games,
+            "game": (played or (games[0] if games else {})).get("game"),
+            "series": _slim_series(first) if first is not None else None,
             "playoff_day": live.get("playoff_day"),
             "finish": finish,
             "playoff": get_playoff_hub_payload(session),
@@ -1634,6 +1900,17 @@ def _handle_playoff_action_inner(
             "action": action,
             "games_played": len(games),
             "finish": finish,
+            "playoff": get_playoff_hub_payload(session),
+        }
+
+    if action in ("finish", "complete") and not (live.get("completed") or live.get("champion_id")):
+        # "Continue to awards" used to land here and instant-sim every remaining
+        # series. Only an explicit sim (sim_rest / advance_days) plays games.
+        return {
+            "ok": False,
+            "action": action,
+            "blocked": True,
+            "reason": "The Stanley Cup hasn't been decided yet. Play or sim the playoffs first.",
             "playoff": get_playoff_hub_payload(session),
         }
 

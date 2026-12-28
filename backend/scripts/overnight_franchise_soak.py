@@ -558,7 +558,7 @@ def run_playoffs_and_offseason(session: Any, log: SoakLog, seed: int, season: in
             if phase == "regular":
                 advance_season_phase(session, target="playoff_ready")
             elif phase == "playoff_ready":
-                advance_season_phase(session, target="playoffs")
+                advance_season_phase(session, target="playoffs", instant_playoffs=True)
             elif phase in ("playoffs", "post_cup"):
                 advance_season_phase(session)
             else:

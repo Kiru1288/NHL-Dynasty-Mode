@@ -3,25 +3,20 @@ import {
   advanceContractNegotiationDay,
   evaluateContractOffer,
   reSignContract,
-  runNegotiationMeeting,
 } from "../../services/franchiseService";
 import PlayerHeadshot from "../PlayerHeadshot";
 import { ensurePlayerHeadshotFields } from "../../utils/playerHeadshots";
 import {
   computeOfferCapHitM,
   estimateOfferInterestM,
-  interestMeterTone,
   maxNegotiationOfferAavM,
   projectNegotiationCap,
   resignInterestLabel,
 } from "../../utils/contractNegotiation";
-import {
-  agentDifficultyTone,
-  resolveAgentDealDifficulty,
-} from "../../utils/playerAgentDisplay";
-import NegotiationMeetingPanel, { InterestFactors } from "./NegotiationMeetingPanel";
-import { NegotiationTranscript, offerLine, openingLines, replyLine } from "./NegotiationRoom";
-import { NegotiationScoutCard, NegotiationTactics } from "./NegotiationExtras";
+import { resolveAgentDealDifficulty } from "../../utils/playerAgentDisplay";
+import { InterestFactors } from "./NegotiationMeetingPanel";
+import { CLAUSES, DealStand, NegotiationTranscript, clauseLabel, dealAdvice, offerLine, openingLines, replyLine, termText } from "./NegotiationRoom";
+import { NegotiationScoutCard, WinHimOver } from "./NegotiationExtras";
 
 function safeNum(v, fallback = 0) {
   const n = Number(v);
@@ -31,6 +26,8 @@ function safeNum(v, fallback = 0) {
 function formatMoneyM(v) {
   const n = safeNum(v, NaN);
   if (!Number.isFinite(n)) return "—";
+  // Minor-league salaries read in thousands ($55K), NHL money in millions.
+  if (n > 0 && n < 0.7) return `$${Math.round(n * 1000)}K`;
   return `$${n.toFixed(2)}M`;
 }
 
@@ -117,16 +114,6 @@ function extractCounter(response) {
   };
 }
 
-function agentStatusLabel(status) {
-  const s = String(status || "").toLowerCase();
-  if (s === "countered") return "Counter";
-  if (s === "rejected") return "Declined";
-  if (s === "pending") return "Considering";
-  if (s === "accepted") return "Accepted";
-  if (s === "evaluated") return "Read";
-  return s ? s.replace(/_/g, " ") : "Agent";
-}
-
 export default function CapContractNegotiation({
   row,
   capSnapshot = {},
@@ -158,14 +145,14 @@ export default function CapContractNegotiation({
   const [nhlRoster, setNhlRoster] = useState(false);
   const [response, setResponse] = useState(null);
   const [localError, setLocalError] = useState("");
+  const answeredKeyRef = useRef("");
   const [previewPending, setPreviewPending] = useState(false);
   const [previewOfferKey, setPreviewOfferKey] = useState("");
   const [responseSource, setResponseSource] = useState(null);
   const [dialogue, setDialogue] = useState([]);
-  const [hometownBusy, setHometownBusy] = useState(false);
   // Set the moment a deal is signed, so the room always says so before it closes.
   const [signedDeal, setSignedDeal] = useState(null);
-  const [sideTab, setSideTab] = useState("agent");
+  const [sideTab, setSideTab] = useState("win");
   const previewSeqRef = useRef(0);
 
   const announceSigned = useCallback((result, terms = {}) => {
@@ -216,7 +203,7 @@ export default function CapContractNegotiation({
   const termOptions = Array.from({ length: maxTerm }, (_, i) => i + 1);
   const bonusAllowed = Boolean(signingBonusElig?.eligible);
   const bonusMaxPct = bonusAllowed ? Number(signingBonusElig?.max_bonus_pct || 0) : 0;
-  const bonusMaxM = Math.max(0, Math.floor(offerAavNum * Math.min(offerYearsNum, maxTerm) * bonusMaxPct * 40) / 40);
+  const bonusMaxM = Math.max(0, Math.floor(offerAavNum * bonusMaxPct * 40) / 40);
   // Never send more bonus than the rules allow (the slider clamps, the draft value must too).
   const offerBonusNum = Math.min(bonusMaxM, Math.max(0, safeNum(offerBonus, 0)));
   const offerCapHitNum = computeOfferCapHitM(offerAavNum, offerYearsNum, offerBonusNum);
@@ -246,7 +233,6 @@ export default function CapContractNegotiation({
   const offerStale = Boolean(
     response && previewOfferKey && previewOfferKey !== offerKey && responseSource !== "submit",
   );
-  const negotiationRound = safeNum(response?.negotiation?.current_round, 0);
   const counterTerms = useMemo(() => extractCounter(response), [response]);
 
   const wantAavM = Number.isFinite(evalSnap.wantAavM) ? evalSnap.wantAavM : ask.aav;
@@ -291,16 +277,18 @@ export default function CapContractNegotiation({
 
   const projectedAfter = capProj.projectedAfterM;
   const projectedNext = capProj.projectedNextSeasonM;
-  const inSeasonCap = Boolean(capProj.inSeasonCap || capSnapshot?.in_season_cap);
 
   const agent = row?.agent || row?.contract?.agent || {};
   const agentName = agent.name || "Player agent";
-  const agentAgency = agent.agency || "";
   const agentStyle = agent.style_label || agent.style || "";
   const agentDiff = resolveAgentDealDifficulty(agent);
   const player = ensurePlayerHeadshotFields(row);
 
-  const sliderMax = useMemo(
+  // AHL / ECHL deals pay minor-league salaries (no NHL cap hit), so they can sit well
+  // under the NHL minimum: $55K AHL / $25K ECHL up to $600K.
+  const isMinorDeal = ["ahl", "echl", "ahl_echl_two_way"].includes(String(contractCategory || ""));
+  const minorFloor = contractCategory === "echl" ? 0.025 : 0.055;
+  const nhlSliderMax = useMemo(
     () =>
       maxNegotiationOfferAavM({
         capSnapshot,
@@ -310,7 +298,10 @@ export default function CapContractNegotiation({
       }),
     [capSnapshot, nextYearProjection, row, signingBonusElig?.max_salary_m],
   );
-  const sliderMin = 0.775;
+  const sliderMax = isMinorDeal ? 0.6 : nhlSliderMax;
+  const nhlMinimum = Number(signingBonusElig?.min_salary_m) || 0.775;
+  const sliderMin = isMinorDeal ? minorFloor : nhlMinimum;
+  const sliderStep = isMinorDeal ? "0.005" : "0.025";
 
   const buildPayload = useCallback(
     () => ({
@@ -360,42 +351,10 @@ export default function CapContractNegotiation({
         interest: resignInterestLabel(row),
         age: row?.age ?? null,
         ovr: row?.overall ?? row?.ovr ?? null,
-        acceptCut: 62,
       }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [row?.player_id, row?.id, ask.aav, ask.years, agentName],
   );
-
-  const runPreview = useCallback(async () => {
-    if (!row?.player_id && !row?.id) return;
-    if (previewPending) return;
-    const seq = previewSeqRef.current + 1;
-    previewSeqRef.current = seq;
-    setPreviewPending(true);
-    setLocalError("");
-    try {
-      const result = await evaluateContractOffer(buildPayload());
-      if (previewSeqRef.current !== seq) return;
-      setResponse(result);
-      setResponseSource("preview");
-      setPreviewOfferKey(offerKey);
-      const spoken = replyLine(result, { fallback: "Let me think about that one." });
-      setDialogue((prev) => [
-        ...prev,
-        { who: "you", name: "You", text: `${offerLine(currentOfferWords())} Where does that land?` },
-        { who: "agent", name: agentName, text: spoken },
-       ].slice(-40));
-      if (!result?.ok && result?.reason) setLocalError(result.reason);
-    } catch (e) {
-      if (previewSeqRef.current === seq) {
-        setLocalError(String(e?.message || "Could not reach agent"));
-      }
-    } finally {
-      if (previewSeqRef.current === seq) {
-        setPreviewPending(false);
-      }
-    }
-  }, [row, buildPayload, previewPending, offerKey, currentOfferWords, agentName]);
 
   const runPreviewQuiet = useCallback(async () => {
     if (!row?.player_id && !row?.id) return;
@@ -409,36 +368,12 @@ export default function CapContractNegotiation({
     }
   }, [row, buildPayload, offerKey]);
 
-  const askHometownDiscount = useCallback(async () => {
-    const playerId = row?.player_id || row?.id;
-    if (!playerId || hometownBusy) return;
-    setHometownBusy(true);
-    setLocalError("");
-    try {
-      const res = await runNegotiationMeeting(playerId, "hometown", "");
-      const line = res?.message || res?.reason || "He didn't answer.";
-      setDialogue((prev) => [
-        ...prev,
-        { who: "you", name: "You", text: "He grew up near here. Any chance he'd give us a hometown break?" },
-        { who: "agent", name: agentName, text: String(line) },
-       ].slice(-40));
-      if (!res?.ok && res?.reason) setLocalError(res.reason);
-      if (res?.ok) {
-        const preview = await evaluateContractOffer(buildPayload());
-        setResponse(preview);
-        setResponseSource("preview");
-        setPreviewOfferKey(offerKey);
-      }
-    } catch (e) {
-      setLocalError(String(e?.message || "Could not ask for a hometown discount"));
-    } finally {
-      setHometownBusy(false);
-    }
-  }, [row, hometownBusy, buildPayload, offerKey, agentName]);
-
   useEffect(() => {
     if (!row?.player_id && !row?.id) return undefined;
     if (busy || signedDeal) return undefined;
+    // His answer to this exact offer is on screen: a fresh read would wipe it.
+    if (answeredKeyRef.current === offerKey) return undefined;
+    answeredKeyRef.current = "";
     let cancelled = false;
     const t = window.setTimeout(async () => {
       const seq = previewSeqRef.current + 1;
@@ -517,6 +452,7 @@ export default function CapContractNegotiation({
     try {
       const said = { who: "you", name: "You", text: offerLine(currentOfferWords()) };
       const result = await reSignContract(buildPayload());
+      answeredKeyRef.current = ["pending", "countered", "rejected"].includes(normalizeNegoStatus(result)) ? offerKey : "";
       setResponse(result);
       setResponseSource("submit");
       setPreviewOfferKey(offerKey);
@@ -630,33 +566,28 @@ export default function CapContractNegotiation({
   const isPending = isSubmitTurn && negoStatus === "pending";
   const isRejected = isSubmitTurn && negoStatus === "rejected";
 
-  const interestDisplay = Number.isFinite(negoInterest) ? Math.round(negoInterest) : "—";
-  const meterTone = Number.isFinite(negoInterest) ? interestMeterTone(negoInterest) : "mid";
-  const meterWidth = Number.isFinite(negoInterest) ? negoInterest : 12;
-  const willAccept = previewFresh && typeof evalSnap.accepted === "boolean"
-    ? evalSnap.accepted
-    : Number.isFinite(negoInterest) && negoInterest >= acceptCut;
   const askPct = sliderMax > sliderMin ? ((ask.aav - sliderMin) / (sliderMax - sliderMin)) * 100 : null;
-  const offerVsAsk = offerAavNum - ask.aav;
   const ovr = row?.overall ?? row?.ovr ?? "—";
 
   // Two sides of one table: what they want (left) and what you put down (right).
   // One primary action at a time: sign the counter, sim the waiting day, or submit.
   const primary = hasCounter
-    ? { label: `Sign at ${formatMoneyM(counterTerms.aav_m)} × ${counterTerms.years}`, run: signAtCounter }
+    ? { label: `Sign at ${formatMoneyM(counterTerms.aav_m)} for ${counterTerms.years} ${counterTerms.years === 1 ? "year" : "years"}`, run: signAtCounter }
     : isPending
-      ? { label: "Sim a day for an answer", run: runSimNegotiationDay }
-      : { label: isSubmitTurn && isRejected ? "Submit revised offer" : "Submit offer", run: runSubmit };
+      ? { label: "Sim a day to hear back", run: runSimNegotiationDay }
+      : { label: "Make this offer", run: runSubmit };
 
-  const offerClause = offerNmc ? "NMC" : offerNtcMode === "FULL" ? "NTC" : offerNtcMode === "MODIFIED" ? "M-NTC" : "";
+  const offerClause = offerNmc ? "NMC" : offerNtcMode === "FULL" ? "NTC" : offerNtcMode === "MODIFIED" ? "M-NTC" : "None";
 
   const teamAskM = safeNum(response?.evaluation?.team_ask_aav_m ?? response?.player_response?.team_ask_aav_m, NaN);
   const askTarget = Number.isFinite(teamAskM) ? teamAskM : wantAavM;
-  const gapM = offerAavNum - askTarget;
+  const willAccept = previewFresh && typeof evalSnap.accepted === "boolean"
+    ? evalSnap.accepted
+    : Number.isFinite(negoInterest) && negoInterest >= acceptCut;
   const clampAav = (v) => Math.min(sliderMax, Math.max(sliderMin, v));
   const nudgeAav = (v) => {
     touchedRef.current = true;
-    setOfferAav(clampAav(Math.round(v * 40) / 40).toFixed(3));
+    setOfferAav(clampAav(isMinorDeal ? Math.round(v * 200) / 200 : Math.round(v * 40) / 40).toFixed(3));
   };
   const matchAsk = () => {
     touchedRef.current = true;
@@ -666,79 +597,69 @@ export default function CapContractNegotiation({
     setOfferNmc(c.nmc);
     setOfferNtcMode(c.ntc);
   };
-  const statusLine = previewPending
-    ? "Checking with the agent…"
-    : willAccept
-      ? "He'd sign this"
-      : `Needs ${Math.round(acceptCut)} to sign · you're at ${interestDisplay}`;
-  const moreOpenDefault = offerBonusNum > 0 || nhlRoster || legalTypes.length > 1;
+  const setClause = (code) => {
+    touchedRef.current = true;
+    const c = clauseControls(code);
+    setOfferNmc(c.nmc);
+    setOfferNtcMode(c.ntc);
+  };
+  const advice = dealAdvice({
+    accept: willAccept,
+    waits: previewFresh && Boolean(response?.evaluation?.pending_decision),
+    interest: negoInterest,
+    cut: acceptCut,
+    offer: { aav: offerAavNum, years: offerYearsNum, clause: offerClause },
+    want: { aav: askTarget, years: wantYears, clause: preferredClause },
+    reason: previewFresh ? evalSnap.feedback : "",
+    show: formatMoneyM,
+  });
+  const verdict = hasCounter
+    ? {
+        tone: "close",
+        title: "He made a counter-offer",
+        help: `${formatMoneyM(counterTerms.aav_m)} a year, ${termText(counterTerms.years, counterTerms.nmc ? "NMC" : counterTerms.ntc_mode === "FULL" ? "NTC" : counterTerms.ntc_mode === "MODIFIED" ? "M-NTC" : "None")}.`,
+      }
+    : isPending
+      ? { tone: "wait", title: "He's thinking it over", help: "Sim a day to hear back." }
+      : isRejected
+        ? { ...advice, tone: "no", title: "He said no" }
+        : previewFresh && response?.invalid_reason
+          ? { tone: "no", title: "You can't make this offer", help: `${response.invalid_reason}.` }
+          : advice;
+  const moreOpenDefault = offerBonusNum > 0 || nhlRoster;
 
-  // One question per area: who (header), where do we stand (scoreboard), what am I
-  // offering (left), what are they saying / who is he (right tabs), what does it cost (cap strip).
+  // Top: who he is, what he wants, would he sign, what you offer.
+  // Below: change the offer (left) or change his mind (right).
   return (
     <div className="nd nd3">
-      <header className="nd3-top">
-        <button type="button" className="nd3-back" disabled={busy} onClick={onBack} aria-label={backLabel} title={backLabel}>
-          ←
-        </button>
-        <div className="nd3-face">
-          <PlayerHeadshot player={player} size="md" showFlag={false} preferPhoto />
-        </div>
-        <div className="nd3-who">
-          <h3>{safeText(row?.name, "Player")}</h3>
-          <p>{[safeText(row?.position, "—"), `${ovr} OVR`, row?.age ? `Age ${row.age}` : null, seasonLabel || null].filter(Boolean).join(" · ")}</p>
-        </div>
-        <div className="nd3-chips">
-          <span className={`nd3-chip tone-${agentDifficultyTone(agentDiff.tier)}`} title={[agentName, agentAgency, agentStyle].filter(Boolean).join(" · ")}>
-            <em>Agent</em>{agentName}{agentDiff.label ? <b>{agentDiff.label}</b> : null}
-          </span>
-          <span className="nd3-chip"><em>Wants to stay</em>{resignInterestLabel(row)}</span>
-        </div>
-      </header>
-
-      <section className={`nd3-board tone-${meterTone}${willAccept ? " will-accept" : ""}`} aria-label="Where the deal stands">
-        <div className="nd3-side-card is-them">
-          <span>They want</span>
-          <strong>{formatMoneyM(askTarget)}</strong>
-          <em>{wantYears} {wantYears === 1 ? "yr" : "yrs"}{preferredClause && preferredClause !== "None" ? ` · ${preferredClause}` : ""}</em>
-        </div>
-        <div className="nd3-meter">
-          <div className="nd3-meter__top">
-            <b className="nd3-meter__num">{interestDisplay}</b>
-            <span className="nd3-meter__status">{statusLine}</span>
-            {response?.talks && response.talks.rounds_left != null ? (
-              <em className="nd3-rounds" title="Rejected offers left before he ends talks">
-                {Array.from({ length: 6 }, (_, i) => <i key={i} className={i < response.talks.rounds_left ? "is-on" : ""} />)}
-              </em>
-            ) : null}
-          </div>
-          <div className="nd3-meter__track">
-            <i className="nd3-meter__fill" style={{ width: `${Math.max(4, Math.min(100, meterWidth))}%` }} />
-            <i className="nd3-meter__mark" style={{ left: `${acceptCut}%` }} title="Accept line" />
-          </div>
-          <small>
-            <span className={`nd3-gap ${Math.abs(gapM) < 0.005 ? "is-even" : gapM > 0 ? "is-up" : "is-down"}`}>
-              {Math.abs(gapM) < 0.005 ? "Right at his ask" : `${formatMoneyM(Math.abs(gapM))} ${gapM > 0 ? "over" : "under"} his ask`}
-            </span>
-            {" · "}{previewPending || previewFresh ? "Agent's read" : "Live estimate"}
-          </small>
-        </div>
-        <div className="nd3-side-card is-you">
-          <span>You offer</span>
-          <strong>{formatMoneyM(offerAavNum)}</strong>
-          <em>{offerYearsNum} {offerYearsNum === 1 ? "yr" : "yrs"}{offerClause ? ` · ${offerClause}` : ""}</em>
-        </div>
-      </section>
+      <DealStand
+        face={<PlayerHeadshot player={player} size="md" showFlag={false} preferPhoto />}
+        name={safeText(row?.name, "Player")}
+        facts={[
+          [`${ovr} rating`, safeText(row?.position, ""), row?.age ? `age ${row.age}` : ""].filter(Boolean).join(", "),
+          `Wants to stay: ${resignInterestLabel(row)}`,
+          `Agent: ${agentName}${agentDiff.label ? ` (${agentDiff.label.toLowerCase()})` : ""}`,
+        ]}
+        want={{ label: "He wants", value: formatMoneyM(askTarget), note: termText(wantYears, preferredClause) }}
+        verdict={verdict}
+        interest={negoInterest}
+        cut={acceptCut}
+        tries={response?.talks?.rounds_left ?? null}
+        offer={{ value: formatMoneyM(offerAavNum), note: termText(offerYearsNum, offerClause) }}
+      />
 
       <div className="nd3-main">
         <section className="nd3-terms" aria-label="Your offer">
+          <h4 className="nd3-title">Your offer</h4>
+          <div className="nd3-scrolls">
           <div className="nd3-field">
             <div className="nd3-field__head">
-              <span>Cap hit per year</span>
+              <span>Money a year</span>
+              <strong>{formatMoneyM(offerAavNum)}</strong>
               <div className="nd3-quick" role="group" aria-label="Quick adjust">
                 <button type="button" disabled={busy} onClick={() => nudgeAav(offerAavNum * 0.95)}>−5%</button>
-                <button type="button" className="is-match" disabled={busy} onClick={matchAsk}>Match ask</button>
                 <button type="button" disabled={busy} onClick={() => nudgeAav(offerAavNum * 1.05)}>+5%</button>
+                <button type="button" className="is-match" disabled={busy} onClick={matchAsk}>Give him what he wants</button>
               </div>
             </div>
             <div className="nd-range nd3-range">
@@ -746,7 +667,7 @@ export default function CapContractNegotiation({
                 type="range"
                 min={sliderMin}
                 max={sliderMax}
-                step="0.025"
+                step={sliderStep}
                 value={Math.min(sliderMax, Math.max(sliderMin, offerAavNum))}
                 disabled={busy}
                 aria-label="Offer cap hit"
@@ -758,13 +679,12 @@ export default function CapContractNegotiation({
             </div>
             <div className="nd3-scale">
               <span>{formatMoneyM(sliderMin)}</span>
-              <span>▲ = his ask</span>
+              <span>The mark is his price</span>
               <span>{formatMoneyM(sliderMax)}</span>
             </div>
             {Number.isFinite(teamAskM) && Number.isFinite(wantAavM) && teamAskM > wantAavM + 0.01 ? (
               <p className="nd2-teamprice">
-                Asks {formatMoneyM(wantAavM)} around the league · <b>{formatMoneyM(teamAskM)} to sign here</b>
-                {response?.evaluation?.team_premium_reason ? <em> ({response.evaluation.team_premium_reason})</em> : null}
+                Other clubs would pay {formatMoneyM(wantAavM)}. You pay more{response?.evaluation?.team_premium_reason ? `: ${response.evaluation.team_premium_reason}` : ""}.
               </p>
             ) : null}
           </div>
@@ -789,42 +709,16 @@ export default function CapContractNegotiation({
           </div>
 
           <div className="nd3-field nd3-field--row">
-            <span>Protection</span>
-            <div className="nd-seg" role="group" aria-label="Contract clauses">
-              {[
-                ["NONE", "None"],
-                ["FULL", "NTC"],
-                ["MODIFIED", "M-NTC"],
-              ].map(([mode, label]) => (
-                <button
-                  key={mode}
-                  type="button"
-                  className={offerNtcMode === mode && !offerNmc ? "is-active" : ""}
-                  aria-pressed={offerNtcMode === mode && !offerNmc}
-                  disabled={busy || offerNmc}
-                  onClick={() => { touchedRef.current = true; setOfferNtcMode(mode); }}
-                >
-                  {label}
-                  {label !== "None" && (preferredClause === label || clauseAsk === label) ? <em>wants</em> : null}
-                </button>
-              ))}
-              <button
-                type="button"
-                className={offerNmc ? "is-active" : ""}
-                aria-pressed={offerNmc}
-                disabled={busy}
-                onClick={() => {
-                  touchedRef.current = true;
-                  setOfferNmc((v) => {
-                    const next = !v;
-                    if (next) setOfferNtcMode("NONE");
-                    return next;
-                  });
-                }}
-              >
-                NMC
-                {preferredClause === "NMC" || clauseAsk === "NMC" ? <em>wants</em> : null}
-              </button>
+            <span>Trade protection</span>
+            <div>
+              <div className="nd-seg" role="group" aria-label="Trade protection">
+                {CLAUSES.map(([code, label]) => (
+                  <button key={code} type="button" className={`${offerClause === code ? "is-active" : ""}${preferredClause === code && code !== "None" ? " is-want" : ""}`} aria-pressed={offerClause === code} disabled={busy} onClick={() => setClause(code)}>
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <p className="nd3-note">{CLAUSES.find(([k]) => k === offerClause)?.[2]}{preferredClause !== "None" && preferredClause !== offerClause ? ` He wants ${clauseLabel(preferredClause).toLowerCase()}.` : ""}</p>
             </div>
           </div>
 
@@ -851,7 +745,15 @@ export default function CapContractNegotiation({
                       aria-pressed={contractCategory === t.id}
                       disabled={busy}
                       title={t.description || t.label}
-                      onClick={() => setOfferType(t.id)}
+                      onClick={() => {
+                        const minor = ["ahl", "echl", "ahl_echl_two_way"].includes(t.id);
+                        const wasMinor = ["ahl", "echl", "ahl_echl_two_way"].includes(String(contractCategory || ""));
+                        touchedRef.current = true;
+                        setOfferType(t.id);
+                        // Switching league resets the money to that league's scale.
+                        if (minor && !wasMinor) setOfferAav(String(t.id === "echl" ? 0.025 : 0.055));
+                        else if (!minor && wasMinor) setOfferAav(String(Math.max(nhlMinimum, Number(ask.aav) || nhlMinimum)));
+                      }}
                     >
                       {t.short || t.label}
                     </button>
@@ -871,7 +773,13 @@ export default function CapContractNegotiation({
             <div className="nd3-field">
               <div className="nd3-field__head">
                 <span>Signing bonus</span>
-                <strong>{bonusAllowed ? formatMoneyM(offerBonusNum) : "Not available"}</strong>
+                <strong>
+                  {bonusAllowed
+                    ? offerBonusNum > 0
+                      ? `${formatMoneyM(offerBonusNum)} · ${Math.round((offerBonusNum / Math.max(0.01, offerAavNum)) * 100)}% of his yearly pay`
+                      : "None"
+                    : "Not available"}
+                </strong>
               </div>
               {bonusAllowed ? (
                 <>
@@ -888,7 +796,7 @@ export default function CapContractNegotiation({
                     />
                   </div>
                   <p className="nd3-note">
-                    Up to {formatMoneyM(bonusMaxM)} ({Math.round(bonusMaxPct * 100)}% of the deal)
+                    Up to {formatMoneyM(bonusMaxM)} ({Math.round(bonusMaxPct * 100)}% of his yearly pay). Paid up front, not added to the cap hit.
                     {signingBonusElig?.cash_note ? ` · ${signingBonusElig.cash_note}` : ""}
                   </p>
                 </>
@@ -898,73 +806,54 @@ export default function CapContractNegotiation({
             </div>
           </details>
 
-          {isSubmitTurn ? (
-            <div className={`nd3-verdict is-${negoStatus || "neutral"}`} role="status">
-              <strong>
-                {agentStatusLabel(negoStatus)}
-                {negotiationRound > 0 ? ` · round ${negotiationRound}` : ""}
-              </strong>
-              {hasCounter ? (
-                <p>
-                  Counter: {formatMoneyM(counterTerms.aav_m)} × {counterTerms.years} {counterTerms.years === 1 ? "yr" : "yrs"}
-                  {counterTerms.nmc ? " · NMC" : null}
-                  {!counterTerms.nmc && counterTerms.ntc_mode === "FULL" ? " · NTC" : null}
-                  {!counterTerms.nmc && counterTerms.ntc_mode === "MODIFIED" ? " · M-NTC" : null}
-                  <button type="button" className="nd3-link" disabled={busy} onClick={() => applyCounterToSliders(counterTerms)}>
-                    Put these on the table
-                  </button>
-                </p>
-              ) : null}
-              {isPending ? <p>They're comparing the market. Sim a day to hear back.</p> : null}
-              {isRejected ? <p>Change the money, term or protection and try again.</p> : null}
-            </div>
-          ) : null}
-          {offerStale ? <p className="nd3-note nd3-stale">Terms changed. Talk to the agent or submit for a fresh answer.</p> : null}
-          {localError ? <p className="nd3-error" role="alert">{localError}</p> : null}
-
+          </div>
           <div className="nd3-actions">
+            {offerStale && localError ? null : localError ? <p className="nd3-error" role="alert">{localError}</p> : null}
+            <dl className="nd3-space">
+              <div>
+                <dt>{capProj.dealStartsNextYear ? "Cap space this season" : "Cap space after this"}</dt>
+                <dd className={projectedAfter != null && projectedAfter < 0 ? "is-bad" : ""}>{projectedAfter != null ? formatMoneyM(projectedAfter) : "—"}</dd>
+              </div>
+              <div>
+                <dt>{capProj.dealStartsNextYear ? "Next season after this" : "Next season"}</dt>
+                <dd className={projectedNext != null && projectedNext < 0 ? "is-bad" : ""}>{projectedNext != null ? formatMoneyM(projectedNext) : "—"}</dd>
+              </div>
+            </dl>
             <button type="button" className="nd-btn nd-btn--primary nd3-primary" disabled={busy || previewPending} onClick={primary.run}>
               {primary.label}
             </button>
-            <div className="nd3-secondary">
-              <button type="button" disabled={busy || previewPending} onClick={runPreview}>
-                {previewPending ? "Asking…" : "Talk to agent"}
-              </button>
-              <button type="button" disabled={busy || previewPending || hometownBusy} onClick={askHometownDiscount}>
-                {hometownBusy ? "Asking…" : "Hometown discount?"}
-              </button>
-              {hasCounter || isPending ? (
-                <button type="button" disabled={busy || previewPending} onClick={runSubmit}>
-                  Submit my offer instead
-                </button>
-              ) : null}
-            </div>
+            {hasCounter || isPending ? (
+              <div className="nd3-secondary">
+                {hasCounter ? <button type="button" disabled={busy} onClick={() => applyCounterToSliders(counterTerms)}>Start from his numbers</button> : null}
+                <button type="button" disabled={busy || previewPending} onClick={runSubmit}>Make my offer instead</button>
+              </div>
+            ) : null}
           </div>
         </section>
 
-        <section className="nd3-panel" aria-label="Agent, player and tactics">
+        <section className="nd3-panel" aria-label="Win him over">
           <div className="nd3-tabs" role="tablist">
             {[
-              ["agent", "Agent"],
-              ["player", "Player"],
-              ["tactics", "Tactics"],
+              ["win", "Win him over"],
+              ["agent", "Talks so far"],
+              ["player", "His file"],
             ].map(([key, label]) => (
-              <button
-                key={key}
-                type="button"
-                role="tab"
-                aria-selected={sideTab === key}
-                className={sideTab === key ? "is-on" : ""}
-                onClick={() => setSideTab(key)}
-              >
+              <button key={key} type="button" role="tab" aria-selected={sideTab === key} className={sideTab === key ? "is-on" : ""} onClick={() => setSideTab(key)}>
                 {label}
-                {key === "agent" && dialogue.length ? <small>{Math.min(99, dialogue.length)}</small> : null}
               </button>
             ))}
           </div>
           <div className="nd3-panel__body">
+            <div hidden={sideTab !== "win"}>
+              <WinHimOver
+                playerId={row?.player_id || row?.id}
+                disabled={busy}
+                onTranscript={(lines) => setDialogue((prev) => [...prev, ...lines].slice(-40))}
+                onChanged={() => runPreviewQuiet()}
+              />
+            </div>
             {sideTab === "agent" ? (
-              <NegotiationTranscript lines={[...opening, ...dialogue]} pending={previewPending && dialogue.length > 0} agentName={agentName} />
+              <NegotiationTranscript lines={[...opening, ...dialogue]} agentName={agentName} />
             ) : null}
             {sideTab === "player" ? (
               <>
@@ -994,48 +883,9 @@ export default function CapContractNegotiation({
                 />
               </>
             ) : null}
-            {sideTab === "tactics" ? (
-              <>
-                <NegotiationTactics
-                  playerId={row?.player_id || row?.id}
-                  disabled={busy}
-                  onTranscript={(lines) => {
-                    setDialogue((prev) => [...prev, ...lines].slice(-40));
-                    setSideTab("agent");
-                  }}
-                  onChanged={() => runPreviewQuiet()}
-                />
-                <NegotiationMeetingPanel playerId={row?.player_id || row?.id} compact onChanged={() => runPreview()} />
-              </>
-            ) : null}
           </div>
         </section>
       </div>
-
-      <footer className="nd3-cap">
-        <div>
-          <span>Cap hit</span>
-          <b>{formatMoneyM(offerCapHitNum)}{offerBonusNum > 0 ? <small> incl. bonus</small> : null}</b>
-        </div>
-        <div>
-          <span>{capProj.dealStartsNextYear ? "Space this year" : "Space after"}</span>
-          <b className={projectedAfter != null && projectedAfter < 0 ? "is-bad" : ""}>{projectedAfter != null ? formatMoneyM(projectedAfter) : "—"}</b>
-        </div>
-        <div>
-          <span>{capProj.dealStartsNextYear ? "Next year after" : inSeasonCap ? "Next year (info)" : "Next season"}</span>
-          <b className={projectedNext != null && projectedNext < 0 ? "is-bad" : ""}>{projectedNext != null ? formatMoneyM(projectedNext) : "—"}</b>
-        </div>
-        {capProj.capBarPct != null ? (
-          <div className="nd3-capbar" title="Cap used after this offer">
-            <i
-              className={capProj.capBarPct >= 100 ? "is-over" : capProj.capBarPct >= 95 ? "is-tight" : ""}
-              style={{ width: `${Math.min(100, capProj.capBarPct)}%` }}
-            />
-            <em>{Math.round(capProj.capBarPct)}% of the cap</em>
-          </div>
-        ) : null}
-        {capProj.dealStartsNextYear ? <p className="nd3-note">Starts next season, so it doesn't touch this year's cap.</p> : null}
-      </footer>
       {signedDeal ? (
         <div className={`nd2-signed${signedDeal.aav != null && signedDeal.aav >= 7 ? " is-marquee" : " is-routine"}`} role="alertdialog" aria-modal="true" aria-labelledby="nd2-signed-title">
           <div className="nd2-signed__card">

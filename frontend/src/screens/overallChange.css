@@ -1,0 +1,46 @@
+/* Temporary overall change: one small number on the corner of the overall. */
+/* Weak on purpose: on phones the roster places the overall itself (position: absolute). */
+.rs-ovr, .kd-ovr { position: relative; }
+html:not(#a#b#c#d#e#f) :is(.rs-ovr, .kd-ovr) { overflow: visible !important; }
+html:not(#a#b#c#d#e#f) :is(.rs-ovr, .kd-ovr) > .ovr-change {
+  position: absolute; top: -9px; right: -11px; padding: 4px 5px 2px;
+  font: 800 13px/1 Arial, sans-serif; letter-spacing: 0; font-style: normal; white-space: nowrap;
+  color: #fff; background: #b3261e; border: 2px solid #15112b; border-radius: 7px;
+}
+html:not(#a#b#c#d#e#f) :is(.rs-ovr, .kd-ovr) > .ovr-change.is-up { background: #12703a; }
+html:not(#a#b#c#d#e#f) .kd-ovr > .ovr-change { right: auto; left: -14px; top: -8px; font-size: 12px; }
+
+/* Dossier: what is changing his overall, and for how long */
+html:not(#a#b#c#d#e#f) .pdx-ovrwhy { list-style: none; margin: 0; padding: 0; }
+html:not(#a#b#c#d#e#f) .pdx-ovrwhy li { display: grid; grid-template-columns: 44px minmax(0, 1fr) auto; gap: 12px; align-items: baseline; padding: 10px 0; }
+html:not(#a#b#c#d#e#f) .pdx-ovrwhy li + li { border-top: 1px solid rgba(127, 127, 160, .35); }
+html:not(#a#b#c#d#e#f) .pdx-ovrwhy b { font-size: 20px; line-height: 1; }
+html:not(#a#b#c#d#e#f) .pdx-ovrwhy span { font-size: 16px; line-height: 1.35; overflow-wrap: anywhere; }
+html:not(#a#b#c#d#e#f) .pdx-ovrwhy em { font-style: normal; font-size: 14px; white-space: nowrap; }
+@media (max-width: 520px) {
+  html:not(#a#b#c#d#e#f) .pdx-ovrwhy li { grid-template-columns: 44px minmax(0, 1fr); row-gap: 2px; }
+  html:not(#a#b#c#d#e#f) .pdx-ovrwhy em { grid-column: 2; }
+}
+
+/* Roster: points gained (+ green) or lost (− red) since the season started, beside the overall */
+html:not(#a#b#c#d#e#f) .rs :is(.rs-head, .rs-row) { grid-template-columns: minmax(232px, 2.2fr) 46px 58px 74px minmax(74px, .7fr) var(--rs-cols); }
+html:not(#a#b#c#d#e#f) .rs .rs-growth > b { display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 0; font-size: 21px; line-height: 1; }
+html:not(#a#b#c#d#e#f) .rs .rs-growth > b > i { display: grid; place-items: center; width: 24px; height: 24px; font: 900 22px/1 Arial, sans-serif; color: #fff; border: 2.5px solid #15112b; border-radius: 6px; }
+html:not(#a#b#c#d#e#f) .rs .rs-growth > .is-up { color: #12703a; }
+html:not(#a#b#c#d#e#f) .rs .rs-growth > .is-up > i { background: #12863f; }
+html:not(#a#b#c#d#e#f) .rs .rs-growth > .is-down { color: #b3200f; }
+html:not(#a#b#c#d#e#f) .rs .rs-growth > .is-down > i { background: #cf2a1c; }
+html:not(#a#b#c#d#e#f) .rs .rs-growth > .is-same { color: #6f688a; }
+@media (max-width: 1320px) {
+  html:not(#a#b#c#d#e#f) .rs :is(.rs-head, .rs-row) { grid-template-columns: minmax(164px, 2fr) 36px 50px 58px minmax(60px, .5fr) var(--rs-cols); }
+  html:not(#a#b#c#d#e#f) .rs .rs-growth > b { gap: 4px; font-size: 18px; }
+  html:not(#a#b#c#d#e#f) .rs .rs-growth > b > i { width: 21px; height: 21px; font-size: 19px; }
+}
+@media (max-width: 1160px) {
+  html:not(#a#b#c#d#e#f) .rs :is(.rs-head, .rs-row) { grid-template-columns: minmax(128px, 2fr) 32px 48px 46px minmax(66px, .5fr) var(--rs-cols); gap: 0 6px; }
+}
+@media (min-width: 981px) { html:not(#a#b#c#d#e#f) .rs .rs-growth > small { display: none; } }
+@media (max-width: 980px) {
+  html:not(#a#b#c#d#e#f) .rs .rs-head { grid-template-columns: minmax(0, 1fr); }
+  html:not(#a#b#c#d#e#f) .rs .rs-row { grid-template-columns: repeat(auto-fit, minmax(76px, 1fr)); }
+}

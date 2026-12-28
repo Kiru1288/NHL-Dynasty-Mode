@@ -375,6 +375,8 @@ def _resolve_active_roster_fn() -> Any:
 
 
 def _is_active_roster_player(player: Any) -> bool:
+    if getattr(player, "emergency_recall", False):
+        return False  # injury cover: exempt from the cap and the 23-man count until sent back
     try:
         fn = _resolve_active_roster_fn()
         if not fn:
@@ -1024,6 +1026,44 @@ def team_sanction_cap_penalty_millions(team: Any, season_start_year: Optional[in
     return round(min(total, 25.0), 3)
 
 
+def returning_injured_hit_millions(team: Any, league: Any) -> float:
+    """Cap hits off the books today (IR) or offset (LTIR) that come back before the season ends.
+
+    A club that spends an injured star's room is over the cap the day he is healthy.
+    """
+    listed = [
+        p for p in _iter_team_roster(team)
+        if (_get(p, "on_ir", False) or _get(p, "is_ir", False) or _get(p, "on_ltir", False) or _get(p, "is_ltir", False))
+        and not _get(p, "retired", False)
+    ]
+    if not listed:
+        return 0.0
+    from app.sim_engine.trades.trade_value import _injury_games_out, _season_games_remaining
+
+    left = _season_games_remaining(league)
+    total = 0.0
+    if left <= 2:
+        left = 60  # before opening night the standings are still last season's
+    for p in listed:
+        if _injury_games_out(p) < left:
+            total += float(player_cap_hit_millions(p) or 0.0)
+    return total
+
+
+def injured_off_books_hit_millions(team: Any) -> float:
+    """Cap hits of every man on injured reserve, whatever his return date.
+
+    The ceiling side of the books drops them; the salary floor is about what a club
+    pays, and it still pays them.
+    """
+    return sum(
+        float(player_cap_hit_millions(p) or 0.0)
+        for p in _iter_team_roster(team)
+        if (_get(p, "on_ir", False) or _get(p, "is_ir", False) or _get(p, "on_ltir", False) or _get(p, "is_ltir", False))
+        and not _get(p, "retired", False)
+    )
+
+
 def calculate_team_cap_snapshot(
     team: Any,
     league: Any = None,
@@ -1116,7 +1156,18 @@ def calculate_team_cap_snapshot(
 
     real_cap_space_m = upper_limit_m - total_m
     usable_cap_space_m = effective_limit_m - total_m
-    floor_space_m = total_m - lower_limit_m
+    # An LTIR hit with a record is already in total_m; don't count it twice.
+    floor_payroll_m = total_m
+    if not opening_day:
+        floor_payroll_m += max(0.0, injured_off_books_hit_millions(team) - ltir_charge_m)
+    floor_space_m = floor_payroll_m - lower_limit_m
+    injured_reserve_m = 0.0
+    if league is not None and usable_cap_space_m > 0.0 and not opening_day:
+        # CPU clubs plan around the men coming back; the user makes that call himself.
+        user_tid = str(getattr(league, "_franchise_user_team_id", "") or getattr(league, "user_team_id", "") or "")
+        if user_tid and str(_get(team, "team_id", "") or _get(team, "id", "") or "") != user_tid:
+            injured_reserve_m = min(usable_cap_space_m, returning_injured_hit_millions(team, league))
+            usable_cap_space_m -= injured_reserve_m
 
     total_regular_days = max(1, int(regular_season_last_index))
     day_idx = max(0, int(calendar_cursor))
@@ -1133,7 +1184,7 @@ def calculate_team_cap_snapshot(
     active_roster_players = [p for p in roster if _is_active_roster_player(p)]
     active_roster_count = len(active_roster_players)
     retained_slots_used = _retained_slots_used(team, season_label=season_label)
-    retained_slots_max = 3
+    retained_slots_max = max_retained_slots(league)
 
     is_using_ltir = bool(ltir_pool_m > 0 and total_m > upper_limit_m)
     dead_cap_total = buried_m + retained_m + buyout_m + other_dead_m + sanction_m
@@ -1178,12 +1229,15 @@ def calculate_team_cap_snapshot(
         "usableCapSpace": round(float(usable_cap_space_m), 3),
         "capSpace": round(float(usable_cap_space_m), 3),
         "floorSpace": round(float(floor_space_m), 3),
+        "floorPayroll": round(float(floor_payroll_m), 3),
+        "returningInjuredHit": round(float(injured_reserve_m), 3),
         "projectedDeadlineSpace": round(float(projected_deadline_space_m), 3),
         "isUsingLTIR": is_using_ltir,
         "activeRosterCount": active_roster_count,
         "activeRosterMax": 23,
         "retainedSlotsUsed": retained_slots_used,
         "retainedSlotsMax": retained_slots_max,
+        "retentionMaxPct": max_retention_pct(league),
         "warnings": warnings,
     }
 
@@ -1505,15 +1559,25 @@ def _org_slot_dedupe_key(player: Any) -> str:
 
 
 def count_team_contract_slots(team: Any) -> int:
-    """Count distinct NHL SPCs across roster + AHL + ECHL + prospect_pool."""
+    """Count distinct NHL SPCs across roster + AHL + ECHL + prospect_pool.
+
+    Junior-age ELC prospects still in the prospect pool are exempt (CBA junior
+    exemption), same rule as contract_economy._count_team_contract_slots."""
     seen: set = set()
     count = 0
+    try:
+        from services.contract_economy import junior_exempt_from_contract_limit as _jr_exempt
+    except Exception:
+        _jr_exempt = None
     for attr in ("roster", "ahl_roster", "echl_roster", "prospect_pool"):
         for p in list(getattr(team, attr, None) or []):
             if bool(_get(p, "retired", False)):
                 continue
             key = _org_slot_dedupe_key(p)
             if key in seen:
+                continue
+            if attr == "prospect_pool" and _jr_exempt is not None and _jr_exempt(p):
+                seen.add(key)
                 continue
             if _player_has_active_contract(p):
                 count += 1
@@ -1550,7 +1614,8 @@ def can_trade_contract_slots_fit(
 ) -> Dict[str, Any]:
     used = count_team_contract_slots(team)
     projected = projected_contract_slots_after_trade(team, outgoing_players, incoming_players)
-    ok = projected <= CONTRACT_SLOTS_LIMIT
+    # A club already over the limit may still make a deal that adds no contracts.
+    ok = projected <= max(CONTRACT_SLOTS_LIMIT, used)
     return {
         "ok": ok,
         "reason": "ok" if ok else f"Trade would exceed contract slot limit ({projected}/{CONTRACT_SLOTS_LIMIT})",

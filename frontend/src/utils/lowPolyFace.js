@@ -144,9 +144,15 @@ export function faceTraits(player = {}) {
   const pick = (arr) => arr[Math.floor(r() * arr.length) % arr.length];
   const pos = String(player.position || player.pos || "").toUpperCase();
   const skin = SKIN[player.skin_tone] ? player.skin_tone : pick(SKIN_KEYS);
-  const hairColor = HAIR[player.hair_color] ? player.hair_color : pick(HAIR_KEYS);
+  // Nobody goes grey at 21: the stored traits are picked without looking at his age.
+  const young = Number(player.age) > 0 ? Number(player.age) < 32 : true;
+  let hairColor = HAIR[player.hair_color] ? player.hair_color : pick(HAIR_KEYS);
+  if (young && (hairColor === "grey" || hairColor === "white")) hairColor = ["black", "dark_brown", "brown", "dirty_blond"][seed % 4];
   let style = STYLES.includes(player.hair_style) ? player.hair_style : pick(STYLES);
-  const beard = player.facial_hair || pick(BEARDS);
+  if (young && (style === "grey" || (style === "bald" && Number(player.age) < 26))) style = ["crop", "swept", "flow", "fade"][seed % 4];
+  let beard = player.facial_hair || pick(BEARDS);
+  if (young && beard === "grey_beard") beard = "stubble";
+  if (Number(player.age) > 0 && Number(player.age) < 22 && beard !== "none") beard = seed % 3 ? "none" : "stubble";
   const expression = player.expression || "neutral";
   const helmetRoll = r();
   let helmet = style === "helmet" || helmetRoll < 0.18;

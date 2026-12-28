@@ -119,7 +119,7 @@ export function per60(value, toiMinutes) {
 export function per82(value, gp) {
   const games = safe(gp, 0);
   if (games <= 0) return 0;
-  return (safe(value, 0) / games) * 82;
+  return (safe(value, 0) / games) * 84;
 }
 
 export function formatSigned(value, digits = 0) {

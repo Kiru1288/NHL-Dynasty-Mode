@@ -69,7 +69,7 @@ def test_light_strength_writes_plus_minus_toi_and_goalie_xga():
     away = _team("A", away_sk, away_g)
 
     # Monkeypatch lineup helpers to avoid full roster infrastructure.
-    sim._gm_build_dressed_lineup = lambda team, _rng: (
+    sim._gm_build_dressed_lineup = lambda team, _rng, **_kw: (
         (home_sk if team is home else away_sk),
         (home_g if team is home else away_g),
         [],
@@ -162,7 +162,7 @@ def test_light_ixg_is_per_game_not_triangular():
     home = _team("H", home_sk, home_g)
     away = _team("A", away_sk, away_g)
 
-    sim._gm_build_dressed_lineup = lambda team, _rng: (
+    sim._gm_build_dressed_lineup = lambda team, _rng, **_kw: (
         (home_sk if team is home else away_sk),
         (home_g if team is home else away_g),
         [],
@@ -214,7 +214,7 @@ def test_light_possession_spreads_cf_by_talent():
     home = _team("H", home_sk, home_g)
     away = _team("A", away_sk, away_g)
 
-    sim._gm_build_dressed_lineup = lambda team, _rng: (
+    sim._gm_build_dressed_lineup = lambda team, _rng, **_kw: (
         (home_sk if team is home else away_sk),
         (home_g if team is home else away_g),
         [],
@@ -274,7 +274,7 @@ def test_light_d_cf_tracks_team_share():
     home = _team("H", home_sk, home_g)
     away = _team("A", away_sk, away_g)
 
-    sim._gm_build_dressed_lineup = lambda team, _rng: (
+    sim._gm_build_dressed_lineup = lambda team, _rng, **_kw: (
         (home_sk if team is home else away_sk),
         (home_g if team is home else away_g),
         [],
@@ -714,12 +714,13 @@ def test_strength_ex_shootout_home_win_final_score():
     away_sk = [_skater(f"a{i}", f"A{i}", "C", 80) for i in range(12)]
     home = _team("H", home_sk, [_goalie("hg", "HG")])
     away = _team("A", away_sk, [_goalie("ag", "AG")])
-    # Tied 3-3 (gauss stub). Pull returns immediately on a tie, so the first
-    # random() is the shootout roll and must be under so_share (~0.38).
-    rng = _ShootoutSeqRandom([0.01, 0.01])
-    res = sim._simulate_game_strength_ex(
-        rng, home, away, {}, home_b2b=False, away_b2b=False, is_playoff=False
-    )
+    # Goals are a Poisson count now: play seeds until the home club wins a shootout.
+    for seed in range(600):
+        res = sim._simulate_game_strength_ex(
+            random.Random(seed), home, away, {}, home_b2b=False, away_b2b=False, is_playoff=False
+        )
+        if res.shootout and res.shootout_winner_home:
+            break
     assert res.shootout
     assert res.home == res.away + 1
     assert res.shootout_winner_home is True
@@ -766,7 +767,7 @@ def test_bulk_vs_event_shot_share_parity():
     away_sk = [_skater(f"a{i}", f"A{i}", "C" if i < 6 else "D", 70 + i) for i in range(12)]
     home = _team("H", home_sk, [_goalie("hg", "HG")])
     away = _team("A", away_sk, [_goalie("ag", "AG")])
-    sim._gm_build_dressed_lineup = lambda team, _rng: (
+    sim._gm_build_dressed_lineup = lambda team, _rng, **_kw: (
         (home_sk if team is home else away_sk),
         ([_goalie("hg", "HG")] if team is home else [_goalie("ag", "AG")]),
         [],
@@ -968,7 +969,7 @@ def test_cpu_game_rolls_in_game_injury(monkeypatch):
 
     calls = []
 
-    def _inj(team, rng, chaos, max_checks=8, rate_mult=1.0, low_intensity=False):
+    def _inj(team, rng, chaos, max_checks=8, rate_mult=1.0, low_intensity=False, **_kw):
         calls.append(getattr(team, "team_id", None))
         return []
 
@@ -1041,3 +1042,64 @@ def test_extra_league_days_matches_repeated_single_ticks():
     for _ in range(7):
         tick_extra_league_development(SimpleNamespace(league=_league(players_b)), rng, days=1)
     assert [p.ratings["skating"] for p in players_a] == [p.ratings["skating"] for p in players_b]
+
+
+def test_trends_payload_reads_form_from_box_scores():
+    from app.sim_engine.franchise.serialization import _BOX_IDX, get_trends_payload
+
+    def line(team, **kw):
+        row = [team] + [0] * len(_BOX_IDX)
+        for k, v in kw.items():
+            row[_BOX_IDX[k]] = v
+        return row
+
+    def game(n, hg, ag, goals, so=False):
+        return {
+            "id": f"g{n}", "iso": f"2026-10-{n:02d}", "day": n, "scope": "regular_season", "home": "H", "away": "A",
+            "hg": hg, "ag": ag, "so": so, "ot": so, "sow": "A" if so else None,
+            "shots": [[10, 10, 10], [8, 8, 8]], "pp": [[1, 4], [0, 2]], "cf": [50, 40], "xg": [3.0, 2.0],
+            "lines": {
+                "s1": line("H", g=goals, toi_sec=1200, sog=3),
+                "g1": line("A", toi_sec=3600, saves=30 - hg, shots_against=30, ga=hg, l=1),
+            },
+        }
+
+    session = SimpleNamespace(
+        season_calendar_year=2026, user_team_id="H", _stats_revision=1,
+        team_by_id={"H": SimpleNamespace(city="Home", name="Club"), "A": SimpleNamespace(city="Away", name="Club")},
+        box_score_book={"order": ["2026"], "seasons": {"2026": {
+            "games": {g["id"]: g for g in (game(3, 2, 2, 0, so=True), game(1, 4, 1, 2), game(2, 3, 2, 1))},
+            "people": {"s1": ["Skater", "C"], "g1": ["Goalie", "G"]}, "players": {},
+        }}},
+    )
+    out = get_trends_payload(session)
+    home, away = out["teams"]["H"], out["teams"]["A"]
+    assert [g["r"] for g in home["games"]] == ["W", "W", "OTL"]
+    assert away["games"][-1]["r"] == "W"
+    assert home["season"]["gp"] == 3 and home["season"]["ppo"] == 12
+    skater = out["skaters"]["s1"]
+    assert skater["g"] == [2, 1, 0] and skater["streak"] == 0 and skater["drought"] == 1
+    assert out["goalies"]["g1"]["GA"] == 9 and out["goalies"]["g1"]["gp"] == 3
+    assert get_trends_payload(session) is out
+
+
+def test_a_club_short_of_forwards_dresses_a_seventh_defenceman():
+    sim = SimEngine(seed=5, debug=False, populate_initial_rosters=False)
+    sk = [_skater(f"f{i}", f"F{i}", "C") for i in range(11)] + [_skater(f"d{i}", f"D{i}", "D") for i in range(8)]
+    dressed, _g, scratched, _t = sim._gm_build_dressed_lineup(_team("H", sk, [_goalie("g", "G")]), random.Random(1))
+    assert len(dressed) == 18 and len(scratched) == 1
+    assert sum(1 for p in dressed if p.position == "D") == 7
+
+
+def test_overtime_winner_counts_as_a_team_shot():
+    sim = SimEngine(seed=99, debug=False, populate_initial_rosters=False)
+    home = _team("H", [_skater(f"h{i}", f"H{i}", "C" if i < 12 else "D") for i in range(18)], [_goalie("hg", "HG")])
+    away = _team("A", [_skater(f"a{i}", f"A{i}", "C" if i < 12 else "D") for i in range(18)], [_goalie("ag", "AG")])
+    for seed in range(4):
+        ledger = {}
+        box = sim._accumulate_light_strength_game_stats(
+            random.Random(seed), home, away, "H", "A", hg=3, ag=2, ot=True, ledger=ledger
+        )
+        shots = sum(int(r.get("sog") or 0) for k, r in ledger.items() if k.startswith("h") and k != "hg")
+        assert box["home_sog"] == shots
+        assert int(ledger["ag"].get("saves") or 0) + 3 == shots

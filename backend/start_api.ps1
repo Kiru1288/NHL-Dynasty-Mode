@@ -46,9 +46,8 @@ if ($still) {
     exit 1
 }
 
-# Drop cached bytecode so a fresh process never serves an old .pyc snapshot.
-Get-ChildItem -Path $PSScriptRoot -Recurse -Directory -Filter __pycache__ -ErrorAction SilentlyContinue |
-    Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+# Keep __pycache__: Python recompiles a .pyc whenever its .py changes. Deleting them here also
+# wiped the venv's, so every launch recompiled every library and the first screens crawled.
 
 Write-Host "Verifying live backend module..."
 & $python -c @"
@@ -88,5 +87,6 @@ $simEngine = Join-Path (Split-Path $PSScriptRoot -Parent) "SimEngine"
 if ($useReload) {
     & $python -m uvicorn main:app --reload --reload-dir $PSScriptRoot --reload-dir $simEngine --host 127.0.0.1 --port 8000
 } else {
-    & $python -m uvicorn main:app --host 127.0.0.1 --port 8000
+    # Windows' default event loop stops taking connections for good when a browser tab drops one mid-request (WinError 64).
+    & $python -m uvicorn main:app --loop asyncio:SelectorEventLoop --host 127.0.0.1 --port 8000
 }

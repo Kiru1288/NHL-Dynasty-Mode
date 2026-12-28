@@ -76,10 +76,60 @@ TEAM_NAME_TO_ABBR: Dict[str, str] = {
 
 def normalize_player_name(name: str) -> str:
     s = unicodedata.normalize("NFKD", str(name or ""))
+    # Curly apostrophes and long dashes come from phones and word processors (K’Andre = K'Andre).
+    s = re.sub(r"[\u2018\u2019\u02bc\u0060\u00b4]", "'", s)
+    s = re.sub(r"[\u2010-\u2014]", "-", s)
     s = "".join(ch for ch in s if not unicodedata.combining(ch))
     s = re.sub(r"[^a-zA-Z0-9\s'-]", " ", s)
     s = re.sub(r"\s+", " ", s).strip().lower()
     return s
+
+
+_FIRST_NAME_GROUPS = (
+    ("alexei", "aliaksei", "aleksei", "alexey"), ("jacob", "jake", "jakob"), ("zachary", "zach", "zack"),
+    ("matthew", "matt"), ("michael", "mike"), ("nicholas", "nick"), ("joshua", "josh"), ("samuel", "sam"),
+    ("benjamin", "ben"), ("william", "will"), ("mitchell", "mitch"), ("cameron", "cam"), ("daniel", "dan", "danny"),
+    ("alexander", "alex"), ("christopher", "chris"), ("maxim", "maxime", "max"), ("thomas", "tommy", "tom"),
+)
+_FIRST_NAME_KEY = {n: group[0] for group in _FIRST_NAME_GROUPS for n in group}
+
+
+def same_first_name(a: str, b: str) -> bool:
+    x, y = normalize_player_name(a), normalize_player_name(b)
+    return bool(x and y) and _FIRST_NAME_KEY.get(x, x) == _FIRST_NAME_KEY.get(y, y)
+
+
+#: Typical overall of the listed skaters and goalies at each cap hit ($M at a $104M cap).
+_PAY_TO_OVERALL = ((2.0, 78), (3.5, 81), (5.5, 83), (7.0, 86), (8.5, 88), (10.5, 90), (13.5, 94))
+
+
+def entry_from_pay(name: str, team_abbr: str, cap_hit_m: float, age: int, position: str) -> Optional["DynastyRatingEntry"]:
+    """Ratings for a real NHL player the file has no line for, read off his contract.
+
+    Without a line he fell to the 65-68 placeholder: a $13.8M centre opened in the AHL.
+    """
+    hit = float(cap_hit_m or 0.0)
+    if hit < _PAY_TO_OVERALL[0][0]:
+        return None
+    ovr = _PAY_TO_OVERALL[-1][1]
+    for (h0, o0), (h1, o1) in zip(_PAY_TO_OVERALL, _PAY_TO_OVERALL[1:]):
+        if hit <= h1:
+            ovr = round(o0 + (o1 - o0) * (hit - h0) / (h1 - h0))
+            break
+    pot = min(97, ovr + (4 if age <= 22 else 3 if age <= 24 else 1 if age <= 26 else 0))
+    pos = str(position or "").upper()
+    if pos == "G":
+        chapters = {"overall": ovr, "glove": ovr, "blocker": ovr, "stick": ovr - 2, "potential": pot}
+    else:
+        off, dfn = (ovr - 4, ovr + 2) if pos in ("D", "LD", "RD") else (ovr + 2, ovr - 6)
+        chapters = {
+            "overall": ovr, "character": 82, "offence": off, "defence": dfn,
+            "transition": ovr, "mental": ovr - 3, "physical": ovr - 5, "potential": pot,
+        }
+    return DynastyRatingEntry(
+        raw_name=name, lookup_keys=[normalize_player_name(name)], team_abbr=team_abbr, level="nhl",
+        position_hint=pos or None, chapters=chapters, is_goalie=pos == "G",
+    )
 
 
 def fold_transliteration(name: str) -> str:
@@ -185,6 +235,7 @@ class DynastyRatingEntry:
     chapters: Dict[str, int]
     is_goalie: bool
     patched: bool = False
+    aliases: Tuple[str, ...] = ()
 
 
 @dataclass
@@ -323,6 +374,19 @@ class DynastyRatingsRegistry:
                 and int((unmatched_last_counts or {}).get(last_key, 1)) == 1
             ):
                 return last_only[0]
+            # Same surname and the same first name in another form (Jake / Jacob), or a row
+            # that names the surname itself as its alias: "Bowen Zellweger (Zellweger)".
+            first = full_key.split()[0] if " " in full_key else ""
+            near = [
+                e for e in rows
+                if " " in normalize_player_name(e.raw_name or "")
+                and same_first_name(first, normalize_player_name(e.raw_name).split()[0])
+            ]
+            if len(near) == 1:
+                return near[0]
+            named = [e for e in rows if last_key in (getattr(e, "aliases", None) or ())]
+            if len(rows) == 1 and len(named) == 1 and int((unmatched_last_counts or {}).get(last_key, 1)) == 1:
+                return named[0]
         return None
 
     def entries_for_team(self, team_abbr: str, level: str) -> List[DynastyRatingEntry]:
@@ -415,6 +479,9 @@ def parse_dynasty_ratings(text: str) -> DynastyRatingsRegistry:
             position_hint=position_hint,
             chapters=chapters,
             is_goalie=is_goalie,
+            aliases=tuple(
+                normalize_player_name(a) for a in re.findall(r"\(([^)]+)\)", name_raw) if not _looks_like_position_hint(a)
+            ),
         )
         _index_entry(registry, entry)
         parsed += 1
@@ -711,6 +778,14 @@ def apply_dynasty_entry_to_player(
 
     align_attribute_ovr_to_target(player, target, rounds=max(1, int(align_rounds)))
     persist_recomputed_ovr(player)
+    try:
+        from services.rating_shapes import shape_player
+
+        player._shape_v3 = ""  # fresh ratings: shape them again
+        shape_player(player)
+        persist_recomputed_ovr(player)
+    except Exception:
+        _swallowed_log.debug("sub-rating shaping failed", exc_info=True)
     try:
         player._invalidate_ovr_memo()
     except Exception:

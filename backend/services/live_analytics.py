@@ -59,6 +59,17 @@ _N: Dict[str, Dict[str, Tuple[str, str]]] = {
         "pk_unit": ("Penalty kill leaking", "They have {ppg} power-play goals on {ppo} chances, tighten the box?"),
         "momentum": ("They're taking over", "{opp} has {run} of the last {n} shot attempts."),
         "penalty_trouble": ("Too many penalties", "{pim} penalty minutes already, calm the forecheck down?"),
+        "surge": ("The building is yours. Pour it on", "{run} of the last {n} shot attempts are ours. Send the big line and keep them pinned."),
+        "answer": ("Big shift after that goal", "The next shift decides whether {opp} rolls. Put your best line over the boards."),
+        "stomp": ("Don't sit back now", "You just scored. Teams give it right back when they relax. Go after them."),
+        "last_change": ("Last change is yours", "Home ice: their {oline} is coming out for this draw. You pick who goes over against them."),
+        "iced": ("They iced it. They can't change", "Tired legs stuck on the ice and a draw in their end. Send your best."),
+        "pp_plan": ("Power play. What's the plan?", "{mins} with the extra man. Work it to the dots and shoot, or hold it and wait for the perfect one."),
+        "pk_plan": ("You're short. How do you kill it?", "Pressure the puck and gamble, or sit in the box and block the middle."),
+        "protect": ("Up one, {left} left", "Trap the middle and make them dump it in, or keep attacking and let them chase you."),
+        "chase": ("Down {diff}, {left} left", "You need the puck. Send two men in on the forecheck and shoot from everywhere."),
+        "blocked": ("They're blocking everything", "{blk} of your last {n} shots never got through. Move it before you shoot."),
+        "hits": ("They're running you out of the rink", "Hits: them {them}, us {us}. Match it, or make them pay with speed."),
     },
     "fr": {
         "pull_goalie": ("Retirer le gardien?", "Vous tirez de l'arrière par {diff} avec {left} à jouer, à forces égales."),
@@ -120,7 +131,8 @@ _N: Dict[str, Dict[str, Tuple[str, str]]] = {
 _ACT: Dict[str, Dict[str, str]] = {
     "en": {"pull": "Pull the goalie", "timeout": "Call timeout", "next": "Send out line {line}", "shorten": "Shorten the bench",
            "roll": "Roll four lines", "pp_aggr": "Aggressive power play", "pk_pass": "Passive penalty kill", "shoot": "Shoot more",
-           "calm": "Passive forecheck", "defend": "Play it safe"},
+           "calm": "Passive forecheck", "defend": "Play it safe", "press": "Two men in deep", "trap": "Trap the neutral zone", "patient": "Work for the good one",
+           "best": "Send line 1", "match": "Send line {line}", "pp_hold": "Hold for a sure one", "pp_shoot": "Shoot it", "pk_push": "Pressure them", "keep": "Keep attacking"},
     "fr": {"pull": "Retirer le gardien", "timeout": "Temps d'arrêt", "next": "Envoyer le trio {line}", "shorten": "Raccourcir le banc",
            "roll": "Quatre trios", "pp_aggr": "Avantage agressif", "pk_pass": "Infériorité prudente", "shoot": "Lancer davantage",
            "calm": "Échec avant prudent", "defend": "Jouer prudemment"},
@@ -149,6 +161,8 @@ class LiveAnalytics:
         self.att_sides: List[str] = []
         self.pp_shots = {"home": 0, "away": 0}
         self.pp_toi = {"home": 0.0, "away": 0.0}
+        self.hits_t = {"home": 0, "away": 0}
+        self.hits_p: Dict[str, int] = {}
         self.notes: List[Dict[str, Any]] = []
         self._nid = 0
         self._last_new_gc = -999.0
@@ -279,12 +293,16 @@ class LiveAnalytics:
                     if hd:
                         G["hd_sa"] += 1
                         G["hd_ga"] += int(oc == "GOAL")
-        elif typ == "penalty" and side in SIDES:
+        elif typ == "penalty" and side in SIDES and not meta.get("fight"):
             self.team[_opp(side)]["pp_o"] += 1
             self.team[side]["pk_f"] += 1
         elif typ == "penalty_end" and side in SIDES:
             if meta.get("reason") == "expired":
                 self.team[side]["pk_k"] += 1
+        elif typ == "hit" and side in SIDES:          # seen on the ice only; the official stats never read these
+            self.hits_t[side] += 1
+            h_ = str(meta.get("hitter_id") or "")
+            self.hits_p[h_] = self.hits_p.get(h_, 0) + 1
         elif typ == "faceoff":
             w = meta.get("winner_side")
             if w in SIDES:
@@ -301,6 +319,10 @@ class LiveAnalytics:
         pp = mp.get("pp_side")
         if pp in SIDES and dt > 0:
             self.pp_toi[pp] += dt
+
+    def _st(self, side: str, kind: str) -> int:
+        t = getattr(self.loop.motion, "turnovers", None) or {}
+        return int((t.get(side) or {}).get(kind, 0))
 
     # ── rendering
     def _toi(self) -> Tuple[Dict[str, Dict[str, Any]], bool]:
@@ -338,7 +360,7 @@ class LiveAnalytics:
                         "xgf": round(T["xgf"], 2), "xga": round(T["xga"], 2), "xg_pct": _pct(T["xgf"], T["xga"]),
                         "hdcf": T["hdcf"], "hdca": T["hdca"], "gf": T["gf"], "ga": T["ga"],
                         "pp": f"{T['pp_g']}/{T['pp_o']}", "pk": f"{T['pk_k']}/{T['pk_f']}", "fo_w": T["fo_w"], "fo_l": T["fo_l"],
-                        "hits": None, "blocks": T["blocks"], "giveaways": None, "takeaways": None,
+                        "hits": self.hits_t[s], "blocks": T["blocks"], "giveaways": self._st(s, "give"), "takeaways": self._st(s, "take"),
                         "pdo": round(100.0 * (shp + svp), 1) if (T["sf"] or o["sf"]) else None}
         P = getattr(loop.motion, "pres", None) or {}
         pline = P.get("line") or {}
@@ -377,7 +399,7 @@ class LiveAnalytics:
             players[pid] = {"side": side, "toi_sec": round(t_, 1), "shifts": sh, "avg_shift_sec": round(t_ / sh, 1) if sh else None,
                             "g": r["g"], "a": r["a1"] + r["a2"], "pts": r["g"] + r["a1"] + r["a2"], "sog": r["sog"], "att": r["att"],
                             "cf": r["cf"], "ca": r["ca"], "cf_pct": _pct(r["cf"], r["ca"]), "xgf": round(r["xgf"], 2), "xga": round(r["xga"], 2),
-                            "plus_minus": pm, "hits": None, "blocks": r["blocks"], "fo_w": r["fo_w"], "fo_l": r["fo_l"],
+                            "plus_minus": pm, "hits": self.hits_p.get(pid, 0), "blocks": r["blocks"], "fo_w": r["fo_w"], "fo_l": r["fo_l"],
                             "fatigue": loop.shifts.fatigue(pid, now),
                             "current_shift_sec": round(max(0.0, now - float(tr.get("since", now))), 1) if tr.get("on") else 0.0,
                             "rating_tonight": round(max(0.0, min(10.0, 5.0 + 1.6 * gs)), 1)}
@@ -395,8 +417,8 @@ class LiveAnalytics:
                              "cf_pct_home": _pct(*(self.match_cf.get(k) or [0, 0]))} for k, v in top]}
         mins = int(now // 60)
         note = (f"Small sample: {mins} minutes played. " if now < 1200 else f"{mins} minutes played. ")
-        note += ("TOI, shifts and line time are estimates from the on-ice track; faceoffs are derived; hits are not tracked."
-                 if from_motion else "TOI and shifts are estimates from the engine's units; faceoffs are derived; hits are not tracked.")
+        note += ("TOI, shifts and line time are estimates from the on-ice track; faceoffs are derived; hits, giveaways and takeaways are counted from what was shown and never enter the season stats."
+                 if from_motion else "TOI and shifts are estimates from the engine's units; faceoffs are derived; hits, giveaways and takeaways are counted from what was shown and never enter the season stats.")
         return {"teams": teams, "lines": lines, "players": players, "goalies": goalies, "matchups": matchups, "sample_note": note}
 
     # ── three stars
@@ -494,7 +516,7 @@ class LiveAnalytics:
             p0 = tired[0]
             nxt = None
             if my_line and my_line.startswith("F"):
-                nxt = f"F{int(my_line[1:]) % 4 + 1}"
+                nxt = f"F{int(my_line[1:]) % loop.rolling_lines() + 1}"
             acts = [self._act("next", "next_line", {"line": nxt}, line=nxt)] if nxt else []
             cands.append((2, "fatigue", f"fat:{p0}:{int(gc // 120)}", self._txt("fatigue", name=book.short(p0), shift=_clock(players[p0]["current_shift_sec"]),
                                                                                   fat=int(round(100 * players[p0]["fatigue"]))), acts))
@@ -509,7 +531,8 @@ class LiveAnalytics:
             n = L["cf"] + L["ca"]
             if n >= 8 and L["toi_sec"] >= 150.0 and (L["cf_pct"] or 0.5) <= 0.33:
                 cands.append((2, "line_struggling", f"struggle:{key}:{L['ca']}", self._txt("line_struggling", line=key, cf=L["cf"], ca=L["ca"], toi=_clock(L["toi_sec"])),
-                              [self._act("shorten", "shorten_bench", {"on": True})]))
+                              [self._act("shorten", "shorten_bench", {"on": True}) if key in ("F4", "D3")
+                               else self._act("next", "next_line", {"line": "F1"}, line="F1") if key != "F1" else self._act("timeout", "timeout", {})]))
             if key.startswith("F") and n >= 8 and (L["cf_pct"] or 0.5) >= 0.65:
                 cands.append((1, "line_hot", f"hot:{key}:{L['cf'] // 4}", self._txt("line_hot", line=key, cf=L["cf"], ca=L["ca"], xgf=f"{L['xgf']:.1f}", toi=_clock(L["toi_sec"])),
                               [self._act("next", "next_line", {"line": key}, line=key)]))
@@ -539,13 +562,52 @@ class LiveAnalytics:
         if pim >= 8:
             cands.append((1, "penalty_trouble", f"pim:{pim // 4}", self._txt("penalty_trouble", pim=pim),
                           [self._act("calm", "tactics", {"forecheck": "passive"})]))
-        cands.sort(key=lambda c: -c[0])
+        # the game as it stands this minute: what a bench actually talks about
+        ring = [e for e in list(getattr(loop.lg, "event_ring", []) or [])[-14:] if gc - float(e.get("t") or 0.0) < 45.0]
+        last = lambda typ: next((e for e in reversed(ring) if e.get("type") == typ and gc - float(e.get("t") or 0.0) < 14.0), None)  # noqa: E731
+        best = self._act("best", "next_line", {"line": "F1"}) if my_line != "F1" else None
+        press = self._act("press", "tactics", {"forecheck": "aggressive"})
+        goal, pen, stop = last("goal"), last("penalty"), last("stoppage")
+        why = str(((stop or {}).get("meta") or {}).get("reason") or ((stop or {}).get("meta") or {}).get("rule") or "")
+        if goal is not None and goal.get("side") == opp:
+            cands.append((2, "answer", f"ans:{goal.get('seq')}", self._txt("answer", opp=team_say(opp)), [best, press, None if loop.timeout_used or diff < 2 else self._act("timeout", "timeout", {})]))
+        elif goal is not None and goal.get("side") == user:
+            cands.append((1, "stomp", f"stomp:{goal.get('seq')}", self._txt("stomp"), [press, best]))
+        if pen is not None and not (pen.get("meta") or {}).get("fight"):
+            if pen.get("side") == opp and my_sk > their_sk:
+                cands.append((2, "pp_plan", f"ppp:{pen.get('seq')}", self._txt("pp_plan", mins=f"{int((pen.get('meta') or {}).get('minutes') or 2)} minutes"),
+                              [self._act("pp_shoot", "tactics", {"pp_style": "aggressive"}), self._act("pp_hold", "tactics", {"pp_style": "passive"})]))
+            elif pen.get("side") == user and my_sk < their_sk:
+                cands.append((2, "pk_plan", f"pkp:{pen.get('seq')}", self._txt("pk_plan"),
+                              [self._act("pk_push", "tactics", {"pk_style": "aggressive"}), self._act("pk_pass", "tactics", {"pk_style": "passive"})]))
+        if stop is not None and "icing" in why and "waved" not in why and stop.get("side") == opp and my_sk == their_sk:
+            cands.append((2, "iced", f"iced:{stop.get('seq')}", self._txt("iced"), [best, self._act("shoot", "tactics", {"shot_selection": "aggressive"})]))
+        elif stop is not None and user == "home" and their_line in ("F1", "F2") and my_sk == their_sk and my_line not in ("F1", "F2"):
+            cands.append((1, "last_change", f"lc:{int(gc // 200)}", self._txt("last_change", oline=their_line),
+                          [best, self._act("match", "next_line", {"line": "F3"}, line="3") if my_line != "F3" else None]))
+        if len(self.att_sides) >= 8 and 8 - run >= 6:
+            cands.append((1, "surge", f"surge:{int(gc // 240)}", self._txt("surge", run=8 - run, n=8), [best, press]))
+        if period >= 3 and diff == -1 and left <= 480.0:
+            cands.append((2, "protect", f"prot:{int(left // 240)}", self._txt("protect", left=_clock(left)),
+                          [self._act("trap", "tactics", {"forecheck": "passive", "defense": "passive"}), self._act("keep", "tactics", {"forecheck": "aggressive"})]))
+        elif period >= 3 and 1 <= diff <= 3 and 240.0 < left <= 720.0:
+            cands.append((2, "chase", f"chase:{int(left // 300)}", self._txt("chase", diff=diff, left=_clock(left)),
+                          [self._act("press", "tactics", {"forecheck": "aggressive", "shot_selection": "aggressive"}), self._act("shorten", "shorten_bench", {"on": True})]))
+        shots = [e for e in list(getattr(loop.lg, "event_ring", []) or []) if e.get("type") == "attempt" and e.get("side") == user][-8:]
+        blk = sum(1 for e in shots if e.get("outcome") == "BLOCKED")
+        if len(shots) == 8 and blk >= 4:
+            cands.append((1, "blocked", f"blk:{int(gc // 400)}", self._txt("blocked", blk=blk, n=8), [self._act("patient", "tactics", {"shot_selection": "passive"})]))
+        ht, ho = int(self.hits_t.get(user) or 0), int(self.hits_t.get(opp) or 0)
+        if ho >= 10 and ho >= 2 * max(1, ht):
+            cands.append((1, "hits", f"hits:{ho // 8}", self._txt("hits", them=ho, us=ht), [press]))
+        cands.sort(key=lambda c: (-c[0], c[1] == "fatigue"))
         for prio, kind, key, (title, body), acts in cands:
             if key in self._seen:
                 continue
-            if gc - self._cool.get(kind, -1e9) < (90.0 if prio >= 3 else 240.0):
+            quick = kind in ("answer", "stomp", "pp_plan", "pk_plan", "iced", "last_change")      # these are about right now
+            if gc - self._cool.get(kind, -1e9) < (90.0 if prio >= 3 else 60.0 if quick else 480.0 if kind == "fatigue" else 200.0):
                 continue
-            if prio < 3 and gc - self._last_new_gc < 60.0:
+            if prio < 3 and gc - self._last_new_gc < (12.0 if quick else 40.0):
                 continue
             self._seen.add(key)
             self._cool[kind] = gc
@@ -553,7 +615,7 @@ class LiveAnalytics:
             self._nid += 1
             self.notes.append({"id": f"n{self._nid}", "pt": round(pt, 2), "t": round(gc, 2), "kind": kind, "priority": prio,
                                "title": title, "body": body, "actions": [a for a in acts if a][:3],
-                               "expires_pt": round(pt + (60.0 if prio >= 3 else 45.0), 2), "status": "new"})
+                               "expires_pt": round(pt + (45.0 if prio >= 3 else 18.0), 2), "status": "new"})
             break
         self.notes = self.notes[-40:]
         self._expire(pt)

@@ -3,7 +3,7 @@ import { teamNameToNhlAbbr } from "../../game/constants";
 import { seasonHasStarted } from "../statsCore";
 import { TeamLogoMark, teamDisplayLabel } from "./cells";
 import { ScPageBar, ScSearch, ScSegmented, ScSelect } from "./chrome";
-import { firstPresent, fmtZero, pickString, safeInt } from "./format";
+import { firstPresent, fmtSavePct, fmtToiSec, fmtZero, pickString, safeInt } from "./format";
 import { DataTable } from "./table";
 import { TEAM_ALWAYS_SHOWN_COLUMNS, TEAM_COLUMN_PRESETS, TEAM_METRIC_DIRECTIONS, TEAM_STAT_VIEWS, TEAM_VIEW_GROUP, buildTeamRankMaps, filterTeamRows, formatTeamStatValue, getTeamColumnDefinitions, getTeamLeagueRank, getTeamRankTone, isUserTeamRow, normalizeTeamIdentity, sortTeamRows, teamColumnGroup, teamRowId } from "./teamModel";
 
@@ -36,20 +36,30 @@ function TeamStatsToolbar({
   onReset,
   standingsMode,
   onStandingsModeChange,
+  clubId,
+  onClubChange,
+  clubOptions,
 }) {
   const isStandings = view === "standings";
+  const isRoster = view === "roster";
   const active = TEAM_STAT_VIEWS.find((item) => item.id === view);
   return (
     <ScPageBar
       eyebrow="NHL · Team Stats"
       title={active?.label || "Team Stats"}
-      meta={isStandings ? `${totalCount} teams · points, then NHL tiebreakers` : `${visibleCount} of ${totalCount} teams`}
+      meta={isRoster ? "One club's skaters and goalies" : isStandings ? `${totalCount} teams · points, then NHL tiebreakers` : `${visibleCount} of ${totalCount} teams`}
       tabs={TEAM_STAT_VIEWS.map((item) => ({ ...item, group: TEAM_VIEW_GROUP[item.id] || "advanced" }))}
       activeTab={view}
       onTabChange={(id) => onViewChange(TEAM_STAT_VIEWS.find((item) => item.id === id))}
       tabsLabel="Team statistics category"
       filters={
-        isStandings ? (
+        isRoster ? (
+          <ScSelect label="Team" value={clubId} onChange={onClubChange}>
+            {clubOptions.map((item) => (
+              <option key={item.id} value={item.id}>{item.label}</option>
+            ))}
+          </ScSelect>
+        ) : isStandings ? (
           <ScSegmented
             label="Group by"
             value={standingsMode}
@@ -79,7 +89,7 @@ function TeamStatsToolbar({
           </>
         )
       }
-      onReset={isStandings ? undefined : onReset}
+      onReset={isStandings || isRoster ? undefined : onReset}
     />
   );
 }
@@ -155,6 +165,201 @@ function TeamProfileMetric({
         {rank ? `League #${rank}` : "Rank unavailable"}
       </em>
     </div>
+  );
+}
+
+function clubSort(rows, key, dir) {
+  const sign = dir === "asc" ? 1 : -1;
+  return [...rows].sort((a, b) => {
+    const av = a?.[key];
+    const bv = b?.[key];
+    if (typeof av === "string" || typeof bv === "string") {
+      return String(av || "").localeCompare(String(bv || "")) * sign;
+    }
+    return ((Number(av) || 0) - (Number(bv) || 0)) * sign;
+  });
+}
+
+function ClubStatHead({ label, colKey, sort, onSort, left = false }) {
+  const on = sort.key === colKey;
+  return (
+    <th className={left ? "l" : ""}>
+      <button type="button" className={on ? "is-on" : ""} onClick={() => onSort(colKey)}>
+        {label}{on ? (sort.dir === "asc" ? " ↑" : " ↓") : ""}
+      </button>
+    </th>
+  );
+}
+
+function teamKeys(team) {
+  return [team?.team_id, team?.id, team?.abbrev, team?.abbr, team?.team_abbrev, team?.team_abbr, team?.name, team?.team_name]
+    .map(normalizeTeamIdentity)
+    .filter(Boolean);
+}
+
+function sameClub(player, team) {
+  const keys = new Set(teamKeys(team));
+  if (!keys.size) return false;
+  return [player?.team_id, player?.team, player?.team_abbrev, player?.team_abbr, player?.team_name]
+    .map(normalizeTeamIdentity)
+    .some((value) => value && keys.has(value));
+}
+
+function placeOf(list, team, key, higherBetter) {
+  const ranked = [...list].sort((a, b) => {
+    const gap = (Number(b?.[key]) || 0) - (Number(a?.[key]) || 0);
+    return higherBetter ? gap : -gap;
+  });
+  const at = ranked.findIndex((row) => sameClub(row, team) || teamKeys(row).some((value) => teamKeys(team).includes(value)));
+  return at < 0 ? null : at + 1;
+}
+
+function ordinal(n) {
+  const v = Math.abs(Number(n) || 0);
+  const teen = v % 100;
+  if (teen >= 11 && teen <= 13) return `${v}th`;
+  const last = v % 10;
+  return `${v}${last === 1 ? "st" : last === 2 ? "nd" : last === 3 ? "rd" : "th"}`;
+}
+
+function ClubRead({ team, teams, skaters, goalies, yours }) {
+  if (!team) return null;
+  const pts = Number(team.pts ?? team.points ?? 0);
+  const gf = Number(team.gf ?? 0);
+  const ga = Number(team.ga ?? 0);
+  const played = teams.some((row) => Number(row.gp) > 0);
+  const ptsRank = placeOf(teams, team, "pts", true) || placeOf(teams, team, "points", true);
+  const gfRank = placeOf(teams, team, "gf", true);
+  const gaRank = placeOf(teams, team, "ga", false);
+  const byPts = [...teams].sort((a, b) => (Number(b.pts ?? b.points) || 0) - (Number(a.pts ?? a.points) || 0));
+  const leader = byPts[0];
+  const leaderPts = Number(leader?.pts ?? leader?.points ?? 0);
+  const scorers = [...skaters].sort((a, b) => (Number(b.pts) || 0) - (Number(a.pts) || 0));
+  const top = scorers[0];
+  const net = [...goalies].sort((a, b) => (Number(b.sv_pct) || 0) - (Number(a.sv_pct) || 0))[0];
+  const name = teamDisplayLabel(team);
+  if (!played) {
+    return (
+      <aside className="sc-read">
+        <strong>{yours ? "Your club" : name}</strong>
+        <p>No games yet, so there is nothing to rank. The ledger below is the roster as it stands.</p>
+      </aside>
+    );
+  }
+  const gap = leader && !sameClub(leader, team) ? leaderPts - pts : 0;
+  return (
+    <aside className="sc-read">
+      <strong>{yours ? "Your club" : name}</strong>
+      <p>
+        {ptsRank ? `${ordinal(ptsRank)} of ${teams.length} in points (${pts}).` : `${pts} points.`}
+        {gfRank ? ` ${ordinal(gfRank)} in goals for (${gf}).` : ""}
+        {gaRank ? ` ${ordinal(gaRank)} in goals against (${ga}, fewer is better).` : ""}
+        {gap > 0 && leader ? ` ${leaderPts - pts} points behind ${teamDisplayLabel(leader)}.` : ptsRank === 1 ? " First in the league." : ""}
+      </p>
+      <p>
+        {top ? `Top scorer: ${top.name}, ${top.pts || 0} points in ${top.gp || 0} games.` : "No skater has a point yet."}
+        {net && Number(net.gp) > 0 ? ` Best save percentage: ${net.name} at ${fmtSavePct(net.sv_pct)}.` : ""}
+      </p>
+    </aside>
+  );
+}
+
+/** One club's skaters and goalies, in the same table as the playoff ledger. */
+function MyClubPlayers({ data, team }) {
+  const [group, setGroup] = useState("skaters");
+  const [sort, setSort] = useState({ key: "pts", dir: "desc" });
+  const yours = isUserTeamRow(team, data);
+  const skaterPool = yours && (data?.userSkaters || []).length ? data.userSkaters : (data?.skaters || []).filter((row) => sameClub(row, team));
+  const goaliePool = yours && (data?.userGoalies || []).length ? data.userGoalies : (data?.goalies || []).filter((row) => sameClub(row, team));
+  const skaters = skaterPool;
+  const goalies = goaliePool;
+  const isSk = group === "skaters";
+  const rows = clubSort(isSk ? skaters : goalies, sort.key, sort.dir);
+  const onSort = (key) => {
+    setSort((cur) => (cur.key === key ? { key, dir: cur.dir === "desc" ? "asc" : "desc" } : { key, dir: key === "name" ? "asc" : "desc" }));
+  };
+  const head = (label, key, left) => <ClubStatHead label={label} colKey={key} sort={sort} onSort={onSort} left={left} />;
+  return (
+    <section className="sc-club-players sc-po-main">
+      <ClubRead team={team} teams={data?.teams || []} skaters={skaters} goalies={goalies} yours={yours} />
+      <div className="sc-po-toggle" role="group" aria-label="Player group">
+        <button type="button" className={isSk ? "is-active" : ""} onClick={() => { setGroup("skaters"); setSort({ key: "pts", dir: "desc" }); }}>
+          Skaters ({skaters.length})
+        </button>
+        <button type="button" className={!isSk ? "is-active" : ""} onClick={() => { setGroup("goalies"); setSort({ key: "w", dir: "desc" }); }}>
+          Goalies ({goalies.length})
+        </button>
+      </div>
+      <div className="sc-po-tablewrap">
+        {rows.length ? (
+          <table className="sc-po-table">
+            <thead>
+              <tr>
+                <th>#</th>
+                {isSk ? (
+                  <>
+                    {head("Player", "name", true)}
+                    {head("Pos", "position")}
+                    {head("GP", "gp")}
+                    {head("G", "g")}
+                    {head("A", "a")}
+                    {head("PTS", "pts")}
+                    {head("+/-", "plus_minus")}
+                    {head("P/GP", "points_per_game")}
+                    {head("SOG", "sog")}
+                    {head("TOI/GP", "toi_sec")}
+                  </>
+                ) : (
+                  <>
+                    {head("Goalie", "name", true)}
+                    {head("GP", "gp")}
+                    {head("W", "w")}
+                    {head("L", "l")}
+                    {head("SV%", "sv_pct")}
+                    {head("GAA", "gaa")}
+                    {head("SA", "shots_against")}
+                    {head("GA", "ga")}
+                  </>
+                )}
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((r, i) => (
+                <tr key={r.player_id || r.id || i} className="is-user">
+                  <td>{i + 1}</td>
+                  <td className="l">{r.name}</td>
+                  {isSk ? (
+                    <>
+                      <td>{r.position || r.pos}</td>
+                      <td>{r.gp || 0}</td>
+                      <td>{r.g || 0}</td>
+                      <td>{r.a || 0}</td>
+                      <td className="b">{r.pts || 0}</td>
+                      <td>{Number(r.plus_minus || 0) > 0 ? `+${r.plus_minus}` : r.plus_minus || 0}</td>
+                      <td>{Number(r.gp) > 0 ? Number(r.points_per_game || 0).toFixed(2) : "—"}</td>
+                      <td>{r.sog || 0}</td>
+                      <td>{Number(r.gp) > 0 ? fmtToiSec((Number(r.toi_sec) || 0) / Number(r.gp)) : "—"}</td>
+                    </>
+                  ) : (
+                    <>
+                      <td>{r.gp || 0}</td>
+                      <td className="b">{r.w || 0}</td>
+                      <td>{r.l || 0}</td>
+                      <td>{fmtSavePct(r.sv_pct)}</td>
+                      <td>{r.gaa != null ? Number(r.gaa).toFixed(2) : "—"}</td>
+                      <td>{r.shots_against || 0}</td>
+                      <td>{r.ga || 0}</td>
+                    </>
+                  )}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        ) : (
+          <p className="sc-empty">No {isSk ? "skater" : "goalie"} stats for {team ? teamDisplayLabel(team) : "this club"} yet.</p>
+        )}
+      </div>
+    </section>
   );
 }
 
@@ -551,6 +756,7 @@ function TeamTab({ data, loadState }) {
   const [sortKey, setSortKey] = useState("points");
   const [sortDir, setSortDir] = useState("desc");
   const [selectedTeamId, setSelectedTeamId] = useState("");
+  const [clubId, setClubId] = useState("");
 
   const rankMaps = useMemo(
     () => buildTeamRankMaps(rows),
@@ -576,6 +782,25 @@ function TeamTab({ data, loadState }) {
       teamRowId(preferredTeam)
     );
   }, [rows, selectedTeamId, data]);
+
+  useEffect(() => {
+    if (!rows.length || rows.some((team) => teamRowId(team) === clubId)) return;
+    const preferred = rows.find((team) => isUserTeamRow(team, data)) || rows[0];
+    setClubId(teamRowId(preferred));
+  }, [rows, clubId, data]);
+
+  const clubOptions = useMemo(
+    () => rows.map((team) => ({
+      id: teamRowId(team),
+      label: `${teamDisplayLabel(team)}${isUserTeamRow(team, data) ? " (you)" : ""}`,
+    })),
+    [rows, data]
+  );
+
+  const clubTeam = useMemo(
+    () => rows.find((team) => teamRowId(team) === clubId) || rows.find((team) => isUserTeamRow(team, data)) || null,
+    [rows, clubId, data]
+  );
 
   const conferences = useMemo(() => {
     return Array.from(
@@ -814,10 +1039,15 @@ function TeamTab({ data, loadState }) {
         visibleCount={sortedTeams.length}
         totalCount={rows.length}
         onReset={resetFilters}
+        clubId={clubId}
+        onClubChange={setClubId}
+        clubOptions={clubOptions}
       />
 
       {view === "standings" ? (
         <TeamStandingsBoard rows={rows} data={data} mode={standingsMode} />
+      ) : view === "roster" ? (
+        <MyClubPlayers data={data} team={clubTeam} />
       ) : (
       <section className="sc-team-table-panel">
         {wideTable ? (
@@ -855,12 +1085,14 @@ function TeamTab({ data, loadState }) {
       </section>
       )}
 
-      <TeamStatsProfile
-        team={selectedTeam}
-        data={data}
-        view={view}
-        rankMaps={rankMaps}
-      />
+      {view === "roster" ? null : (
+        <TeamStatsProfile
+          team={selectedTeam}
+          data={data}
+          view={view}
+          rankMaps={rankMaps}
+        />
+      )}
     </div>
   );
 }

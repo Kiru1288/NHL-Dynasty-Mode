@@ -5,51 +5,31 @@ import DraftLotteryNight from "./draftLottery/DraftLotteryNight";
 import ProspectDevelopmentMenu from "./prospectDevelopment/ProspectDevelopmentMenu";
 import RetirementsBoard from "./retirements/RetirementsBoard";
 import CapReportBoard from "./salaryCap/CapReportBoard";
+import FarmDesk from "./reSign/FarmDesk";
+import FrenzyLive from "./freeAgency/FrenzyLive";
+import MarketDesk from "./freeAgency/MarketDesk";
 import PlayerHeadshot from "../components/PlayerHeadshot";
 import TeamLogoBadge from "../components/ui/TeamLogoBadge";
 import { ensurePlayerHeadshotFields } from "../utils/playerHeadshots";
 import { resolveFranchiseTeamLogo } from "../utils/teamLogos";
 import CapContractNegotiation from "../components/contracts/CapContractNegotiation";
-import NegotiationMeetingPanel, { InterestFactors } from "../components/contracts/NegotiationMeetingPanel";
-import NegotiationRoom, { NegotiationTranscript, offerLine, openingLines, replyLine } from "../components/contracts/NegotiationRoom";
-import { NegotiationScoutCard, NegotiationTactics } from "../components/contracts/NegotiationExtras";
+import { InterestFactors } from "../components/contracts/NegotiationMeetingPanel";
+import NegotiationRoom, { CLAUSES, DealStand, NegotiationTranscript, dealAdvice, termText, offerLine, openingLines, replyLine } from "../components/contracts/NegotiationRoom";
+import { NegotiationScoutCard, WinHimOver } from "../components/contracts/NegotiationExtras";
+import ArbitrationRoom from "../components/game/ArbitrationRoom";
 import FaAnalyticsPanel from "../components/freeAgency/FaAnalyticsPanel";
-import { EventMediaBar } from "../components/franchise/social/PlayerSocial";
-import { getContractOffice, qualifyRfa, releaseRfaRights, evaluateContractOffer, prospectRightsDecision, previewElcOffer, submitElcOffer, fileArbitration, settleArbitration, matchOfferSheet, declineOfferSheet, submitOfferSheet, advanceFreeAgencyDay, simFreeAgencyToSeasonStart, advanceContractNegotiationDay, signFreeAgent, getFreeAgentDetail, getFreeAgencyDesk, getSocialFeed } from "../services/franchiseService";
+import { getContractOffice, qualifyRfa, releaseRfaRights, evaluateContractOffer, prospectRightsDecision, previewElcOffer, submitElcOffer, fileArbitration, settleArbitration, matchOfferSheet, declineOfferSheet, submitOfferSheet, advanceFreeAgencyDay, simFreeAgencyToSeasonStart, advanceContractNegotiationDay, signFreeAgent, getFreeAgentDetail, getFreeAgencyDesk } from "../services/franchiseService";
 import { useGameUI } from "../game/GameUIContext";
-import { projectNegotiationCap } from "../utils/contractNegotiation";
+import { estimateOfferInterestM, projectNegotiationCap } from "../utils/contractNegotiation";
 import { formatMoney, formatPick, getPlayerName, getPlayerOverall, getPlayerPosition, pickFranchiseData, safeArray } from "./shared/eventHelpers";
-import { getOverallModifierBadge } from "../utils/playerOverall";
-import { ATTR_SEARCH_OPTIONS, attrLabel, attrValue, sizeLine } from "../screens/rosterRegister";
-
-// Player file from any list (lazy: the roster screen's dossier is a big module).
-const AnyPlayerDossierLazy = React.lazy(() =>
-  import("../screens/RosterScreen").then((m) => ({ default: m.AnyPlayerDossier }))
-);
-
-function interestTone(v) {
-  const n = Number(v);
-  if (!Number.isFinite(n)) return "";
-  return n >= 65 ? "is-hot" : n >= 45 ? "is-warm" : "is-cold";
-}
-
-function lastSeasonLine(p) {
-  const s = p?.season_stats || p?.last_season || null;
-  if (!s || typeof s !== "object") return "";
-  const gp = Number(s.gp || 0);
-  if (!gp) return "";
-  if (String(getPlayerPosition(p)).toUpperCase() === "G") {
-    const sv = Number(s.sv_pct ?? s.save_pct);
-    return `${gp} GP${Number.isFinite(sv) && sv > 0 ? ` · ${sv.toFixed(3).replace(/^0/, "")}` : ""}`;
-  }
-  const pts = Number(s.pts ?? (Number(s.g || 0) + Number(s.a || 0)));
-  return `${gp} GP · ${Number(s.g || 0)}G ${Number(s.a || 0)}A · ${pts} PTS`;
-}
+import { ATTR_SEARCH_OPTIONS, attrLabel, attrValue } from "../screens/rosterRegister";
 import { flagApiUrl, resolveCountryCode } from "../utils/countryFlags";
 
+
 function computeOfferCapHitM(aav, years, signingBonus = 0) {
-  const y = Math.max(1, Number(years) || 1);
-  return Math.round(((Number(aav) || 0) * y + (Number(signingBonus) || 0)) / y * 1000) / 1000;
+  void years;
+  void signingBonus;
+  return Math.round((Number(aav) || 0) * 1000) / 1000;
 }
 
 function seasonLabel(franchiseState) {
@@ -255,10 +235,11 @@ export function DraftEventMenu({ franchiseState = {}, eventData = {}, onContinue
 }
 
 /* Re-signing desk: one GM decision at a time. Every row falls in one group, in this order. */
+const RESIGN_WANTS = { high: "Yes", med: "Maybe", low: "Not really" };
 const RESIGN_GROUPS = [
   ["reply", "Needs your reply"],
   ["waiting", "Awaiting his answer"],
-  ["open", "Available to negotiate"],
+  ["open", "Ready to talk"],
   ["done", "Settled"],
 ];
 
@@ -276,21 +257,60 @@ function resignGroup(row) {
   return "done";
 }
 
+/** True when this player is no longer in the user's organization. */
+function resignPlayerLeftClub(row, franchiseState) {
+  const pid = String(row?.player_id || row?.id || "");
+  const userId = String(
+    franchiseState?.user_team_id || franchiseState?.team?.id || franchiseState?.team?.team_id || ""
+  );
+  if (!pid || !userId || !franchiseState) return false;
+  const same = (player) => String(player?.player_id || player?.id || "") === pid;
+  const holds = (list) => safeArray(list).some(same);
+  const pools = ["nhl", "ahl", "echl", "prospects", "players", "reserve", "injured", "rfa_rights", "roster"];
+  const held = new Set();
+  const add = (list) => {
+    safeArray(list).forEach((player) => {
+      const id = String(player?.player_id || player?.id || "");
+      if (id) held.add(id);
+    });
+  };
+  add(franchiseState.roster);
+  add(franchiseState.ahl_roster);
+  add(franchiseState.ahlRoster);
+  add(franchiseState.prospects);
+  add(franchiseState.rfa_rights);
+  add(franchiseState.team?.rfa_rights);
+  const orgs = safeArray(franchiseState.roster_browser?.organizations);
+  const userOrg = orgs.find((org) => String(org?.team_id || org?.id || "") === userId);
+  if (userOrg) pools.forEach((key) => add(userOrg[key]));
+  if (held.has(pid)) return false;
+  const onOther = orgs.some(
+    (org) => String(org?.team_id || org?.id || "") !== userId && pools.some((key) => holds(org?.[key]))
+  );
+  if (onOther) return true;
+  // RFA rights live off the NHL roster on purpose. Anyone else missing from a
+  // loaded club was traded away — expiring UFAs stay rostered until July 1.
+  const rightsRow =
+    row?.contract_status === "rfa_rights" || row?.qualifying_offer_eligible || row?.can_qualify;
+  if (rightsRow) return false;
+  return held.size >= 12;
+}
+
 /** The one thing to do with this player right now (null when there is nothing to do). */
 function resignNextStep(row) {
   const g = resignGroup(row);
   if (g === "reply") {
     if (row?.offer_sheet_pending || row?.pending_offer_sheet) return { key: "sheet", label: "Match offer sheet" };
-    if (row?.arbitration_filed) return { key: "arb", label: "Settle arbitration" };
-    return { key: "counter", label: "Review counter" };
+    if (row?.arbitration_filed) return { key: "arb", label: row?.award_aav_m ? "See the ruling" : "Go to the hearing" };
+    return { key: "counter", label: "Answer his counter" };
   }
-  if (g === "waiting") return { key: "view", label: "View submitted offer" };
+  if (g === "waiting") return { key: "view", label: "Waiting on him" };
   if (g === "open") {
     const acts = safeArray(row?.available_actions).map((a) => a.id);
     if (!acts.includes("negotiate_extension") && (row?.can_qualify || acts.includes("qualify_rfa"))) {
-      return { key: "qualify", label: "Qualify RFA" };
+      return { key: "qualify", label: "Keep his rights" };
     }
-    return { key: "offer", label: "Make offer" };
+    return { key: "offer", label: "Make an offer" };
   }
   return null;
 }
@@ -411,7 +431,7 @@ export function ReSignEventMenu({ franchiseState = {}, eventData = {}, onContinu
       setLoading(true);
       try {
         const office = await getContractOffice();
-        if (!cancelled) applyOfficeOrResign(office, null);
+        if (!cancelled) applyOfficeOrResign(office, office?.re_sign || null);
       } catch (e) {
         if (!cancelled) setError(String(e?.message || "Contract office unavailable"));
       } finally {
@@ -426,7 +446,13 @@ export function ReSignEventMenu({ franchiseState = {}, eventData = {}, onContinu
   }, []);
 
 
-  const contracts = safeArray(payload?.contracts);
+  // Farm deals have their own tab: the staff renews them, so they aren't decisions here.
+  const farm = payload?.farm;
+  const farmIds = React.useMemo(() => new Set(safeArray(farm?.players).map((r) => String(r.player_id))), [farm]);
+  const contracts = React.useMemo(
+    () => safeArray(payload?.contracts).filter((row) => !farmIds.has(String(row.player_id)) && !resignPlayerLeftClub(row, franchiseState)),
+    [payload, franchiseState, farmIds]
+  );
   const expiring = safeArray(payload?.expiring_contracts || payload?.expiring);
   const grouped = payload?.grouped || {};
   const ufa = safeArray(grouped.pending_ufa);
@@ -435,7 +461,7 @@ export function ReSignEventMenu({ franchiseState = {}, eventData = {}, onContinu
     payload?.pending_decisions?.length
       ? payload.pending_decisions
       : [...ufa, ...rfa, ...expiring]
-  );
+  ).filter((row) => !resignPlayerLeftClub(row, franchiseState));
   const summary = payload?.summary || {};
   const cap = payload?.cap_snapshot || franchiseState?.team?.cap || franchiseState?.salary_cap || {};
   const slots = payload?.contract_slots || {};
@@ -638,6 +664,8 @@ export function ReSignEventMenu({ franchiseState = {}, eventData = {}, onContinu
   );
   const askYears = Number(selected?.requested_term ?? selected?.extension_estimate?.likelyTerm ?? 0);
 
+  const [hearing, setHearing] = React.useState("");
+
   const runAction = async (actionFn, { announceDeal = false } = {}) => {
     if (busy) return;
     setBusy(true);
@@ -735,11 +763,6 @@ export function ReSignEventMenu({ franchiseState = {}, eventData = {}, onContinu
   const selectedOvr = selected?.overall ?? selected?.ovr ?? getPlayerOverall(selected);
   const selectedInterest = resignInterestLabel(selected);
   const selectedArchetype = resignArchetype(selected);
-  const agentBits = resignAgentBits(selected, askAav, askYears);
-  // Header and filter chips count the same rows (they used to disagree: 30/19/11 vs 31/20/11).
-  const decisionCount = filterCounts.expiring;
-  const ufaCount = filterCounts.ufa;
-  const rfaCount = filterCounts.rfa;
   const groupCounts = RESIGN_GROUPS.reduce((acc, [k]) => ({ ...acc, [k]: visibleRows.filter((r) => resignGroup(r) === k).length }), {});
   const ownWindow = payload?.own_fa_window || {};
   const windowDay = Number(ownWindow.day || 0);
@@ -762,6 +785,7 @@ export function ReSignEventMenu({ franchiseState = {}, eventData = {}, onContinu
 
   return (
     <>
+    {hearing ? <ArbitrationRoom playerId={hearing} onClose={(d) => { setHearing(""); if (d) applyOfficeOrResign(d.office, d.re_sign); }} onDone={(d) => { setHearing(""); setResponse({ ok: true, message: d.room.message }); applyOfficeOrResign(d.office, d.re_sign); }} /> : null}
     <DealOutcomeModal prefix={prefix} deal={dealPopup} onClose={() => setDealPopup(null)} />
     <CinematicEventShell
       prefix={prefix}
@@ -784,46 +808,36 @@ export function ReSignEventMenu({ franchiseState = {}, eventData = {}, onContinu
       railHint={null}
       heroContent={
         <div className={`${prefix}-workspace`}>
-          <div className={`${prefix}-head`}>
-            <div className={`${prefix}-head__title`}>
-              <h1 className={`${prefix}-page-title is-compact`}>Re-signing desk</h1>
-              <p>
-                {groupCounts.reply ? <b className="is-reply">{groupCounts.reply} need{groupCounts.reply === 1 ? "s" : ""} your reply · </b> : null}
-                <b>{decisionCount}</b> {decisionCount === 1 ? "decision" : "decisions"} · {ufaCount} UFA · {rfaCount} RFA
-              </p>
+          <header className="rsd-top">
+            <button type="button" className="rsd-hub" onClick={onBack}>Hub</button>
+            <h1>Re-sign your players</h1>
+            <p className="rsd-cap">
+              <b>{formatMoney(capSpace)}</b>
+              <span>cap space{slotUsed != null && slots.limit != null ? `, ${Math.max(0, slots.limit - slotUsed)} contract spots left` : ""}</span>
+            </p>
+            <div className="rsd-days" aria-label={`Day ${windowDay} of ${windowTotal}`}>
+              <span>{windowOpen ? "Talks are over" : `${windowTotal - windowDay} ${windowTotal - windowDay === 1 ? "day" : "days"} until free agency`}</span>
+              <i>{Array.from({ length: windowTotal }, (_, k) => <s key={k} className={k < windowDay ? "is-done" : ""} />)}</i>
             </div>
-            <div className={`${prefix}-head__cap`}>
-              <strong>{formatMoney(capSpace)}</strong>
-              <span>
-                cap space{slotUsed != null && slots.limit != null ? ` · ${slotUsed}/${slots.limit} contracts` : ""}
-                {resignSeasonYear ? ` · ${resignSeasonYear}–${String(Number(resignSeasonYear) + 1).slice(-2)} books` : ""}
-              </span>
-            </div>
-            <div className={`${prefix}-head__window`}>
-              <span className={`${prefix}-head__day`}>
-                <b>Day {windowDay} of {windowTotal}</b>
-                <small>{windowOpen ? "Free agency can open" : `Free agency opens after Day ${windowTotal}`}</small>
-              </span>
-              <button
-                type="button"
-                className={`${prefix}-sim-day-btn`}
-                disabled={busy || Boolean(ownWindow.complete)}
-                onClick={simNegotiationDay}
-              >
-                {ownWindow.complete ? "Window closed" : `Advance to Day ${windowDay + 1}`}
-              </button>
-            </div>
-          </div>
-          {dayFlash || warnings[0] ? (
+            {windowOpen ? null : (
+              <button type="button" className="rsd-go" disabled={busy || Boolean(ownWindow.complete)} onClick={simNegotiationDay}>Next day</button>
+            )}
+            {windowOpen ? <button type="button" className="rsd-go" disabled={continueDisabled} title={continueTitle} onClick={onContinue}>
+              Open free agency
+            </button> : null}
+          </header>
+          {windowOpen && continueDisabled ? <p className="rsd-block" role="status">{continueTitle}</p> : null}
+          {dayFlash || (warnings[0] && !/^\d+ pending/i.test(String(warnings[0]))) ? (
             <p className={`${prefix}-head__flash`} role="status">{dayFlash || warnings[0]}</p>
           ) : null}
           <div className={`${prefix}-filter-row`} role="tablist" aria-label="Filter players">
             {[
-              ["expiring", "Decisions"],
-              ["ufa", "UFAs"],
-              ["rfa", "RFAs"],
-              ["extension", "Extension-eligible"],
+              ["expiring", "Contracts ending"],
+              ["ufa", "Can leave for free"],
+              ["rfa", "You hold their rights"],
+              ["extension", "Can extend early"],
               ["all", "Whole roster"],
+              ...(farmIds.size ? [["farm", "Farm team"]] : []),
             ].map(([id, label]) => (
               <button
                 key={id}
@@ -834,12 +848,12 @@ export function ReSignEventMenu({ franchiseState = {}, eventData = {}, onContinu
                 onClick={() => setFilter(id)}
               >
                 {label}
-                <em>{filterCounts[id] ?? ""}</em>
+                <em>{id === "farm" ? farmIds.size : filterCounts[id] ?? ""}</em>
               </button>
             ))}
           </div>
 
-          <div className={`${prefix}-table-layout`}>
+          {filter === "farm" ? <FarmDesk farm={farm} onResult={(r) => applyOfficeOrResign(null, r.re_sign)} /> : <div className={`${prefix}-table-layout`}>
             <div className={`${prefix}-table-wrap`} ref={tableWrapRef}>
               {loading ? (
                 <p className={`${prefix}-empty`}>Loading organization contracts…</p>
@@ -850,14 +864,11 @@ export function ReSignEventMenu({ franchiseState = {}, eventData = {}, onContinu
                   <thead>
                     <tr>
                       <th onClick={() => toggleSort("name")}>Player</th>
-                      <th>Pos</th>
-                      <th onClick={() => toggleSort("age")}>Age</th>
-                      <th onClick={() => toggleSort("overall")}>OVR</th>
-                      <th onClick={() => toggleSort("status")}>Status</th>
-                      <th onClick={() => toggleSort("cap")}>Cap hit</th>
-                      <th onClick={() => toggleSort("expiry")}>Contract</th>
-                      <th onClick={() => toggleSort("interest")}>Interest</th>
-                      <th>Next step</th>
+                      <th onClick={() => toggleSort("overall")}>Rating</th>
+                      <th onClick={() => toggleSort("cap")}>Makes now</th>
+                      <th>Wants</th>
+                      <th onClick={() => toggleSort("interest")}>Wants to stay</th>
+                      <th>Your move</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -909,7 +920,7 @@ export function ReSignEventMenu({ franchiseState = {}, eventData = {}, onContinu
                         <React.Fragment key={id}>
                         {groupHeader ? (
                           <tr className={`resign-group-row is-${grp}`}>
-                            <td colSpan={9}>
+                            <td colSpan={6}>
                               <span>{groupHeader[1]}</span>
                               <em>{groupCounts[grp] || 0}</em>
                             </td>
@@ -934,44 +945,41 @@ export function ReSignEventMenu({ franchiseState = {}, eventData = {}, onContinu
                               <span className={`${prefix}-shot-frame`}>
                                 <PlayerHeadshot player={headshotPlayer} size="sm" />
                               </span>
-                              <strong>
-                                {row.name || getPlayerName(row)}
-                                {row.roster_level && row.roster_level !== "NHL" ? ` · ${row.roster_level}` : ""}
-                              </strong>
+                              <span className="rsd-who">
+                                <strong>{row.name || getPlayerName(row)}</strong>
+                                <small>
+                                  {[
+                                    row.position || getPlayerPosition(row),
+                                    row.age != null ? `Age ${row.age}` : null,
+                                    row.roster_level && row.roster_level !== "NHL" ? row.roster_level : null,
+                                    row.contract_status === "rfa_rights" ? "RFA" : resignIsThisJuly(row, resignSeasonYear) ? String(row.expiry_status || row.expiry_type || "UFA").toUpperCase() : resignWhen(row, resignSeasonYear).split(" · ")[0],
+                                  ].filter(Boolean).join(" · ")}
+                                </small>
+                              </span>
                             </div>
                           </td>
-                          <td>{row.position || getPlayerPosition(row)}</td>
-                          <td>{row.age ?? "—"}</td>
-                          <td>
-                            <span className={`${prefix}-ovr tone-${resignOvrTone(ovr)}`}>
-                              {ovr ?? "—"}
-                            </span>
-                          </td>
-                          <td>
-                            <span className={`${prefix}-status-chip${statusTone ? ` tone-${statusTone}` : ""}`}>
-                              {status}
-                            </span>
-                          </td>
+                          <td><b className="rsd-ovr">{ovr ?? "—"}</b></td>
                           <td>{resignMoneyOrDash(resignMoney(row))}</td>
-                          <td className="resign-when-cell">{resignWhen(row, resignSeasonYear)}</td>
+                          <td className="rsd-ask">
+                            {resignMoneyOrDash(row.player_ask_aav_m ?? row.requested_cap_hit ?? row.qualifying_offer_aav_m)}
+                            {row.requested_term ? <small>for {row.requested_term} {Number(row.requested_term) === 1 ? "year" : "years"}</small> : null}
+                          </td>
                           <td>
                             {primaryAction || statusTone ? (
-                              <span className={`${prefix}-interest-pill tone-${resignInterestTone(interest)}`}>
-                                {interest}
-                              </span>
+                              <span className={`rsd-want is-${resignInterestTone(interest)}`}>{RESIGN_WANTS[resignInterestTone(interest)]}</span>
                             ) : null}
                           </td>
                           <td>
                             {next ? (
                               <span className={`resign-next is-${next.key}`}>{next.label}</span>
                             ) : (
-                              <span className="resign-next is-none">{statusTone ? status : "—"}</span>
+                              <span className="resign-next is-none">{statusTone ? status : "Nothing to do"}</span>
                             )}
                           </td>
                         </tr>
                         {resignedInfo ? (
                           <tr className="resign-confirm-row" onClick={() => selectPlayer(id)}>
-                            <td colSpan={9}>
+                            <td colSpan={6}>
                               <span className="resign-confirm-chip">
                                 <b>✓ Re-signed</b>
                                 {resignedInfo.years ? <span> · {resignedInfo.years} year{Number(resignedInfo.years) === 1 ? "" : "s"}</span> : null}
@@ -989,6 +997,7 @@ export function ReSignEventMenu({ franchiseState = {}, eventData = {}, onContinu
               )}
             </div>
 
+            <div className="rsd-side">
             <aside className={`${prefix}-detail-panel is-focal`}>
               {!selected ? (
                 <p className={`${prefix}-empty`}>Select a player to open the desk.</p>
@@ -1055,15 +1064,19 @@ export function ReSignEventMenu({ franchiseState = {}, eventData = {}, onContinu
                       {(() => {
                         const next = resignNextStep(selected);
                         const current = Number(selected.aav_m ?? selected.previous_aav_m ?? selected.current_cap_hit ?? 0);
-                        const raise = askAav > 0 && current > 0 ? askAav - current : null;
                         const comp = selected.extension_estimate || {};
                         const mine = selected.phase_last_offer || null;
-                        const his = resignPhase(selected) === "countered" ? selected.phase_terms || null : null;
+                        const sent = resignPhase(selected) === "countered" ? selected.phase_terms || null : null;
+                        // A counter that repeats our own offer is no counter: show the ask instead.
+                        const same = sent && mine && Number(sent.aav_m) === Number(mine.aav_m) && Number(sent.years) === Number(mine.years);
+                        const his = same && askAav > 0 ? { aav_m: askAav, years: askYears } : sent;
+                        const wants = Number(his?.aav_m) || askAav;
+                        const raise = wants > 0 && current > 0 ? wants - current : null;
                         const onPrimary = () => {
                           if (!next) return;
                           if (next.key === "qualify") runAction(() => qualifyRfa({ player_id: selected.player_id }));
                           else if (next.key === "sheet") runAction(() => matchOfferSheet({ player_id: selected.player_id }));
-                          else if (next.key === "arb") runAction(() => settleArbitration({ player_id: selected.player_id }));
+                          else if (next.key === "arb") setHearing(String(selected.player_id));
                           else setPanelMode("negotiate");
                         };
                         return (
@@ -1076,7 +1089,7 @@ export function ReSignEventMenu({ franchiseState = {}, eventData = {}, onContinu
                                 </div>
                                 <i aria-hidden="true">→</i>
                                 <div className="is-counter">
-                                  <span>His counter</span>
+                                  <span>{same ? "Still asks for" : "Wants instead"}</span>
                                   <b>
                                     <em className={mine && Number(his.aav_m) !== Number(mine.aav_m) ? "is-changed" : ""}>{resignMoneyOrDash(his.aav_m)}</em>
                                     {" × "}
@@ -1086,103 +1099,77 @@ export function ReSignEventMenu({ franchiseState = {}, eventData = {}, onContinu
                               </div>
                             ) : (
                               <div className="resign-ask__main">
-                                <span>{selected.contract_status === "rfa_rights" || selected.can_qualify ? "Asking (qualifying offer floor)" : "Asking price"}</span>
-                                <b>{askAav > 0 ? `${formatMoney(askAav)} × ${askYears || (selected.can_qualify ? 1 : "—")} yr${Number(askYears) === 1 ? "" : "s"}` : "—"}</b>
+                                <span>Asks for</span>
+                                <b>{askAav > 0 ? `${formatMoney(askAav)} for ${askYears || (selected.can_qualify ? 1 : "—")} ${Number(askYears || 1) === 1 ? "year" : "years"}` : "—"}</b>
                               </div>
                             )}
                             <dl className="resign-ask__facts">
-                              <div><dt>Current cap hit</dt><dd>{resignMoneyOrDash(current)}</dd></div>
+                              <div><dt>Makes now</dt><dd>{resignMoneyOrDash(current)}</dd></div>
                               <div>
-                                <dt>Requested raise</dt>
+                                <dt>{his ? "Raise if you say yes" : "Raise per year"}</dt>
                                 <dd className={raise != null ? (raise > 0 ? "is-up" : "is-down") : ""}>
-                                  {raise == null ? "—" : `${raise >= 0 ? "+" : "−"}${formatMoney(Math.abs(raise))} / season`}
+                                  {raise == null ? "—" : `${raise >= 0 ? "+" : "−"}${formatMoney(Math.abs(raise))}`}
                                 </dd>
                               </div>
                               <div>
-                                <dt>Market comparison</dt>
-                                <dd>{comp.likelyAav != null ? `${formatMoney(comp.likelyAav)} × ${comp.likelyTerm || "—"} yrs` : "—"}</dd>
+                                <dt>Going rate</dt>
+                                <dd>{comp.likelyAav != null ? `${formatMoney(comp.likelyAav)} for ${comp.likelyTerm || "—"} years` : "—"}</dd>
                               </div>
                               <div>
-                                <dt>Interest</dt>
-                                <dd><span className={`${prefix}-interest-pill tone-${resignInterestTone(selectedInterest)}`}>{selectedInterest}</span></dd>
+                                <dt>Wants to stay</dt>
+                                <dd>{RESIGN_WANTS[resignInterestTone(selectedInterest)]}</dd>
                               </div>
-                              <div className="is-wide"><dt>Timing</dt><dd>{resignWhen(selected, resignSeasonYear)}</dd></div>
+                              <div>
+                                <dt>If you do nothing</dt>
+                                <dd>
+                                  {selected.qualified
+                                    ? "You keep their rights"
+                                    : selected.contract_status === "rfa_rights" || selected.can_qualify
+                                    ? "You lose their rights"
+                                    : resignIsThisJuly(selected, resignSeasonYear)
+                                      ? "They can leave for free"
+                                      : "They stay, still signed"}
+                                </dd>
+                              </div>
+                              {(selected.clause_label || selected.clauseLabel || "None") !== "None" ? (
+                                <div><dt>Trade protection</dt><dd>{selected.clause_label || selected.clauseLabel}</dd></div>
+                              ) : null}
                             </dl>
                             {askYears && comp.likelyTerm && Number(askYears) !== Number(comp.likelyTerm) ? (
                               <p className="resign-ask__note">
-                                He's asking for {askYears} year{Number(askYears) === 1 ? "" : "s"}; the market would give a player like him about {comp.likelyTerm}.
+                                The ask is {askYears} year{Number(askYears) === 1 ? "" : "s"}; the market would give about {comp.likelyTerm}.
                                 {Number(askYears) < Number(comp.likelyTerm) ? " Short and pricier, or longer and cheaper?" : " Long term carries the risk."}
                               </p>
                             ) : null}
                             {next ? (
                               <button type="button" className="resign-ask__primary" disabled={busy} onClick={onPrimary}>
                                 {next.key === "qualify" && selected.qualifying_offer_aav_m != null
-                                  ? `Qualify RFA · ${formatMoney(selected.qualifying_offer_aav_m)}`
+                                  ? `Keep his rights for ${formatMoney(selected.qualifying_offer_aav_m)}`
                                   : next.label}
                               </button>
                             ) : (
                               <p className="resign-ask__note">{selected.phase_reason || resignRowStatus(selected)}</p>
                             )}
+                            {next?.key !== "qualify" &&
+                            (selected.can_qualify ||
+                              safeArray(selected.available_actions).some((a) => a.id === "qualify_rfa")) ? (
+                              <button
+                                type="button"
+                                className="resign-ask__primary"
+                                disabled={busy}
+                                onClick={() => runAction(() => qualifyRfa({ player_id: selected.player_id }))}
+                              >
+                                {selected.qualifying_offer_aav_m != null
+                                  ? `Keep his rights for ${formatMoney(selected.qualifying_offer_aav_m)}`
+                                  : "Keep his rights"}
+                              </button>
+                            ) : null}
                           </section>
                         );
                       })()}
-                      <div className={`${prefix}-dossier-grid`}>
-                        <div>
-                          <span>Cap hit</span>
-                          <strong>
-                            {formatMoney(
-                              selected.aav_m ??
-                                selected.previous_aav_m ??
-                                selected.qualifying_offer_aav_m ??
-                                selected.current_cap_hit
-                            )}
-                          </strong>
-                        </div>
-                        <div>
-                          <span>Term left</span>
-                          <strong>
-                            {selected.contract_status === "rfa_rights"
-                              ? "Rights"
-                              : selected.years_remaining ?? "—"}
-                          </strong>
-                        </div>
-                        <div>
-                          <span>Expiry</span>
-                          <strong>
-                            {[selected.expiry_year, selected.expiry_status || selected.expiry_type]
-                              .filter(Boolean)
-                              .join(" · ") || "—"}
-                          </strong>
-                        </div>
-                        <div>
-                          <span>Interest</span>
-                          <strong>
-                            <span
-                              className={`${prefix}-interest-pill tone-${resignInterestTone(selectedInterest)}`}
-                            >
-                              {selectedInterest}
-                            </span>
-                          </strong>
-                        </div>
-
-                        <div>
-                          <span>Clauses</span>
-                          <strong>{selected.clause_label || selected.clauseLabel || "None"}</strong>
-                        </div>
-                      </div>
-                      {selected.extension_estimate?.likelyAav != null ? (
-                        <p className={`${prefix}-context`}>
-                          Market comp {formatMoney(selected.extension_estimate.likelyAav)} ×{" "}
-                          {selected.extension_estimate.likelyTerm || "—"}y
-                          {selected.extension_estimate.risk
-                            ? ` · ${selected.extension_estimate.risk}`
-                            : ""}
-                        </p>
-                      ) : null}
-                      {agentBits[0] ? <p className={`${prefix}-context`}>{agentBits[0]}</p> : null}
                       {safeArray(selected.available_actions).some((a) => !["view_dossier", "negotiate_extension", "qualify_rfa"].includes(a.id)) ? (
                       <details className="resign-roster-actions">
-                        <summary>Roster actions</summary>
+                        <summary>Other options</summary>
                       <div className={`${prefix}-decision-list`}>
                         {safeArray(selected.available_actions)
                           .filter((a) => !["view_dossier", "negotiate_extension", "qualify_rfa"].includes(a.id))
@@ -1218,25 +1205,6 @@ export function ReSignEventMenu({ franchiseState = {}, eventData = {}, onContinu
                           selected.offer_sheet_pending ||
                           selected.pending_offer_sheet) && (
                           <div className={`${prefix}-special-actions`}>
-                            {false && selected.can_qualify ? (
-                              <button
-                                type="button"
-                                className={`${prefix}-decision-btn is-recommended`}
-                                disabled={busy}
-                                onClick={() =>
-                                  runAction(() => qualifyRfa({ player_id: selected.player_id }))
-                                }
-                              >
-                                <span>
-                                  Qualifying offer
-                                  <span className={`${prefix}-decision-meta`}>
-                                    {selected.qualifying_offer_aav_m != null
-                                      ? formatMoney(selected.qualifying_offer_aav_m)
-                                      : "QO"}
-                                  </span>
-                                </span>
-                              </button>
-                            ) : null}
                             {selected.arbitration_eligible || selected.can_file_arbitration ? (
                               <button
                                 type="button"
@@ -1301,7 +1269,7 @@ export function ReSignEventMenu({ franchiseState = {}, eventData = {}, onContinu
                   {panelMode === "negotiate" ? (
                     <NegotiationRoom
                       kicker={`Re-sign · ${seasonLabel(franchiseState)}`}
-                      title={`Contract talks · ${String(selected.name || getPlayerName(selected) || "Player")}`}
+                      title="Contract talks"
                       onClose={() => !busy && setPanelMode("detail")}
                     >
                     <CapContractNegotiation
@@ -1350,12 +1318,24 @@ export function ReSignEventMenu({ franchiseState = {}, eventData = {}, onContinu
                 </>
               )}
             </aside>
-          </div>
-          {continueDisabled ? (
-            <p className={`${prefix}-context ${prefix}-continue-note`} title={continueTitle}>
-              {continueTitle || "Resolve required decisions before Free Agency."}
-            </p>
-          ) : null}
+            {(() => {
+              const talks = visibleRows.filter((r) => resignGroup(r) !== "done" && resignIsThisJuly(r, resignSeasonYear));
+              const total = talks.reduce((s, r) => s + (Number(r.player_ask_aav_m ?? r.requested_cap_hit ?? r.qualifying_offer_aav_m) || 0), 0);
+              if (talks.length < 2 || !total) return null;
+              const left = Number(capSpace) - total;
+              return (
+                <section className={`rsd-sum${left < 0 ? " is-over" : ""}`}>
+                  <h2>If you kept all {talks.length}</h2>
+                  <dl>
+                    <div><dt>They ask for</dt><dd>{formatMoney(total)}</dd></div>
+                    <div><dt>You have</dt><dd>{formatMoney(capSpace)}</dd></div>
+                    <div className="is-total"><dt>{left < 0 ? "Too much by" : "Left over"}</dt><dd>{formatMoney(Math.abs(left))}</dd></div>
+                  </dl>
+                </section>
+              );
+            })()}
+            </div>
+          </div>}
         </div>
       }
       railContent={
@@ -1476,27 +1456,6 @@ function resignArchetype(row) {
   return "Organizational Depth";
 }
 
-
-function resignAgentBits(row, askAav, askYears) {
-  if (!row) return [];
-  const lines = [];
-  if (askAav) {
-    lines.push(`Target AAV ${formatMoney(askAav)}${askYears ? ` over ${askYears} years` : ""}`);
-  }
-  const ext = row.extension_estimate || {};
-  if (ext.likelyAav != null) {
-    lines.push(
-      `Comparable market ${formatMoney(ext.likelyAav)} × ${ext.likelyTerm || "—"}y (${ext.risk || "risk n/a"})`
-    );
-  }
-  if (row.clause_label && row.clause_label !== "None") {
-    lines.push(`Clause preference in play: ${row.clause_label}`);
-  }
-  const interest = resignInterestLabel(row);
-  lines.push(`${interest} interest in staying with the club`);
-  return lines.slice(0, 4);
-}
-
 function sortValue(row, key) {
   if (key === "name") return String(row.name || "").toLowerCase();
   if (key === "age") return intOr(row.age, 0);
@@ -1515,25 +1474,6 @@ function sortValue(row, key) {
   return 0;
 }
 
-function dedupeWire(items) {
-  const seen = new Set();
-  const out = [];
-  for (const n of safeArray(items)) {
-    const key = String(n?.text || `${n?.team_id}|${n?.player_id}|${n?.aav_m}`);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push(n);
-  }
-  return out;
-}
-
-const FA_MOOD = {
-  waiting: "😴 Waiting for offers",
-  weighing: "🤔 Weighing offers",
-  holding: "😤 Holding out",
-  you: "📞 Thinking about yours",
-  signing: "✍ Ready to sign",
-};
 
 
 /* ---- Free agency suspense: your odds board + the Decision Day reveal ---- */
@@ -1553,31 +1493,6 @@ function faWhen(r) {
   if (mood === "weighing") return "Decision soon";
   if (mood === "holding") return "Holding out for more";
   return "No rush yet";
-}
-
-/** Every offer you have on the table, with your odds and how close he is to deciding. */
-function FaOfferBoard({ rows, onPick, selectedId }) {
-  const mine = safeArray(rows).filter((r) => Number(r.your_offer_rank || 0) > 0)
-    .sort((a, b) => faChance(b) - faChance(a));
-  if (!mine.length) return null;
-  return (
-    <section className="fao" aria-label="Your offers on the table">
-      <b className="fao-tag">Your offers<br />on the table</b>
-      {mine.map((r) => {
-        const id = String(r.player_id || r.id);
-        const pct = faChance(r);
-        const lead = r.offer_leader;
-        return (
-          <button key={id} type="button" className={`fao-card${String(selectedId) === id ? " is-on" : ""}${r.decision_mood === "signing" ? " is-hot" : ""}`} onClick={() => onPick(id)}>
-            <strong>{getPlayerName(r)}</strong>
-            <span className="fao-odds"><i style={{ width: `${pct}%` }} /></span>
-            <em><b>{pct}%</b> · {lead?.is_user ? "you lead" : lead ? `${lead.team_abbrev} leads` : "no leader"} · {r.competing_clubs || 1} club{Number(r.competing_clubs || 1) === 1 ? "" : "s"}</em>
-            <small>{faWhen(r)}</small>
-          </button>
-        );
-      })}
-    </section>
-  );
 }
 
 /** Decision Day: the day's verdicts revealed one at a time. Your targets first, then the big names. */
@@ -1639,151 +1554,6 @@ function FaDecisionNight({ night, onClose }) {
   );
 }
 
-/** The players everyone is fighting over, as cards: who leads (by HIS ranking), his mood, how close he is. */
-function FaFrenzyStrip({ rows, onPick, selectedId }) {
-  const hot = safeArray(rows)
-    .filter((r) => Number(r.competing_clubs || 0) >= 2 && !r._offerSheet)
-    .sort((a, b) => (Number(b.competing_clubs || 0) - Number(a.competing_clubs || 0)) || (Number(getPlayerOverall(b) || 0) - Number(getPlayerOverall(a) || 0)))
-    .slice(0, 5);
-  if (!hot.length) return null;
-  return (
-    <section className="faf" aria-label="Bidding wars">
-      <b className="faf-tag">🔥 Bidding<br />wars</b>
-      {hot.map((r) => {
-        const id = String(r.player_id || r.id);
-        const lead = r.offer_leader;
-        const top = safeArray(r.competing_offers).slice(0, 3);
-        return (
-          <button key={id} type="button" className={`faf-card${String(selectedId) === id ? " is-on" : ""}${lead?.is_user ? " is-yours" : ""}`} onClick={() => onPick(id)}>
-            <span className="faf-card__top">
-              <i className="faf-ovr">{getPlayerOverall(r) ?? "—"}</i>
-              <strong>{getPlayerName(r)}</strong>
-              <em>{r.competing_clubs} clubs</em>
-            </span>
-            <span className="faf-race">
-              {top.map((o) => (
-                <span key={o.team_id} className={o.is_user ? "is-you" : ""}>
-                  <TeamLogoBadge
-                    teamLogo={resolveFranchiseTeamLogo({ abbrev: o.team_abbrev, team_abbrev: o.team_abbrev, name: o.team_name }, o.team_name || o.team_abbrev)}
-                    teamName={o.team_name || o.team_abbrev}
-                    size={18}
-                    variant="circle"
-                  />
-                  <i><s style={{ width: `${Math.max(8, Number(o.value_pct) || 0)}%` }} /></i>
-                </span>
-              ))}
-            </span>
-            <span className="faf-card__foot">
-              <i className={`fab-mood is-${r.decision_mood || "waiting"}`}>{FA_MOOD[r.decision_mood || "waiting"]}</i>
-              {lead ? <b>{lead.is_user ? "You lead" : `${lead.team_abbrev} leads`}</b> : null}
-            </span>
-          </button>
-        );
-      })}
-    </section>
-  );
-}
-
-function FaSigningRow({ prefix, row, tone }) {
-  const abbrev = row.team_abbrev || "";
-  return (
-    <div className={`${prefix}-day-row${tone ? ` is-${tone}` : ""}`}>
-      <TeamLogoBadge
-        teamLogo={resolveFranchiseTeamLogo(
-          { abbrev, team_abbrev: abbrev, name: row.team_name },
-          row.team_name || abbrev
-        )}
-        teamName={row.team_name || abbrev}
-        size={26}
-        variant="circle"
-      />
-      <div className={`${prefix}-day-main`}>
-        <strong>{row.name || row.player_id}{row.why?.stamp ? <i className={`faw-why is-${row.why.tag}`} title={row.why.label}>{row.why.stamp}</i> : null}</strong>
-        <em>
-          {[row.position, row.overall ? `${row.overall} OVR` : null].filter(Boolean).join(" · ")}
-          {" → "}
-          {row.team_name || abbrev || "—"}
-        </em>
-        {row.why?.detail ? <small className="faw-why-detail">{row.why.detail}{row.why.offers > 1 ? ` · ${row.why.offers} offers` : ""}</small> : null}
-      </div>
-      <span className={`${prefix}-day-terms`}>
-        {row.aav_m != null ? formatMoney(row.aav_m) : "—"}
-        <i>× {row.years || "?"}y</i>
-      </span>
-    </div>
-  );
-}
-
-/** The market wire: a scrolling ticker of signings and a BREAKING card for the day's big one. */
-function FaWire({ signings, day }) {
-  const rows = safeArray(signings).filter((r) => r && (r.name || r.player_id));
-  if (!rows.length) return null;
-  const big = [...rows].sort((a, b) => Number(b.overall || 0) - Number(a.overall || 0))[0];
-  const breaking = Number(big?.overall || 0) >= 85 ? big : null;
-  const loop = rows.slice(0, 14);
-  return (
-    <div className="fawire">
-      {breaking ? (
-        <div className="fawire-break" role="status">
-          <span className="fawire-break__tag">Breaking</span>
-          <TeamLogoBadge
-            teamLogo={resolveFranchiseTeamLogo({ abbrev: breaking.team_abbrev, team_abbrev: breaking.team_abbrev, name: breaking.team_name }, breaking.team_name || breaking.team_abbrev)}
-            teamName={breaking.team_name || breaking.team_abbrev}
-            size={34}
-            variant="circle"
-          />
-          <p>
-            <strong>{breaking.name}</strong> ({breaking.position}, {breaking.overall} OVR) signs with the {breaking.team_name || breaking.team_abbrev}
-            {breaking.aav_m != null ? <b> {formatMoney(breaking.aav_m)} × {breaking.years || "?"}</b> : null}
-            {breaking.why?.detail ? <span className="fawire-break__why"><i className={`faw-why is-${breaking.why.tag}`}>{breaking.why.stamp}</i> {breaking.why.detail}</span> : null}
-          </p>
-        </div>
-      ) : null}
-      <div className="fawire-tape" aria-label={`Signings${day ? ` · day ${day}` : ""}`}>
-        <span className="fawire-tape__label">{day ? `Day ${day}` : "The wire"}</span>
-        <div className="fawire-tape__track">
-          <div className="fawire-tape__run" style={{ animationDuration: `${Math.max(18, loop.length * 5)}s` }}>
-            {[...loop, ...loop].map((r, i) => (
-              <span key={`${r.player_id || r.name}-${i}`} className={Number(r.overall || 0) >= 85 ? "is-big" : ""}>
-                <b>{r.team_abbrev || "—"}</b> {r.name} <em>{r.overall ? `${r.overall}` : ""}</em> {r.aav_m != null ? formatMoney(r.aav_m) : ""}{r.why?.stamp ? <u> · {r.why.stamp}</u> : null}
-              </span>
-            ))}
-          </div>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function FaSocialPost({ prefix, post }) {
-  const name = post.author_name || "Puckr";
-  const handle = post.handle || "";
-  const color = post.author_color || null;
-  const verified = Boolean(post.verified);
-  const initials = String(name)
-    .split(/\s+/)
-    .map((w) => w[0])
-    .join("")
-    .slice(0, 2)
-    .toUpperCase();
-  return (
-    <article className={`${prefix}-social-post`}>
-      <span className={`${prefix}-social-avatar`} style={color ? { background: color } : undefined}>
-        {initials}
-      </span>
-      <div>
-        <header>
-          <strong>{name}</strong>
-          {verified ? <i className={`${prefix}-social-check`}>✓</i> : null}
-          <span>{handle}</span>
-          {post.time ? <span>· {post.time}</span> : null}
-        </header>
-        <p>{post.text}</p>
-      </div>
-    </article>
-  );
-}
-
 function rightsTag(row) {
   const s = String(row?.ufaOrRfa || row?.status || row?.expiry_status || "").toUpperCase();
   if (s.includes("RFA")) return "RFA";
@@ -1818,18 +1588,6 @@ export function overseasLeague(row) {
   return "";
 }
 
-function OverseasBadge({ prefix, row }) {
-  const lg = overseasLeague(row);
-  if (!lg) return null;
-  const club = row.overseas_club || row.current_team || row.previous_team || "";
-  return (
-    <span className={`${prefix}-overseas-badge`} title={`Coming from overseas: ${lg}${club && club !== lg ? ` · ${club}` : ""}`}>
-      <i aria-hidden="true">✈</i>{lg}
-    </span>
-  );
-}
-
-const FA_PAGE = 50;
 
 function offerSheetCompensation(tiers, aavM) {
   const aav = Number(aavM) || 0;
@@ -1854,7 +1612,25 @@ function withOverseasRows(domestic, overseas) {
   return out;
 }
 
-export function FreeAgencyEventMenu({
+/** Free agency in July is the live event. The rest of the year it is the signing desk. */
+export function FreeAgencyEventMenu(props) {
+  const { refreshFranchise } = useGameUI();
+  const fs = props.franchiseState || {};
+  const july =
+    String(fs.phase || fs.season_phase || "").toLowerCase() === "offseason" && String(fs.offseason_stage || "") === "free_agency";
+  if (!july) return <FreeAgencyDesk {...props} />;
+  return (
+    <FrenzyLive
+      onContinue={props.standalone ? props.onBack : props.onContinue}
+      ctaLabel={props.standalone ? "Back to Hub" : "Continue to New Season"}
+      onBack={props.onBack}
+      onReopenStage={props.onReopenStage}
+      onDone={refreshFranchise}
+    />
+  );
+}
+
+function FreeAgencyDesk({
   franchiseState = {},
   eventData = {},
   onContinue,
@@ -1899,11 +1675,8 @@ export function FreeAgencyEventMenu({
   });
   const [filter, setFilter] = React.useState("all");
   const [sortKey, setSortKey] = React.useState("overall");
-  const [faVisible, setFaVisible] = React.useState(FA_PAGE);
   const [search, setSearch] = React.useState("");
   const [faAttr, setFaAttr] = React.useState("");
-  const [dossierId, setDossierId] = React.useState("");
-  const [faAttrMin, setFaAttrMin] = React.useState("");
   const watchKey = `fa-watch-${franchiseState?.season_calendar_year || franchiseState?.season || "now"}`;
   const [watch, setWatch] = React.useState(() => {
     try {
@@ -1932,7 +1705,7 @@ export function FreeAgencyEventMenu({
   // Open on what he actually wants from THIS club; snap to the agent's first read
   // unless the GM has already moved a control.
   const faTouchedRef = React.useRef(false);
-  const [faSideTab, setFaSideTab] = React.useState("agent");
+  const [faSideTab, setFaSideTab] = React.useState("win");
   const faSnappedRef = React.useRef(false);
   const [contractCategory, setContractCategory] = React.useState("nhl_one_way");
   const [faMeetingRev, setFaMeetingRev] = React.useState(0);
@@ -1943,17 +1716,26 @@ export function FreeAgencyEventMenu({
     setFaChat([]);
     if (!selectedId) setFaRoom(false);
   }, [selectedId]);
-  const [railTab, setRailTab] = React.useState("today");
   const [dayReport, setDayReport] = React.useState(null);
   const [night, setNight] = React.useState(null);
-  const [socialRev, setSocialRev] = React.useState(0);
-  const [social, setSocial] = React.useState({ posts: [], loading: false, error: "" });
 
-  // Stale empty market payloads (version stamped, 0 agents) left the Wire blank.
-  // Always refresh from the desk so overseas / July 1 pools appear.
+  // Paint whatever franchise state already has, then refresh the desk. An empty
+  // board still blocks on the first fetch; a populated board refreshes quietly so
+  // Hub → Free Agency does not feel like a full reload every time.
+  const [deskLoading, setDeskLoading] = React.useState(() => {
+    const n = safeArray(initialMarket?.free_agents).length
+      || Number(initialMarket?.available_count || 0)
+      || safeArray(initialMarket?.major_available).length;
+    return n <= 0;
+  });
   React.useEffect(() => {
     let cancelled = false;
     (async () => {
+      const hadRows =
+        safeArray(rows).length > 0
+        || Number(market?.available_count || 0) > 0
+        || safeArray(market?.major_available).length > 0;
+      if (!hadRows) setDeskLoading(true);
       try {
         const res = await getFreeAgencyDesk();
         if (cancelled || !res) return;
@@ -1966,6 +1748,8 @@ export function FreeAgencyEventMenu({
         }
       } catch {
         /* keep local market */
+      } finally {
+        if (!cancelled) setDeskLoading(false);
       }
     })();
     return () => {
@@ -1975,12 +1759,10 @@ export function FreeAgencyEventMenu({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // The Social rail renders <EventMediaBar event="fa">, which loads its own posts.
 
   const bonus = market.signing_bonus || {};
   const bonusAllowed = Boolean(bonus.eligible);
   const recent = safeArray(market.recent_league_signings);
-  const news = safeArray(market.market_news);
   const capSnap = market.cap_snapshot || {};
   const capSpace = Number(
     capSnap.usable_cap_space_m ?? market.cap_space_m ?? 0
@@ -2083,7 +1865,7 @@ export function FreeAgencyEventMenu({
     const bonusPct = Number(selected.bonus_demand_pct || 0);
     setOfferBonus(
       bonusPct > 0 && ask != null && bonusAllowed
-        ? (Math.ceil(Number(ask) * term * bonusPct * 40) / 40).toFixed(3)
+        ? (Math.ceil(Number(ask) * bonusPct * 40) / 40).toFixed(3)
         : "0"
     );
     setNhlRoster(false);
@@ -2099,7 +1881,7 @@ export function FreeAgencyEventMenu({
   const termOptionsUfa = Array.from({ length: maxTermUfa }, (_, i) => i + 1);
   const offerYearsNum = Math.min(maxTermUfa, Math.max(1, parseInt(offerYears, 10) || 1));
   const bonusCapM = bonusAllowed
-    ? Math.floor(offerAavNum * offerYearsNum * Number(bonus.max_bonus_pct || 0) * 40) / 40
+    ? Math.floor(offerAavNum * Number(bonus.max_bonus_pct || 0) * 40) / 40
     : 0;
   const offerBonusNum = Math.min(bonusCapM, Math.max(0, Number(offerBonus) || 0));
   const offerCapHitNum = computeOfferCapHitM(offerAavNum, offerYearsNum, offerBonusNum);
@@ -2110,10 +1892,25 @@ export function FreeAgencyEventMenu({
     replaceCurrentHit: false,
   });
   const projectedSpace = capProj.projectedAfterM;
-  const negoInterest = Number(response?.evaluation?.interest ?? response?.player_response?.interest ?? 0) || 0;
+  const serverInterest = Number(response?.evaluation?.interest ?? response?.player_response?.interest);
+  const localInterest = estimateOfferInterestM({
+    offerAavM: offerAavNum,
+    wantAavM: Number(response?.evaluation?.team_ask_aav_m ?? response?.evaluation?.want_aav_m ?? selected?.askingAav ?? selected?.ask_aav_m ?? selected?.asking_aav_m) || offerAavNum,
+    offerYears: offerYearsNum,
+    wantYears: Number(response?.evaluation?.want_years ?? selected?.askingTerm ?? selected?.asking_term ?? selected?.want_years) || offerYearsNum,
+    stayInterest: Number(selected?.interest_to_user ?? selected?.stay_interest),
+    signingBonusM: offerBonusNum,
+    preferredClause: response?.evaluation?.preferred_clause || selected?.wants_clause || "None",
+    ntcMode: offerNtcMode,
+    nmc: offerNmc,
+    ovr: getPlayerOverall(selected),
+  });
+  const negoInterest = Number.isFinite(serverInterest) ? serverInterest : localInterest;
   // The accept line is the server's (52-60, lower late in the market), not a fixed 62.
   const negoAcceptCut = Number(response?.evaluation?.accept_cut ?? response?.player_response?.accept_cut) || 62;
   const negoWillAccept = response?.evaluation?.accepted != null ? Boolean(response.evaluation.accepted) : negoInterest >= negoAcceptCut;
+  const faClause = offerNmc ? "NMC" : offerNtc ? (offerNtcModified ? "M-NTC" : "NTC") : "None";
+  const faTab = isOfferSheet && faSideTab === "win" ? "agent" : faSideTab;
   const negoTalks = response?.talks || response?.evaluation?.talks || null;
   const negoFeedback =
     response?.player_response?.feedback ||
@@ -2251,14 +2048,8 @@ export function FreeAgencyEventMenu({
     } else if (filter === "hot") {
       list = list.filter((p) => Number(p.market_offers || p.competing_clubs || 0) >= 2);
     }
-    if (faAttr) {
-      const min = Number(faAttrMin);
-      list = list.filter((p) => {
-        const v = attrValue(p, faAttr);
-        if (v == null) return false;
-        return faAttrMin === "" || !Number.isFinite(min) || v >= min;
-      });
-    }
+    if (filter === "mine") list = list.filter((p) => Number(p.your_offer_rank || 0) > 0);
+    if (faAttr) list = list.map((p) => ({ ...p, _skill: attrValue(p, faAttr) })).filter((p) => p._skill != null);
     const potOf = (p) => {
       const v = Number(p.potential ?? p.pot ?? p.potential_score ?? 0);
       return Number.isFinite(v) ? v : 0;
@@ -2300,155 +2091,7 @@ export function FreeAgencyEventMenu({
       return av < bv ? -1 * (sortKey === "age" || sortKey === "ask" ? 1 : dir) : 1 * (sortKey === "age" || sortKey === "ask" ? 1 : dir);
     });
     return list;
-  }, [rows, sheetTargets, ownRfas, filter, search, sortKey, watch, faAttr, faAttrMin]);
-  React.useEffect(() => {
-    setFaVisible(FA_PAGE);
-  }, [filter, search, sortKey, faAttr, faAttrMin]);
-  const onFaListScroll = React.useCallback((e) => {
-    const el = e.currentTarget;
-    if (el.scrollTop + el.clientHeight >= el.scrollHeight - 240) {
-      setFaVisible((v) => (v < filtered.length ? v + FA_PAGE : v));
-    }
-  }, [filtered.length]);
-  // Built once per list change: typing an offer must not re-render every row and face.
-  const faListRows = React.useMemo(
-    () => filtered.slice(0, faVisible).map((p, i) => {
-                  const id = String(p.player_id || p.id || i);
-                  const active = String(selectedId) === id;
-                  const prevAbbr = p.previous_team_abbrev || p.rights_team_abbrev || "";
-                  const prevName = p.previous_team || p.current_team || prevAbbr || "FA";
-                  const logos = safeArray(p.interested_teams).slice(0, 4);
-                  // (interest label retired from the row: the mood, meter and fit say more)
-                  return (
-                    <button
-                      key={id}
-                      type="button"
-                      className={`${prefix}-fa-row${active ? " is-selected" : ""}`}
-                      onClick={() => setSelectedId(id)}
-                      onDoubleClick={() => { setSelectedId(id); setFaRoom(true); }}
-                    >
-                      <span className={`${prefix}-fa-prev`} title={prevName || undefined}>
-                        <PlayerHeadshot player={ensurePlayerHeadshotFields({ ...p, id, player_id: id })} size="xs" />
-                      </span>
-                      <span className={`${prefix}-fa-row-body`}>
-                        <strong>
-                          {getPlayerName(p)} <RightsBadge prefix={prefix} row={p} /> <OverseasBadge prefix={prefix} row={p} />
-                        </strong>
-                        <em>
-                          {[
-                            getPlayerPosition(p),
-                            p.age != null ? `Age ${p.age}` : null,
-                            p._offerSheet ? `Rights: ${p.rights_team_abbrev || p.rights_team_name || "—"}` : prevAbbr || null,
-                          ]
-                            .filter(Boolean)
-                            .join(" · ")}
-                        </em>
-                        <span className={`${prefix}-fa-row-meta`}>
-                          {p._ownRfa
-                            ? p.qualified
-                              ? `Qualified · QO ${formatMoney(p.tender_aav_m ?? p.qualifying_offer_aav_m)} · rights held`
-                              : `Not qualified · QO would be ${formatMoney(p.qualifying_offer_aav_m)}`
-                            : p._offerSheet
-                            ? p.offer_sheet_pending
-                              ? p.offer_sheet_by_user
-                                ? "Your offer sheet is pending"
-                                : "Offer sheet pending from another club"
-                              : `Qualified · QO ${formatMoney(p.qualifying_offer_aav_m)}`
-                            : (
-                              <>
-                                <i className={`fab-mood is-${p.decision_mood || "waiting"}`}>{FA_MOOD[p.decision_mood || "waiting"]}</i>
-                                <i className="fab-meter" title="How close he is to signing"><s style={{ width: `${Math.round((Number(p.decision_meter) || 0) * 100)}%` }} /></i>
-                                {p.destination_fit?.label ? <i className={`fab-fit${Number(p.destination_fit?.score) >= 1.5 ? " is-good" : Number(p.destination_fit?.score) <= -2 ? " is-bad" : ""}`}>{p.destination_fit.label}</i> : null}
-                              </>
-                            )}
-                        </span>
-                      </span>
-                      <span className={`${prefix}-fa-intel`}>
-                        {p.interest_to_user != null ? (
-                          <span className={`${prefix}-fa-int ${interestTone(p.interest_to_user)}`} title="How interested he is in signing with you">
-                            <b>{Math.round(Number(p.interest_to_user))}</b>
-                            <i>Interest · {p.interest_to_user_label || "—"}</i>
-                          </span>
-                        ) : null}
-                        <span className={`${prefix}-fa-facts`}>
-                          {lastSeasonLine(p) ? <em>{lastSeasonLine(p)}</em> : null}
-                          <small>
-                            {[
-                              Number(p.competing_clubs || 0) > 0 ? `${p.competing_clubs} club${Number(p.competing_clubs) === 1 ? "" : "s"} in` : "No offers yet",
-                              p.askingTerm || p.asking_term ? `${p.askingTerm || p.asking_term}-yr ask` : null,
-                              sizeLine(p) || null,
-                            ].filter(Boolean).join(" · ")}
-                          </small>
-                        </span>
-                        <span
-                          role="button"
-                          tabIndex={0}
-                          className={`${prefix}-fa-file`}
-                          title="Open his player file"
-                          onClick={(e) => { e.stopPropagation(); setDossierId(id); }}
-                          onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); e.stopPropagation(); setDossierId(id); } }}
-                        >
-                          File
-                        </span>
-                      </span>
-                      <span className={`${prefix}-fa-rating`}>
-                        <span>
-                          <b>{getPlayerOverall(p) ?? "—"}</b>
-                          <i>OVR</i>
-                          {getOverallModifierBadge(p) ? <em className="ovr-mod-badge">{getOverallModifierBadge(p)}</em> : null}
-                        </span>
-                        <span className="is-pot">
-                          <b>{p.potential ?? p.pot ?? "—"}</b>
-                          <i>POT</i>
-                        </span>
-                        {faAttr ? (
-                          <span className="is-attr" title={faAttr === "ht" || faAttr === "wt" ? sizeLine(p) : attrLabel(faAttr)}>
-                            <b>{attrValue(p, faAttr) ?? "—"}</b>
-                            <i>{faAttr === "ht" ? "CM" : faAttr === "wt" ? "KG" : String(faAttr).toUpperCase()}</i>
-                          </span>
-                        ) : null}
-                      </span>
-                      <span className={`${prefix}-fa-logos`}>
-                        {p.your_offer_rank ? (
-                          <i className={`fab-lead${p.offer_leader?.is_user ? " is-lead" : " is-behind"}`}>{p.offer_leader?.is_user ? "YOU LEAD" : `YOU #${p.your_offer_rank}`}</i>
-                        ) : null}
-                        {logos.map((t) => (
-                          <TeamLogoBadge
-                            key={t.team_id || t.team_abbrev}
-                            teamLogo={resolveFranchiseTeamLogo(
-                              {
-                                abbrev: t.team_abbrev,
-                                team_abbrev: t.team_abbrev,
-                                name: t.team_name,
-                              },
-                              t.team_name || t.team_abbrev
-                            )}
-                            teamName={t.team_name || t.team_abbrev}
-                            size={18}
-                            variant="circle"
-                          />
-                        ))}
-                      </span>
-                      <span className={`${prefix}-fa-ask`}>
-                        {formatMoney(p.askingAav ?? p.asking_aav_m ?? p.ask_aav_m ?? p.want_aav_m)}
-                      </span>
-                      <span
-                        className={`${prefix}-fa-star${watch.has(id) ? " is-on" : ""}`}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          toggleWatch(id);
-                        }}
-                        role="presentation"
-                      >
-                        ★
-                      </span>
-                    </button>
-                  );
-                }),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [filtered, faVisible, selectedId, watch, faAttr, prefix]
-  );
-
+  }, [rows, sheetTargets, ownRfas, filter, search, sortKey, watch, faAttr]);
   const applyMarketPayload = (result) => {
     const nextMarket = result?.free_agency_market;
     const officeSnap = result?.office?.cap_snapshot || result?.office?.team_cap;
@@ -2518,8 +2161,6 @@ export function FreeAgencyEventMenu({
         userLost,
         userRejected,
       });
-      setRailTab("today");
-      setSocialRev((v) => v + 1);
       {
         const resolved = new Set([...userSigned, ...userLost, ...userRejected].map((x) => String(x.player_id)));
         const after = safeArray(result?.free_agency_market?.free_agents);
@@ -2810,344 +2451,24 @@ export function FreeAgencyEventMenu({
     return digits ? v.toFixed(digits) : String(Math.round(v));
   };
 
-  return (
-    <>
-    <FaDecisionNight night={night} onClose={() => setNight(null)} />
-    <DealOutcomeModal prefix={prefix} deal={dealPopup} onClose={() => setDealPopup(null)} />
-    <CinematicEventShell
-      prefix={prefix}
-      phaseLabel="FREE AGENCY WIRE"
-      phaseStyle="text"
-      titleVariant="market"
-      rootClassName={`${prefix}-root--market edraft-skin`}
-      seasonLabel={seasonLabel(franchiseState)}
-      title="Market Board"
-      hideTitle
-      hideEyebrow
-      hideTicker
-      ctaLabel={ctaLabel}
-      onContinue={continueHandler}
-      secondaryCtaLabel={
-        inOffseasonWire && typeof onReopenStage === "function" ? "NHL Re-Sign" : ""
-      }
-      onSecondaryCta={
-        inOffseasonWire && typeof onReopenStage === "function"
-          ? () => onReopenStage("re_sign")
-          : undefined
-      }
-      onBack={onBack}
-      footerAlign="split"
-      railTitle={null}
-      railHint={null}
-      heroContent={
-        <div className={`${prefix}-workspace`}>
-          <FaWire signings={dayReport && safeArray(dayReport.signings).length ? dayReport.signings : recent} day={dayReport?.day ?? market.fa_market_day} />
-          <div className={`${prefix}-fa-bar`}>
-            <div className={`${prefix}-fa-phase`}>
-              <h2>{market.market_phase_label || "Open market"}</h2>
-              <p>
-                Day {market.fa_market_day ?? 0} · {market.available_count ?? rows.length} available
-              </p>
-            </div>
-            <div className={`${prefix}-fa-cap`}>
-              <strong>{formatMoney(capSpace)}</strong>
-              <span>
-                cap space · {slotUsed != null && slots.limit != null ? `${slotUsed}/${slots.limit}` : `${slots.open ?? "—"} open`} contracts
-                {bonusAllowed ? " · bonuses allowed" : ""}
-              </span>
-            </div>
-            <div className={`${prefix}-fa-sim`}>
-              <button type="button" className={`${prefix}-sim-btn is-primary`} disabled={busy} onClick={() => advanceDay(1)}>
-                {busy ? "Simming…" : "Sim a day"}
-              </button>
-              <button type="button" className={`${prefix}-sim-btn`} disabled={busy} onClick={() => advanceDay(7)}>
-                Sim a week
-              </button>
-              <button type="button" className={`${prefix}-sim-btn`} disabled={busy} onClick={jumpToSeason}>
-                Sim to training camp
-              </button>
-            </div>
-          </div>
-          <FaOfferBoard rows={rows} selectedId={selectedId} onPick={(id) => setSelectedId(id)} />
-          <FaFrenzyStrip rows={rows} selectedId={selectedId} onPick={(id) => setSelectedId(id)} />
-          {market.cap_release?.text ? (
-            <details className={`${prefix}-fa-notice`}>
-              <summary>{String(market.cap_release.text).split(":")[0]}</summary>
-              <p>{market.cap_release.text}</p>
-            </details>
-          ) : null}
-
-          <div className={`${prefix}-fa-tools`}>
-            <input
-              className={`${prefix}-fa-search`}
-              type="search"
-              aria-label="Search free agents"
-              placeholder="Search name, team, country"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-            />
-            <div className={`${prefix}-fa-filters`} role="tablist" aria-label="Filter free agents">
-              {[
-                ["all", "All"],
-                ["F", "Forwards"],
-                ["D", "Defense"],
-                ["G", "Goalies"],
-                null,
-                ["elite", "Elite"],
-                ["top6", "Top 6"],
-                ["young", "Young"],
-                ["vet", "Veterans"],
-                ["cheap", "Cheap"],
-                null,
-                ["ufa", "UFAs"],
-                ["overseas", `✈ Overseas ${rows.filter((r) => overseasLeague(r)).length}`],
-                ["offersheet", `Offer-sheet RFAs ${sheetTargets.length}`],
-                ["myrfa", `My RFAs ${ownRfas.length}`],
-                ["hot", "Bidding wars"],
-                ["watch", "Watchlist"],
-              ].map((item, i) =>
-                item ? (
-                  <button
-                    key={item[0]}
-                    type="button"
-                    role="tab"
-                    aria-selected={filter === item[0]}
-                    className={`${prefix}-fa-chip${filter === item[0] ? " is-active" : ""}`}
-                    onClick={() => setFilter(item[0])}
-                  >
-                    {item[1]}
-                  </button>
-                ) : (
-                  <i key={`sep-${i}`} className={`${prefix}-fa-sep`} aria-hidden="true" />
-                )
-              )}
-            </div>
-            <select
-              className={`${prefix}-fa-sort`}
-              aria-label="Sort free agents"
-              value={sortKey}
-              onChange={(e) => setSortKey(e.target.value)}
-            >
-              <option value="overall">Sort by OVR</option>
-              <option value="potential">Sort by potential</option>
-              <option value="attr">{faAttr ? `Sort by ${attrLabel(faAttr).toLowerCase()}` : "Sort by physicality"}</option>
-              <option value="height">Sort by height</option>
-              <option value="ask">Sort by ask</option>
-              <option value="age">Sort by age</option>
-              <option value="interest">Sort by interest in you</option>
-            </select>
-            <div className={`${prefix}-fa-attr`} role="group" aria-label="Search by attribute">
-              <select
-                className={`${prefix}-fa-sort`}
-                aria-label="Attribute"
-                value={faAttr}
-                onChange={(e) => {
-                  const next = e.target.value;
-                  setFaAttr(next);
-                  if (next) setSortKey("attr");
-                  else if (sortKey === "attr") setSortKey("overall");
-                }}
-              >
-                {ATTR_SEARCH_OPTIONS.map((o) => (
-                  <option key={o.value || "any"} value={o.value}>{o.label}</option>
-                ))}
-              </select>
-              {faAttr ? (
-                <label className={`${prefix}-fa-attr-min`}>
-                  <span>{attrLabel(faAttr)} ≥</span>
-                  <input
-                    type="number"
-                    inputMode="numeric"
-                    min="0"
-                    max={faAttr === "ht" ? 215 : faAttr === "wt" ? 130 : 99}
-                    value={faAttrMin}
-                    placeholder={faAttr === "ht" ? "190" : faAttr === "wt" ? "95" : "80"}
-                    onChange={(e) => setFaAttrMin(e.target.value)}
-                  />
-                </label>
-              ) : null}
-            </div>
-          </div>
-
-          {error ? <p className={`${prefix}-warn`}>{error}</p> : null}
-          {feedback ? <p className={`${prefix}-context`}>{feedback}</p> : null}
-          {dossierId ? (
-            <React.Suspense fallback={null}>
-              <AnyPlayerDossierLazy
-                playerId={dossierId}
-                seed={rows.find((r) => String(r.player_id || r.id) === String(dossierId)) || null}
-                franchiseState={franchiseState}
-                onClose={() => setDossierId("")}
-              />
-            </React.Suspense>
-          ) : null}
-
-          <div className={`${prefix}-fa-layout`}>
-            <div className={`${prefix}-fa-list`} onScroll={onFaListScroll}>
-              <p className={`${prefix}-fa-count`}>{filtered.length} free agents{filtered.length > faVisible ? ` · showing ${faVisible}` : ""}</p>
-              {filtered.length ? (
-                faListRows
-              ) : (
-                <p className={`${prefix}-empty`}>
-                  {market.empty_reason || "No free agents match"}
-                </p>
-              )}
-              {filtered.length > faVisible ? (
-                <button type="button" className={`${prefix}-fa-more`} onClick={() => setFaVisible((v) => v + FA_PAGE)}>
-                  Show {Math.min(FA_PAGE, filtered.length - faVisible)} more
-                </button>
-              ) : null}
-            </div>
-
-            <aside className={`${prefix}-fa-desk`}>
-              {!selected ? (
-                <p className={`${prefix}-empty`}>
-                  {filter === "offersheet"
-                    ? sheetTargets.length
-                      ? "Select an RFA to draft an offer sheet."
-                      : "No unsigned RFAs right now. Clubs qualify their RFAs on Opening Day and settle them within the first week."
-                    : filter === "myrfa"
-                      ? ownRfas.length
-                        ? "Select one of your RFAs."
-                        : "You hold no RFA rights right now."
-                      : "Select a free agent to open the signing desk."}
-                </p>
-              ) : selected._ownRfa ? (
-                <div className="fa-own-rfa">
-                  <span className="fa-own-rfa__kicker">Your RFA</span>
-                  <h3>{getPlayerName(selected)}</h3>
-                  <p>
-                    {[getPlayerPosition(selected), selected.age != null ? `Age ${selected.age}` : null, selected.overall != null ? `${Math.round(selected.overall)} OVR` : null]
-                      .filter(Boolean)
-                      .join(" · ")}
-                  </p>
-                  <dl>
-                    <div><dt>Status</dt><dd>{selected.qualified ? "Qualified · rights held" : "Not qualified"}</dd></div>
-                    <div><dt>Qualifying offer</dt><dd>{formatMoney(selected.tender_aav_m ?? selected.qualifying_offer_aav_m)}</dd></div>
-                    <div><dt>Last salary</dt><dd>{formatMoney(selected.previous_aav_m)}</dd></div>
-                  </dl>
-                  <p className="fa-own-rfa__note">
-                    {selected.qualified
-                      ? "His rights are yours. Negotiate a deal from Contracts, go to arbitration, or match any offer sheet. Unsigned by the season, he settles at his ask."
-                      : "Qualify him to keep his rights. If you don't by July 1, he walks as an unrestricted free agent."}
-                  </p>
-                  {!selected.qualified ? (
-                    <button type="button" className="nd-btn nd-btn--primary nd2-primary nd2-pick__go" disabled={ownRfaBusy} onClick={() => qualifyOwnRfa(selected)}>
-                      {ownRfaBusy ? "…" : `Qualify · ${formatMoney(selected.qualifying_offer_aav_m)}`}
-                    </button>
-                  ) : null}
-                  {ownRfaNote ? <p className="fa-own-rfa__note">{ownRfaNote}</p> : null}
-                </div>
-              ) : (
-                <>
-                <div className="nd2-pick">
-                  <div className="nd2-pick__face">
-                    <PlayerHeadshot
-                      player={ensurePlayerHeadshotFields({
-                        ...deskPlayer,
-                        id: deskPlayer.player_id || deskPlayer.id,
-                        player_id: deskPlayer.player_id || deskPlayer.id,
-                        name: getPlayerName(deskPlayer),
-                        position: getPlayerPosition(deskPlayer),
-                        age: deskPlayer.age,
-                        nationality: deskPlayer.nationality,
-                      })}
-                      size="md"
-                      showFlag={false}
-                    />
-                  </div>
-                  <h3>
-                    {getPlayerName(deskPlayer)} <RightsBadge prefix={prefix} row={deskPlayer} />
-                    <button type="button" className={`${prefix}-fa-file is-desk`} onClick={() => setDossierId(String(deskPlayer.player_id || deskPlayer.id || ""))}>
-                      Player file
-                    </button>
-                  </h3>
-                  <p>
-                    {[
-                      getPlayerPosition(deskPlayer),
-                      getPlayerOverall(deskPlayer) != null ? `${getPlayerOverall(deskPlayer)} OVR` : null,
-                      deskPlayer.age != null ? `age ${deskPlayer.age}` : null,
-                      deskPlayer.role,
-                    ].filter(Boolean).join(" · ")}
-                  </p>
-                  <dl className="nd2-pick__facts">
-                    <div>
-                      <dt>{isOfferSheet ? "Market value" : "Asking"}</dt>
-                      <dd>{formatMoney(isOfferSheet ? selected.market_value_m : deskPlayer.askingAav ?? deskPlayer.ask_aav_m)}</dd>
-                    </div>
-                    <div>
-                      <dt>Term</dt>
-                      <dd>{deskPlayer.askingTerm ?? deskPlayer.asking_term ?? "—"} yrs</dd>
-                    </div>
-                    <div>
-                      <dt>Interest in you</dt>
-                      <dd className={interestTone(selected.interest_to_user)}>
-                        {selected.interest_to_user != null ? `${Math.round(Number(selected.interest_to_user))} · ${selected.interest_to_user_label || ""}` : "—"}
-                      </dd>
-                    </div>
-                    <div>
-                      <dt>Fit with you</dt>
-                      <dd>{selected.destination_fit?.label || "—"}</dd>
-                    </div>
-                    <div>
-                      <dt>Offers in</dt>
-                      <dd>{competing.length}</dd>
-                    </div>
-                  </dl>
-                  {safeArray(selected.interest_factors).length ? (
-                    <div className="fad-why" aria-label="Why he would or wouldn't come">
-                      {safeArray(selected.interest_factors).slice(0, 4).map((f) => (
-                        <span key={f.key + f.label} className={Number(f.effect) >= 0 ? "is-good" : "is-bad"}>
-                          <b>{Number(f.effect) >= 0 ? "+" : "−"}{Math.abs(Number(f.effect) || 0).toFixed(1)}</b>{f.label}
-                        </span>
-                      ))}
-                    </div>
-                  ) : null}
-                  {!isOfferSheet ? (
-                    <div className={`fad-mood is-${selected.decision_mood || "waiting"}`}>
-                      <span>{FA_MOOD[selected.decision_mood || "waiting"]}</span>
-                      <i title="Urgency against patience: full means he signs any day"><s style={{ width: `${Math.round((Number(selected.decision_meter) || 0) * 100)}%` }} /></i>
-                      {selected.your_offer_answer_in != null ? <em>Answers you in ~{selected.your_offer_answer_in} day{selected.your_offer_answer_in === 1 ? "" : "s"}</em> : null}
-                    </div>
-                  ) : null}
-                  {competing.length ? (
-                    <div className="fad-board" aria-label="Offers, ranked the way he ranks them">
-                      <span className="fad-board__label">Ranked the way <b>he</b> ranks them: money × term × fit</span>
-                      {competing.slice(0, 5).map((o, i) => (
-                        <div key={`${o.team_id}-${o.aav_m}`} className={`fad-board__row${o.is_user ? " is-you" : ""}${i === 0 ? " is-lead" : ""}`}>
-                          <span className="fad-board__rank">{i === 0 ? "👑" : i + 1}</span>
-                          <TeamLogoBadge
-                            teamLogo={resolveFranchiseTeamLogo({ abbrev: o.team_abbrev, team_abbrev: o.team_abbrev, name: o.team_name }, o.team_name || o.team_abbrev)}
-                            teamName={o.team_name || o.team_abbrev}
-                            size={22}
-                            variant="circle"
-                          />
-                          <strong>{o.is_user ? "You" : o.team_abbrev}</strong>
-                          <i><s style={{ width: `${Math.max(6, Number(o.value_pct) || 0)}%` }} /></i>
-                          <em>{formatMoney(o.aav_m)} × {o.years}</em>
-                        </div>
-                      ))}
-                      {selected.your_offer_rank && !selected.your_offer_leads && selected.match_aav_m ? (
-                        <p className="fad-board__tip">To lead at the same term, offer about <b>{formatMoney(selected.match_aav_m)}</b>, or win on fit and term.</p>
-                      ) : null}
-                    </div>
-                  ) : null}
-                  <button type="button" className="nd-btn nd-btn--primary nd2-primary nd2-pick__go" onClick={() => setFaRoom(true)}>
-                    {isOfferSheet ? "Draft the offer sheet" : "Open negotiation"}
-                  </button>
-                  <p className="nd2-note">Opens the negotiation room: your offer, the agent's replies and his file side by side. Double-click a name to jump straight in.</p>
-                </div>
+  const room = selected && !selected._ownRfa ? (
                 <NegotiationRoom
                   open={faRoom}
                   kicker={isOfferSheet ? "Offer sheet" : `Free agency${dayReport?.day ? ` · day ${dayReport.day}` : ""}`}
-                  title={`${isOfferSheet ? "Offer sheet" : "Contract talks"} · ${getPlayerName(deskPlayer)}`}
+                  title={isOfferSheet ? "Offer sheet" : "Contract talks"}
                   onClose={() => !busy && setFaRoom(false)}
                 >
                 <div className="nd nd3 nd3--fa">
-                  <header className="nd3-top">
-                    <span aria-hidden="true" />
-                    <div className="nd3-face">
-                      <PlayerHeadshot
+                  {(() => {
+                    const ev = response?.evaluation || {};
+                    const want = Number(ev.team_ask_aav_m ?? ev.want_aav_m ?? deskPlayer.askingAav ?? deskPlayer.ask_aav_m);
+                    const wantYrs = ev.want_years ?? deskPlayer.askingTerm ?? deskPlayer.asking_term;
+                    const wantClause = String(ev.preferred_clause || deskPlayer.wants_clause || "None");
+                    const club = selected.rights_team_name || selected.rights_team_abbrev || "His club";
+                    return (
+                      <DealStand
+                        face={
+                          <PlayerHeadshot
                         player={ensurePlayerHeadshotFields({
                           ...deskPlayer,
                           id: deskPlayer.player_id || deskPlayer.id,
@@ -3160,125 +2481,68 @@ export function FreeAgencyEventMenu({
                         size="md"
                         showFlag={false}
                       />
-                    </div>
-                    <div className="nd3-who">
-                      <h3>{getPlayerName(deskPlayer)} <RightsBadge prefix={prefix} row={deskPlayer} /></h3>
-                      <p>
-                        {[
-                          getPlayerPosition(deskPlayer),
-                          getPlayerOverall(deskPlayer) != null ? `${getPlayerOverall(deskPlayer)} OVR` : null,
-                          deskPlayer.age != null ? `Age ${deskPlayer.age}` : null,
-                          deskPlayer.potential != null ? `Potential ${deskPlayer.potential}` : null,
-                          deskPlayer.role,
-                        ].filter(Boolean).join(" · ")}
-                      </p>
-                    </div>
-                    <div className="nd3-chips">
-                      <span className="nd3-chip">
-                        <em>{isOfferSheet ? "Rights" : "Last with"}</em>
-                        {deskPlayer.rights_team_name || deskPlayer.previous_team || deskPlayer.current_team || deskPlayer.nhl_team || "No club"}
-                      </span>
-                      {selected.interest_to_user_label ? (
-                        <span className="nd3-chip"><em>Interest in you</em>{selected.interest_to_user_label}</span>
-                      ) : null}
-                      {deskPlayer?.agent?.name ? (
-                        <span className="nd3-chip"><em>Agent</em>{deskPlayer.agent.name}</span>
-                      ) : null}
-                    </div>
-                  </header>
-
-                  {(() => {
-                    const ev = response?.evaluation || {};
-                    const want = Number(ev.team_ask_aav_m ?? ev.want_aav_m ?? deskPlayer.askingAav ?? deskPlayer.ask_aav_m);
-                    const wantYrs = ev.want_years ?? deskPlayer.askingTerm ?? deskPlayer.asking_term;
-                    const wantClause = ev.preferred_clause || deskPlayer.wants_clause;
-                    const gap = Number.isFinite(want) ? offerAavNum - want : NaN;
-                    const tone = negoInterest >= 88 ? "instant" : negoWillAccept ? "good" : negoInterest >= 40 ? "mid" : "bad";
-                    return (
-                      <section className={`nd3-board tone-${tone}${!isOfferSheet && negoWillAccept ? " will-accept" : ""}`} aria-label="Where the deal stands">
-                        <div className="nd3-side-card is-them">
-                          {isOfferSheet ? (
-                            <>
-                              <span>If unmatched</span>
-                              <strong>{offerSheetCompensation(offerSheetInfo.tiers, offerCapHitNum)}</strong>
-                              <em>market {formatMoney(selected.market_value_m)}</em>
-                            </>
-                          ) : (
-                            <>
-                              <span>They want</span>
-                              <strong>{Number.isFinite(want) ? formatMoney(want) : "—"}</strong>
-                              <em>{wantYrs ?? "—"} yrs{wantClause && wantClause !== "None" ? ` · ${wantClause}` : ""}</em>
-                            </>
-                          )}
-                        </div>
-                        {isOfferSheet ? (
-                          <div className="nd3-meter">
-                            <div className="nd3-meter__top">
-                              <b className="nd3-meter__num">⇄</b>
-                              <span className="nd3-meter__status">
-                                {selected.rights_team_name || selected.rights_team_abbrev || "His club"} can match. Clubs usually match offers near market value.
-                              </span>
-                            </div>
-                            <small>
-                              Previous AAV {formatMoney(selected.previous_aav_m)}
-                              {selected.offer_sheet_pending
-                                ? selected.offer_sheet_by_user
-                                  ? " · Your offer sheet is already on the table."
-                                  : " · Another club already has an offer sheet pending."
-                                : ""}
-                            </small>
-                          </div>
-                        ) : (
-                          <div className="nd3-meter">
-                            <div className="nd3-meter__top">
-                              <b className="nd3-meter__num">{negoInterest ? Math.round(negoInterest) : "—"}</b>
-                              <span className="nd3-meter__status">
-                                {negoWillAccept ? "He'd sign this" : `Needs ${Math.round(negoAcceptCut)} to sign`}
-                              </span>
-                              {negoTalks && negoTalks.rounds_left != null ? (
-                                <em className="nd3-rounds" title="Rejected offers left before he ends talks">
-                                  {Array.from({ length: 6 }, (_, i) => <i key={i} className={i < negoTalks.rounds_left ? "is-on" : ""} />)}
-                                </em>
-                              ) : null}
-                            </div>
-                            <div className="nd3-meter__track">
-                              <i className="nd3-meter__fill" style={{ width: `${Math.max(4, Math.min(100, negoInterest || 4))}%` }} />
-                              <i className="nd3-meter__mark" style={{ left: `${negoAcceptCut}%` }} title="Accept line" />
-                            </div>
-                            <small>
-                              {Number.isFinite(gap) ? (
-                                <span className={`nd3-gap ${Math.abs(gap) < 0.005 ? "is-even" : gap > 0 ? "is-up" : "is-down"}`}>
-                                  {Math.abs(gap) < 0.005 ? "Right at his ask" : `${formatMoney(Math.abs(gap))} ${gap > 0 ? "over" : "under"} his ask`}
-                                </span>
-                              ) : null}
-                              {negoFeedback ? ` · ${negoFeedback}` : selected.sign_likelihood != null ? ` · ${Math.round(Number(selected.sign_likelihood) * 100)}% likely to sign somewhere this window` : ""}
-                            </small>
-                          </div>
-                        )}
-                        <div className="nd3-side-card is-you">
-                          <span>You offer</span>
-                          <strong>{formatMoney(offerAavNum)}</strong>
-                          <em>{offerYearsNum} yrs{offerNmc ? " · NMC" : offerNtc ? (offerNtcModified ? " · M-NTC" : " · NTC") : ""}</em>
-                        </div>
-                      </section>
+                        }
+                        name={<>{getPlayerName(deskPlayer)} <RightsBadge prefix={prefix} row={deskPlayer} /></>}
+                        facts={[
+                          [
+                            getPlayerOverall(deskPlayer) != null ? `${getPlayerOverall(deskPlayer)} rating` : "",
+                            getPlayerPosition(deskPlayer),
+                            deskPlayer.age != null ? `age ${deskPlayer.age}` : "",
+                          ].filter(Boolean).join(", "),
+                          selected.interest_to_user_label ? `Wants to join us: ${selected.interest_to_user_label}` : "",
+                          isOfferSheet ? `Belongs to ${club}` : deskPlayer?.agent?.name ? `Agent: ${deskPlayer.agent.name}` : "",
+                        ]}
+                        want={
+                          isOfferSheet
+                            ? { label: "It costs you", value: offerSheetCompensation(offerSheetInfo.tiers, offerCapHitNum), note: `if ${club} let him go` }
+                            : { label: "He wants", value: Number.isFinite(want) ? formatMoney(want) : "—", note: termText(wantYrs, wantClause) }
+                        }
+                        verdict={
+                          isOfferSheet
+                            ? selected.offer_sheet_pending
+                              ? { tone: "wait", title: selected.offer_sheet_by_user ? "Your offer is in" : "Another club got there first", help: selected.offer_sheet_by_user ? `Waiting on ${club}.` : "He already has an offer sheet." }
+                              : { tone: "close", title: `${club} can match`, help: `Pay well over ${formatMoney(selected.market_value_m)}, or they usually will.` }
+                            : dealAdvice({
+                                accept: negoWillAccept,
+                                waits: Boolean(ev.pending_decision),
+                                interest: negoInterest,
+                                cut: negoAcceptCut,
+                                offer: { aav: offerAavNum, years: offerYearsNum, clause: faClause },
+                                want: { aav: want, years: wantYrs, clause: wantClause },
+                                rival: ev.best_rival_offer,
+                                reason: negoFeedback,
+                                show: formatMoney,
+                              })
+                        }
+                        interest={isOfferSheet ? null : negoInterest}
+                        cut={negoAcceptCut}
+                        tries={negoTalks?.rounds_left ?? null}
+                        offer={{ value: formatMoney(offerAavNum), note: termText(offerYearsNum, faClause) }}
+                      />
                     );
                   })()}
 
                   <div className="nd3-main">
                     <section className="nd3-terms" aria-label="Your offer">
+                      <h4 className="nd3-title">Your offer</h4>
+                      <div className="nd3-scrolls">
                       {(() => {
                         const ev = response?.evaluation || {};
                         const want = Number(ev.team_ask_aav_m ?? ev.want_aav_m ?? deskPlayer.askingAav ?? deskPlayer.ask_aav_m);
-                        const sliderMax = Math.min(Number(bonus.max_salary_m || 99), Math.max(12, offerAavNum * 1.35, Number(selected.ask_aav_m || selected.askingAav || 4) * 1.4));
-                        const clamp = (v) => Math.min(sliderMax, Math.max(minSalaryM, v));
-                        const setAav = (v) => { faTouchedRef.current = true; setOfferAav(clamp(Math.round(v * 40) / 40).toFixed(3)); };
-                        const askPct = Number.isFinite(want) && sliderMax > minSalaryM ? ((want - minSalaryM) / (sliderMax - minSalaryM)) * 100 : null;
+                        // AHL deals pay minor-league money, well under the NHL minimum.
+                        const minorDeal = contractCategory === "ahl";
+                        const loM = minorDeal ? 0.055 : minSalaryM;
+                        const sliderMax = minorDeal ? 0.6 : Math.min(Number(bonus.max_salary_m || 99), Math.max(12, offerAavNum * 1.35, Number(selected.ask_aav_m || selected.askingAav || 4) * 1.4));
+                        const clamp = (v) => Math.min(sliderMax, Math.max(loM, v));
+                        const setAav = (v) => { faTouchedRef.current = true; setOfferAav(clamp(minorDeal ? Math.round(v * 200) / 200 : Math.round(v * 40) / 40).toFixed(3)); };
+                        const askPct = Number.isFinite(want) && sliderMax > loM ? ((want - loM) / (sliderMax - loM)) * 100 : null;
                         const wantYrs = Number(ev.want_years ?? deskPlayer.askingTerm ?? deskPlayer.asking_term);
                         const wantClause = String(ev.preferred_clause || deskPlayer.wants_clause || "None");
                         return (
                           <div className="nd3-field">
                             <div className="nd3-field__head">
-                              <span>Cap hit per year</span>
+                              <span>Money a year</span>
+                              <strong>{formatMoney(offerAavNum)}</strong>
                               <div className="nd3-quick" role="group" aria-label="Quick adjust">
                                 <button type="button" disabled={busy} onClick={() => setAav(offerAavNum * 0.95)}>−5%</button>
                                 {Number.isFinite(want) && !isOfferSheet ? (
@@ -3295,7 +2559,7 @@ export function FreeAgencyEventMenu({
                                       setOfferNtcModified(w === "M-NTC");
                                     }}
                                   >
-                                    Match ask
+                                    Give him what he wants
                                   </button>
                                 ) : null}
                                 <button type="button" disabled={busy} onClick={() => setAav(offerAavNum * 1.05)}>+5%</button>
@@ -3305,24 +2569,23 @@ export function FreeAgencyEventMenu({
                               <input
                                 type="range"
                                 aria-label="Offer cap hit"
-                                min={minSalaryM}
+                                min={loM}
                                 max={sliderMax}
-                                step="0.025"
-                                value={clamp(offerAavNum || minSalaryM)}
+                                step={minorDeal ? "0.005" : "0.025"}
+                                value={clamp(offerAavNum || loM)}
                                 disabled={busy}
                                 onChange={(e) => { faTouchedRef.current = true; setOfferAav(Number(e.target.value).toFixed(3)); }}
                               />
                               {askPct != null && askPct >= 0 && askPct <= 100 ? <i className="nd-range__ask" style={{ left: `${askPct}%` }} title={`His ask ${formatMoney(want)}`} /> : null}
                             </div>
                             <div className="nd3-scale">
-                              <span>{formatMoney(minSalaryM)}</span>
-                              <span>▲ = his ask</span>
-                              <span>{formatMoney(sliderMax)}</span>
+                              <span>{minorDeal ? "$55K" : formatMoney(minSalaryM)}</span>
+                              <span>The mark is his price</span>
+                              <span>{minorDeal ? "$600K" : formatMoney(sliderMax)}</span>
                             </div>
                             {Number(ev.team_ask_aav_m) > Number(ev.want_aav_m) + 0.01 ? (
                               <p className="nd2-teamprice">
-                                Asks {formatMoney(ev.want_aav_m)} around the league · <b>{formatMoney(ev.team_ask_aav_m)} to sign here</b>
-                                {ev.team_premium_reason ? <em> ({ev.team_premium_reason})</em> : null}
+                                Other clubs would pay {formatMoney(ev.want_aav_m)}. You pay more{ev.team_premium_reason ? `: ${ev.team_premium_reason}` : ""}.
                               </p>
                             ) : null}
                           </div>
@@ -3347,31 +2610,31 @@ export function FreeAgencyEventMenu({
                       </div>
                       {isOfferSheet ? null : (
                         <div className="nd3-field nd3-field--row">
-                          <span>Protection</span>
-                          <div className="nd-seg" role="group" aria-label="Contract clauses">
-                            {[
-                              ["none", "None", !offerNtc && !offerNmc],
-                              ["ntc", "NTC", offerNtc && !offerNtcModified && !offerNmc],
-                              ["mntc", "M-NTC", offerNtc && offerNtcModified && !offerNmc],
-                              ["nmc", "NMC", offerNmc],
-                            ].map(([id, label, on]) => (
-                              <button
-                                key={id}
-                                type="button"
-                                className={on ? "is-active" : ""}
-                                aria-pressed={on}
-                                disabled={busy}
-                                onClick={() => {
-                                  faTouchedRef.current = true;
-                                  setOfferNmc(id === "nmc");
-                                  setOfferNtc(id === "ntc" || id === "mntc" || id === "nmc");
-                                  setOfferNtcModified(id === "mntc");
-                                }}
-                              >
-                                {label}
-                                {label !== "None" && String(response?.evaluation?.preferred_clause || deskPlayer.wants_clause || "") === label ? <em>wants</em> : null}
-                              </button>
-                            ))}
+                          <span>Trade protection</span>
+                          <div>
+                            <div className="nd-seg" role="group" aria-label="Trade protection">
+                              {CLAUSES.map(([code, label]) => {
+                                const wants = String(response?.evaluation?.preferred_clause || deskPlayer.wants_clause || "None") === code && code !== "None";
+                                return (
+                                  <button
+                                    key={code}
+                                    type="button"
+                                    className={`${faClause === code ? "is-active" : ""}${wants ? " is-want" : ""}`}
+                                    aria-pressed={faClause === code}
+                                    disabled={busy}
+                                    onClick={() => {
+                                      faTouchedRef.current = true;
+                                      setOfferNmc(code === "NMC");
+                                      setOfferNtc(code !== "None");
+                                      setOfferNtcModified(code === "M-NTC");
+                                    }}
+                                  >
+                                    {label}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                            <p className="nd3-note">{CLAUSES.find(([k]) => k === faClause)?.[2]}</p>
                           </div>
                         </div>
                       )}
@@ -3380,7 +2643,13 @@ export function FreeAgencyEventMenu({
                           More terms
                           <small>
                             {[
-                              isOfferSheet ? null : (contractCategory === "nhl_one_way" ? "One-way" : contractCategory === "nhl_two_way" ? "Two-way" : contractCategory === "ahl" ? "AHL" : "PTO"),
+                              isOfferSheet ? null : (
+                                contractCategory === "nhl_one_way" ? "One-way"
+                                : contractCategory === "nhl_two_way" ? "Two-way"
+                                : contractCategory === "ahl" ? "AHL only"
+                                : contractCategory === "echl" ? "ECHL only"
+                                : "PTO"
+                              ),
                               bonusAllowed ? (offerBonusNum > 0 ? `${formatMoney(offerBonusNum)} bonus` : "Signing bonus") : null,
                               !isOfferSheet && offerAavNum <= 1.15 ? "NHL roster" : null,
                             ].filter(Boolean).join(" · ") || "Signing bonus"}
@@ -3393,7 +2662,8 @@ export function FreeAgencyEventMenu({
                               {[
                                 ["nhl_one_way", "One-way"],
                                 ["nhl_two_way", "Two-way"],
-                                ["ahl", "AHL"],
+                                ["ahl", "AHL only"],
+                                ["echl", "ECHL only"],
                                 ["pto", "PTO"],
                               ].map(([id, label]) => (
                                 <button
@@ -3402,7 +2672,24 @@ export function FreeAgencyEventMenu({
                                   className={contractCategory === id ? "is-active" : ""}
                                   aria-pressed={contractCategory === id}
                                   disabled={busy}
-                                  onClick={() => setContractCategory(id)}
+                                  onClick={() => {
+                                    const toMinor = id === "ahl" || id === "echl";
+                                    const fromMinor = contractCategory === "ahl" || contractCategory === "echl";
+                                    setContractCategory(id);
+                                    if (toMinor && !fromMinor) {
+                                      faTouchedRef.current = true;
+                                      setOfferAav(id === "echl" ? "0.030" : "0.055");
+                                    } else if (!toMinor && fromMinor) {
+                                      faTouchedRef.current = true;
+                                      setOfferAav(String(minSalaryM));
+                                    } else if (id === "echl" && contractCategory === "ahl") {
+                                      faTouchedRef.current = true;
+                                      setOfferAav("0.030");
+                                    } else if (id === "ahl" && contractCategory === "echl") {
+                                      faTouchedRef.current = true;
+                                      setOfferAav("0.055");
+                                    }
+                                  }}
                                 >
                                   {label}
                                 </button>
@@ -3421,9 +2708,16 @@ export function FreeAgencyEventMenu({
                         <div className="nd3-field">
                           <div className="nd3-field__head">
                             <span>Signing bonus</span>
-                            <strong>{bonusAllowed ? formatMoney(offerBonusNum) : "Not available"}</strong>
+                            <strong>
+                              {bonusAllowed
+                                ? offerBonusNum > 0
+                                  ? `${formatMoney(offerBonusNum)} · ${Math.round((offerBonusNum / Math.max(0.01, offerAavNum)) * 100)}% of his yearly pay`
+                                  : "None"
+                                : "Not available"}
+                            </strong>
                           </div>
                           {bonusAllowed ? (
+                            <>
                             <div className="nd-range">
                               <input
                                 type="range"
@@ -3436,6 +2730,10 @@ export function FreeAgencyEventMenu({
                                 onChange={(e) => { faTouchedRef.current = true; setOfferBonus(Number(e.target.value).toFixed(3)); }}
                               />
                             </div>
+                            <p className="nd3-note">
+                              Up to {formatMoney(bonusCapM)} ({Math.round(Number(bonus.max_bonus_pct || 0) * 100)}% of his yearly pay). Paid up front, not added to the cap hit.
+                            </p>
+                            </>
                           ) : (
                             <p className="nd3-note">
                               {bonus.label || `Signing bonuses need club revenue of $${Math.round(Number(bonus.floor_m) || 155)}M or more.`}
@@ -3443,59 +2741,42 @@ export function FreeAgencyEventMenu({
                           )}
                         </div>
                       </details>
-                      {isOfferSheet ? null : (
-                        <NegoDealChecklist
-                          evaluation={response?.evaluation}
-                          desk={deskPlayer}
-                          offerAav={offerAavNum}
-                          offerYears={offerYears}
-                          clause={offerNmc ? "NMC" : offerNtc ? (offerNtcModified ? "M-NTC" : "NTC") : "None"}
-                          money={formatMoney}
-                        />
-                      )}
+                      </div>
                       <div className="nd3-actions">
+                        <dl className="nd3-space">
+                          <div>
+                            <dt>Cap space now</dt>
+                            <dd>{formatMoney(capSpace)}</dd>
+                          </div>
+                          <div>
+                            <dt>Cap space after this</dt>
+                            <dd className={projectedSpace != null && projectedSpace < 0 ? "is-bad" : ""}>{projectedSpace != null ? formatMoney(projectedSpace) : "—"}</dd>
+                          </div>
+                        </dl>
                         <button
                           type="button"
                           className="nd-btn nd-btn--primary nd3-primary"
                           disabled={busy || (isOfferSheet && selected.offer_sheet_pending)}
                           onClick={isOfferSheet ? submitSheet : submitSign}
                         >
-                          {busy ? "Working…" : isOfferSheet ? "Tender offer sheet" : "Submit offer"}
+                          {busy ? "Working…" : isOfferSheet ? "Send the offer sheet" : "Make this offer"}
                         </button>
-                        {isOfferSheet ? null : (
-                          <div className="nd3-secondary">
-                        <button
-                          type="button"
-                          className=""
-                          disabled={busy}
-                          onClick={() =>
-                            setFaChat((prev) => [
-                              ...prev,
-                              { who: "you", name: "You", text: `${offerLine({ aav: offerAavNum, years: offerYearsNum, clause: offerNmc ? "NMC" : offerNtc ? (offerNtcModified ? "modified no-trade" : "no-trade clause") : "", bonus: offerBonusNum })} Would he take that?` },
-                              { who: "agent", name: deskPlayer?.agent?.name || "His agent", text: replyLine(response, { fallback: negoWillAccept ? "That would get his attention." : "You're going to have to do better than that." }) },
-                            ].slice(-24))
-                          }
-                        >
-                          Talk to agent
-                        </button>
-                          </div>
-                        )}
                       </div>
                     </section>
 
-                    <section className="nd3-panel" aria-label="Agent, player and tactics">
+                    <section className="nd3-panel" aria-label="Win him over">
                       <div className="nd3-tabs" role="tablist">
                         {[
-                          ["agent", "Agent"],
-                          ["player", "Player"],
-                          ...(isOfferSheet ? [] : [["tactics", "Tactics"]]),
+                          ...(isOfferSheet ? [] : [["win", "Win him over"]]),
+                          ["agent", "Talks and offers"],
+                          ["player", "His file"],
                         ].map(([key, label]) => (
                           <button
                             key={key}
                             type="button"
                             role="tab"
-                            aria-selected={faSideTab === key}
-                            className={faSideTab === key ? "is-on" : ""}
+                            aria-selected={faTab === key}
+                            className={faTab === key ? "is-on" : ""}
                             onClick={() => setFaSideTab(key)}
                           >
                             {label}
@@ -3504,7 +2785,7 @@ export function FreeAgencyEventMenu({
                         ))}
                       </div>
                       <div className="nd3-panel__body">
-                        {faSideTab === "agent" || (isOfferSheet && faSideTab === "tactics") ? (
+                        {faTab === "agent" ? (
                           <>
                       <NegotiationTranscript
                         agentName={deskPlayer?.agent?.name || "Agent"}
@@ -3573,7 +2854,7 @@ export function FreeAgencyEventMenu({
                       )}
                           </>
                         ) : null}
-                        {faSideTab === "player" ? (
+                        {faTab === "player" ? (
                           <>
                             <NegotiationScoutCard playerId={selected.player_id || selected.id} fallback={deskPlayer} />
                             <InterestFactors
@@ -3638,182 +2919,74 @@ export function FreeAgencyEventMenu({
                       </details>
                           </>
                         ) : null}
-                        {faSideTab === "tactics" && !isOfferSheet ? (
-                          <>
-                            <NegotiationTactics
+                        {isOfferSheet ? null : (
+                          <div hidden={faTab !== "win"}>
+                            <WinHimOver
                               playerId={selected.player_id || selected.id}
                               disabled={busy}
-                              onTranscript={(lines) => { setFaChat((prev) => [...prev, ...lines].slice(-40)); setFaSideTab("agent"); }}
+                              onTranscript={(lines) => setFaChat((prev) => [...prev, ...lines].slice(-40))}
                               onChanged={() => setFaMeetingRev((v) => v + 1)}
                             />
-                            <NegotiationMeetingPanel
-                              playerId={selected.player_id || selected.id}
-                              onChanged={() => setFaMeetingRev((v) => v + 1)}
-                            />
-                          </>
-                        ) : null}
+                          </div>
+                        )}
                       </div>
                     </section>
                   </div>
 
-                  <footer className="nd3-cap">
-                    <div>
-                      <span>Cap hit</span>
-                      <b>{formatMoney(offerCapHitNum)}</b>
-                    </div>
-                    <div>
-                      <span>Space now</span>
-                      <b>{formatMoney(capSpace)}</b>
-                    </div>
-                    <div>
-                      <span>Space after</span>
-                      <b className={projectedSpace != null && projectedSpace < 0 ? "is-bad" : ""}>{projectedSpace != null ? formatMoney(projectedSpace) : "—"}</b>
-                    </div>
-                    <div className="nd3-capbar" title="Cap used after this offer">
-                      <i
-                        className={(capProj.capBarPct ?? 0) >= 100 ? "is-over" : (capProj.capBarPct ?? 0) >= 95 ? "is-tight" : ""}
-                        style={{ width: `${Math.max(0, Math.min(100, capProj.capBarPct ?? 0))}%` }}
-                      />
-                      <em>{Math.round(capProj.capBarPct ?? 0)}% of the cap</em>
-                    </div>
-                  </footer>
                 </div>
                 </NegotiationRoom>
-                </>
-              )}
-            </aside>
-          </div>
-        </div>
-      }
-      railContent={
-        <div className={`${prefix}-rail-shell`}>
-          <div className={`${prefix}-rail-tabs`} role="tablist">
-            {[
-              ["today", dayReport ? `Day ${dayReport.day ?? ""}` : "Signings"],
-              ["wire", "Wire"],
-              ["social", "Social"],
-            ].map(([id, label]) => (
-              <button
-                key={id}
-                type="button"
-                role="tab"
-                aria-selected={railTab === id}
-                className={railTab === id ? "is-active" : ""}
-                onClick={() => setRailTab(id)}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
+  ) : null;
+  const signings = safeArray(dayReport?.signings).length ? safeArray(dayReport.signings) : [...recent].reverse();
+  const latest = signings[0];
 
-          {railTab === "today" ? (
-            <div className={`${prefix}-rail-scroll`}>
-              {dayReport ? (
-                <>
-                  {safeArray(dayReport.userLost).length ? (
-                    <section className={`${prefix}-day-block is-lost`}>
-                      <h4>Lost to another club</h4>
-                      {safeArray(dayReport.userLost).map((x) => (
-                        <div key={`lost-${x.player_id}`} className={`${prefix}-day-row is-lost`}>
-                          <div className={`${prefix}-day-main`}>
-                            <strong>{x.name}</strong>
-                            <em>
-                              Signed with {x.signed_team_name || x.signed_team_abbrev || "another club"}
-                              {x.your_aav_m != null ? ` · your offer ${formatMoney(x.your_aav_m)} × ${x.your_years}y` : ""}
-                            </em>
-                          </div>
-                          <span className={`${prefix}-day-terms`}>
-                            {x.aav_m != null ? formatMoney(x.aav_m) : "—"}
-                            <i>× {x.years || "?"}y</i>
-                          </span>
-                        </div>
-                      ))}
-                    </section>
-                  ) : null}
-                  {safeArray(dayReport.userSigned).length ? (
-                    <section className={`${prefix}-day-block is-won`}>
-                      <h4>Signed with you</h4>
-                      {safeArray(dayReport.userSigned).map((x) => (
-                        <FaSigningRow
-                          key={`won-${x.player_id}`}
-                          prefix={prefix}
-                          tone="won"
-                          row={{ ...x, team_name: "Your club", team_abbrev: franchiseState?.team?.abbreviation }}
-                        />
-                      ))}
-                    </section>
-                  ) : null}
-                  {safeArray(dayReport.userRejected).length ? (
-                    <section className={`${prefix}-day-block is-lost`}>
-                      <h4>Turned you down</h4>
-                      {safeArray(dayReport.userRejected).map((x) => (
-                        <p key={`rej-${x.player_id}`} className={`${prefix}-day-note`}>
-                          <strong>{x.name || x.player_id}</strong> — {x.feedback || x.reason || "declined"}
-                        </p>
-                      ))}
-                    </section>
-                  ) : null}
-                  <section className={`${prefix}-day-block`}>
-                    <h4>
-                      {dayReport.days > 1 ? `Signings · last ${dayReport.days} days` : `Signings · day ${dayReport.day ?? ""}`}
-                      <span>{safeArray(dayReport.signings).length}</span>
-                    </h4>
-                    {safeArray(dayReport.signings).length ? (
-                      safeArray(dayReport.signings).map((x, i) => (
-                        <FaSigningRow key={`sig-${x.player_id}-${i}`} prefix={prefix} row={x} />
-                      ))
-                    ) : (
-                      <p className={`${prefix}-empty`}>Quiet day — nobody signed.</p>
-                    )}
-                  </section>
-                </>
-              ) : (
-                <section className={`${prefix}-day-block`}>
-                  <h4>
-                    Latest signings <span>{recent.length}</span>
-                  </h4>
-                  {recent.length ? (
-                    [...recent].reverse().map((x, i) => (
-                      <FaSigningRow key={`recent-${x.player_id}-${i}`} prefix={prefix} row={x} />
-                    ))
-                  ) : (
-                    <p className={`${prefix}-empty`}>Sim Day to see who signs where.</p>
-                  )}
-                </section>
-              )}
-            </div>
-          ) : null}
-
-          {railTab === "wire" ? (
-            <div className={`${prefix}-rail-scroll`}>
-              {dedupeWire(news.length ? news : recent).slice(-24).reverse().map((n, i) => (
-                <p key={`${n.text || n.player_id || "wire"}-${i}`} className={`${prefix}-wire-item is-${n.kind || "market"}`}>
-                  {n.text ||
-                    [
-                      n.team_name || n.team_abbrev || "A club",
-                      n.name || n.player_id,
-                      n.aav_m != null ? `${n.aav_m}M × ${n.years || "?"}y` : null,
-                    ]
-                      .filter(Boolean)
-                      .join(" · ")}
-                </p>
-              ))}
-              {!news.length && !recent.length ? (
-                <p className={`${prefix}-empty`}>Submit offers or Sim Day — signings and pending decisions land here.</p>
-              ) : null}
-            </div>
-          ) : null}
-
-          {railTab === "social" ? (
-            <div className={`${prefix}-rail-scroll`}>
-              {/* Same posts as the Social tab's Free agency pill, with reactions. */}
-              <EventMediaBar event="fa" rev={`${socialRev}:${franchiseState?.calendar_cursor ?? ""}:${safeArray(market?.recent_league_signings).length}`}
-                userTeamId={String(franchiseState?.user_team_id ?? "")} className="evmb--rail" />
-            </div>
-          ) : null}
-        </div>
-      }
-    />
+  return (
+    <>
+      <FaDecisionNight night={night} onClose={() => setNight(null)} />
+      <DealOutcomeModal prefix={prefix} deal={dealPopup} onClose={() => setDealPopup(null)} />
+      {room}
+      <MarketDesk
+        rows={rows}
+        list={filtered}
+        filter={filter}
+        setFilter={setFilter}
+        sort={sortKey}
+        setSort={setSortKey}
+        search={search}
+        setSearch={setSearch}
+        skills={ATTR_SEARCH_OPTIONS}
+        skill={faAttr}
+        skillLabel={faAttr ? attrLabel(faAttr) : ""}
+        setSkill={(next) => {
+          setFaAttr(next);
+          setSortKey((k) => (next ? "attr" : k === "attr" ? "overall" : k));
+        }}
+        day={Number(market.fa_market_day) || 0}
+        cap={capSpace}
+        slots={slotUsed != null && slots.limit != null ? Math.max(0, slots.limit - slotUsed) : slots.open ?? null}
+        sheets={sheetTargets}
+        ownRfas={ownRfas}
+        signings={signings}
+        news={latest ? `${latest.team_name || latest.team_abbrev || "A club"} sign ${latest.name}: ${formatMoney(latest.aav_m)} a year, ${latest.years} ${Number(latest.years) === 1 ? "year" : "years"}` : ""}
+        note={feedback}
+        error={error}
+        watch={watch}
+        onStar={toggleWatch}
+        selected={selected ? deskPlayer : null}
+        onPick={setSelectedId}
+        onOffer={() => setFaRoom(true)}
+        busy={busy}
+        loading={deskLoading}
+        emptyText={market.empty_reason}
+        onDay={advanceDay}
+        onJump={inOffseasonWire ? jumpToSeason : null}
+        onReopen={inOffseasonWire && typeof onReopenStage === "function" ? () => onReopenStage("re_sign") : null}
+        onBack={onBack}
+        onContinue={inOffseasonWire ? continueHandler : null}
+        continueLabel={ctaLabel}
+        onQualify={qualifyOwnRfa}
+        rfaBusy={ownRfaBusy}
+        rfaNote={ownRfaNote}
+      />
     </>
   );
 }
@@ -4202,67 +3375,6 @@ function PrFlag({ country }) {
 
 /** The prospect at a glance: season line, where he plays, draft slot, rights clock. */
 /** What he needs to sign, line by line, against what you have on the table. */
-function NegoDealChecklist({ evaluation, desk, offerAav, offerYears, clause, money }) {
-  const ev = evaluation || {};
-  const ask = Number(ev.team_ask_aav_m ?? ev.want_aav_m ?? desk.askingAav ?? desk.ask_aav_m);
-  const wantYears = Number(ev.want_years ?? desk.askingTerm ?? desk.asking_term);
-  const wantClause = String(ev.preferred_clause || desk.wants_clause || "None");
-  const premium = Number(ev.fit_premium_pct) || 0;
-  const cityAsk = Number.isFinite(ask) ? ask * (1 + premium / 100) : null;
-  const rival = ev.best_rival_offer;
-  const yrs = Number(offerYears);
-  const rank = { None: 0, NTC: 1, "M-NTC": 1, NMC: 2 };
-  const rows = [];
-  if (Number.isFinite(ask)) {
-    rows.push({
-      k: "Money", ok: offerAav >= ask - 0.05,
-      need: money(ask), have: money(offerAav),
-      note: offerAav >= ask ? `${Math.round((offerAav / ask - 1) * 100)}% over his ask` : `${money(ask - offerAav)} short`,
-    });
-  }
-  if (premium > 0.5 && cityAsk) {
-    rows.push({
-      k: "City premium", ok: offerAav >= cityAsk - 0.05,
-      need: money(cityAsk), have: money(offerAav), note: `Needs ${Math.round(premium)}% over the ask to come here`,
-    });
-  }
-  if (Number.isFinite(wantYears) && wantYears > 0) {
-    rows.push({ k: "Term", ok: yrs >= Math.max(1, wantYears - 1), need: `${wantYears} yrs`, have: `${yrs} yrs`, note: yrs >= wantYears - 1 ? "Close enough" : "Wants more term" });
-  }
-  if (wantClause && wantClause !== "None") {
-    rows.push({ k: "Protection", ok: (rank[clause] ?? 0) >= (rank[wantClause] ?? 0), need: wantClause, have: clause || "None", note: "" });
-  }
-  if (rival && Number(rival.aav_m) > 0) {
-    rows.push({
-      k: "Best rival", ok: offerAav >= Number(rival.aav_m), need: `${rival.team_abbrev || rival.team_name} ${money(rival.aav_m)} × ${rival.years}`,
-      have: money(offerAav), note: offerAav >= Number(rival.aav_m) ? "You lead the market" : "Outbid",
-    });
-  }
-  if (!rows.length) return null;
-  const met = rows.filter((r) => r.ok).length;
-  return (
-    <div className="nd2-check" aria-label="What he needs to sign">
-      <div className="nd2-check__head">
-        <span>What he needs</span>
-        <em>{met} of {rows.length} met</em>
-      </div>
-      <div className="nd2-check__grid">
-        <span className="nd2-check__col">Check</span>
-        <span className="nd2-check__col">He wants</span>
-        <span className="nd2-check__col">You offer</span>
-        {rows.map((r) => (
-          <React.Fragment key={r.k}>
-            <span className={`nd2-check__k ${r.ok ? "is-ok" : "is-no"}`}><i>{r.ok ? "✓" : "✗"}</i>{r.k}</span>
-            <span className="nd2-check__v">{r.need}</span>
-            <span className={`nd2-check__v ${r.ok ? "is-ok" : "is-no"}`}>{r.have}{r.note ? <small>{r.note}</small> : null}</span>
-          </React.Fragment>
-        ))}
-      </div>
-      {ev.reason && !ev.accepted ? <p className="nd2-check__why">{ev.reason}</p> : null}
-    </div>
-  );
-}
-
 function PrStatStrip({ focus, seasonYear }) {
   const st = focus?.season_stats || focus?.key_stats || null;
   const isG = String(focus?.position || "").toUpperCase() === "G";
@@ -4574,7 +3686,7 @@ export function ProspectRightsEventMenu({ franchiseState = {}, eventData = {}, o
     <DealOutcomeModal prefix={prefix} deal={dealPopup} onClose={() => setDealPopup(null)} />
     <CinematicEventShell
       prefix={prefix}
-      phaseLabel="RIGHTS DESK"
+      phaseLabel="Prospect Rights"
       phaseStyle="text"
       titleVariant="rights"
       seasonLabel={seasonLabel(franchiseState)}

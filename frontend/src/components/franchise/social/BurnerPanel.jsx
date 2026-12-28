@@ -36,31 +36,13 @@ function riskBand(risk) {
 function outcomeCopy(band, marketLabel, caught = false) {
   const m = marketLabel || "this market";
   if (caught) {
-    if (band === "high") return `Major exposure in ${m}. Owner patience and fan trust take a hit.`;
-    if (band === "mid") return `Desk links the post to the front office. Minor scandal cycle.`;
-    return `Traceable pattern noted. Small media bump, lingering suspicion.`;
+    if (band === "high") return `Big trouble in ${m}. The owner and the fans both lose faith in you.`;
+    if (band === "mid") return "It gets linked to the front office and the papers run it for a few days.";
+    return "People notice, and they keep watching you.";
   }
-  if (band === "high") return `Bold post lands. Fan pulse shifts if you stay anonymous.`;
-  if (band === "mid") return `Room noise settles slightly. Suspicion still accumulates.`;
-  return `Minimal splash. Low reward, low trace risk.`;
-}
-
-function RiskGauge({ risk }) {
-  const r = Math.max(0, Math.min(100, Number(risk) || 0));
-  const angle = -90 + (r / 100) * 180;
-  const cx = 60;
-  const cy = 58;
-  const rad = (angle * Math.PI) / 180;
-  const nx = cx + 42 * Math.cos(rad);
-  const ny = cy + 42 * Math.sin(rad);
-  return (
-    <svg className="burner-gauge" viewBox="0 0 120 70" aria-hidden>
-      <path d="M 18 58 A 42 42 0 0 1 102 58" fill="none" stroke="rgba(156,218,236,.2)" strokeWidth="8" />
-      <path d="M 18 58 A 42 42 0 0 1 102 58" fill="none" stroke="var(--gold)" strokeWidth="8" strokeDasharray={`${(r / 100) * 132} 132`} />
-      <line x1={cx} y1={cy} x2={nx} y2={ny} stroke="var(--text)" strokeWidth="2.5" />
-      <circle cx={cx} cy={cy} r="4" fill="var(--text)" />
-    </svg>
-  );
+  if (band === "high") return "A bold post. The fans move your way.";
+  if (band === "mid") return "The noise dies down a little. They still get more suspicious.";
+  return "Hardly anybody notices. Not much to win, not much to lose.";
 }
 
 export default function BurnerPanel({ sessionId, marketProfiles, defaultMarketKey, onPosted }) {
@@ -81,7 +63,7 @@ export default function BurnerPanel({ sessionId, marketProfiles, defaultMarketKe
       setState(data);
       if (data?.default_market_key) setMarketKey(data.default_market_key);
     } catch (e) {
-      setError("Burner desk unavailable.");
+      setError("The account did not load. Open this page again.");
     }
   }, [sessionId]);
 
@@ -138,7 +120,7 @@ export default function BurnerPanel({ sessionId, marketProfiles, defaultMarketKe
       await load();
     } catch (e) {
       // Show the server's reason (bug F11), e.g. a burned account's cooldown.
-      setError(e?.response?.data?.detail || "Post failed. Server rejected the request.");
+      setError(e?.response?.data?.detail || "The post did not go up. Try again.");
     } finally {
       setBusy(false);
     }
@@ -147,110 +129,65 @@ export default function BurnerPanel({ sessionId, marketProfiles, defaultMarketKe
   const investigation = state?.investigation || {};
   const posts = Array.isArray(state?.posts) ? state.posts.slice(-5).reverse() : [];
 
+  const suspicion = Math.round(Number(state?.suspicion_score) || 0);
+  const risk = Math.max(0, Math.min(100, Math.round(previewRisk)));
+
   return (
-    <div className="burner-panel">
-      <header className="burner-panel__head">
-        <div>
-          <p className="sl-kicker">Burner account</p>
-          <h3>{state?.handle || "Anonymous desk"}</h3>
+    <div className="sn-burner">
+      <section className="sn-desk">
+        <h3>{state?.handle || "Your secret account"}</h3>
+        <p>Post as a nobody. If the post lands, the fans move your way. If they trace it to you, everybody finds out.</p>
+        {state?.exposed ? <p className="sn-alert">This account was traced to you. {state?.days_until_new_account ? `You can open a new one in ${state.days_until_new_account} days.` : "You can open a new one now."}</p> : null}
+        {hypeCount >= 2 ? <p className="sn-alert is-soft">{hypeCount} posts this week praising the club. That starts to look like the front office, and each one does less.</p> : null}
+        <div className="burner-composer">
+          <div
+            ref={backdropRef}
+            className="burner-composer__backdrop"
+            aria-hidden
+            dangerouslySetInnerHTML={{ __html: highlightHtml(text || " ", weights, nameSet) }}
+          />
+          <textarea
+            ref={textareaRef}
+            className="burner-composer__input"
+            aria-label="Your post"
+            value={text}
+            onChange={(e) => setText(e.target.value.slice(0, 280))}
+            onScroll={syncScroll}
+            placeholder="Write something nobody could trace to you."
+            rows={5}
+          />
         </div>
-        <div className="burner-panel__suspicion">
-          <span>Suspicion</span>
-          <strong>{Math.round(Number(state?.suspicion_score) || 0)}</strong>
+        {error ? <p className="sn-alert" role="alert">{error}</p> : null}
+        <div className="sn-desk__send">
+          <button type="button" className="dk-btn is-go is-big" disabled={busy || !canPost || !text.trim()} onClick={handlePost}>
+            {busy ? "Posting" : state?.exposed && canPost ? "Open a new account and post" : "Post it"}
+          </button>
+          <span>{280 - text.length} letters left. Marked words make you easier to trace.</span>
         </div>
-      </header>
-
-      {investigation?.reporter_id ? (
-        <div className="burner-investigation">
-          <span>{investigation.reporter_name || "Investigative desk"} tracking patterns</span>
-          <strong>{Math.round(Number(investigation.progress) || 0)}%</strong>
-        </div>
-      ) : null}
-
-      <div className="burner-field">
-        <span>Market</span>
-        <strong>{marketLabel}</strong>
-      </div>
-      {state?.exposed ? (
-        <p className="burner-error">
-          This account was traced to you{state?.days_until_new_account ? `. A new one can be opened in ${state.days_until_new_account} days.` : ". You can open a new one now."}
-        </p>
-      ) : null}
-      {hypeCount >= 2 ? (
-        <p className="burner-note">
-          {hypeCount} hype posts this week. An account that only cheers for the club starts to look like team PR, and each one does less.
-        </p>
-      ) : null}
-
-      <div className="burner-composer">
-        <div
-          ref={backdropRef}
-          className="burner-composer__backdrop"
-          aria-hidden
-          dangerouslySetInnerHTML={{ __html: highlightHtml(text || " ", weights, nameSet) }}
-        />
-        <textarea
-          ref={textareaRef}
-          className="burner-composer__input"
-          value={text}
-          onChange={(e) => setText(e.target.value.slice(0, 280))}
-          onScroll={syncScroll}
-          placeholder="Draft a post the room cannot trace back to you."
-          rows={5}
-        />
-      </div>
-
-      <div className="burner-risk-row">
-        <div className={`burner-gauge-wrap is-${band}`}>
-          <RiskGauge risk={previewRisk} />
-          <div className="burner-gauge-read">
-            <strong>{previewRisk}</strong>
-            <span>trace risk</span>
-            {preview?.catch_pct != null ? <em>{preview.catch_pct}% chance you're made on this post</em> : null}
+        <h3>Posts so far</h3>
+        {posts.length ? posts.map((row, idx) => (
+          <div key={`${row.day}-${idx}`} className={`sn-past ${row.caught ? "is-caught" : ""}`}>
+            <b>{row.caught ? "Traced to you" : "Got away with it"}</b>
+            <p>{row.text}</p>
+            {row.outcome ? <small>{row.outcome}</small> : null}
           </div>
+        )) : <p className="dk-none">You have not posted from this account yet.</p>}
+      </section>
+      <aside className="sn-risk">
+        <div className="sn-meter">
+          <span>How suspicious they are</span><b>{suspicion}</b>
+          <i><u style={{ width: `${Math.min(100, suspicion)}%` }} /></i>
+          {investigation?.reporter_id ? <p>{investigation.reporter_name || "A reporter"} is looking into it. {Math.round(Number(investigation.progress) || 0)}% of the way there.</p> : null}
         </div>
-        <div className="burner-outcomes">
-          {preview?.tone ? (
-            <span className={`burner-tone is-${preview.tone}`}>
-              {String(preview.tone).replace(/_/g, " ")}
-              {Array.isArray(preview.targets) && preview.targets.length ? ` · aimed at ${preview.targets.join(", ")}` : ""}
-            </span>
-          ) : null}
-          <div className="burner-outcome burner-outcome--ok">
-            <span>If it lands</span>
-            <p>{preview?.if_lands || outcomeCopy(band, marketLabel, false)}</p>
-          </div>
-          <div className="burner-outcome burner-outcome--bad">
-            <span>If you are made</span>
-            <p>{preview?.if_caught || outcomeCopy(band, marketLabel, true)}</p>
-          </div>
+        <div className={`sn-meter is-${band}`}>
+          <span>Risk of this post</span><b>{risk}</b>
+          <i><u style={{ width: `${risk}%` }} /></i>
+          {preview?.catch_pct != null ? <p>{preview.catch_pct}% chance they catch you on this one.</p> : <p>Start writing to see the risk.</p>}
+          {preview?.tone ? <p>Reads as {String(preview.tone).replace(/_/g, " ")}{Array.isArray(preview.targets) && preview.targets.length ? `, about ${preview.targets.join(", ")}` : ""}.</p> : null}
         </div>
-      </div>
-
-      {error ? <p className="burner-error">{error}</p> : null}
-
-      <div className="burner-count">{text.length}/280</div>
-      <button type="button" className="burner-post-btn" disabled={busy || !canPost || !text.trim()} onClick={handlePost}>
-        {busy ? "Posting…" : state?.exposed && canPost ? "Open a new burner and post" : "Post from burner"}
-      </button>
-
-      <div className="burner-history">
-        <h4>Recent posts</h4>
-        {posts.length ? (
-          posts.map((row, idx) => (
-            <div key={`${row.day}-${idx}`} className={`burner-history__row ${row.caught ? "burner-history__row--caught" : ""}`}>
-              <div>
-                <strong>{row.caught ? "Exposed" : "Clean"}</strong>
-                <span> · risk {row.risk}{row.tone ? ` · ${String(row.tone).replace(/_/g, " ")}` : ""}</span>
-              </div>
-              <p>{row.text}</p>
-              {row.outcome ? <em>{row.outcome}</em> : null}
-            </div>
-          ))
-        ) : (
-          <p className="sl-decision-empty">No burner history yet.</p>
-        )}
-      </div>
+        <div className="sn-if is-good"><b>If it lands</b><p>{preview?.if_lands || outcomeCopy(band, marketLabel, false)}</p></div>
+        <div className="sn-if is-bad"><b>If they catch you</b><p>{preview?.if_caught || outcomeCopy(band, marketLabel, true)}</p></div>
+      </aside>
     </div>
   );
 }

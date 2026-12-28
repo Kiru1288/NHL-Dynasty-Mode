@@ -317,7 +317,6 @@ const STAT_DESCRIPTIONS = Object.freeze({
   "Goals above expected": "Goals above expected — finishing talent or luck.",
   "GA−xGA": "Goals against above expected — negative means goaltending is outperforming.",
   "Goals against above expected": "Goals against above expected — negative means goaltending is outperforming.",
-  GSAx: "Goals saved above expected: expected goals against minus actual goals allowed. Positive = stealing goals.",
   "Goals saved above expected": "Goals saved above expected: expected goals against minus actual goals allowed. Positive = stealing goals.",
   iXG: "Individual expected goals from this player's own shots.",
   xA: "Expected assists: expected-goal value of shots this player set up.",

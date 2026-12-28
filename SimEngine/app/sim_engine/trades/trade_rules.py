@@ -205,8 +205,68 @@ def _retained_dead_money_m(team: Any) -> float:
     return total
 
 
+def contract_is_finished(player: Any) -> bool:
+    """The season is over and this deal ends July 1, with no extension behind it.
+
+    A clause protects a player under contract. Once only his negotiating rights are left
+    to trade there is nothing to waive: he can simply refuse to sign.
+    """
+    c = getattr(player, "contract", None)
+    d = c if isinstance(c, dict) else {}
+    if isinstance(d.get("pending_extension"), dict) or d.get("extension_aav_m"):
+        return False
+    return bool(getattr(player, "pending_july1_expiry", False) or d.get("pending_july1_expiry"))
+
+
+#: A club can only hand out trade protection once a player nears free agency.
+CLAUSE_MIN_AGE = 27
+
+
+def clause_not_started(contract: Any, age: Any = None) -> bool:
+    """True while the clause belongs to a deal that has not kicked in yet.
+
+    An entry-level deal can't carry one, and neither can the cheap bridge a player under
+    27 is still finishing when his next contract is already signed. The contract import
+    marks the whole row, so those players looked protected a year early.
+    """
+    if not isinstance(contract, dict):
+        return False
+
+    def num(d: Dict[str, Any], *keys: str) -> float:
+        for k in keys:
+            try:
+                v = float(d.get(k) or 0.0)
+            except (TypeError, ValueError):
+                v = 0.0
+            if v > 0:
+                return v
+        return 0.0
+
+    hit = num(contract, "cap_hit_m", "aav_m")
+    kind = str(contract.get("contract_type") or contract.get("type") or "").upper()
+    if kind == "ELC" and hit <= 1.2:
+        return True
+    ext = contract.get("pending_extension")
+    if not isinstance(ext, dict) or abs(num(ext, "cap_hit_m", "aav_m") - hit) <= 0.35:
+        return False
+    try:
+        years = int(float(age or 0))
+    except (TypeError, ValueError):
+        years = 0
+    return 0 < years < CLAUSE_MIN_AGE
+
+
+def _age_of(player: Any) -> Any:
+    ident = getattr(player, "identity", None)
+    return getattr(ident, "age", None) or getattr(player, "age", None)
+
+
 def _clause_summary(player: Any) -> Dict[str, Any]:
     c = getattr(player, "contract", None)
+    if clause_not_started(c, _age_of(player)):
+        return {"label": "None", "nmc": False, "ntc": False, "mntc": 0, "approved_destinations": [], "not_started": True}
+    if contract_is_finished(player):
+        return {"label": "None", "nmc": False, "ntc": False, "mntc": 0, "approved_destinations": [], "expired": True}
     if isinstance(c, dict):
         # Contracts are stored as dicts; getattr() on a dict always returned the default,
         # so NMC / NTC / M-NTC were invisible to the rules engine.
@@ -309,9 +369,11 @@ def _team_strength_proxy(team: Any, context: Optional[Dict[str, Any]] = None) ->
             if rec is None:
                 rec = (getattr(st, "records", None) or {}).get(tid)
             if rec is not None:
-                gp = max(1, int(getattr(rec, "gp", 0) or 0))
-                pts = float(getattr(rec, "pts", 0) or 0)
-                pts_pct = pts / (gp * 2.0)
+                # The table calls it "points"; reading "pts" scored every club as if it had none.
+                gp = int(getattr(rec, "gp", 0) or 0)
+                pts = float(getattr(rec, "points", None) or getattr(rec, "pts", 0) or 0)
+                if gp >= 8:
+                    pts_pct = pts / (gp * 2.0)
     except Exception:
         pts_pct = None
     if pts_pct is not None:
@@ -712,12 +774,13 @@ def validate_trade_rules(
                 dest = str(asset.acquiring_team_id)
                 if _dest_on_list(dest, approved):
                     pass
+                elif _asset_has_ntc_waiver(asset, ctx):
+                    clause_impact.setdefault(asset.source_team_id, []).append(f"{pname}: M-NTC waived for {dest}")
                 else:
-                    # A modified NTC is a list: he can only be moved to the clubs on it.
                     abbrs = [str(x).upper() for x in list(approved) if not str(x).strip().isdigit()]
                     listed = ", ".join(abbrs[:12]) or "no clubs listed"
                     blocking.append(
-                        f"{pname} has a modified no-trade clause — he can only be traded to his approved list ({listed})."
+                        f"{pname}'s modified no-trade clause requires approved destination ({listed}) or a waiver for this move."
                     )
                     clause_impact.setdefault(asset.source_team_id, []).append(f"{pname}: M-NTC blocks trade")
 
@@ -762,7 +825,7 @@ def validate_trade_rules(
                         blocking.append(f"{pname}: salary on this contract has already been retained twice")
                     last_day = getattr(player, "retention_last_day", None)
                     cur = ctx.get("calendar_cursor")
-                    if r_count >= 1 and last_day is not None and cur is not None and int(cur) - int(last_day) < RETAIN_SECOND_WAIT_DAYS:
+                    if r_count >= 1 and last_day is not None and cur is not None and 0 <= int(cur) - int(last_day) < RETAIN_SECOND_WAIT_DAYS:
                         blocking.append(
                             f"{pname}: a second retention needs {RETAIN_SECOND_WAIT_DAYS} days after the first "
                             f"({RETAIN_SECOND_WAIT_DAYS - (int(cur) - int(last_day))} to go)"

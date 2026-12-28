@@ -377,10 +377,9 @@ def _user_points_pct(league: Any) -> Optional[float]:
 
 
 def league_heat(league: Any, *, day: Optional[int] = None) -> float:
-    """0..1 — how much the league is ganging up on the user."""
+    """0..1 — the user's reputation for fleecing other GMs lately. Not a handicap for winning."""
     if league is None:
         return 0.0
-    dom = user_dominance(league)
     d = _clock(league, day)
     talk = 0.0
     ledger = getattr(league, "_user_trade_grudges", None)
@@ -390,12 +389,7 @@ def league_heat(league: Any, *, day: Optional[int] = None) -> float:
                 age = d - int(r.get("day", 0) or 0)
                 if age < FLEECE_MEMORY_DAYS:
                     talk += 0.12 * (1.0 - age / float(FLEECE_MEMORY_DAYS))
-    record = 0.0
-    pct = _user_points_pct(league)
-    if pct is not None and pct > 0.60:
-        record = min(0.35, (pct - 0.60) * 2.5)
-    titles = float(getattr(league, "_user_recent_cups", 0) or 0)
-    return max(0.0, min(1.0, 0.70 * dom + min(0.45, talk) + record + 0.10 * min(2.0, titles)))
+    return max(0.0, min(0.6, talk))
 
 
 def gm_daily_mood(team_id: Any, day: Optional[int]) -> float:
@@ -409,18 +403,20 @@ def gm_daily_mood(team_id: Any, day: Optional[int]) -> float:
 def rubber_band_accept_bump(league: Any, team: Any, team_id: Any, *, day: Optional[int] = None) -> float:
     """Extra AI-interest a CPU club needs before taking a deal from the user.
 
-    Dominance, league heat and this club's own grudge stack, capped at +0.22.
+    Only what the user did to other GMs counts: his reputation around the league and
+    this club's own grudge. Winning, or having the best roster, costs him nothing.
     """
-    dom = user_dominance(league)
+    # A GM who once played for the user remembers how that went (backend services/after_hockey.py).
+    old = max(-0.05, min(0.07, -0.0015 * float(getattr(team, "_gm_bond", 0.0) or 0.0)))
     heat = league_heat(league, day=day)
     grudge = team_grudge(league, team_id, day=day)
-    if dom <= 0.0 and heat <= 0.0 and grudge <= 0.0:
-        return 0.0
+    if heat <= 0.0 and grudge <= 0.0:
+        return old
     sharp = is_user_rival(league, team_id)
     if not sharp and team is not None:
         for key in ("gm_window", "window", "status"):
             if "contend" in str(getattr(team, key, "") or "").lower():
                 sharp = True
                 break
-    bump = dom * (0.12 if sharp else 0.07) + heat * (0.06 if sharp else 0.035) + grudge * 0.12
-    return min(0.22, bump)
+    bump = heat * (0.06 if sharp else 0.035) + grudge * 0.12
+    return min(0.22, bump) + old

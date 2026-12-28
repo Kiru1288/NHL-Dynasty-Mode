@@ -177,6 +177,33 @@ def _battles(pool: List[Dict[str, Any]]) -> Dict[str, Any]:
     return out
 
 
+def _evaluations(players: Dict[str, Any], rows: List[Dict[str, Any]], season_year: int) -> List[Dict[str, Any]]:
+    """One line per player in camp: rating, change over a year, ceiling, and where the job stands."""
+    try:
+        from services.franchise_sim import shown_ovr_and_potential
+    except Exception:
+        return []
+    out: List[Dict[str, Any]] = []
+    for g, slots in LINEUP_SLOTS.items():
+        group = sorted([r for r in rows if r["group"] == g], key=lambda r: (-r["ovr"], r["level"] != "NHL"))
+        safe = max(0, slots - (1 if g == "G" else 2))
+        cut = group[min(slots, len(group)) - 1]["ovr"] if group else 0
+        unopposed = sum(1 for i, r in enumerate(group) if safe <= i < slots + 2 and r["ovr"] >= cut - 6) <= slots - safe
+        for i, r in enumerate(group):
+            p = players.get(r["player_id"])
+            if p is None:
+                continue
+            ovr, pot = shown_ovr_and_potential(p)
+            points = [h for h in (getattr(p, "rating_history", None) or []) if isinstance(h, dict) and h.get("ovr") is not None]
+            year = [h for h in points if int(_f(h.get("season"))) == season_year - 1]
+            before = round(_f(year[0].get("ovr"))) if year else None
+            status = "in" if i < safe or (unopposed and i < slots) else "fight" if r["ovr"] >= cut - 6 and i < slots + 2 else "extra" if r["level"] == "NHL" else "farm"
+            out.append({**r, "ovr": round(_f(ovr)), "pot": round(max(_f(pot), _f(ovr))), "before": before,
+                        "change": (round(_f(ovr)) - before) if before else None, "status": status})
+    out.sort(key=lambda r: -r["ovr"])
+    return out
+
+
 def _last_season(session: Any, uid: str) -> Dict[str, Any]:
     hist = list(getattr(session, "season_history", None) or [])
     if not hist:
@@ -463,12 +490,13 @@ def build_training_camp(session: Any) -> Dict[str, Any]:
         "veterans": veterans[:5],
         "summer_risers": risers[:6],
         "depth": depth,
+        "evaluations": _evaluations({_pid(p): p for p in nhl + ahl}, invited, season_year),
         "cap": cap,
         "last_season": last,
         "expectation": _expectation(last),
         "outlook": _safe_outlook(session, uid),
         "preview": _safe_preview(session, uid),
-        "outlook_version": 3,
+        "outlook_version": 4,
     }
 
 
@@ -497,7 +525,7 @@ def attach_training_camp(session: Any) -> Dict[str, Any]:
     if (
         not isinstance(camp, dict)
         or int(_f(camp.get("season_year"))) != int(_f(ns.get("season_year")))
-        or int(_f(camp.get("outlook_version"))) < 3
+        or int(_f(camp.get("outlook_version"))) < 4
     ):
         try:
             ns["training_camp"] = build_training_camp(session)
@@ -782,10 +810,10 @@ def _international(session: Any) -> Dict[str, Any]:
     st = getattr(session, "international", None) or {}
     upcoming = []
     for m in it.tournaments_for_season(sy):
-        if m.get("kind") in ("four_nations", "olympics", "worlds"):
+        if m.get("kind") in ("four_nations", "world_cup", "olympics", "worlds"):
             upcoming.append({"name": m.get("name"), "kind": m.get("kind"), "start": m.get("start"), "end": m.get("end"),
                              "host": m.get("host_label") or m.get("host"),
-                             "nhl_pause": m.get("kind") in ("four_nations", "olympics")})
+                             "nhl_pause": m.get("kind") in ("four_nations", "world_cup", "olympics")})
     upcoming.append({"name": f"{sy + 1} World Juniors", "kind": "wjc", "start": f"{sy}-12-26", "end": f"{sy + 1}-01-05", "nhl_pause": False})
     upcoming.sort(key=lambda r: str(r.get("start") or ""))
     results, tension = [], []
@@ -806,7 +834,7 @@ def _international(session: Any) -> Dict[str, Any]:
         results.insert(0, {"name": f"{sy} World Juniors", "gold": wjc[-1].get("gold"), "mvp": (wjc[-1].get("mvp") or {}).get("name")})
     russia = None
     try:
-        nxt = next((u for u in upcoming if u["kind"] in ("olympics", "four_nations")), None)
+        nxt = next((u for u in upcoming if u["kind"] in ("olympics", "four_nations", "world_cup")), None)
         if nxt:
             russia = bool(it.russia_reinstated(session, sy + 1))
     except Exception:
@@ -814,15 +842,25 @@ def _international(session: Any) -> Dict[str, Any]:
     return {"upcoming": upcoming, "results": results[:5], "tension": tension, "russia_reinstated": russia}
 
 
+def _day(iso: Any) -> str:
+    from datetime import date
+
+    try:
+        d = date.fromisoformat(str(iso)[:10])
+    except ValueError:
+        return ""
+    return f"{d.strftime('%B')} {d.day}"
+
+
 def _storylines(session: Any, uid: str, pre: Dict[str, Any]) -> List[Dict[str, Any]]:
     """The feed: the biggest few items from every section, as headline cards."""
     out: List[Dict[str, Any]] = []
     cy = pre.get("contract_years") or {}
     for r in (cy.get("headliners") or [])[:2]:
-        out.append({"kind": "contract", "tone": "gold", "title": f"{r['name']} plays for his next deal",
+        out.append({"kind": "contract", "tone": "gold", "title": f"{r['name']} is playing for a new deal",
                     "body": f"{r['ovr']} OVR, UFA next summer. The biggest name in a {cy.get('ufa_total', 0)}-player UFA class.", "player": r})
     for r in (pre.get("unhappy") or [])[:2]:
-        out.append({"kind": "unhappy", "tone": "red", "title": f"{r['name']} {r.get('gripe')}",
+        out.append({"kind": "unhappy", "tone": "red", "title": f"{r['name']}: {r.get('gripe')}",
                     "body": f"{(r.get('team') or {}).get('name', '')}: watch for a trade request.", "player": r})
     for r in (pre.get("holdouts") or [])[:2]:
         out.append({"kind": "holdout", "tone": "blue", "title": f"{r['name']} {r.get('note')}", "body": (r.get("team") or {}).get("name", ""), "player": r})
@@ -833,9 +871,10 @@ def _storylines(session: Any, uid: str, pre: Dict[str, Any]) -> List[Dict[str, A
     for u in ((pre.get("international") or {}).get("upcoming") or []):
         if u.get("nhl_pause"):
             out.append({"kind": "intl", "tone": "blue", "title": f"{u['name']} in February",
-                        "body": f"The NHL pauses {u.get('start')} to {u.get('end')}" + (f" · {u.get('host')}" if u.get("host") else "") + "."})
+                        "body": f"The NHL stops from {_day(u.get('start'))} to {_day(u.get('end'))}." + (f" Host: {u.get('host')}." if u.get("host") else "")})
     for tr in (pre.get("trades") or [])[:2]:
-        out.append({"kind": "trade", "tone": "neutral", "title": "Summer blockbuster" if tr.get("weight", 0) >= 20 else "Summer trade", "body": tr.get("headline")})
+        out.append({"kind": "trade", "tone": "neutral", "title": "Summer blockbuster" if tr.get("weight", 0) >= 20 else "Summer trade",
+                    "body": ", ".join(f"{p['name']} ({p['ovr']}) to {(p.get('to') or {}).get('name') or (p.get('to') or {}).get('abbr')}" for p in tr.get("players") or []) or tr.get("headline")})
     for r in (pre.get("retirements") or [])[:1]:
         out.append({"kind": "retire", "tone": "neutral", "title": f"{r['name']} hangs them up", "body": f"Retired at {r.get('age')} as a {r['ovr']} OVR {r.get('position', '')}."})
     proj = pre.get("projections") or []
@@ -862,12 +901,12 @@ def _storylines(session: Any, uid: str, pre: Dict[str, Any]) -> List[Dict[str, A
     for c in ((pre.get("office") or {}).get("coaches") or []):
         if c.get("hot_seat") and not c.get("is_user"):
             out.append({"kind": "coach", "tone": "red", "title": f"{c.get('name')} on the hot seat",
-                        "body": f"{c.get('name', '')} starts the year in {c.get('abbr') or ''} with job security at {c.get('security')}."})
+                        "body": f"Another slow start could cost the {c.get('abbr') or ''} coach the job."})
             break
     sched = pre.get("schedule") or {}
     if sched.get("longest_road_trip", 0) >= 5:
         out.append({"kind": "schedule", "tone": "neutral", "title": f"A {sched['longest_road_trip']}-game road trip awaits",
-                    "body": f"Your longest swing starts {sched.get('road_trip_starts') or 'mid-season'}; {sched.get('back_to_backs', 0)} back-to-backs on the schedule."})
+                    "body": f"It starts {_day(sched.get('road_trip_starts')) or 'mid-season'}. You also play {sched.get('back_to_backs', 0)} back-to-backs."})
     return out
 
 

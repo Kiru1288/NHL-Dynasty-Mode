@@ -1,8 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import OffseasonTimeline from "../offseasonTimeline";
 import { useGameUI } from "../../game/GameUIContext";
 import { SCREENS } from "../../game/constants";
-import { getTeamLogoSrc } from "../../utils/teamLogos";
 import { getDraftCombineState, submitCombineMeeting } from "../../services/franchiseService";
 import { safeArray } from "../shared/eventHelpers";
 
@@ -54,81 +52,70 @@ function moverReason(p) {
   return base || "Met expectations";
 }
 
-function MoverRow({ p, selected, onSelect }) {
-  const d = rankChange(p);
-  const pre = p?.pre_combine_rank;
-  const post = p?.post_combine_rank ?? p?.rank;
-  return (
-    <button type="button" className={`dcb-mover${selected ? " is-selected" : ""}`} onClick={onSelect}>
-      <span className={`dcb-arrow ${d > 0 ? "up" : "down"}`}>{d > 0 ? "▲" : "▼"}{Math.abs(d)}</span>
-      <span className="dcb-mover-main">
-        <strong>{getName(p)}</strong>
-        <em>{moverReason(p)}</em>
-      </span>
-      <span className="dcb-mover-rank">{pre ? `#${pre} → ` : ""}#{post ?? "—"}</span>
-    </button>
-  );
+const ord = (n) => {
+  const v = Math.abs(Number(n)) % 100;
+  return `${n}${v > 10 && v < 14 ? "th" : ["th", "st", "nd", "rd"][v % 10] || "th"}`;
+};
+
+/** His best and worst fitness test, as "Bench 16 reps (94th)". */
+function testExtremes(p, fitness) {
+  const scored = fitness.map((c) => ({ c, ...cellFor(p, c) })).filter((x) => x.pct != null).sort((x, y) => y.pct - x.pct);
+  return { best: scored[0] || null, worst: scored.length > 1 ? scored[scored.length - 1] : null };
 }
 
 function DetailPanel({ p, catalog, meeting, meetingLoading, onMeeting }) {
-  if (!p) return <p className="dcb-empty">Click a prospect to see their combine file.</p>;
+  if (!p) return <p className="cmb-none">Pick a prospect to see all his results.</p>;
   const d = rankChange(p);
   const med = p.medical || {};
+  const tests = catalog.map((c) => ({ c, ...cellFor(p, c) })).filter((x) => x.v != null);
   return (
-    <div className="dcb-detail-body">
-      <div className="dcb-detail-head">
-        <h3>{getName(p)}</h3>
-        <p>
-          {[p.position, p.league_display || p.league, p.post_combine_rank || p.rank ? `#${p.post_combine_rank || p.rank}` : null]
-            .filter(Boolean)
-            .join(" · ")}
-        </p>
-      </div>
-      <dl className="dcb-kv">
-        <div><dt>Athletic</dt><dd>{p.athletic_pct != null ? `${p.athletic_pct} pct` : "—"}{p.athletic_rank ? ` · #${p.athletic_rank}` : ""}</dd></div>
-        <div><dt>Combine</dt><dd>{p.combine_label || "—"}</dd></div>
-        <div><dt>Interview</dt><dd>{p.interview_score ?? "—"}</dd></div>
-        <div><dt>Medical</dt><dd className={p.medical_risk_level === "High" ? "lo" : ""}>{p.medical_risk_level || "Low"}</dd></div>
+    <div className="cmb-file__body">
+      <h2>{getName(p)}</h2>
+      <p className="cmb-file__line">{[p.position, p.league_display || p.league].filter(Boolean).join(" · ")}</p>
+      <dl className="cmb-file__top">
         <div>
-          <dt>Stock</dt>
-          <dd className={d > 0 ? "hi" : d < 0 ? "lo" : ""}>
-            {d ? `${d > 0 ? "▲" : "▼"}${Math.abs(d)}` : "Flat"}
-            {p.pre_combine_rank ? ` (#${p.pre_combine_rank} → #${p.post_combine_rank})` : ""}
-          </dd>
+          <dt>Draft rank</dt>
+          <dd>#{p.post_combine_rank || p.rank || "—"}</dd>
+          <small className={d > 0 ? "is-up" : d < 0 ? "is-down" : ""}>{d ? `${d > 0 ? "Up" : "Down"} ${Math.abs(d)} here` : "Did not move"}</small>
+        </div>
+        <div>
+          <dt>Athletic score</dt>
+          <dd>{p.athletic_pct ?? "—"}</dd>
+          <small>{p.athletic_rank ? `${ord(p.athletic_rank)} best here` : "out of 100"}</small>
+        </div>
+        <div>
+          <dt>Interview</dt>
+          <dd>{p.interview_score ?? "—"}</dd>
+          <small>out of 100</small>
         </div>
       </dl>
-      {d ? <p className="dcb-note">{moverReason(p)}</p> : null}
-      {med.note && p.medical_risk_level !== "Low" ? <p className="dcb-note lo">{med.note}</p> : null}
-      <table className="dcb-mini">
-        <tbody>
-          {catalog.map((c) => {
-            const { v, pct } = cellFor(p, c);
-            if (v == null) return null;
-            return (
-              <tr key={c.id}>
-                <th>{c.label}</th>
-                <td>{fmtTest(c, v)}{c.unit && c.id !== "height" && c.id !== "wingspan" ? ` ${c.unit}` : ""}</td>
-                <td className={pctTone(pct, c.kind)}>{pct ?? ""}</td>
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
+      {d ? <p className="cmb-file__why">{moverReason(p)}</p> : null}
+      {p.medical_risk_level && p.medical_risk_level !== "Low" ? (
+        <p className="cmb-file__why is-bad">Medical risk: {String(p.medical_risk_level).toLowerCase()}{med.note ? `. ${med.note}` : ""}</p>
+      ) : null}
+      <h3>Every test, against this class</h3>
+      <ul className="cmb-tests">
+        {tests.map(({ c, v, pct }) => (
+          <li key={c.id} className={pctTone(pct, c.kind)}>
+            <span>{c.label}</span>
+            <i aria-hidden="true"><s style={{ width: `${Math.max(3, pct ?? 0)}%` }} /></i>
+            <b>{fmtTest(c, v)}{c.unit && c.id !== "height" && c.id !== "wingspan" ? ` ${c.unit}` : ""}</b>
+          </li>
+        ))}
+      </ul>
       {meeting ? (
-        <div className="dcb-meet">
-          {meeting.already_met ? (
-            <span className="dcb-note">Meeting logged</span>
-          ) : (
-            <>
-              <button type="button" disabled={!!meetingLoading} onClick={() => onMeeting(meeting.prospect_id, "interview")}>
-                Interview
-              </button>
-              <button type="button" disabled={!!meetingLoading} onClick={() => onMeeting(meeting.prospect_id, "dinner")}>
-                Dinner
-              </button>
-            </>
-          )}
-        </div>
+        meeting.already_met ? (
+          <p className="cmb-file__why">You have already met him.</p>
+        ) : (
+          <div className="cmb-meet">
+            <button type="button" className="cmb-go" disabled={!!meetingLoading} onClick={() => onMeeting(meeting.prospect_id, "interview")}>
+              Interview him
+            </button>
+            <button type="button" className="cmb-alt" disabled={!!meetingLoading} onClick={() => onMeeting(meeting.prospect_id, "dinner")}>
+              Take him to dinner
+            </button>
+          </div>
+        )
       ) : null}
     </div>
   );
@@ -137,7 +124,6 @@ function DetailPanel({ p, catalog, meeting, meetingLoading, onMeeting }) {
 export default function DraftCombine({ franchiseState = {}, eventData = {}, onContinue, onBack }) {
   const gameUI = useGameUI();
   const { setFranchiseState } = gameUI;
-  const team = franchiseState?.team || {};
   const initial = franchiseState?.draft_combine || eventData?.draft_combine || {};
 
   const [combine, setCombine] = useState(initial);
@@ -177,8 +163,7 @@ export default function DraftCombine({ franchiseState = {}, eventData = {}, onCo
   const fallers = safeArray(combine.late_fallers);
 
   const byId = useMemo(() => new Map(prospects.map((p) => [getId(p), p])), [prospects]);
-  const selected = byId.get(selectedId) || null;
-  const meeting = meetings.find((m) => String(m.prospect_id) === selectedId) || null;
+  
 
   const leaders = useMemo(
     () =>
@@ -208,17 +193,9 @@ export default function DraftCombine({ franchiseState = {}, eventData = {}, onCo
     return [...prospects].sort((a, b) => (val(b) - val(a)) * (desc ? 1 : -1));
   }, [prospects, catalog, sortKey, desc]);
 
-  const head = (id, label, title) => (
-    <th
-      key={id}
-      title={title}
-      onClick={() => (sortKey === id ? setDesc(!desc) : (setSortKey(id), setDesc(true)))}
-      className={sortKey === id ? "is-sorted" : ""}
-    >
-      {label}
-      {sortKey === id ? (desc ? " ↓" : " ↑") : ""}
-    </th>
-  );
+  const selected = byId.get(selectedId) || sorted[0] || null;
+  const meeting = selected ? meetings.find((m) => String(m.prospect_id) === getId(selected)) || null : null;
+  const sortBy = (id) => (sortKey === id ? setDesc(!desc) : (setSortKey(id), setDesc(true)));
 
   const runMeeting = useCallback(
     async (prospectId, meetingType) => {
@@ -245,149 +222,150 @@ export default function DraftCombine({ franchiseState = {}, eventData = {}, onCo
     if (typeof gameUI?.setScreen === "function") gameUI.setScreen(screen);
   };
   const handleBack = () => (onBack ? onBack() : navigate(SCREENS.CALENDAR));
-  const logo = getTeamLogoSrc(team);
+
+  const mover = (p) => {
+    const d = rankChange(p);
+    return (
+      <li key={getId(p)}>
+        <button type="button" onClick={() => setSelectedId(getId(p))}>
+          <b className={d > 0 ? "is-up" : "is-down"}>{d > 0 ? "▲" : "▼"} {Math.abs(d)}</b>
+          <strong>{getName(p)}</strong>
+          <span>now #{p?.post_combine_rank ?? p?.rank ?? "—"}</span>
+          <em>{moverReason(p)}</em>
+        </button>
+      </li>
+    );
+  };
 
   return (
-    <div className="nhlcal-root dcb-root edraft-skin">
-      <main className="nhlcal-main dcb-main">
-        <header className="nhlcal-topbar">
-          <section className="nhlcal-team-identity">
-            {logo ? (
-              <span className="nhlcal-team-logo size-large">
-                <img src={logo} alt="" loading="lazy" />
-              </span>
-            ) : null}
-            <div>
-              <p className="nhlcal-team-city">{team?.city || team?.market || "Franchise"}</p>
-              <h1>{team?.name || team?.team_name || team?.abbr || "Team"}</h1>
+    <div className="cmb-root">
+      <header className="cmb-top">
+        <button type="button" className="cmb-hub" onClick={handleBack}>
+          {onBack ? "Hub" : "Calendar"}
+        </button>
+        <h1>Draft Combine</h1>
+        <p>{loading ? "Loading the results" : `${combine.invite_count || prospects.length} prospects tested`}</p>
+        {onContinue ? (
+          <button type="button" className="cmb-go" disabled={loading} onClick={onContinue}>
+            Go to the draft
+          </button>
+        ) : null}
+      </header>
+
+      {error ? <p className="cmb-error">{error}</p> : null}
+
+      <main className="cmb-page">
+        <div className="cmb-main">
+          <section className="cmb-moves">
+            <div className="is-up">
+              <h2>Helped himself</h2>
+              {risers.length ? <ul>{risers.map(mover)}</ul> : <p className="cmb-none">Nobody climbed the board.</p>}
+            </div>
+            <div className="is-down">
+              <h2>Hurt himself</h2>
+              {fallers.length ? <ul>{fallers.map(mover)}</ul> : <p className="cmb-none">Nobody dropped.</p>}
             </div>
           </section>
-          <section className="nhlcal-month-control" aria-label="Draft combine">
-            <p>{combine.draft_year ? `${combine.draft_year} NHL Draft` : "Offseason Event"}</p>
-            <h2>Draft Combine</h2>
-            <p className="nhlcal-subtitle">
-              {loading ? "Loading combine data…" : `${combine.invite_count || prospects.length} invited · ${fitness.length} tests`}
-            </p>
-          </section>
-          <section className="nhlcal-action-cluster">
-            <button type="button" className="nhlcal-quick-link" onClick={handleBack}>
-              {onBack ? "Hub World" : "Calendar"}
-            </button>
-            {onContinue ? (
-              <button type="button" className="nhlcal-advance-button" disabled={loading} onClick={onContinue}>
-                Enter Entry Draft
-              </button>
-            ) : null}
-          </section>
-        </header>
 
-        {error ? <p className="dcb-error">{error}</p> : null}
-
-        <section className="dcb-layout">
-          <div className="dcb-col">
-            <section className="dcb-movers">
-              <div>
-                <h3 className="dcb-h">Risers</h3>
-                {risers.length ? (
-                  risers.map((p) => (
-                    <MoverRow key={getId(p)} p={p} selected={selectedId === getId(p)} onSelect={() => setSelectedId(getId(p))} />
-                  ))
-                ) : (
-                  <p className="dcb-empty">No significant risers.</p>
-                )}
-              </div>
-              <div>
-                <h3 className="dcb-h">Fallers</h3>
-                {fallers.length ? (
-                  fallers.map((p) => (
-                    <MoverRow key={getId(p)} p={p} selected={selectedId === getId(p)} onSelect={() => setSelectedId(getId(p))} />
-                  ))
-                ) : (
-                  <p className="dcb-empty">No significant fallers.</p>
-                )}
-              </div>
-            </section>
-
-            {leaders.length ? (
-              <section className="dcb-leaders" aria-label="Top performer per test">
-                {leaders.map(({ c, p, t }) => (
-                  <button key={c.id} type="button" className="dcb-leader" onClick={() => setSelectedId(getId(p))} title={c.label}>
-                    <span>{c.short || c.label}</span>
-                    <strong>{getName(p)}</strong>
-                    <em>{fmtTest(c, t.value)} {c.unit || ""}</em>
+          <section className="cmb-list">
+            <header>
+              <h2>All results</h2>
+              <div className="cmb-sort" role="group" aria-label="Sort by">
+                {[
+                  ["combine", "Best athletes"],
+                  ["rank", "Draft rank"],
+                  ["move", "Biggest risers"],
+                ].map(([id, label]) => (
+                  <button key={id} type="button" className={sortKey === id ? "is-on" : ""} aria-pressed={sortKey === id} onClick={() => sortBy(id)}>
+                    {label}
                   </button>
                 ))}
-              </section>
-            ) : null}
-
-            <section className="dcb-table-wrap">
-              {!prospects.length || !catalog.length ? (
-                <p className="dcb-empty">{loading ? "Loading…" : "Testing results publish when the combine runs."}</p>
-              ) : (
-                <table className="dcb-test-table">
-                  <thead>
-                    <tr>
-                      {head("rank", "Board", "Post-combine rank")}
-                      <th className="who">Prospect</th>
-                      {head("move", "Move", "Rank change at the combine")}
-                      {head("combine", "Ath", "Athletic index percentile")}
-                      {catalog.map((c) => head(c.id, c.short || c.label, `${c.label}${c.unit ? ` (${c.unit})` : ""}`))}
-                      <th>Med</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {sorted.map((p) => {
-                      const d = rankChange(p);
-                      return (
-                        <tr
-                          key={getId(p)}
-                          className={selectedId === getId(p) ? "is-selected" : ""}
-                          onClick={() => setSelectedId(getId(p))}
-                        >
-                          <td>{p.post_combine_rank || p.rank || "—"}</td>
-                          <td className="who">
-                            <strong>{getName(p)}</strong>
-                            <span>{[p.position, p.league_display || p.league].filter(Boolean).join(" · ")}</span>
-                          </td>
-                          <td className={d > 0 ? "hi" : d < 0 ? "lo" : ""}>{d ? `${d > 0 ? "▲" : "▼"}${Math.abs(d)}` : "—"}</td>
-                          <td className={pctTone(p.athletic_pct, "fitness")}>{p.athletic_pct ?? "—"}</td>
-                          {catalog.map((c) => {
-                            const { v, pct } = cellFor(p, c);
-                            return (
-                              <td key={c.id} className={pctTone(pct, c.kind)}>
-                                {fmtTest(c, v)}
-                                {pct != null ? <span>{pct}</span> : null}
-                              </td>
-                            );
-                          })}
-                          <td className={p.medical_risk_level === "High" ? "lo" : ""}>{p.medical_risk_level || "Low"}</td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              )}
-              <p className="dcb-legend">
-                Small number = class percentile. <span className="hi">Standout</span> ≥ {STANDOUT}th · <span className="lo">Red flag</span> ≤ {RED_FLAG}th. Click a header to sort.
-              </p>
-            </section>
-          </div>
-
-          <aside className="dcb-detail">
-            <DetailPanel
-              p={selected}
-              catalog={catalog}
-              meeting={meeting}
-              meetingLoading={meetingLoading}
-              onMeeting={runMeeting}
-            />
-            {meetingNote ? <p className="dcb-note">{meetingNote}</p> : null}
-          </aside>
-        </section>
-
-        <div className="dcb-timeline-wrap">
-          <OffseasonTimeline franchiseState={franchiseState} />
+                <select aria-label="Sort by one test" value={catalog.some((c) => c.id === sortKey) ? sortKey : ""} onChange={(e) => e.target.value && (setSortKey(e.target.value), setDesc(true))}>
+                  <option value="">One test…</option>
+                  {catalog.map((c) => (
+                    <option key={c.id} value={c.id}>{c.label}</option>
+                  ))}
+                </select>
+              </div>
+            </header>
+            {!prospects.length || !catalog.length ? (
+              <p className="cmb-none">{loading ? "Loading the results." : "Results appear once the combine has run."}</p>
+            ) : (
+              <>
+                <div className="cmb-row is-head" aria-hidden="true">
+                  <span>Draft rank</span>
+                  <span>Prospect</span>
+                  <span>Size</span>
+                  <span>Athletic score</span>
+                  <span>Best test</span>
+                  <span>Weakest test</span>
+                </div>
+                {sorted.map((p) => {
+                  const d = rankChange(p);
+                  const { best, worst } = testExtremes(p, fitness);
+                  const one = catalog.find((c) => c.id === sortKey);
+                  const show = one ? { c: one, ...cellFor(p, one) } : best;
+                  const h = catalog.find((c) => c.id === "height");
+                  const w = catalog.find((c) => c.id === "weight");
+                  const on = selected && getId(selected) === getId(p);
+                  const risky = p.medical_risk_level && p.medical_risk_level !== "Low";
+                  return (
+                    <button key={getId(p)} type="button" className={`cmb-row${on ? " is-on" : ""}`} aria-pressed={!!on} onClick={() => setSelectedId(getId(p))}>
+                      <span className="cmb-rank">
+                        #{p.post_combine_rank || p.rank || "—"}
+                        {d ? <i className={d > 0 ? "is-up" : "is-down"}>{d > 0 ? "▲" : "▼"}{Math.abs(d)}</i> : null}
+                      </span>
+                      <span className="cmb-who">
+                        <strong>{getName(p)}</strong>
+                        <small>
+                          {[p.position, p.league_display || p.league].filter(Boolean).join(" · ")}
+                          {risky ? <i className="is-down">{p.medical_risk_level} medical risk</i> : null}
+                        </small>
+                      </span>
+                      <span className="cmb-size">
+                        {h ? fmtTest(h, cellFor(p, h).v) : ""}
+                        {w && cellFor(p, w).v != null ? <small>{fmtTest(w, cellFor(p, w).v)} lb</small> : null}
+                      </span>
+                      <span className={`cmb-ath ${pctTone(p.athletic_pct, "fitness")}`}>
+                        <b>{p.athletic_pct ?? "—"}</b>
+                        <i aria-hidden="true"><s style={{ width: `${Math.max(3, p.athletic_pct ?? 0)}%` }} /></i>
+                      </span>
+                      <span className="cmb-test is-up">
+                        {show ? <>{show.c.short || show.c.label}<small>{fmtTest(show.c, show.v)}{show.pct != null ? `, ${ord(show.pct)} percentile` : ""}</small></> : "—"}
+                      </span>
+                      <span className="cmb-test is-down">
+                        {worst ? <>{worst.c.short || worst.c.label}<small>{fmtTest(worst.c, worst.v)}, {ord(worst.pct)} percentile</small></> : "—"}
+                      </span>
+                    </button>
+                  );
+                })}
+              </>
+            )}
+          </section>
         </div>
+
+        <aside className="cmb-side">
+          <section className="cmb-file">
+            <DetailPanel p={selected} catalog={catalog} meeting={meeting} meetingLoading={meetingLoading} onMeeting={runMeeting} />
+            {meetingNote ? <p className="cmb-file__why">{meetingNote}</p> : null}
+          </section>
+          {leaders.length ? (
+            <details className="cmb-winners" open>
+              <summary>Who won each test</summary>
+              <ul>
+                {leaders.map(({ c, p, t }) => (
+                  <li key={c.id}>
+                    <button type="button" onClick={() => setSelectedId(getId(p))}>
+                      <span>{c.label}</span>
+                      <strong>{getName(p)}</strong>
+                      <em>{fmtTest(c, t.value)} {c.unit || ""}</em>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </details>
+          ) : null}
+        </aside>
       </main>
     </div>
   );

@@ -35,7 +35,10 @@ _swallowed_log = _logging_swallow.getLogger(__name__)
 
 def _eff(assets) -> float:
     """Package value the evaluator uses (diminishing returns on extra pieces)."""
-    return effective_package_total([a["value"] for a in assets])
+    return effective_package_total(
+        [a["value"] for a in assets],
+        kinds=["pick" if a.get("type") == "pick" else "player" for a in assets],
+    )
 
 MAX_POOL = 22  # per side, by value — keeps combo enumeration cheap
 MAX_COMBO_SIZE = 4
@@ -67,9 +70,26 @@ def _nhl_count(assets) -> int:
     return sum(1 for a in assets if a.get("type") == "player" and a.get("level") == "NHL")
 
 
+#: Payroll room the user's owner allows this search, and each player's pay ($M real dollars).
+_OWNER: Dict[str, Any] = {"room": float("inf"), "pay": {}}
+
+
+def _owner_adds(assets) -> float:
+    return sum(_OWNER["pay"].get(str(a.get("id")), 0.0) for a in assets if a.get("type") == "player" and a.get("level") == "NHL")
+
+
+def _note_pay(p: Any, ctx: Dict[str, Any]) -> None:
+    from services.gm_powers import _real_dollars
+
+    if ctx.get("session") is not None:
+        _OWNER["pay"][str(getattr(p, "id", "") or "")] = _real_dollars(p, ctx["session"])
+
+
 def _roster_fits(user_room: int, partner_room: int, user_gives, partner_gives, user_flex: int = 0, partner_flex: int = 0) -> bool:
     """Both clubs can get back to the NHL roster maximum after the swap — counting the
     depth players each can send to the AHL as same-day corresponding moves."""
+    if _owner_adds(partner_gives) - _owner_adds(user_gives) > _OWNER["room"]:
+        return False  # the owner would block it
     out_n, in_n = _nhl_count(user_gives), _nhl_count(partner_gives)
     return user_room + user_flex + out_n - in_n >= 0 and partner_room + partner_flex + in_n - out_n >= 0
 
@@ -310,6 +330,33 @@ def _clause_blocked(player: Any) -> bool:
     return bool(getattr(c, "no_move_clause", False) or getattr(c, "no_trade_clause", False))
 
 
+def _clause_consent_allows(player: Any, source_tid: str, acquiring: Any, ctx: Dict[str, Any]) -> bool:
+    """The player agreed to waive for this move (``acquiring`` None = any destination)."""
+    try:
+        from app.sim_engine.trades.clause_consent import consent_allows, lookup_consent
+
+        pid = str(getattr(player, "id", "") or "")
+        dest = str(getattr(acquiring, "team_id", None) or getattr(acquiring, "id", "") or "") if acquiring is not None else ""
+        entry = lookup_consent(ctx.get("ntc_waivers") or {}, pid, dest or None)
+        if not isinstance(entry, dict) or not entry.get("accepted"):
+            return False
+        if not dest:
+            src = str(entry.get("source_team_id") or "")
+            window = ctx.get("clause_window_key")
+            return (not src or src == str(source_tid)) and (
+                not window or not entry.get("window_key") or str(entry["window_key"]) == str(window)
+            )
+        return consent_allows(entry, dest, window_key=ctx.get("clause_window_key"), source_team_id=str(source_tid))
+    except Exception:
+        return False
+
+
+def _clause_stops(player: Any, source_tid: str, acquiring: Any, ctx: Dict[str, Any]) -> bool:
+    if not (_clause_blocked(player) or (acquiring is not None and _mntc_blocks_destination(player, acquiring))):
+        return False
+    return not _clause_consent_allows(player, source_tid, acquiring, ctx)
+
+
 def _mntc_blocks_destination(player: Any, acquiring: Any) -> bool:
     """True when a modified list does not include the club that would receive him."""
     c = getattr(player, "contract", None)
@@ -471,10 +518,27 @@ def _pool(
     ``max_value`` drops assets that could never fit the deal, so the top-N cut
     keeps usable pieces instead of stars far above the budget.
     """
+    return _cut_pool(
+        _pool_items(team, team_id, acquiring, league, ctx, exclude=exclude, include_ahl=include_ahl),
+        max_value,
+    )
+
+
+def _pool_items(
+    team: Any,
+    team_id: str,
+    acquiring: Any,
+    league: Any,
+    ctx: Dict[str, Any],
+    *,
+    exclude: set,
+    include_ahl: bool = True,
+) -> List[Dict[str, Any]]:
+    """Every tradeable asset of ``team``, valued but not yet cut to a pool."""
     items: List[Dict[str, Any]] = []
     for p, level in _org_players(team):
         pid = str(getattr(p, "id", "") or "")
-        if not pid or pid in exclude or _clause_blocked(p) or _mntc_blocks_destination(p, acquiring):
+        if not pid or pid in exclude or _clause_stops(p, team_id, acquiring, ctx):
             continue
         if level in ("AHL", "Prospect") and not include_ahl:
             continue
@@ -482,6 +546,7 @@ def _pool(
         if v <= 1.0:
             continue
         label = _player_label(p)
+        _note_pay(p, ctx)
         clause = _clause_timing(p)
         items.append({
             "type": "player",
@@ -512,6 +577,33 @@ def _pool(
             "round": row.get("round"),
             "original_team_id": row.get("original_team_id"),
         })
+    return items
+
+
+def _revalue(
+    assets: List[Dict[str, Any]], team: Any, team_id: str, acquiring: Any, league: Any, ctx: Dict[str, Any],
+) -> List[Dict[str, Any]]:
+    """The same assets priced for a different club, without the ones it can't receive."""
+    pick_rows = None
+    out: List[Dict[str, Any]] = []
+    for a in assets:
+        if a.get("type") == "pick":
+            if pick_rows is None:
+                pick_rows = {str(r.get("pick_id")): r for r in _team_picks(league, team_id, ctx)}
+            row = pick_rows.get(str(a["id"]))
+            v = _value_pick(row, team, acquiring, league, ctx) if row else 0.0
+        else:
+            found = _find_player(team, a["id"])
+            if not found or _clause_stops(found[0], team_id, acquiring, ctx):
+                continue
+            v = _value_player(found[0], team, acquiring, league, ctx)
+        if v > 1.0:
+            out.append({**a, "value": round(v, 2)})
+    return out
+
+
+def _cut_pool(items: List[Dict[str, Any]], max_value: Optional[float] = None) -> List[Dict[str, Any]]:
+    items = list(items)
     if max_value is not None:
         items = [a for a in items if a["value"] <= max_value]
     items.sort(key=lambda a: a["value"], reverse=True)
@@ -1042,6 +1134,132 @@ def _buy_candidates(
     return _pick_by_archetype(ranked, order=order, limit=5, anchor_type="player", rng=rng)
 
 
+# ---- deals where both clubs move more than one thing -------------------------------
+# The canvass above only ever builds "your asset for a package" (or a package for theirs),
+# so every result was 1-for-N. These add a second piece to the anchor's side.
+STRUCT_EXTRAS = 8  # secondary pieces considered next to the anchor
+STRUCT_MAX_EVALS = 85  # the wider search needs a few more evaluator runs
+STRUCT_FAR_POOL = 10  # pieces considered on the far side of the bigger shapes
+
+
+def _shape(gives, gets) -> str:
+    """Deal shape used to balance the list. Pick-only returns count as their own shape."""
+    if len(gives) == 1 and gets and all(a.get("type") == "pick" for a in gets):
+        return "picks"
+    return f"{min(3, len(gives))}-{min(3, len(gets))}"
+
+
+def _struct_label(gives, gets) -> str:
+    n_give, n_get = len(gives), len(gets)
+    if n_get == 1:
+        return "Trade up" if n_give == 2 else "Quantity for quality"
+    if n_give == 1:
+        return "Trade down"
+    if n_give == n_get:
+        return f"{n_give}-for-{n_get} swap"
+    return f"{n_give}-for-{n_get} deal"
+
+
+def _asset_kind(a: Dict[str, Any]) -> str:
+    return "pick" if a.get("type") == "pick" else ("NHL" if a.get("level") == "NHL" else "kid")
+
+
+def _extra_pieces(items: List[Dict[str, Any]], anchor_value: float, protected: set) -> List[Dict[str, Any]]:
+    """Secondary pieces that can ride along with the anchor: a mix of kinds, never a
+    core player or top prospect, and never worth more than about half the anchor."""
+    lo, hi = max(1.5, 0.10 * anchor_value), 0.55 * anchor_value
+    usable = [a for a in items if lo <= a["value"] <= hi and str(a["id"]) not in protected]
+    usable.sort(key=lambda a: a["value"], reverse=True)
+    by_kind: Dict[str, List[Dict[str, Any]]] = {}
+    for a in usable:
+        by_kind.setdefault(_asset_kind(a), []).append(a)
+    out: List[Dict[str, Any]] = []
+    while len(out) < STRUCT_EXTRAS and any(by_kind.values()):
+        for rows in by_kind.values():
+            if rows and len(out) < STRUCT_EXTRAS:
+                # Alternate big and small so the pieces don't all cost the same.
+                out.append(rows.pop(0 if len(out) % 2 == 0 else len(rows) // 2))
+    return out
+
+
+def _wash(extras, far) -> bool:
+    """True when both sides include near-identical pieces that cancel out."""
+    for x in extras:
+        for y in far:
+            if _asset_kind(x) != _asset_kind(y):
+                continue
+            if x.get("type") == "pick" and x.get("round") == y.get("round"):
+                return True
+            if abs(x["value"] - y["value"]) <= 0.15 * max(x["value"], y["value"]) and x.get("pos") == y.get("pos"):
+                return True
+    return False
+
+
+def _structured_candidates(
+    anchor: Dict[str, Any],
+    extras: List[Dict[str, Any]],
+    far_pool: List[Dict[str, Any]],
+    fits,
+    *,
+    lo: float,
+    hi: float,
+    rng: Any,
+    need_groups: Optional[set] = None,
+    keep: int = 2,
+) -> List[Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]]:
+    """(anchor side, far side) packages where the anchor travels with 1-2 extra pieces.
+
+    ``lo``/``hi`` bound far-side value as a share of anchor-side value.
+    """
+    base = float(anchor.get("value") or 0.0)
+    if base <= 4.0 or not extras:
+        return []
+    far_small = sorted(far_pool, key=lambda a: abs(a["value"] - base))[: STRUCT_FAR_POOL // 2]
+    far_small += [a for a in _extra_pieces(far_pool, base, set()) if a not in far_small][: STRUCT_FAR_POOL - len(far_small)]
+    found: Dict[str, List[Tuple[float, List[Dict[str, Any]], List[Dict[str, Any]]]]] = {}
+    for n_extra, far_sizes in ((1, (1, 2, 3)), (2, (1, 2))):
+        for extra in combinations(extras, n_extra):
+            near = [anchor, *extra]
+            near_total = _eff(near)
+            if sum(1 for a in near if a.get("type") == "pick" and int(a.get("round") or 9) >= 4) >= 2:
+                continue
+            for n_far in far_sizes:
+                pool = far_small if n_extra + n_far >= 4 else far_pool
+                for far in combinations(pool, n_far):
+                    ratio = _eff(far) / max(1.0, near_total)
+                    if ratio < lo or ratio > hi:
+                        continue
+                    if not any(a.get("type") == "player" for a in far) and not any(a.get("type") == "player" for a in near):
+                        continue
+                    top = max(a["value"] for a in far)
+                    # Paying extra has to land someone clearly better than the anchor.
+                    if n_far == 1 and top < 1.12 * base:
+                        continue
+                    if top < 0.55 * base or not _package_ok(far, base) or _wash(near, far):
+                        continue
+                    if not fits(near, list(far)):
+                        continue
+                    key = -abs(1.0 - ratio) + rng.uniform(0.0, 0.08)
+                    if _fills_need(far, need_groups or set()):
+                        key += 0.05
+                    found.setdefault(_shape(near, far), []).append((key, near, list(far)))
+    out: List[Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]] = []
+    for rows in found.values():
+        rows.sort(key=lambda t: t[0], reverse=True)
+        used: set = set()
+        taken = 0
+        for _key, near, far in rows:
+            ids = {a["id"] for a in near[1:]} | {a["id"] for a in far}
+            if ids & used:
+                continue
+            used |= ids
+            out.append((near, far))
+            taken += 1
+            if taken >= keep:
+                break
+    return out
+
+
 DESPERATE_CHANCE = 0.035  # per asset, per 3-day window (a true "can't refuse" deal is rare)
 DESPERATE_GLOBAL_GAP_DAYS = 12  # at most one new desperate deal in the finder every ~2 weeks
 DESPERATE_TTL_DAYS = 3
@@ -1488,7 +1706,7 @@ def _desperate_offer(
         return None
     if not force:
         last = int(getattr(session, "_last_desperate_finder_day", -999) or -999)
-        if cursor - last < DESPERATE_GLOBAL_GAP_DAYS and last != cursor:
+        if 0 <= cursor - last < DESPERATE_GLOBAL_GAP_DAYS and last != cursor:
             return None
 
     qualifying: List[Tuple[float, str, Any, Dict[str, Any], Dict[str, Any]]] = []
@@ -1584,8 +1802,13 @@ def find_trade_offers(
     desperate_only: bool = False,
     desperate_ttl: int = DESPERATE_TTL_DAYS,
     lowball: bool = False,
+    structures: bool = False,
 ) -> Dict[str, Any]:
     """Return accepted offers built around one asset. See module docstring.
+
+    ``structures``: also build deals where the asset moves together with a second piece
+    (2-for-1, 2-for-2, 3-for-1...) and balance the list by deal shape. Off by default:
+    auctions and inbound calls are about one asset and must not pull others in.
 
     ``desperate_only``: skip the normal canvass and only try to build a desperate
     overpay (sell) / fire-sale discount (buy) — used by inbound CPU calls.
@@ -1596,6 +1819,10 @@ def find_trade_offers(
     league = ctx["league"]
     _RETENTION_LEAGUE["league"] = league
     _SLOT_CACHE.clear()
+    from services.gm_powers import owner_trade_room
+
+    _OWNER["pay"] = {}
+    _OWNER["room"] = owner_trade_room(session)
     team_by_id = ctx["team_by_id"] or {}
     user_tid = str(ctx["user_team_id"])
     user_team = team_by_id.get(user_tid)
@@ -1634,7 +1861,11 @@ def find_trade_offers(
         if not found:
             raise ValueError("Player not found in that organization")
         anchor_player = found[0]
-        if mode == "sell" and _clause_blocked(anchor_player):
+        _note_pay(anchor_player, ctx)
+        if mode == "sell" and _clause_blocked(anchor_player) and _clause_consent_allows(anchor_player, source_tid, None, ctx):
+            # He waived: shop him only to the clubs his waiver covers.
+            partners = [(tid, t) for tid, t in partners if _clause_consent_allows(anchor_player, source_tid, t, ctx)]
+        elif mode == "sell" and _clause_blocked(anchor_player):
             return {
                 "mode": mode,
                 "anchor": {"type": "player", "id": asset_id, "team": source_tid, **_player_label(anchor_player)},
@@ -1697,7 +1928,10 @@ def find_trade_offers(
             and anchor_label.get("level") == "NHL"
             and _user_can_retain(user_team, anchor_player, ctx)
         )
-        scored: List[Tuple[float, str, Any, float, List[List[Dict[str, Any]]], float]] = []
+        scored: List[Tuple[float, str, Any, float, List[Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]], float]] = []
+        structures = bool(structures) and not lowball
+        protected = (_untouchable_ids(user_team) | _top_prospect_ids(user_team)) if structures else set()
+        own_items: Optional[List[Dict[str, Any]]] = None
         for tid, partner in partners:
             tid = str(tid)
             offered = anchor_value(partner)
@@ -1754,7 +1988,8 @@ def find_trade_offers(
                 margin = 0.66
                 floor_ratio = 0.50
             piece_cap = margin if (eager or lowball) else SELL_MARGIN
-            pool = _pool(partner, tid, user_team, league, ctx, exclude=exclude, max_value=offered * piece_cap)
+            partner_items = _pool_items(partner, tid, user_team, league, ctx, exclude=exclude)
+            pool = _cut_pool(partner_items, offered * piece_cap)
 
             def fits(combo, ur=user_room, pr=partner_room, ub=user_budget, pb=partner_budget, pf=partner_flex):
                 if not _roster_fits(ur, pr, [anchor_base], combo, user_flex, pf):
@@ -1773,11 +2008,31 @@ def find_trade_offers(
                 offered, pool, fits, anchor_type=asset_type, order=order, rng=rng,
                 margin=margin, floor_ratio=floor_ratio, need_groups=user_needs,
             )
-            if not cands:
+            anchor_row = {**anchor_base, "value": round(offered, 2)}
+            deals = [([anchor_row], c) for c in cands]
+            if structures:
+                if own_items is None:
+                    own_items = _pool_items(user_team, user_tid, partner, league, ctx, exclude=exclude)
+                extras = _revalue(
+                    _extra_pieces(own_items, offered, protected), user_team, user_tid, partner, league, ctx,
+                )
+
+                def struct_fits(near, far, pr=partner_room, pb=partner_budget, pf=partner_flex):
+                    if not _roster_fits(user_room, pr, near, far, user_flex, pf):
+                        return False
+                    if _plan_cap(user_budget, pb, near, far, retain_on=anchor_base, retain_allowed=can_retain) is not None:
+                        return True
+                    return _buyer_retention_pct(user_budget, pb, near, far) is not None
+
+                deals += _structured_candidates(
+                    anchor_row, extras, _cut_pool(partner_items, offered * 1.7), struct_fits,
+                    lo=SELL_VALUE_FLOOR, hi=margin, rng=rng, need_groups=user_needs,
+                )
+            if not deals:
                 continue
-            best_total = max(_eff(c) for c in cands)
+            best_total = max(_eff(far) / max(1.0, _eff(near)) for near, far in deals)
             # Jitter so the same handful of clubs don't own every search.
-            scored.append((best_total / max(1.0, offered) + rng.uniform(0.0, 0.12), tid, partner, offered, cands, partner_budget))
+            scored.append((best_total + rng.uniform(0.0, 0.12), tid, partner, offered, deals, partner_budget))
         scored.sort(key=lambda s: s[0], reverse=True)
         sell_scored = bool(scored)
         sell_can_retain = can_retain
@@ -1786,21 +2041,47 @@ def find_trade_offers(
         # A single targeted club (or a thin market) may show two different shapes.
         per_partner_cap = 3 if len(scored) <= 1 else (2 if len(scored) < limit else 1)
         per_partner_tries = PER_PARTNER_TRIES + 2 * (per_partner_cap - 1)
-        for _ratio, tid, partner, offered, cands, partner_budget in scored:
-            if evals >= MAX_EVALS or len(offers) >= limit:
+        # With ``structures`` the first pass holds every deal shape to about a quarter of the
+        # list; clubs that had nothing else to offer get a second look without the limit.
+        shape_counts: Dict[str, int] = {}
+        shape_cap = max(1, -(-int(limit) // 4)) if structures else None
+        eval_cap = STRUCT_MAX_EVALS if structures else MAX_EVALS
+        # You asked to move one asset: at most half the list may ask you to add another.
+        add_cap = max(1, int(limit) // 2)
+        add_count = 0
+        queue = [(row, shape_cap) for row in scored]
+        if structures:
+            queue += [(row, None) for row in scored]
+        partner_done: Dict[str, int] = {}
+        tried_deals: set = set()
+        for (_ratio, tid, partner, offered, deals, partner_budget), cap_now in queue:
+            if evals >= eval_cap or len(offers) >= limit:
                 break
-            accepted_for_partner = 0
+            accepted_for_partner = partner_done.get(tid, 0)
             partner_archs: set = set()
             tries = 0
-            for cand in cands:
-                if evals >= MAX_EVALS or len(offers) >= limit or accepted_for_partner >= per_partner_cap or tries >= per_partner_tries:
+            if structures:
+                # Least-used shape first; ties fall at random.
+                deals = sorted(deals, key=lambda d: (shape_counts.get(_shape(*d), 0), rng.random()))
+            for near_side, cand in deals:
+                if evals >= eval_cap or len(offers) >= limit or accepted_for_partner >= per_partner_cap or tries >= per_partner_tries:
                     break
-                if _archetype(cand) in partner_archs:
+                shape = _shape(near_side, cand)
+                arch = shape if structures else _archetype(cand)
+                if arch in partner_archs:
                     continue
-                pct = _plan_cap(user_budget, partner_budget, [anchor_base], cand,
+                if len(near_side) > 1 and add_count >= add_cap:
+                    continue
+                if cap_now is not None and shape_counts.get(shape, 0) >= cap_now:
+                    continue
+                deal_key = (tid, tuple(a["id"] for a in near_side), tuple(a["id"] for a in cand))
+                if deal_key in tried_deals:
+                    continue
+                tried_deals.add(deal_key)
+                pct = _plan_cap(user_budget, partner_budget, near_side, cand,
                                 retain_on=anchor_base, retain_allowed=can_retain) or 0
-                buyer_ret = None if pct else _buyer_retention_pct(user_budget, partner_budget, [anchor_base], cand)
-                give = [{**anchor_base, "value": round(offered, 2), "retained": pct}]
+                buyer_ret = None if pct else _buyer_retention_pct(user_budget, partner_budget, near_side, cand)
+                give = [{**anchor_base, "value": round(offered, 2), "retained": pct}] + list(near_side[1:])
                 if buyer_ret:
                     bid, bpct = buyer_ret
                     cand = [{**a, "retained": bpct} if str(a.get("id")) == bid else a for a in cand]
@@ -1809,7 +2090,9 @@ def find_trade_offers(
                 result = _evaluate(user_tid, tid, give, cand, ctx)
                 row = _offer_row(partner, tid, give, cand, result)
                 row["send_downs"] = _send_down_names(user_team, user_room, give, cand)
-                row["archetype"] = ARCHETYPE_LABELS.get(_archetype(cand), "Package")
+                row["archetype"] = (
+                    _struct_label(give, cand) if len(give) > 1 else ARCHETYPE_LABELS.get(_archetype(cand), "Package")
+                )
                 need_hit = _fills_need(cand, user_needs)
                 if need_hit:
                     row["fills_need"] = need_hit
@@ -1825,7 +2108,10 @@ def find_trade_offers(
                         row["archetype"] = str(row.get("archetype") or "Package") + " · lowball"
                     offers.append(row)
                     accepted_for_partner += 1
-                    partner_archs.add(_archetype(cand))
+                    partner_archs.add(arch)
+                    add_count += 1 if len(near_side) > 1 else 0
+                    partner_done[tid] = accepted_for_partner
+                    shape_counts[shape] = shape_counts.get(shape, 0) + 1
                 else:
                     near.append({**row, "reasons": _clean_reasons(result, team_by_id), "_illegal": bool(result.get("_illegal"))})
     else:
@@ -1948,6 +2234,43 @@ def find_trade_offers(
                         row["archetype"] = str(row.get("archetype") or "Package") + " · lowball"
                     offers.append(row)
                     arch_seen[_archetype(cand)] = arch_seen.get(_archetype(cand), 0) + 1
+                else:
+                    near.append({**row, "reasons": _clean_reasons(result, team_by_id), "_illegal": bool(result.get("_illegal"))})
+
+        if structures and not lowball and price > 0:
+            # Same target, but he comes with something: you send more and get a piece back.
+            partner_items = _pool_items(partner, partner_tid, user_team, league, ctx, exclude=exclude)
+            extras = _extra_pieces(partner_items, price, _untouchable_ids(partner) | _top_prospect_ids(partner))
+
+            def get_fits(near, far):
+                return (
+                    _roster_fits(user_room, partner_room, far, near, user_flex, partner_flex)
+                    and _plan_cap(user_budget, partner_budget, far, near) is not None
+                )
+
+            deals = _structured_candidates(
+                {**anchor_base, "value": round(price, 2), "retained": 0}, extras,
+                _cut_pool(_pool_items(user_team, user_tid, partner, league, ctx, exclude=exclude), price * 1.7),
+                get_fits, lo=BUY_PREMIUM, hi=1.12, rng=rng, keep=3,
+            )
+            rng.shuffle(deals)
+            shape_counts: Dict[str, int] = {}
+            struct_evals = 0
+            while deals and struct_evals < 15 and evals < MAX_EVALS and len(offers) < max(buy_cap, 5):
+                deals.sort(key=lambda d: shape_counts.get(_shape(d[1], d[0]), 0))
+                get, give = deals.pop(0)
+                shape = _shape(give, get)
+                if shape_counts.get(shape, 0) >= 2:
+                    break  # least-used shape is already full, so all of them are
+                evals += 1
+                struct_evals += 1
+                result = _evaluate(user_tid, partner_tid, give, get, ctx)
+                row = _offer_row(partner, partner_tid, give, get, result)
+                row["send_downs"] = _send_down_names(user_team, user_room, give, get)
+                row["archetype"] = _struct_label(give, get)
+                if result.get("accepted"):
+                    offers.append(row)
+                    shape_counts[shape] = shape_counts.get(shape, 0) + 1
                 else:
                     near.append({**row, "reasons": _clean_reasons(result, team_by_id), "_illegal": bool(result.get("_illegal"))})
 

@@ -5,6 +5,7 @@ Shared by the FastAPI-side client (services/live_tts.py) and the worker
 speed is part of the clip cache key).
 
   speed_for(profile, hint, speaker)  -> float     profile/hint -> engine speed
+  tone_for(profile, hint, speaker)   -> float     -1 low and mellow .. 0 plain talk .. +1 screaming
   priority_for(profile, hint, text, lang, speaker) -> int   queue priority
   clean_text(text)                    -> str       TTS-safe text
   plan_segments(text, lang, profile, hint, speaker) -> [Segment]
@@ -61,18 +62,41 @@ def _hint(hint: Any) -> Tuple[float, str, int]:
 
 def speed_for(profile: Any, hint: Any = None, speaker: str = "pbp") -> float:
     """Engine speed for a line. Rounded to 0.01 so the cache key is stable."""
-    p = norm_profile(profile)
-    base, lo, hi = PROFILE_SPEED[p]
     energy, pace, _ = _hint(hint)
-    s = base + (energy - 0.5) * 0.10          # +-0.05 from energy
+    s = TONE_SPEED[tone_name(profile, hint)] + (energy - 0.5) * 0.06
     if pace == "fast":
-        s += 0.03
+        s += 0.02
     elif pace == "slow":
-        s -= 0.04
-    s = min(hi, max(lo, s))                   # stay inside the profile's band
+        s -= 0.03
     if speaker == "color":                    # the analyst talks a touch slower
         s -= 0.03
-    return round(min(1.30, max(0.88, s)), 2)
+    elif speaker == "pa":
+        s = 0.88
+    return round(min(1.22, max(0.86, s)), 2)
+
+
+#: Named deliveries -> how far up (excited, high) or down (low, mellow) the voice goes. Same man, different mood.
+TONES: Dict[str, float] = {"scream": 0.74, "excited": 0.50, "urgent": 0.30, "bright": 0.14, "talk": 0.0, "warm": -0.24, "low": -0.46, "grave": -0.62}
+TONE_SPEED: Dict[str, float] = {"scream": 1.0, "excited": 1.08, "urgent": 1.09, "bright": 1.04, "talk": 1.0, "warm": 0.93, "low": 0.91, "grave": 0.88}
+_PROFILE_TONE = {"hype": "excited", "build": "urgent", "calm": "talk", "somber": "low"}
+VERSION = "t3"
+
+
+def tone_name(profile: Any, hint: Any = None) -> str:
+    n = str(hint.get("tone") or "").lower() if isinstance(hint, dict) else ""
+    return n if n in TONES else _PROFILE_TONE[norm_profile(profile)]
+
+
+def tone_for(profile: Any, hint: Any = None, speaker: str = "pbp") -> float:
+    """-1 .. +1. Rounded, so the cache key is stable."""
+    energy, _, _ = _hint(hint)
+    usual = {"hype": 0.95, "build": 0.72, "calm": 0.42, "somber": 0.30}[norm_profile(profile)]
+    t = TONES[tone_name(profile, hint)] + 0.45 * (energy - usual)
+    if speaker == "color":                    # the analyst never goes as high as the man calling the play
+        t = min(0.42, t * 0.8 - 0.04)
+    elif speaker == "pa":
+        t = -0.35
+    return round(min(0.85, max(-0.7, t)), 2)
 
 
 def priority_for(profile: Any, hint: Any = None, text: str = "", lang: str = "en",
@@ -167,24 +191,24 @@ class Segment:
     gain_db: float = 0.0   # relative gain applied before loudness normalisation
     pitch_st: float = 0.0  # semitone lift (rendered by resampling; adds brightness)
     pause_after_ms: int = 0
+    tone: float = 0.0      # -1 low and mellow .. +1 screaming (the voice engine's own delivery, not a filter)
 
 
 def _pause_ms(kind: str, profile: str, pace: str, seed: int) -> int:
-    base = {"call": 180, "sentence": 270, "clause": 150}[kind]
+    base = {"call": 110, "sentence": 170, "clause": 90}[kind]
     mul = {"fast": 0.80, "normal": 1.0, "slow": 1.25}[pace]
     mul *= {"hype": 0.85, "build": 0.95, "calm": 1.0, "somber": 1.25}[profile]
     jitter = 1.0 + (((seed % 21) - 10) / 100.0)            # deterministic +-10 %
-    return int(min(350, max(120, base * mul * jitter)))
+    return int(min(260, max(60, base * mul * jitter)))
 
 
 def plan_segments(text: str, lang: str = "en", profile: Any = "calm", hint: Any = None,
                   speaker: str = "pbp", speed: Optional[float] = None) -> List[Segment]:
-    """Split a line into synthesis segments with pauses, speed and gain.
+    """Split a line into synthesis segments with tone, speed and gain.
 
-    Sentences are synthesised separately (natural 120-350 ms gaps between them);
-    commas inside a sentence are left to the model, except in long sentences
-    (> 16 words) which are split at , ; : as well. A leading goal call is its own
-    segment: faster, louder, slightly brighter.
+    Plain talk is read in one breath: cutting it up is what makes a voice sound choppy. Only an excited line is
+    taken apart, sentence by sentence, because the tone moves: the goal call is screamed and what follows comes
+    back down to earth, and a build-up climbs.
     """
     prof = norm_profile(profile)
     energy, pace, _ = _hint(hint)
@@ -193,29 +217,33 @@ def plan_segments(text: str, lang: str = "en", profile: Any = "calm", hint: Any 
     out: List[Segment] = []
 
     is_call, call, rest = detect_call(text, lang) if speaker == "pbp" else (False, "", text)
+    tone = tone_for(prof, hint, speaker) + ((seed // 21) % 9 - 4) * 0.015      # never twice exactly the same
     if is_call and prof in ("hype", "build"):
-        out.append(Segment(call, "call", speed=round(min(1.35, s0 + 0.08), 2),
-                           gain_db=2.0 + 2.0 * energy, pitch_st=1.0 + 1.0 * energy,
-                           pause_after_ms=_pause_ms("call", prof, pace, seed)))
+        top = max(tone, TONES["scream"])
+        out.append(Segment(call, "call", speed=round(max(0.94, s0 - 0.12), 2), gain_db=2.5 + 1.5 * energy,
+                           pause_after_ms=_pause_ms("call", prof, pace, seed), tone=round(top, 2)))
+        tone = max(tone, 0.52)
     else:
         rest = text
 
     sentences = _split_sentences(rest)
+    if prof in ("calm", "somber") or len(sentences) < 2:
+        joined: List[str] = []                     # one breath, up to what the engine reads in one go
+        for sent in sentences:
+            if joined and len(joined[-1]) + len(sent) < 330:
+                joined[-1] += " " + sent
+            else:
+                joined.append(sent)
+        sentences = joined
     for i, sent in enumerate(sentences):
         if prof == "hype":
-            sp = max(PROFILE_SPEED["build"][0], s0 - 0.02 * i)     # excitement decays
+            tn, sp = tone - 0.13 * i, max(1.0, s0 - 0.015 * i)       # excitement comes down
         elif prof == "build":
-            sp = min(PROFILE_SPEED["build"][2] + 0.03, s0 + 0.015 * i)  # tension rises
+            tn, sp = tone + 0.09 * i, min(1.2, s0 + 0.01 * i)         # tension climbs
         else:
-            sp = s0
-        clauses = [sent]
-        if len(sent.split()) > 16:
-            clauses = [c.strip() for c in re.split(r"(?<=[,;:])\s+", sent) if c.strip()]
-        for j, cl in enumerate(clauses):
-            last_clause = j == len(clauses) - 1
-            kind = "sentence" if last_clause else "clause"
-            out.append(Segment(cl, kind, speed=round(sp, 2),
-                               pause_after_ms=_pause_ms(kind, prof, pace, seed + i * 7 + j)))
+            tn, sp = tone, s0
+        out.append(Segment(sent, "sentence", speed=round(sp, 2), gain_db=round(1.5 * max(0.0, tn), 1),
+                           pause_after_ms=_pause_ms("sentence", prof, pace, seed + i * 7), tone=round(min(0.85, max(-0.7, tn)), 2)))
     if out:
         out[-1].pause_after_ms = 0
     return out
@@ -240,6 +268,62 @@ _EN_CHAR_FALLBACK = [
     ("ý", "ee"), ("ç", "s"),
 ]
 _DIACRITIC_WORD = re.compile(r"\b\w*[öøäæåüčćšśžżřňńľłďťěéèêëáàâíïîóôúůýç]\w*\b", re.IGNORECASE)
+
+
+# Names nobody has spelled out (most generated ones): Finnish and Slavic names follow plain rules, so read them that way
+# instead of as English words. Stress goes on the first syllable (Finnish) or the one before the ending (Slavic).
+_FIN = re.compile(r"^[A-ZÄÖ][a-zäöå]{2,}(?:nen|mäki|maki|järvi|jarvi|niemi|koski|vuori|lahti|ranta)$")
+_SLAV = re.compile(r"^[A-Z][a-z]{2,}(?:ov|ev|yov|enko|sky|skiy|skii|chuk|yuk|ovich|evich)$")
+_NOT_NAMES = {"Husky", "Risky", "Whisky", "Dusky", "Frisky", "Pesky", "Nemesky"}
+_FIN_UNITS = [("aa", "ɑː"), ("ää", "æ"), ("ee", "eɪ"), ("ii", "iː"), ("oo", "oʊ"), ("uu", "uː"), ("yy", "uː"), ("ai", "aɪ"), ("äi", "aɪ"), ("ei", "eɪ"), ("oi", "ɔɪ"),
+              ("au", "aʊ"), ("ou", "oʊ"), ("uo", "wɔː"), ("ie", "iɛ"), ("a", "ɑː"), ("ä", "æ"), ("e", "ɛ"), ("i", "ɪ"), ("o", "ɔː"), ("u", "ʊ"), ("y", "uː"), ("ö", "ɜː"), ("å", "oʊ")]
+_SLAV_UNITS = [("yo", "jɔː"), ("ya", "jɑː"), ("yu", "juː"), ("ye", "jɛ"), ("ay", "aɪ"), ("ai", "aɪ"), ("ey", "eɪ"), ("ei", "eɪ"), ("oy", "ɔɪ"), ("oi", "ɔɪ"),
+               ("a", "ɑː"), ("e", "ɛ"), ("i", "iː"), ("o", "oʊ"), ("u", "uː"), ("y", "ɪ")]
+_CONS = [("shch", "ʃtʃ"), ("zh", "ʒ"), ("kh", "k"), ("ch", "tʃ"), ("sh", "ʃ"), ("ts", "ts"), ("ck", "k"), ("nk", "ŋk"), ("ng", "ŋ"), ("j", "j"), ("g", "ɡ"), ("r", "ɹ"), ("y", "j"), ("x", "ks"), ("c", "k"), ("q", "k")]
+_SLAV_END = [("ovich", "ˈoʊvɪtʃ", 0), ("evich", "ˈɛvɪtʃ", 0), ("enko", "ˈɛŋkoʊ", 0), ("skiy", "ski", 1), ("skii", "ski", 1), ("sky", "ski", 1), ("chuk", "tʃʊk", 1), ("yuk", "jʊk", 1),
+             ("yov", "jˈɔːv", 0), ("ov", "ɑːv", 1), ("ev", "ɛv", 1)]
+
+
+def _units(w: str, table: List[Tuple[str, str]], one: bool) -> List[Tuple[bool, str]]:
+    out, i = [], 0
+    while i < len(w):
+        for a, b in table:
+            if w.startswith(a, i):
+                out.append((True, b))
+                i += len(a)
+                break
+        else:
+            for a, b in _CONS:
+                if w.startswith(a, i):
+                    out.append((False, b))
+                    i += len(a)
+                    break
+            else:
+                if not (one and i and w[i] == w[i - 1]):
+                    out.append((False, w[i]))
+                i += 1
+    return out
+
+
+def guess_ipa(word: str) -> Optional[str]:
+    """Phonemes for a Finnish or Slavic surname that is not in the table, or None."""
+    if word in _NOT_NAMES:
+        return None
+    w = word.lower()
+    if _FIN.match(word):
+        u = _units(w, _FIN_UNITS, True)
+        k = next(i for i, x in enumerate(u) if x[0])
+        return "".join(("ˈ" if i == k else "") + x[1] for i, x in enumerate(u))
+    if _SLAV.match(word):
+        end, say, stress = next(e for e in _SLAV_END if w.endswith(e[0]))
+        u = _units(w[:-len(end)], _SLAV_UNITS, True)
+        vowels = [i for i, x in enumerate(u) if x[0]]
+        k = vowels[-1] if stress and vowels else -1
+        return "".join(("ˈ" if i == k else "") + x[1] for i, x in enumerate(u)) + say
+    return None
+
+
+_WORD = re.compile(r"(?<!\w)([A-ZÄÖÅ][a-zäöå]{4,})('s)?(?!\w)")
 
 
 def _load_pron() -> Dict[str, Any]:
@@ -308,6 +392,17 @@ def apply_pronunciations(text: str, lang: str = "en", allow_ipa: bool = True) ->
             pos = m.end()
         new_parts.append(("text", text[pos:]))
         parts = new_parts
+    if lang == "en" and allow_ipa:
+        more: List[Tuple[str, str]] = []
+        for k, s in parts:
+            pos = 0
+            for m in _WORD.finditer(s) if k == "text" else ():
+                g = guess_ipa(m.group(1))
+                if g:
+                    more += [("text", s[pos:m.start()]), ("ipa", g + ("z" if m.group(2) else ""))]
+                    pos = m.end()
+            more.append((k, s[pos:]))
+        parts = more
     if lang == "en":
         def fb(m: "re.Match[str]") -> str:
             w = m.group(0)

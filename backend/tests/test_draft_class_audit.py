@@ -30,7 +30,7 @@ def _true_pot(row):
 def test_clean_team_strips_league_junk():
     parts = normalize_league_code("EU_J_SK", "Slovakia U20")
     assert "Pro Jr" not in parts["league_display"]
-    assert parts["league_display"] == "Slovak Extraliga"
+    assert parts["league_display"] == "Slovak U20"  # the junior league, not the men's Extraliga
     team = clean_team_name("Lethbridge EU J SK 2", "EU_J_SK", parts["league_display"])
     assert "EU" not in team.upper().split()
     assert team.startswith("Lethbridge")

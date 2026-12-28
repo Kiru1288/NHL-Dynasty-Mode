@@ -215,7 +215,11 @@ def _light_side_rows(
 # League-wide goals/points lift (game scores + finish rate). Does not touch TOI allocation.
 _GM_LEAGUE_SCORING_PACE_MULT = 1.08
 # Goals per team-game (incl. OT/shootout winners) the light sim is anchored to.
-_GM_LEAGUE_TARGET_GPG = 3.32
+_GM_LEAGUE_TARGET_GPG = 3.12
+# Playoff hockey is tighter (fewer power plays, more shot blocking, best goalies in):
+# NHL postseason scoring runs ~7-10% under the regular season. The playoff light path
+# had no such term and ran ~6.8 GPG, above the 6.6 regular season.
+_GM_PLAYOFF_GOAL_PACE = 0.87
 
 
 def _share_from_overall(ovr: float, skill: float) -> float:
@@ -276,7 +280,7 @@ from app.sim_engine.league.game_rules import (  # noqa: E402  (Board of Governor
     rules_for as _board_rules_for,
 )
 # Bulk/light game scores: talent gap should move standings, not single-game dice.
-_GM_STRENGTH_MATCHUP_GOAL_K = 1.05
+_GM_STRENGTH_MATCHUP_GOAL_K = 0.90
 _GM_STRENGTH_GAME_GOAL_SIGMA = 1.26
 _GM_STRENGTH_MATCHUP_SIGMA_DAMP = 0.52
 _GM_STRENGTH_TIEBREAK_SKILL_K = 0.22
@@ -6696,10 +6700,13 @@ def _assign_franchise_team_personality(team: Any, rng: random.Random) -> None:
 #: Daily chance of a CPU minor-league (AHL-for-AHL) swap: ~15-20 a regular season.
 AHL_SWAP_DAILY = 0.10
 #: Physical edge on each side's goal rate per unit of edge (see _gm_physical_edge):
-#: own +2.0%, opponent -1.4%; x1.8 in the playoffs.
-PHYSICAL_EDGE_OWN = 0.020
-PHYSICAL_EDGE_OPP = 0.014
-PHYSICAL_EDGE_PLAYOFF_MULT = 1.8
+#: own +2.8%, opponent -2.0%; x2.3 in the playoffs, when the whistles go away.
+PHYSICAL_EDGE_OWN = 0.028
+PHYSICAL_EDGE_OPP = 0.020
+PHYSICAL_EDGE_PLAYOFF_MULT = 2.3
+#: Finishing swing for one player's size and strength (-1 small and soft, +1 big and hard).
+PHYSICAL_FINISH = 0.03
+PHYSICAL_FINISH_PLAYOFF = 0.13
 AHL_SWAP_DAILY_POST = 0.12
 
 class SimEngine:
@@ -8784,6 +8791,7 @@ class SimEngine:
                 prune_ctx_pct_u24=float(prune_ctx.get("pct_u24", 25.0)),
                 player_roster_age_fn=self._player_roster_age,
             )
+            roster = team.roster              # making room can build a new list: on the old one he would be gone for good
             roster.append(player)
             if hasattr(self.league, "players") and self.league.players is not None and player not in (self.league.players or []):
                 self.league.players.append(player)
@@ -8969,6 +8977,7 @@ class SimEngine:
                 prune_ctx_pct_u24=float(prune_ctx.get("pct_u24", 25.0)),
                 player_roster_age_fn=self._player_roster_age,
             )
+            roster = team.roster              # making room can build a new list: on the old one he would be gone for good
             roster.append(player)
             if hasattr(self.league, "players") and self.league.players is not None:
                 self.league.players.append(player)
@@ -11143,6 +11152,29 @@ class SimEngine:
             return 0.72
         return float(sum(vals) / len(vals))
 
+    # A forward line plays 12-40% of even-strength time, a pair 20-48% (the Edit Lines limits).
+    # Older saves could hold 60/30/8/2; those are pulled back inside the limits here.
+    _FWD_SHARE_LIMITS = (0.12, 0.40)
+    _DEF_SHARE_LIMITS = (0.20, 0.48)
+
+    @staticmethod
+    def _gm_bounded_shares(vals: Sequence[float], lo: float, hi: float) -> Tuple[float, ...]:
+        """Normalise to 1.0 with every share inside [lo, hi] (moves the excess to the others)."""
+        v = [max(0.0, float(x)) for x in vals]
+        tot = sum(v) or 1.0
+        v = [x / tot for x in v]
+        for _ in range(12):
+            v = [min(hi, max(lo, x)) for x in v]
+            diff = 1.0 - sum(v)
+            if abs(diff) < 1e-6:
+                break
+            room = [(hi - x) if diff > 0 else (x - lo) for x in v]
+            rs = sum(room)
+            if rs <= 1e-9:
+                break
+            v = [x + diff * r / rs for x, r in zip(v, room)]
+        return tuple(v)
+
     def _gm_saved_unit_shares(self, team: Any) -> Tuple[Optional[Tuple[float, ...]], Optional[Tuple[float, ...]]]:
         """Normalised Edit Lines ice shares (forwards x4, pairs x3), or None when unset."""
         payload = self._gm_saved_lines_payload(team) or {}
@@ -11164,7 +11196,8 @@ class SimEngine:
             total = sum(vals)
             if total <= 0:
                 return None
-            return tuple(v / total for v in vals)
+            lo, hi = self._FWD_SHARE_LIMITS if n == 4 else self._DEF_SHARE_LIMITS
+            return self._gm_bounded_shares(vals, lo, hi)
 
         return _read(payload.get("forwards"), 4), _read(payload.get("defense"), 3)
 
@@ -11182,8 +11215,11 @@ class SimEngine:
             except Exception:
                 stam.append(0.7)
         stamina = sum(stam) / len(stam) if stam else 0.7
-        # 60% of the minutes on one line (24 points over) costs ~6-9 OVR; stamina softens it.
-        return min(0.25, over * over * 1.6 * (1.35 - 0.6 * stamina))
+        # Linear from the first minute past normal top-unit usage, then steeper: a line at
+        # 40% of the night (7 points over) plays ~3 OVR below its ratings, so stacking two
+        # lines no longer beats rolling four. Stamina softens it. (Was quadratic only:
+        # 40/40/12/8 cost under 1 OVR and was the best way to play.)
+        return min(0.25, (over * 0.40 + over * over * 2.2) * (1.35 - 0.6 * stamina))
 
     def _roster_depth_strength(self, team: Any) -> float:
         """Team quality from all 4 lines + 3 pairs + crease — depth actually decides games."""
@@ -11287,7 +11323,7 @@ class SimEngine:
         f_team_syn = comps["f_syn"]
         d_team_syn = comps["d_syn"]
         f_score = sum(
-            lw[i] * max(0.0, comps["line_ovr"][i] - self._gm_unit_fatigue(lines[i], lw[i], 0.36))
+            lw[i] * max(0.0, comps["line_ovr"][i] - self._gm_unit_fatigue(lines[i], lw[i], 0.33))
             for i in range(4)
         )
         d_score = sum(
@@ -11361,11 +11397,16 @@ class SimEngine:
                 continue
             row = ledger.get(pid) or {}
             pts = int(row.get("g", 0) or 0) + int(row.get("a", 0) or 0)
+            gp = int(row.get("gp", 0) or 0)
             ovr_n = self._gm_ovr_norm(p)
             expected = 0.22 + ovr_n * 0.62
             step_scale = 0.0010 if user_lines else 0.0035
-            cap = 0.05 if user_lines else 0.10
-            step = (float(pts) - expected) * step_scale
+            cap = 0.04 if user_lines else 0.06
+            # Points per game against the per-game expectation. This compared season
+            # points with a per-game number, so every regular "over-produced" by
+            # November and the early scorers kept collecting minutes all year.
+            ppg = float(pts) / gp if gp >= 5 else expected
+            step = (ppg - expected) * step_scale
             prev = float(drift_map.get(pid, 0.0) or 0.0)
             drift_map[pid] = round(max(-cap, min(cap, prev * 0.96 + step)), 4)
             setattr(p, "_gm_toi_drift", drift_map[pid])
@@ -11474,7 +11515,7 @@ class SimEngine:
             return 6.6
         # Around 3.3 a side. One great club can still separate. The whole
         # first-line class cannot all finish on 60 goals.
-        return 6.95
+        return 6.60
 
     def _era_scoring_mu_factor(self) -> float:
         """Dampened era lift so new franchise baseline + era modifiers do not stack into 8+ GPG."""
@@ -11539,9 +11580,12 @@ class SimEngine:
         # Halved (was 0.14 / 0.22 / 0.28, +0.06 young). The game's own Poisson goals and
         # shooting already make seasons swing; on top of that this hidden re-roll moved a
         # mid-tier player's scoring ±28% at one sd, so who had a big year looked random.
-        sd = 0.07 if ovr >= 90.0 else (0.11 if ovr >= 84.0 else 0.14)
+        # Trimmed again (0.07/0.11/0.14 -> 0.05/0.07/0.09): stacked with the hot hand,
+        # carryover and rare big seasons it still let an 87 run at 2 points a game.
+        # Who scores should mostly follow who is better; the game's own bounces add the rest.
+        sd = 0.05 if ovr >= 90.0 else (0.07 if ovr >= 84.0 else 0.09)
         if age <= 24:
-            sd += 0.04
+            sd += 0.02
 
         def _z(key: str) -> float:
             seed = int(hashlib.md5(key.encode("utf-8")).hexdigest()[:12], 16)
@@ -11553,11 +11597,11 @@ class SimEngine:
             row = ledger.get(pid) or ledger.get(str(pid))
             if isinstance(row, dict):
                 gp = int(row.get("gp", 0) or 0)
-        streak = math.exp(_z(f"streak|{pid}|{sy}|{gp // 8}") * 0.10)
+        streak = math.exp(_z(f"streak|{pid}|{sy}|{gp // 8}") * 0.07)
         # Stars already score at the top of the curve; a big upside swing put one
-        # at 166 points. Their ceiling is lower; everyone else can break out.
-        ceiling = 1.20 if ovr >= 90.0 else (1.30 if ovr >= 84.0 else 1.45)
-        return max(0.70, min(ceiling, season * streak))
+        # at 166 points. Their ceiling is lower; everyone else can break out a little.
+        ceiling = 1.12 if ovr >= 90.0 else (1.18 if ovr >= 84.0 else 1.28)
+        return max(0.80, min(ceiling, season * streak))
 
     def _gm_scoring_involvement_mult(self, p: Any) -> float:
         """Star concentration: elite forwards pop; defensive D / depth stay grounded."""
@@ -11571,15 +11615,16 @@ class SimEngine:
             _o99 = 70.0
         tier_mult = 1.0 + 0.48 * (max(0.0, min(1.0, (_o99 - 84.0) / 13.0)) ** 1.6)
         hist = str(getattr(p, "_historic_scoring_season", "") or "").lower()
+        # Big seasons are a nudge on top of talent, not a new player (was 1.24/1.44/1.55).
         if hist == "historic":
-            tier_mult *= 1.24
+            tier_mult *= 1.10
         elif hist == "goat":
-            tier_mult *= 1.44
+            tier_mult *= 1.18
         elif hist == "absurd":
-            tier_mult *= 1.55
+            tier_mult *= 1.26
         surge = str(getattr(p, "_surge_scoring_season", "") or "").lower()
         if surge == "breakout":
-            tier_mult *= 1.14
+            tier_mult *= 1.07
         li = getattr(p, "_gm_game_line_idx", None)
         rank = int(getattr(p, "_gm_game_line_rank", 0) or 0)
         fwd_rank = getattr(p, "_gm_game_fwd_rank", None)
@@ -11798,6 +11843,11 @@ class SimEngine:
         pp_plan = getattr(team, "_user_pp_strategy", None)
         pk_plan = getattr(team, "_user_pk_strategy", None)
         try:
+            if getattr(team, "_franchise_saved_pp", None) is not None:
+                # Five forwards: nobody back who defends for a living.
+                top = self._gm_st_unit(team, "_franchise_saved_pp", "pp1", ["LW", "C", "RW", "LD", "RD"])
+                if len(top) >= 5 and not any(self._gm_is_defense(x) for x in top):
+                    out["sh_against"] *= 1.25
             if isinstance(pp_plan, dict):
                 fits = self._gm_pp_setup_fits(self._gm_st_unit(team, "_franchise_saved_pp", "pp1", ["LW", "C", "RW", "LD", "RD"]))
                 setup = str(pp_plan.get("setup") or "")
@@ -11839,6 +11889,164 @@ class SimEngine:
         home_m = 1.0 + pp_share * (hp["pp"] * ap["pk"] - 1.0) + sh_share * (hp["sh_for"] * ap["sh_against"] - 1.0)
         away_m = 1.0 + pp_share * (ap["pp"] * hp["pk"] - 1.0) + sh_share * (ap["sh_for"] * hp["sh_against"] - 1.0)
         return max(0.9, min(1.1, home_m)), max(0.9, min(1.1, away_m))
+
+    # League-average power-play conversion; a club's PP vs the opponent's PK moves it.
+    _ST_BASE_CONV = 0.205
+    _ST_PP_K = 0.16
+    _ST_PK_K = 0.15
+    _ST_CONV_LO = 0.10
+    _ST_CONV_HI = 0.33
+
+    def _gm_st_healthy_skaters(self, team: Any) -> List[Any]:
+        scratched = set(str(x) for x in (getattr(team, "_user_scratched_ids", None) or []))
+        scratched |= set(str(x) for x in (getattr(team, "_tank_scratched_ids", None) or []))
+        return [
+            x for x in self._gm_skaters(team)
+            if not self._injury_sidelined(x) and _id_str(x, "id") not in scratched
+        ]
+
+    def _gm_st_raw(self, team: Any) -> Tuple[float, float, float]:
+        """(PP units, PK units, best goalie) on the 0..99 rating scale."""
+        sk = self._gm_st_healthy_skaters(team)
+        gl = [g for g in self._gm_goalies(team) if not self._injury_sidelined(g)]
+        key = (
+            tuple(sorted(_id_str(p, "id") for p in sk)),
+            tuple(sorted(_id_str(g, "id") for g in gl)),
+            id(getattr(team, "_franchise_saved_pp", None)),
+            id(getattr(team, "_franchise_saved_pk", None)),
+        )
+        cached = getattr(team, "_gm_st_raw_cache", None)
+        if isinstance(cached, tuple) and cached[0] == key:
+            return cached[1]
+
+        def pp_v(p: Any) -> float:
+            return (
+                0.45 * self._gm_rating_avg(p, OFFENSE_KEYS)
+                + 0.35 * self._gm_rating_avg(p, PASSING_KEYS)
+                + 0.20 * self._gm_rating_avg(p, IQ_KEYS)
+            )
+
+        def pk_v(p: Any) -> float:
+            return (
+                0.55 * self._gm_rating_avg(p, DEFENSE_KEYS)
+                + 0.25 * self._gm_rating_avg(p, SKATING_KEYS)
+                + 0.20 * self._gm_rating_avg(p, IQ_KEYS)
+            )
+
+        def units(attr: str, ids: Tuple[str, str], slots: List[str], val: Any, n_f: int, n_d: int) -> List[List[Any]]:
+            if getattr(team, attr, None) is not None:
+                return [self._gm_st_unit(team, attr, uid, slots) for uid in ids]
+            fw = sorted((x for x in sk if not self._gm_is_defense(x)), key=val, reverse=True)
+            dd = sorted((x for x in sk if self._gm_is_defense(x)), key=val, reverse=True)
+            return [fw[:n_f] + dd[:n_d], fw[n_f:2 * n_f] + dd[n_d:2 * n_d]]
+
+        def unit_avg(us: List[List[Any]], val: Any, w1: float) -> float:
+            vals = [sum(val(p) for p in u) / len(u) for u in us if u]
+            if not vals:
+                return 50.0
+            if len(vals) == 1:
+                return vals[0]
+            return w1 * vals[0] + (1.0 - w1) * vals[1]
+
+        pp_units = units("_franchise_saved_pp", ("pp1", "pp2"), ["LW", "C", "RW", "LD", "RD"], pp_v, 4, 1)
+        pk_units = units("_franchise_saved_pk", ("pk1", "pk2"), ["F1", "F2", "D1", "D2"], pk_v, 2, 2)
+        pp_raw = unit_avg(pp_units, pp_v, 0.64)
+        pk_raw = unit_avg(pk_units, pk_v, 0.60)
+        g_raw = max((self._gm_goalie_skill(g) * 99.0 for g in gl), default=50.0)
+        out = (float(pp_raw), float(pk_raw), float(g_raw))
+        try:
+            setattr(team, "_gm_st_raw_cache", (key, out))
+        except Exception:
+            _swallowed_log.debug("suppressed exception", exc_info=True)
+        return out
+
+    def _gm_st_league_norms(self) -> Tuple[Tuple[float, float], Tuple[float, float], Tuple[float, float]]:
+        """League mean / spread of PP, PK and goalie ratings (refreshed every ~300 games)."""
+        lg = getattr(self, "league", None)
+        st = getattr(self, "_gm_st_norms", None)
+        if isinstance(st, dict) and st.get("lg") == id(lg) and int(st.get("left", 0)) > 0:
+            st["left"] = int(st["left"]) - 1
+            return st["norms"]
+        teams = [t for t in list(getattr(lg, "teams", None) or []) if self._gm_skaters(t)]
+        rows = []
+        for t in teams:
+            try:
+                rows.append(self._gm_st_raw(t))
+            except Exception:
+                _swallowed_log.debug("suppressed exception", exc_info=True)
+
+        def ms(vals: List[float]) -> Tuple[float, float]:
+            if len(vals) < 4:
+                return (vals[0] if vals else 60.0), 3.0
+            m = sum(vals) / len(vals)
+            sd = math.sqrt(sum((v - m) ** 2 for v in vals) / len(vals))
+            return m, max(1.0, sd)
+
+        norms = (ms([r[0] for r in rows]), ms([r[1] for r in rows]), ms([r[2] for r in rows]))
+        self._gm_st_norms = {"lg": id(lg), "left": 300, "norms": norms}
+        return norms
+
+    def _gm_st_conversion(self, att: Any, dfn: Any, dfn_goalie: Any = None) -> float:
+        """Chance one power play by ``att`` against ``dfn``'s penalty kill ends in a goal."""
+        (pp_m, pp_s), (pk_m, pk_s), (g_m, g_s) = self._gm_st_league_norms()
+        pp_raw = self._gm_st_raw(att)[0]
+        _, pk_raw, g_best = self._gm_st_raw(dfn)
+        g_raw = self._gm_goalie_skill(dfn_goalie) * 99.0 if dfn_goalie is not None else g_best
+
+        def z(v: float, m: float, s: float) -> float:
+            return max(-2.5, min(2.5, (v - m) / s))
+
+        z_pp = z(pp_raw, pp_m, pp_s)
+        z_pk = 0.65 * z(pk_raw, pk_m, pk_s) + 0.35 * z(g_raw, g_m, g_s)
+        conv = self._ST_BASE_CONV * math.exp(self._ST_PP_K * z_pp - self._ST_PK_K * z_pk)
+        conv *= self._gm_special_teams_profile(att)["pp"] * self._gm_special_teams_profile(dfn)["pk"]
+        conv *= float(getattr(att, "_staff_pp_mult", 1.0) or 1.0) * float(getattr(dfn, "_staff_pk_mult", 1.0) or 1.0)
+        return max(self._ST_CONV_LO, min(self._ST_CONV_HI, conv))
+
+    def _gm_roll_penalties(self, rng: random.Random, tm: Any, dressed: List[Any]) -> int:
+        """Minor penalties a club takes tonight (each one is an opponent power play)."""
+        if not dressed:
+            return max(0, min(8, int(round(rng.gauss(3.0, 1.05)))))
+        avg_risk = sum(self._gm_penalty_risk_weight(p) for p in dressed) / float(len(dressed))
+        # About 2.8 power plays a night per club, as in the NHL.
+        base = 2.68 + 1.15 * float(avg_risk)
+        tac = getattr(tm, "_tactics", None) or {}
+        style = str(tac.get("forecheck") or tac.get("physicality") or "").lower()
+        if style in ("aggressive", "heavy", "high"):
+            base += 0.35
+        elif style in ("passive", "trap", "low"):
+            base -= 0.25
+        if isinstance(getattr(tm, "tactical_systems", None), dict):
+            try:
+                from app.sim_engine.economy.coaching_ai import team_tactic_profile as _ttp_pen
+
+                base *= float(_ttp_pen(tm).get("pen", 1.0))
+            except Exception:
+                _swallowed_log.debug("suppressed exception", exc_info=True)
+        # Board of Governors penalty-rate rules (more power plays) — light path too.
+        _pen_m = float(self._board_game_rules().get("penalty_mult", 1.0))
+        base *= _pen_m
+        return max(0, min(max(8, int(round(8 * _pen_m))), int(round(rng.gauss(base, 1.05)))))
+
+    def _gm_st_game_plan(
+        self, rng: random.Random, home: Any, away: Any, home_goalie: Any = None, away_goalie: Any = None
+    ) -> Dict[str, float]:
+        """Tonight's penalties and each side's power-play conversion odds."""
+        home_pen = self._gm_roll_penalties(rng, home, self._gm_st_healthy_skaters(home) + list(self._gm_goalies(home))[:2])
+        away_pen = self._gm_roll_penalties(rng, away, self._gm_st_healthy_skaters(away) + list(self._gm_goalies(away))[:2])
+        home_conv = self._gm_st_conversion(home, away, away_goalie)
+        away_conv = self._gm_st_conversion(away, home, home_goalie)
+        avg_ppo = float(getattr(self, "_gm_st_ppo_avg", 2.8) or 2.8)
+        self._gm_st_ppo_avg = 0.995 * avg_ppo + 0.005 * (home_pen + away_pen) / 2.0
+        return {
+            "home_pen": float(home_pen),
+            "away_pen": float(away_pen),
+            "home_conv": float(home_conv),
+            "away_conv": float(away_conv),
+            "home_pp_xg": float(away_pen) * home_conv,
+            "away_pp_xg": float(home_pen) * away_conv,
+            "avg_pp_xg": avg_ppo * self._ST_BASE_CONV,
+        }
 
     def _team_pp_danger(self, team: Any) -> float:
         """0..1 PP threat proxy for special-teams goal share in the stat ledger."""
@@ -11945,9 +12153,9 @@ class SimEngine:
                     if rng.random() < surge_p:
                         setattr(p, "_surge_scoring_season", "breakout")
                         setattr(p, "_surge_scoring_season_year", int(year))
-                if tier == "normal":
-                    continue
-                if tier == "elite" and (ovr < 84.0 or usage < 1.45):
+                # Historic seasons belong to the true elite (90+). An 87 could roll one and,
+                # with a hot start feeding him top-line and PP minutes, post two points a game.
+                if tier not in ("goat", "generational"):
                     continue
                 psych = getattr(p, "psych", None)
                 conf = float(getattr(psych, "confidence_level", 0.5) or 0.5) if psych else 0.5
@@ -12065,6 +12273,11 @@ class SimEngine:
                 continue
             if getattr(p, "_wjc_away_from_nhl", False):
                 continue
+            # Buried / assigned contracts stay on the NHL list for the cap books, but the
+            # player is in the minors: he doesn't dress (a QO'd third goalie sat in every
+            # NHL dress list and pushed the real backup out).
+            if getattr(p, "in_minors", False) or getattr(p, "is_buried", False) or getattr(p, "buried", False):
+                continue
             # Signed after the trade deadline: can't dress in the playoffs. The flag was
             # written on every signing but never read, so a mid-playoff signing played.
             if getattr(self, "_gm_playoff_game_active", False) and getattr(p, "playoff_eligible", True) is False:
@@ -12149,6 +12362,9 @@ class SimEngine:
         return [p for p in self._gm_active_roster(team) if str(self._gm_pos_str(p)).upper() != "G"]
 
     def _gm_goalies(self, team: Any) -> List[Any]:
+        tonight = getattr(team, "_ebug", None)     # both his goalies are hurt: the emergency goalie plays
+        if tonight is not None:
+            return [tonight]
         all_goalies = [p for p in self._gm_active_roster(team) if str(self._gm_pos_str(p)).upper() == "G"]
         healthy = [p for p in all_goalies if not self._injury_sidelined(p)]
         # Hard runtime truth: prefer available goalies; only fall back if none are healthy.
@@ -12404,7 +12620,7 @@ class SimEngine:
         # Hidden upside plays: a young player with room under his hidden ceiling drives
         # play a little better than his overall says. It shows in his analytics first
         # (shot quality, possession, per-60) and becomes counting stats with minutes.
-        edge = getattr(p, "_hidden_edge", 0.0) or 0.0
+        edge = (getattr(p, "_hidden_edge", 0.0) or 0.0) + (getattr(p, "_hurt_edge", 0.0) or 0.0) + (getattr(p, "_family_edge", 0.0) or 0.0)  # playing hurt, playing with a brother
         for key in keys:
             if key is None:
                 continue
@@ -12572,7 +12788,7 @@ class SimEngine:
         shoot = self._gm_rating_avg(p, OFFENSE_KEYS)
         aware = self._gm_rating_avg(p, IQ_KEYS)
         ovr_n = self._gm_ovr_norm(p)
-        usage = self._gm_role_usage_mult(p) * self._gm_readiness_usage_mult(p)
+        usage = self._gm_role_usage_mult(p) * self._gm_readiness_usage_mult(p) * float(getattr(p, "_shadowed", None) or 1.0)
         pt = self._gm_player_type_str(p)
         type_mult = 1.08 if "sniper" in pt or "shooter" in pt else (0.94 if "playmaker" in pt else 1.0)
         pos = self._gm_pos_str(p).upper()
@@ -12639,6 +12855,11 @@ class SimEngine:
                 return 50.0
             return float(self._gm_goalie_ovr_0_100(gl[0]))
 
+        # The first three men on each club's shootout list, nerve included (services/shootout_list.py).
+        so_h, so_a = getattr(home, "_so_edge", None), getattr(away, "_so_edge", None)
+        if so_h and so_a:
+            edge = (float(so_h) - float(so_a)) * 1.1 + (_goalie(home) - _goalie(away)) * 0.006
+            return max(0.25, min(0.75, 0.50 + edge))
         edge = (_shooters(home) - _shooters(away)) * 0.004 + (_goalie(home) - _goalie(away)) * 0.006
         return max(0.35, min(0.65, 0.50 + edge))
 
@@ -12664,7 +12885,7 @@ class SimEngine:
         w = float(cache["bulk_tend"])
         # Overall decides who shoots. A 97 takes more of the line than an 88.
         # Close overalls stay close. Nobody is handed a fixed share of the five.
-        w *= self._gm_talent_share_weight(p)
+        w *= self._gm_talent_share_weight(p) * float(getattr(p, "_shadowed", None) or 1.0)
         if str(strength or "").upper() == "PP" and self._gm_pos_str(p).upper() == "D":
             w *= 1.15
         # GM shooting directive (shoot more / less, pass more / less) from player meetings.
@@ -13110,7 +13331,7 @@ class SimEngine:
             weight *= assist_weight(p)
         except Exception:
             _swallowed_log.debug("suppressed exception", exc_info=True)
-        return weight
+        return weight * float(getattr(p, "_shadowed", None) or 1.0)
 
     def _gm_secondary_assist_weight(self, p: Any, strength: str = "EV") -> float:
         """Who started the sequence — possession and zone exits, equal in value to the primary."""
@@ -13132,7 +13353,7 @@ class SimEngine:
         )
         return max(0.06, combined ** 1.05 * self._gm_franchise_alloc_mult(
             p, "assist_involvement", "passing", "puck_control"
-        ))
+        )) * float(getattr(p, "_shadowed", None) or 1.0)
 
     def _gm_event_involvement_weight(self, p: Any) -> float:
         return self._gm_offensive_skill_composite(p)
@@ -13226,15 +13447,22 @@ class SimEngine:
         return val
 
     def _gm_physical_weight(self, p: Any) -> float:
-        phys = self._gm_rating_avg(p, PHYS_KEYS)
-        strength = self._gm_rating_lookup(p, "strength", "phy_strength", default=phys)
-        agg = self._gm_rating_lookup(p, "aggression", "phy_aggression", default=50.0)
+        """How often a man finishes a check per minute of ice. Wanting to hit matters more than being
+        strong: strength ratings bunch up near the top, so the old blend gave a skilled defender with
+        25 minutes a night (Makar, 244) more hits than any fourth-line banger."""
+        checking = self._gm_rating_lookup(p, "phy_checking", "phy_physicality", default=self._gm_rating_avg(p, PHYS_KEYS))
+        agg = self._gm_rating_lookup(p, "aggression", "phy_aggression", default=60.0)
         pt = self._gm_player_type_str(p)
-        mult = 1.50 if "grinder" in pt or "power" in pt or "enforcer" in pt else 1.0
-        raw = max(0.04, (0.55 * phys + 0.30 * strength + 0.15 * agg) / 99.0)
+        mult = 1.40 if "grinder" in pt or "power" in pt or "enforcer" in pt else 1.0
+        if "defense" in pt:
+            mult *= 0.75  # they play the most and hit the least per minute
+            if "offensive" in pt or "two_way" in pt:
+                mult *= 0.85
+        elif any(k in pt for k in ("playmaker", "sniper", "scoring", "two_way")):
+            mult *= 0.72  # he can hit, but he is there to have the puck (a playmaker led the league with 379)
         # GM "play more physical" directive from player meetings.
         mult *= self._gm_franchise_alloc_mult(p, "physical_play", lo=0.6, hi=1.6)
-        return max(0.02, (raw ** 2) * mult)
+        return max(0.02, math.exp((min(85.0, 0.65 * agg + 0.35 * checking) - 70.0) / 26.0) * mult)
 
     def _gm_penalty_risk_weight(self, p: Any) -> float:
         phys = self._gm_rating_avg(p, PHYS_KEYS)
@@ -13542,6 +13770,39 @@ class SimEngine:
         except Exception:
             _swallowed_log.debug("suppressed exception", exc_info=True)
 
+    def _gm_next_man_up(
+        self, covers: List[Tuple[str, int, int]], lines: List[List[Any]], pairs: List[List[Any]], tank_pressure: int = 0
+    ) -> None:
+        """An extra covering a top-six or top-four hole plays lower down instead.
+
+        The best man from the bottom units moves up and the extra takes his place. Nobody
+        in the club's lineup sits for him, so a kid who holds a spot keeps it or moves up.
+        """
+        moved: Set[int] = set()
+        extras = {id((lines if g == "F" else pairs)[i][k]) for g, i, k in covers}
+        for group, i, k in covers:
+            units, first_low = (lines, 2) if group == "F" else (pairs, 2)
+            if i >= first_low:
+                continue
+            extra = units[i][k]
+            want_c = str(self._gm_pos_str(extra)).upper() == "C"
+            best: Optional[Tuple[float, int, int]] = None
+            for j in range(first_low, len(units)):
+                for m, p in enumerate(units[j]):
+                    if id(p) in moved or id(p) in extras:
+                        continue
+                    if group == "F" and (str(self._gm_pos_str(p)).upper() == "C") != want_c:
+                        continue
+                    v = self._gm_lineup_sort_key(p, tank_pressure)
+                    if best is None or v > best[0]:
+                        best = (v, j, m)
+            if best is None or best[0] <= self._gm_lineup_sort_key(extra, tank_pressure) + 1.0:
+                continue
+            _, j, m = best
+            up = units[j][m]
+            units[i][k], units[j][m] = up, extra
+            moved.add(id(up))
+
     def _gm_try_resolve_saved_lineup(self, team: Any) -> Optional[Dict[str, Any]]:
         """
         Convert session.lines even_strength payload into a deployable lineup.
@@ -13562,6 +13823,9 @@ class SimEngine:
                 return None
             p = self._gm_lookup_roster_player(by_id, spid)
             if p is None or self._injury_sidelined(p):
+                return None
+            # Skater slots only: a goalie saved on a line is treated as an empty slot.
+            if str(self._gm_pos_str(p)).upper() == "G":
                 return None
             return p
 
@@ -13616,6 +13880,7 @@ class SimEngine:
             return None
 
         # Resolve slots in saved order so later lines are not stolen as injury covers.
+        covers: List[Tuple[str, int, int]] = []  # (group, unit, place) filled by an extra
         forward_lines: List[List[Any]] = [[], [], [], []]
         for i, line in enumerate(list(payload.get("forwards") or [])[:4]):
             if not isinstance(line, dict):
@@ -13634,6 +13899,7 @@ class SimEngine:
                 # dress a healthy scratch instead of playing the line a man short.
                 cover = _take_from_scratch_pool(is_d=False)
                 if cover is not None:
+                    covers.append(("F", i, len(trio)))
                     trio.append(cover)
             forward_lines[i] = trio
 
@@ -13653,8 +13919,10 @@ class SimEngine:
                     continue
                 cover = _take_from_scratch_pool(is_d=True)
                 if cover is not None:
+                    covers.append(("D", i, len(duo)))
                     duo.append(cover)
             defense_pairs[i] = duo
+        self._gm_next_man_up(covers, forward_lines, defense_pairs, tank_pressure)
 
         starter_id = backup_id = third_id = ""
         for gline in list(payload.get("goalies") or [])[:1]:
@@ -13663,7 +13931,8 @@ class SimEngine:
             slots = gline.get("slots") or {}
             for key, dest in (("Starter", "starter"), ("Backup", "backup"), ("Third", "third")):
                 pid = str(slots.get(key) or "").strip()
-                if not pid or self._gm_lookup_roster_player(by_id, pid) is None:
+                found_g = self._gm_lookup_roster_player(by_id, pid) if pid else None
+                if found_g is None or str(self._gm_pos_str(found_g)).upper() != "G":
                     continue
                 if dest == "starter":
                     starter_id = pid
@@ -13944,9 +14213,11 @@ class SimEngine:
             exp = max(0.05, min(0.55, 0.08 + 0.032 * (ovr - 68.0) * usage))
         else:
             exp = max(0.05, min(1.35, (0.10 + 0.042 * (ovr - 68.0)) * (0.55 + 0.45 * min(1.0, usage / 1.65))))
-        conf = min(1.0, gp / 25.0)
-        adj = (ppg - exp) * (26.0 if is_d else 16.0) * conf
-        return max(-4.0, min(5.0, adj))
+        # Trust it slowly and cap it: a lucky month moved a player up the lineup, the extra
+        # minutes and PP time kept him scoring, and the luck fed itself all season.
+        conf = min(1.0, gp / 30.0)
+        adj = (ppg - exp) * (16.0 if is_d else 10.0) * conf
+        return max(-3.0, min(3.0, adj))
 
     def _gm_line_order_value(self, p: Any) -> float:
         """Auto-line order: the steep OVR curve, with the hot hand folded in."""
@@ -14031,6 +14302,12 @@ class SimEngine:
             named = list(deployed.get("dressed_fw") or []) + list(deployed.get("dressed_d") or [])
             if any(getattr(p, "_wjc_away_from_nhl", False) for p in named):
                 deployed = None
+            elif len(named) < 18 and tid != user_tid and len(named) < sum(
+                1 for p in self._gm_skaters(team)
+                if not self._injury_sidelined(p) and _id_str(p, "id") not in tank_scratches
+            ):
+                # Saved lines with holes while healthy men sit: a CPU club draws up new ones.
+                deployed = None
         if deployed is not None:
             setattr(team, "_franchise_deployed_lineup", deployed)
             scratch_ids = set(deployed.get("scratch_ids") or [])
@@ -14070,13 +14347,14 @@ class SimEngine:
             dressed_fw = fw[: max(10, min(len(fw), target_f))]
         if len(dressed_d) < 4 and len(defs) > len(dressed_d):
             dressed_d = defs[: max(4, min(len(defs), target_d))]
-        if len(dressed_fw) + len(dressed_d) < 16:
+        if len(dressed_fw) + len(dressed_d) < 18:
+            # A club short up front dresses a seventh defenceman (and the other way round).
             pool = dressed_fw + dressed_d
-            for p in available:
+            for p in sorted(available, key=lambda q: self._gm_lineup_sort_key(q, tank_pressure), reverse=True):
+                if len(pool) >= 18:
+                    break
                 if p not in pool:
                     pool.append(p)
-                if len(pool) >= 16:
-                    break
             dressed_fw = [p for p in pool if str(self._gm_pos_str(p)).upper() != "D"]
             dressed_d = [p for p in pool if str(self._gm_pos_str(p)).upper() == "D"]
         dressed_ids = {str(getattr(p, "id", "")) for p in dressed_fw + dressed_d}
@@ -14429,6 +14707,32 @@ class SimEngine:
             "pk2_share": _plan_share(getattr(team, "_user_pk_strategy", None), "unit2_share", 0.4, 1.0),
         }
 
+    def _gm_stamp_game_toi(self, dressed: Sequence[Any], toi: Dict[str, int]) -> None:
+        """Remember tonight's minutes: the next game's fatigue tick charges each skater for them."""
+        for p in dressed or []:
+            sec = toi.get(_id_str(p, "id")) if toi else None
+            if sec:
+                setattr(p, "_gm_last_toi_sec", int(sec))
+
+    def _gm_skater_fatigue_eff(self, p: Any) -> float:
+        """How much of his finishing a skater keeps: run past normal minutes tonight (his
+        unit's share) and worn down over the season (world fatigue). 1.0 when fresh."""
+        if p is None:
+            return 1.0
+        try:
+            share = float(getattr(p, "_gm_toi_share", 0) or 0)
+        except (TypeError, ValueError):
+            share = 0.0
+        natural = 0.46 if self._gm_is_defense(p) else 0.33
+        eff = 1.0 - 1.4 * max(0.0, share - natural)
+        try:
+            from app.sim_engine.world import fatigue as _wf  # noqa: WPS433
+
+            eff *= _wf.performance_factor(p)
+        except Exception:
+            _swallowed_log.debug("suppressed exception", exc_info=True)
+        return max(0.70, min(1.0, eff))
+
     def _gm_allocate_conserved_toi(
         self, rng: random.Random, dressed_sk: List[Any], team: Any = None
     ) -> Dict[str, int]:
@@ -14602,6 +14906,8 @@ class SimEngine:
         fwd_units = list(payload.get("forwards") or [])
         def_units = list(payload.get("defense") or [])
 
+        saved_fw, saved_d = self._gm_saved_unit_shares(team)
+
         def _share(raw: Any, default: float) -> float:
             try:
                 value = float(raw)
@@ -14609,13 +14915,13 @@ class SimEngine:
                 return float(default)
             if value > 1.5:
                 value = value / 100.0
-            return float(max(0.08, min(0.60, value)))
+            return float(max(0.12, min(0.48, value)))
 
         for i, ln in enumerate(lines):
             unit = fwd_units[i] if i < len(fwd_units) and isinstance(fwd_units[i], dict) else {}
             if not any(key in unit for key in ("toi_share", "zone", "usage")):
                 continue
-            share = _share(unit.get("toi_share"), _DEFAULT_FWD_SHARE[i] if i < 4 else 0.15)
+            share = saved_fw[i] if saved_fw and i < 4 else _share(unit.get("toi_share"), _DEFAULT_FWD_SHARE[i] if i < 4 else 0.15)
             zone = str(unit.get("zone") or "")
             usage = str(unit.get("usage") or "")
             gf = _FWD_GF_TILT.get((zone, usage), 1.0)
@@ -14629,7 +14935,7 @@ class SimEngine:
             unit = def_units[i] if i < len(def_units) and isinstance(def_units[i], dict) else {}
             if not any(key in unit for key in ("toi_share", "pair_role")):
                 continue
-            share = _share(unit.get("toi_share"), _DEFAULT_DEF_SHARE[i] if i < 3 else 0.20)
+            share = saved_d[i] if saved_d and i < 3 else _share(unit.get("toi_share"), _DEFAULT_DEF_SHARE[i] if i < 3 else 0.20)
             role = str(unit.get("pair_role") or "neutral")
             if role not in _DEF_GF_TILT:
                 role = "neutral"
@@ -14716,7 +15022,8 @@ class SimEngine:
         )
 
     def _gm_estimate_special_teams_toi_splits(
-        self, total_toi: int, p: Any, units: Optional[Dict[str, Any]]
+        self, total_toi: int, p: Any, units: Optional[Dict[str, Any]],
+        pp_chances: int = 3, pk_chances: int = 3,
     ) -> Tuple[int, int, int]:
         """Estimate EV/PP/PK TOI from line + special-teams deployment."""
         total = max(0, int(total_toi or 0))
@@ -14745,6 +15052,8 @@ class SimEngine:
             pk_share = 0.12 if pid in {_id_str(x, "id") for x in list(units.get("pk1") or [])} else 0.08
         pp = min(int(round(total * pp_share)), int(total * 0.30))
         pk = min(int(round(total * pk_share)), int(total * 0.24))
+        pp = min(round(pp * pp_chances / 3), pp_chances * 120)
+        pk = min(round(pk * pk_chances / 3), pk_chances * 120)
         if pp + pk > total:
             scale = float(total) / float(max(1, pp + pk))
             pp = int(pp * scale)
@@ -14789,6 +15098,13 @@ class SimEngine:
         base += rng.uniform(-7.0, 7.0)
         return int(round(max(42.0, min(86.0, base))))
 
+    def _team_draw_skill(self, team: Any) -> float:
+        """How good a club's four regular centres are in the faceoff circle, 0..1."""
+        cs = sorted((float((getattr(p, "ratings", None) or {}).get("def_faceoffs") or 0.0)
+                     for p in list(getattr(team, "roster", None) or [])
+                     if self._gm_pos_str(p).upper() == "C" and not getattr(p, "in_minors", False)), reverse=True)[:4]
+        return sum(cs) / len(cs) / 99.0 if cs else 0.7
+
     def _gm_regulation_attempt_split(
         self,
         rng: random.Random,
@@ -14826,10 +15142,13 @@ class SimEngine:
             # via _team_defense_suppression on shot quality.
             + (home_def - away_def) * 0.28
             + (float(home_star) - float(away_star)) * 0.62
-            + 0.050
+            # Home ice, scaled by the Board / Franchise Command home-ice rule.
+            + 0.050 * max(0.0, float(self._board_game_rules().get("home_ice_mult", 1.0)))
         )
         edge *= float(home_strength_scale) / max(0.85, float(away_strength_scale))
         edge += (float(chem_h) - float(chem_a)) * 0.12
+        # Winning draws is starting with the puck: a club ten points better at the dot takes about half a per cent more shots.
+        edge += (self._team_draw_skill(home) - self._team_draw_skill(away)) * 0.06
 
         # Talent sets the season-long tilt; it saturates so the best club lands
         # near 57-58% CF, not pinned at the clamp every night.
@@ -14837,6 +15156,13 @@ class SimEngine:
         # One night: form (legs, puck luck, a bad change) swings the share hard.
         # tilt: z-score for "one side took this game over". 2σ ≈ 67/33, 3σ ≈ 75/25.
         night = float(tilt) * 0.068 + (float(form_h) - float(form_a)) * 0.026 + rng.gauss(0.0, 0.02)
+        # Franchise Command "Upset Factor" (the fast sim already reads it).
+        try:
+            from app.sim_engine.tuning.command_knobs import knob as _cmd_knob
+
+            night *= max(0.0, min(4.0, float(_cmd_knob("chaos", 1.0))))
+        except Exception:
+            _swallowed_log.debug("suppressed exception", exc_info=True)
         home_share = 0.50 + talent_share + night
         # A single game can be a 30/70 rout; seasons stay sane through the talent cap.
         home_share = max(0.20, min(0.80, home_share))
@@ -15001,6 +15327,46 @@ class SimEngine:
             setattr(pl, "_gm_shift_pair_idx", pi)
         return lines[li] + pairs[pi]
 
+    # -- score effects: one set of rules for the event engine (live games, box scores) and the quick sim
+    @staticmethod
+    def _gm_score_push(diff: int, t: float) -> float:
+        """How hard the score tilts play toward the home team (log-odds; negative = the visitors push).
+
+        NHL teams that are even at 5v5 take about 55 % of the attempts while trailing. The tilt grows in the
+        third period of a close game and fades once a game is out of reach."""
+        d = int(diff)
+        if d == 0:
+            return 0.0
+        base = {1: 0.23, 2: 0.31, 3: 0.27}.get(abs(d), 0.19)
+        if t >= 2400.0:
+            base *= 1.25
+        if t >= 3300.0 and abs(d) <= 2:
+            base *= 1.30
+        return base if d < 0 else -base
+
+    def _gm_attempt_share(self, home_share: float, diff: int, t: float) -> float:
+        push = self._gm_score_push(diff, t)
+        if not push:
+            return home_share
+        p = max(0.02, min(0.98, float(home_share)))
+        return 1.0 / (1.0 + math.exp(-(math.log(p / (1.0 - p)) + push)))
+
+    @staticmethod
+    def _gm_attempt_spacing(diff: int, t: float) -> float:
+        """Multiplier on the time between even-strength attempts. Neutral here; live tactics adjust it."""
+        return 1.0
+
+    @staticmethod
+    def _gm_score_quality(diff_for: int, t: float) -> float:
+        """The trailing side throws more at the net from worse spots; the leader gets the odd-man rushes back."""
+        if diff_for == 0:
+            return 1.0
+        return 0.965 if diff_for < 0 else 1.045
+
+    def _gm_net_empty(self, side: str) -> bool:
+        """True while `side` has its goalie pulled (only live games pull goalies in this engine)."""
+        return False
+
     def _gm_goalie_role_weight(self, g: Any) -> float:
         role = str(
             getattr(g, "goalie_role", None)
@@ -15008,6 +15374,8 @@ class SimEngine:
             or getattr(getattr(g, "identity", None), "goalie_role", None)
             or ""
         ).lower()
+        if role in ("elite", "franchise", "star", "1a"):
+            return 2.5
         if role in ("starter", "starting", "start"):
             return 2.35
         if role in ("backup", "secondary"):
@@ -15015,6 +15383,32 @@ class SimEngine:
         if role in ("third", "emergency", "ahl"):
             return 0.35
         return 1.0
+
+    def _gm_goalie_depth_score(self, g: Any) -> float:
+        """Who is the No. 1: overall first, the stored role label only nudges it.
+
+        The role label is a stale tag (set at import / signing). Ranking on it first made
+        an 'elite' 94 the backup behind a 'starter' 79 for a whole season."""
+        w = float(self._gm_goalie_role_weight(g))
+        bonus = 2.0 if w >= 1.8 else (-1.5 if w < 0.8 and w > 0.5 else (-4.0 if w <= 0.5 else 0.0))
+        return float(self._gm_goalie_ovr_0_100(g)) + bonus
+
+    def _gm_saved_goalie_order(self, team: Any) -> List[str]:
+        """Starter / Backup / Third ids from the deployed lineup, else the saved sheet.
+
+        Starters are picked before the dressed lineup is built, so the deployed lineup
+        is not there yet; the user's Edit Lines starter was being ignored."""
+        deployed = getattr(team, "_franchise_deployed_lineup", None) if team is not None else None
+        if isinstance(deployed, dict) and deployed.get("ok"):
+            return [str(deployed.get(k) or "") for k in ("starter_id", "backup_id", "third_id")]
+        payload = self._gm_saved_lines_payload(team) if team is not None else None
+        out: List[str] = []
+        if isinstance(payload, dict):
+            for gline in list(payload.get("goalies") or [])[:1]:
+                if isinstance(gline, dict):
+                    slots = gline.get("slots") or {}
+                    out = [str(slots.get(k) or "").strip() for k in ("Starter", "Backup", "Third")]
+        return out
 
     def _gm_goalie_ovr_0_100(self, g: Any) -> float:
         try:
@@ -15053,7 +15447,7 @@ class SimEngine:
         """
         if not goalies:
             return "NORMAL_STARTER"
-        ranked = sorted(goalies, key=lambda g: (self._gm_goalie_role_weight(g), self._gm_goalie_ovr_0_100(g)), reverse=True)
+        ranked = sorted(goalies, key=self._gm_goalie_depth_score, reverse=True)
         top = ranked[0]
         second = ranked[1] if len(ranked) > 1 else None
         top_ovr = self._gm_goalie_ovr_0_100(top)
@@ -15074,18 +15468,25 @@ class SimEngine:
     def _gm_determine_preferred_goalie(self, goalies: List[Any], team: Any = None) -> Any:
         if not goalies:
             return None
-        deployed = getattr(team, "_franchise_deployed_lineup", None) if team is not None else None
-        if isinstance(deployed, dict) and deployed.get("ok"):
-            by_id = {_id_str(g, "id"): g for g in goalies if _id_str(g, "id")}
-            for key in ("starter_id", "backup_id", "third_id"):
-                pid = str(deployed.get(key) or "")
+        order = self._gm_saved_goalie_order(team) if team is not None else []
+        if order:
+            by_id: Dict[str, Any] = {}
+            for g in goalies:
+                gid = _id_str(g, "id")
+                if not gid:
+                    continue
+                by_id[gid] = g
+                if gid.startswith("NHL_"):
+                    by_id.setdefault(gid[4:], g)
+                elif gid.isdigit():
+                    by_id.setdefault(f"NHL_{gid}", g)
+            for pid in order:
                 if pid and pid in by_id:
                     return by_id[pid]
         return max(
             goalies,
             key=lambda g: (
-                self._gm_goalie_role_weight(g),
-                self._gm_goalie_ovr_0_100(g),
+                self._gm_goalie_depth_score(g),
                 float(self._gm_ovr_bonus(g)),
             ),
         )
@@ -15108,6 +15509,15 @@ class SimEngine:
         consec = int(rec.get("consecutive", 0) or 0)
         recent5 = int(rec.get("starts_last_5", 0) or 0)
         gap = self._gm_goalie_ovr_0_100(preferred) - self._gm_goalie_ovr_0_100(backup)
+
+        # Nobody plays the whole schedule: the busiest starters in the league get about three games in four.
+        _load_plan = getattr(team, "_user_goalie_plan", None)
+        _said = str(_load_plan.get("usage") or "") if isinstance(_load_plan, dict) else ""
+        cap = 0.86 if _said == "workhorse" else {"WORKHORSE": 0.77, "STARTER_HEAVY": 0.74, "NORMAL_STARTER": 0.70}.get(strategy, 1.0)
+        starts = int(rec.get("gp", 0) or 0)
+        played = sum(int((v or {}).get("gp", 0) or 0) for k, v in history.items() if k != "_team" and isinstance(v, dict))
+        if played >= 12 and starts / played > cap:
+            return True
 
         # Hard rest triggers — hierarchy first, lottery never decides the starter.
         if is_b2b:
@@ -15351,6 +15761,24 @@ class SimEngine:
             return 0.5
         return float(self._gm_rating_avg(goalie, GOALIE_KEYS)) / 99.0
 
+    def _gm_goalie_night_mult(self, goalie: Any) -> float:
+        """Goals against per chance next to the league's average starter: about .86 for the best, 1.13 for a bad one."""
+        if goalie is None:
+            return 1.0
+        lg = getattr(self, "league", None)
+        memo = getattr(lg, "_gm_goalie_mean", None) if lg is not None else None
+        n = int((getattr(lg, "_gm_pace_anchor", None) or {}).get("n", 0) or 0) // 200 if lg is not None else 0
+        if not isinstance(memo, tuple) or memo[0] != n:
+            tops = []
+            for tm in list(getattr(lg, "teams", None) or []):
+                rated = sorted((self._gm_goalie_skill(g) for g in self._gm_goalies(tm)), reverse=True)[:2]
+                if rated:
+                    tops.append(rated[0] * 0.65 + rated[-1] * 0.35)
+            memo = (n, sum(tops) / len(tops) if tops else self._gm_goalie_skill(goalie))
+            if lg is not None:
+                lg._gm_goalie_mean = memo
+        return max(0.76, min(1.28, 1.0 - 1.60 * (self._gm_goalie_skill(goalie) - memo[1])))
+
     def _gm_update_goalie_recent_performance(self, team: Any, goalie: Any, saves: int, sa: int) -> None:
         if not goalie or sa <= 0:
             return
@@ -15362,6 +15790,35 @@ class SimEngine:
         sv_pct = saves / float(sa)
         prev = float(rec.get("recent_save_pct", sv_pct) or sv_pct)
         rec["recent_save_pct"] = round(prev * 0.72 + sv_pct * 0.28, 4)
+
+    def _gm_roll_fights(
+        self, rng: random.Random, home: Any, away: Any, home_sk: List[Any], away_sk: List[Any], hid: str, aid: str,
+        ledger: Dict[str, Dict[str, Any]], *, is_playoff: bool = False,
+    ) -> List[Dict[str, Any]]:
+        """Fights tonight: five minutes each on the stat line, no power play. One draw from ``rng`` whatever happens."""
+        from app.sim_engine.gameplay.fights import MAJOR_MIN, roll_fights
+
+        own = random.Random(rng.getrandbits(48))
+        div = getattr(home, "division", None)
+        rows = roll_fights(
+            own,
+            [p for p in home_sk if self._gm_pos_str(p).upper() != "G"],
+            [p for p in away_sk if self._gm_pos_str(p).upper() != "G"],
+            lambda p, key: self._gm_rating_lookup(p, key),
+            rivals=bool(div) and div == getattr(away, "division", None),
+            playoff=bool(is_playoff),
+            mult=float(self._board_game_rules().get("penalty_mult", 1.0)),
+            # Bad blood (services/bad_blood.py): a man who was told to answer for something.
+            planned=next(((h, a) for h in home_sk for a in away_sk
+                          if getattr(h, "_answer_to", None) == _id_str(a, "id") or getattr(a, "_answer_to", None) == _id_str(h, "id")), None),
+        )
+        out = []
+        for f in rows:
+            self._gm_ledger_add(ledger, f["home"], hid, pim=MAJOR_MIN, fights=1)
+            self._gm_ledger_add(ledger, f["away"], aid, pim=MAJOR_MIN, fights=1)
+            out.append({"t": round(f["t"], 1), "home_player_id": _id_str(f["home"], "id"), "away_player_id": _id_str(f["away"], "id"),
+                        "winner": f["winner"]})
+        return out
 
     def _gm_generate_penalties(
         self,
@@ -15388,7 +15845,7 @@ class SimEngine:
         pp_seconds = 0.0
         intervals: List[Tuple[float, float]] = []
         for _ in range(n_events):
-            mins = int(rng.choices([2, 4, 5], weights=[0.78, 0.16, 0.06], k=1)[0])
+            mins = int(rng.choices([2, 4, 5], weights=[0.86, 0.08, 0.06], k=1)[0])
             offender = self._gm_pick_weighted(rng, dressed_sk, self._gm_penalty_risk_weight)
             self._gm_ledger_add(ledger, offender, team_id, pim=mins)
             pim_total += mins
@@ -15397,7 +15854,25 @@ class SimEngine:
             pp_seconds += duration
             start = float(rng.uniform(45.0, max(90.0, 3540.0 - duration)))
             intervals.append((start, duration))
+        self._gm_bench_minor = None
+        caught = self._gm_too_many_men(rng, dressed_sk, team_id)
+        if caught is not None:                                 # a bench minor: the club's two minutes, on nobody's own record
+            self._gm_bench_minor = len(intervals)
+            intervals.append((caught, 120.0))
+            pim_total, ppo, pp_seconds = pim_total + 2, ppo + 1, pp_seconds + 120.0
         return pim_total, ppo, pp_seconds, intervals
+
+    def _gm_too_many_men(self, rng: random.Random, dressed_sk: List[Any], team_id: str) -> Optional[float]:
+        """Second of regulation this club is caught with a sixth skater, or None. About one game in twenty sees one, and
+        old legs that are slow getting off are caught far more often. It draws on its own dice: nothing else in the game moves."""
+        ages = [float(career_player_age(p) or 27) for p in dressed_sk]
+        if not ages:
+            return None
+        old = sum(ages) / len(ages) - 27.0
+        p = 0.035 * max(0.35, min(3.0, math.exp(0.35 * old))) * min(1.5, float(self._board_game_rules().get("penalty_mult", 1.0)))
+        st = rng.getstate()[1]
+        dice = random.Random(f"tmm|{team_id}|{st[0]}|{st[1]}|{st[-1]}")
+        return dice.uniform(240.0, 3420.0) if dice.random() < p else None
 
     def _gm_pick_assists_from_unit(
         self,
@@ -15525,6 +16000,8 @@ class SimEngine:
         away_units = self._gm_build_game_units(away_dressed, away)
         home_toi = self._gm_allocate_conserved_toi(rng, home_dressed, home)
         away_toi = self._gm_allocate_conserved_toi(rng, away_dressed, away)
+        self._gm_stamp_game_toi(home_dressed, home_toi)
+        self._gm_stamp_game_toi(away_dressed, away_toi)
         def _use_starter(given: Any, pool: List[Any], team: Any, b2b: bool) -> Any:
             if given is not None and (not pool or given in pool or _id_str(given, "id") in {_id_str(g, "id") for g in pool}):
                 return given
@@ -15544,6 +16021,9 @@ class SimEngine:
 
         home_pim, away_ppo_from_home, away_pp_sec_from_home, home_penalty_intervals = self._gm_generate_penalties(rng, home_dressed, hid, ledger, intensity=noise_scale)
         away_pim, home_ppo_from_away, home_pp_sec_from_away, away_penalty_intervals = self._gm_generate_penalties(rng, away_dressed, aid, ledger, intensity=noise_scale)
+        fights = self._gm_roll_fights(rng, home, away, home_dressed, away_dressed, hid, aid, ledger, is_playoff=bool(is_playoff))
+        home_pim += 5 * len(fights)
+        away_pim += 5 * len(fights)
         _GM_ATTEMPT_GAME_SECONDS = 18.0
 
         reg_home = reg_away = 0
@@ -15700,7 +16180,10 @@ class SimEngine:
                     intervals[idx] = (start, max(0.0, t - start))
                     return
 
+        _penalty_clock_offset = 0.0
+
         def _manpower_at(t: float) -> Tuple[int, int]:
+            t = float(t) + _penalty_clock_offset
             home_box = _active_penalty_count(home_penalty_intervals, t)
             away_box = _active_penalty_count(away_penalty_intervals, t)
             return max(3, 5 - home_box), max(3, 5 - away_box)
@@ -15745,6 +16228,15 @@ class SimEngine:
             if oc == "GOAL":
                 stats["goals"] += 1.0
 
+        # Keep a game-local clock. Possessions without a shot still use both units.
+        special_seconds = {}
+
+        def _clock_units(pp, pk, duration):
+            for index, group in enumerate((pp, pk)):
+                for skater in group:
+                    key = _id_str(skater, "id")
+                    special_seconds.setdefault(key, [0.0, 0.0])[index] += duration
+
         def _simulate_segment(
             attempts_home: int,
             attempts_away: int,
@@ -15781,7 +16273,8 @@ class SimEngine:
                 if chronological:
                     mp_state = _resolve_manpower_state(game_sec_elapsed)
                     if mp_state == "ev":
-                        side = "home" if rng.random() < home_share else "away"
+                        side = "home" if rng.random() < self._gm_attempt_share(
+                            home_share, reg_home - reg_away, game_sec_elapsed) else "away"
                         strength = "EV"
                     elif mp_state == "home_pp":
                         r = rng.random()
@@ -15829,7 +16322,10 @@ class SimEngine:
                             strength = "EV"
 
                 if chronological and cycle_only:
-                    delay = rng.uniform(8.0, 12.0)
+                    delay = min(rng.uniform(8.0, 12.0), max(0.0, _REGULATION_GAME_SECONDS - game_sec_elapsed))
+                    power, kill = (home_units, away_units) if mp_state == "home_pp" else (away_units, home_units)
+                    _clock_units(self._gm_on_ice_unit(power, "PP", shift_rng, t=game_sec_elapsed)[0],
+                                 self._gm_on_ice_unit(kill, "PK", shift_rng, t=game_sec_elapsed)[0], delay)
                     if _audit_pp and mp_state in ("home_pp", "away_pp"):
                         _pp_own["pp_possession"]["pp_cycles"] += 1
                         _pp_cycles_since_shot += 1
@@ -15943,6 +16439,9 @@ class SimEngine:
                 # The side being caved in only gets the perimeter; the side in control
                 # gets the slot. Quality moves with volume, so xG can be 4.5 vs 0.6.
                 raw_xg *= max(0.45, min(1.75, math.exp(0.15 * _fa - 0.09 * _fd - 0.039)))
+                if chronological and strength == "EV":
+                    raw_xg *= self._gm_score_quality(
+                        (reg_home - reg_away) if side == "home" else (reg_away - reg_home), game_sec_elapsed)
                 # Staff (league_operations.refresh_staff_team_effects): PP coach of the
                 # attackers vs PK coach of the defenders nudge special-teams chances.
                 if strength == "PP":
@@ -16008,6 +16507,10 @@ class SimEngine:
                     elif strength == "SH":
                         on_goal_p = max(0.45, on_goal_p - 0.06)
                     on_goal_p = min(0.92, on_goal_p * chance_on_goal_mult(chance, strength))
+                    _net_empty = self._gm_net_empty("away" if side == "home" else "home")
+                    if _net_empty:
+                        # Most of these are long looks through traffic from the other end of the ice.
+                        on_goal_p *= 0.68
                     if rng.random() < on_goal_p:
                         d0 = away_starter if side == "home" else home_starter
                         if d0 is None and def_gl:
@@ -16021,7 +16524,7 @@ class SimEngine:
                         )
                         prob = min(0.94, float(prob) * _GM_LEAGUE_SCORING_PACE_MULT * float(self._board_game_rules().get("scoring_mult", 1.0)))
                         prob *= float(getattr(def_team, "_staff_goalie_form_mult", 1.0) or 1.0)  # goalie coach
-                        outcome = "GOAL" if rng.random() < prob else "SAVED"
+                        outcome = "GOAL" if (rng.random() < prob or _net_empty) else "SAVED"  # nobody home: on net is in
                     else:
                         outcome = "MISSED"
 
@@ -16189,10 +16692,19 @@ class SimEngine:
                     elif mp_state == "four_four":
                         tick = max(14.0, min(65.0, rng.expovariate(1.0 / max(12.0, ev_mean_delay * 1.4))))
                     else:
-                        tick = max(12.0, min(65.0, rng.expovariate(1.0 / max(12.0, ev_mean_delay))))
+                        _pace = ev_mean_delay * self._gm_attempt_spacing(reg_home - reg_away, game_sec_elapsed)
+                        tick = max(12.0, min(65.0, rng.expovariate(1.0 / max(12.0, _pace))))
                     remaining = _REGULATION_GAME_SECONDS - game_sec_elapsed
                     tick = min(tick, max(0.5, remaining))
                     game_sec_before = float(game_sec_elapsed)
+                    if mp_state in ("home_pp", "away_pp"):
+                        if strength == "PP":
+                            _clock_units(atk_unit, def_unit, tick)
+                        elif strength == "SH":
+                            _clock_units(def_unit, atk_unit, tick)
+                        for units_used in (atk_units, def_units):
+                            if units_used.get("_rot"):
+                                units_used["_rot"]["sp_last"] = game_sec_elapsed + tick
                     game_sec_elapsed += tick
                     if _audit_pp:
                         _last_regulation_tick_audit = {
@@ -16294,6 +16806,7 @@ class SimEngine:
             form_a=_form_a,
             tilt=_tilt,
         )
+        shift_rng = random.Random(f"{hid}|{aid}|{h_attempts}|{a_attempts}")
         ev_active_budget = _REGULATION_GAME_SECONDS * 0.91
         ev_mean_delay = (ev_active_budget / max(1.0, float(h_attempts + a_attempts))) * 1.12
         _simulate_segment(
@@ -16305,6 +16818,7 @@ class SimEngine:
             _pp_own["pp_sec_reaching_post_main"] = float(_pp_own["unconsumed_pp_sec"])
 
         ot_home = ot_away = 0
+        _penalty_clock_offset = float(_REGULATION_GAME_SECONDS)  # overtime follows 60:00 on the penalty clock
         goalie_ot_toi_bonus = 0
         overtime = False
         shootout = False
@@ -16370,8 +16884,11 @@ class SimEngine:
             pid = _id_str(p, "id")
             tid = hid if p in home_dressed else aid
             toi = int(home_toi.get(pid, 0) if p in home_dressed else away_toi.get(pid, 0))
-            units = home_units if p in home_dressed else away_units
-            ev_toi, pp_toi, pk_toi = self._gm_estimate_special_teams_toi_splits(toi, p, units)
+            pp_raw, pk_raw = special_seconds.get(pid, (0, 0))
+            scale = min(1.0, toi / max(1.0, pp_raw + pk_raw))
+            pp_toi = round(pp_raw * scale)
+            pk_toi = min(toi - pp_toi, round(pk_raw * scale))
+            ev_toi = toi - pp_toi - pk_toi
             self._gm_ledger_add(
                 ledger,
                 p,
@@ -16552,6 +17069,7 @@ class SimEngine:
             "away_pp_seconds": float(away_pp_sec_from_home),
             "home_pim": int(home_pim),
             "away_pim": int(away_pim),
+            "fights": fights,
             "scoring_events": scoring_events,
             "home_goalie": hgk,
             "away_goalie": agk,
@@ -16718,6 +17236,25 @@ class SimEngine:
         form = float(self._gm_scoring_form(p, ledger))
         shift = delta + 0.5 * math.log(e) + 0.05 * math.tanh(form)
         return float(math.exp(shift))
+
+    def _gm_frame_finish(self, p: Any) -> float:
+        """Big, strong players finish more of the chances that come through contact.
+
+        A nudge in the regular season. In the playoffs there is less room and more of
+        the goals are scored in traffic, so the same frame is worth four times as much.
+        """
+        cache = self._gm_player_runtime_cache(p)
+        idx = cache.get("frame_idx")
+        if idx is None:
+            try:
+                from app.sim_engine.trades.trade_value import player_physical_index
+
+                idx = max(-1.0, min(1.3, float(player_physical_index(p))))
+            except Exception:
+                idx = 0.0
+            cache["frame_idx"] = idx
+        k = PHYSICAL_FINISH_PLAYOFF if getattr(self, "_gm_playoff_game_active", False) else PHYSICAL_FINISH
+        return 1.0 + k * float(idx)
 
     def _gm_season_finish_luck(self, p: Any) -> float:
         """Season finishing luck. Lognormal, mean 1, sd 0.10, clamped to 0.70–1.45.
@@ -17225,6 +17762,56 @@ class SimEngine:
         ))
         return max(42.0, 0.40 * passing + 0.25 * vision + 0.20 * instinct + 0.15 * aware)
 
+    def _gm_league_shape(self) -> Tuple[float, float]:
+        """(extra top-six/bottom-six gap, defence credit) against an opening-day league.
+
+        Depth and defence scoring were set for the rosters a franchise opens with: a top six
+        about 7.4 overall above its bottom six, and defencemen about 0.955 of a top-six
+        forward. Stars grow every summer, so by Year 3 those absolute numbers took goals from
+        every bottom six and points from every blue line, with nobody getting worse. Both
+        are now read against what the league looks like today.
+        """
+        season = int(getattr(self.league, "season_year", 0) or 0)
+        day = getattr(self, "_franchise_gp_calendar_day", None)
+        key = (season, int(day) // 7 if day is not None else None)
+        held = getattr(self, "_gm_league_shape_cache", None)
+        if day is not None and isinstance(held, tuple) and held[0] == key:
+            return held[1]
+        tops: List[float] = []
+        bottoms: List[float] = []
+        blue: List[float] = []
+        raw = getattr(self.league, "teams", None)
+        for tm in list(raw.values()) if isinstance(raw, dict) else list(raw or []):
+            fw: List[float] = []
+            df: List[float] = []
+            for p in list(getattr(tm, "roster", None) or []):
+                if self._gm_pos_str(p).upper() == "G":
+                    continue
+                (df if self._gm_is_defense(p) else fw).append(self._gm_ovr_0_100(p))
+            fw.sort(reverse=True)
+            df.sort(reverse=True)
+            if len(fw) < 12 or len(df) < 6:
+                continue
+            tops.append(sum(fw[:6]) / 6.0)
+            bottoms.append(sum(fw[6:12]) / 6.0)
+            blue.append(sum(df[:6]) / 6.0)
+        if len(tops) < 8:
+            shape = (0.0, 1.0)
+        else:
+            top = sum(tops) / len(tops)
+            extra = max(0.0, top - sum(bottoms) / len(bottoms) - 7.4)
+            ratio = (sum(blue) / len(blue)) / max(1.0, top)
+            shape = (extra, max(0.90, min(1.35, (0.955 / max(0.5, ratio)) ** 3.1)))
+        if day is not None:
+            self._gm_league_shape_cache = (key, shape)
+        return shape
+
+    @staticmethod
+    def _gm_elite_touch(ovr: float) -> float:
+        """A small extra pull for the very best. It moves points inside a goal that was
+        already scored, so the league does not score any more than it did."""
+        return 1.0 + 0.016 * max(0.0, min(8.0, float(ovr) - 90.0))
+
     def _gm_league_slot_means(self) -> Dict[Tuple[str, str, int], float]:
         """
         League-average offense and defense by lineup slot.
@@ -17421,6 +18008,8 @@ class SimEngine:
         sh_opp_pp1: Optional[Sequence[Any]] = None,
         sh_opp_pp2: Optional[Sequence[Any]] = None,
         en_goals: int = 0,
+        pp_goals: Optional[int] = None,
+        pp_conv: Optional[float] = None,
     ) -> Tuple[int, int, float, Dict[str, Any]]:
         """
         One shot event chooses the shift first and the shooter second.
@@ -17464,6 +18053,7 @@ class SimEngine:
             defaults = _DEFAULT_DEF_SHARE if defense else _DEFAULT_FWD_SHARE
             return float(defaults[min(max(0, key), len(defaults) - 1)])
 
+        league_gap, d_credit = self._gm_league_shape()
         live_atk: Optional[Tuple[List[float], List[float]]] = None
         live_def: Optional[Tuple[List[float], List[float]]] = None
         # A unit's attempt rate is fixed for the game; it was recomputed for every unit on
@@ -17509,7 +18099,7 @@ class SimEngine:
             top = sum(ovr[k] for k in top_keys) / len(top_keys)
             bot = sum(ovr[k] for k in bot_keys) / len(bot_keys)
             bot_chem = sum(chem[k] for k in bot_keys) / len(bot_keys)
-            gap = top - bot
+            gap = top - bot - league_gap
             leak = 0.0
             if gap >= 5.0:
                 leak = min(0.46, (gap - 4.0) * 0.055)
@@ -17646,7 +18236,10 @@ class SimEngine:
             # from which line the coach has on the ice.
             hit = _star_memo.get(id(p))
             if hit is None:
-                hit = 1.0
+                if self._gm_is_defense(p):
+                    hit = d_credit ** 0.5
+                else:
+                    hit = self._gm_elite_touch(self._gm_ovr_0_100(p))
                 _star_memo[id(p)] = hit
             return hit
 
@@ -17740,8 +18333,9 @@ class SimEngine:
                 book = getattr(self, "_gm_current_ledger", None)
             if isinstance(book, dict):
                 w *= self._gm_goal_assist_balance_mult(p, book, tid, role="assist")
+            w *= self._gm_elite_touch(self._gm_ovr_0_100(p))
             if self._gm_is_defense(p):
-                w *= 0.46 / 0.83
+                w *= 0.46 / 0.83 * d_credit
             # GM directives from player meetings (pass more / less, shoot more ...).
             w *= self._gm_franchise_alloc_mult(p, "assist_involvement", lo=0.6, hi=1.45)
             try:
@@ -17769,7 +18363,8 @@ class SimEngine:
             best_shot = max(range(len(mates)), key=lambda i: shots[i])
             if not self._gm_is_defense(mates[best_shot]):
                 out[best_shot] *= 2.15
-            return out
+            # A star with a shadow on him (playoff plan) makes fewer plays too.
+            return [w * float(getattr(p, "_shadowed", None) or 1.0) for w, p in zip(out, mates)]
 
         events: List[Dict[str, Any]] = []
         pp1_u = [p for p in list(pp1 or []) if p is not None][:5]
@@ -17795,9 +18390,9 @@ class SimEngine:
         try:
             from app.sim_engine.economy.coaching_ai import team_tactic_profile as _ttp_blk
 
-            _blk_p = 0.58 * max(0.75, min(1.30, float(_ttp_blk(opponent).get("blk", 1.0))))
+            _blk_p = 0.53 * max(0.75, min(1.30, float(_ttp_blk(opponent).get("blk", 1.0))))
         except Exception:
-            _blk_p = 0.58
+            _blk_p = 0.53
 
         def _one(force_sog: bool = False, pp: bool = False, sh: bool = False) -> Dict[str, Any]:
             if sh and (sh1_u or sh2_u):
@@ -17824,14 +18419,17 @@ class SimEngine:
                 pp = False
                 sh = False
             shooter = _shooter(atk, pp_lane=bool(pp)) if atk else None
-            sog = True if force_sog else rng.random() < (0.58 if pp else (0.48 if sh else 0.51))
-            blocked = (not sog) and (not pp) and (not sh) and rng.random() < _blk_p
+            sog = True if force_sog else rng.random() < (0.55 if pp else (0.45 if sh else 0.475))
+            blocked = (not sog) and (not sh) and rng.random() < (_blk_p * 0.80 if pp else _blk_p)
             xg = 0.0
             if sog and shooter is not None:
                 try:
                     xg = max(0.01, float(self._gm_light_xg_per_sog(shooter, team, opponent)))
                 except Exception:
                     xg = 0.08
+                # A gassed shooter (overplayed tonight or worn down over the season) finishes
+                # less; the team's total stays on λ, so his share moves to fresher lines.
+                xg *= self._gm_skater_fatigue_eff(shooter)
                 if pp:
                     xg *= 1.40
                 elif sh:
@@ -17861,6 +18459,21 @@ class SimEngine:
         for _ in range(sh_n):
             events.append(_one(False, False, True))
         sog_events = [e for e in events if e["sog"]]
+        k_pp: Optional[int] = None
+        if pp_goals is not None:
+            # The score roll fixed tonight's power-play goals; make room for them.
+            k_pp = max(0, min(int(pp_goals), int(opp_ppo or 0), goals - max(0, int(en_goals or 0))))
+            while sum(1 for e in sog_events if e["pp"]) < k_pp:
+                extra = _one(True, True)
+                events.append(extra)
+                sog_events.append(extra)
+                if not extra["pp"]:
+                    k_pp = sum(1 for e in sog_events if e["pp"])
+                    break
+            while sum(1 for e in sog_events if not e["pp"]) < goals - k_pp:
+                extra = _one(True, False)
+                events.append(extra)
+                sog_events.append(extra)
         while len(sog_events) < goals:
             extra = _one(True, rng.random() < 0.22)
             events.append(extra)
@@ -17870,11 +18483,34 @@ class SimEngine:
         # team's expected goals still equal λ. The tilt moves where the
         # chances are, not how many expected goals the club has.
         if target_xg is not None and float(target_xg) > 0.0:
-            raw_xg = sum(float(e.get("xg") or 0.0) for e in events)
-            if raw_xg > 0.0:
-                scale = float(target_xg) / raw_xg
-                for e in events:
-                    e["xg"] = float(e.get("xg") or 0.0) * scale
+            pp_ev = [e for e in events if e["pp"]]
+            pp_raw = sum(float(e.get("xg") or 0.0) for e in pp_ev)
+            if pp_conv is not None and pp_raw > 0.0:
+                pp_target = min(0.65 * float(target_xg), float(max(0, int(opp_ppo or 0))) * float(pp_conv))
+                groups = ((pp_ev, pp_target), ([e for e in events if not e["pp"]], float(target_xg) - pp_target))
+            else:
+                groups = ((events, float(target_xg)),)
+            for grp, tgt in groups:
+                raw_xg = sum(float(e.get("xg") or 0.0) for e in grp)
+                if raw_xg > 0.0:
+                    scale = float(tgt) / raw_xg
+                    for e in grp:
+                        e["xg"] = float(e.get("xg") or 0.0) * scale
+
+        def _credit_block(pool: List[Any]) -> None:
+            # Forwards block too. Defence still takes most of them.
+            if not pool:
+                return
+            bw = []
+            for p in pool:
+                try:
+                    w = max(0.05, float(self._gm_block_weight(p)))
+                except Exception:
+                    w = 1.0
+                if not self._gm_is_defense(p):
+                    w *= 0.62
+                bw.append(w)
+            _bump([rng.choices(pool, weights=bw, k=1)[0]], blk=1.0)
 
         team_xg = 0.0
         for e in events:
@@ -17890,24 +18526,13 @@ class SimEngine:
                     if mates and xg > 0:
                         primary = rng.choices(mates, weights=_assist_weights(mates), k=1)[0]
                         _bump([primary], xa=xg * 0.58)
+                elif e["blocked"]:
+                    _credit_block(dfd)
                 continue
             _bump(atk, cf=1.0)
             _bump(dfd, ca=1.0)
             if e["blocked"]:
-                # Forwards block too. Defence still takes most of them.
-                pool = list(dfd)
-                if pool:
-                    bw = []
-                    for p in pool:
-                        try:
-                            w = max(0.05, float(self._gm_block_weight(p)))
-                        except Exception:
-                            w = 1.0
-                        if not self._gm_is_defense(p):
-                            w *= 0.42
-                        bw.append(w)
-                    blocker = rng.choices(pool, weights=bw, k=1)[0]
-                    _bump([blocker], blk=1.0)
+                _credit_block(list(dfd))
             else:
                 _bump(atk, ff=1.0)
                 _bump(dfd, fa=1.0)
@@ -17929,31 +18554,40 @@ class SimEngine:
 
         # Goals are a draw inside the fixed team total, weighted by this shot's xG.
         # Team xG is not rewritten to equal the score.
-        order = list(range(len(sog_events)))
-        picked: List[int] = []
-        for _ in range(min(goals, len(order))):
-            weights = []
-            for i in order:
-                e = sog_events[i]
-                shooter = e["shooter"]
-                luck = 1.0
-                fire = 1.0
-                if shooter is not None:
-                    try:
-                        luck = float(self._gm_season_finish_luck(shooter))
-                    except Exception:
-                        luck = 1.0
-                    fire = float(getattr(shooter, "_goofy_fire_mult", 1.0) or 1.0)
-                    try:
-                        fin = float(self._gm_finishing_adjustment(shooter))
-                    except Exception:
-                        fin = 1.0
-                else:
+        def _goal_w(i: int) -> float:
+            e = sog_events[i]
+            shooter = e["shooter"]
+            luck = 1.0
+            fire = 1.0
+            fin = 1.0
+            if shooter is not None:
+                try:
+                    luck = float(self._gm_season_finish_luck(shooter))
+                except Exception:
+                    luck = 1.0
+                fire = float(getattr(shooter, "_goofy_fire_mult", 1.0) or 1.0)
+                try:
+                    fin = float(self._gm_finishing_adjustment(shooter))
+                except Exception:
                     fin = 1.0
-                weights.append(max(0.01, float(e["xg"]) * luck * fire * fin))
-            choice = rng.choices(order, weights=weights, k=1)[0]
-            picked.append(choice)
-            order.remove(choice)
+                fin *= self._gm_frame_finish(shooter)
+            return max(0.01, float(e["xg"]) * luck * fire * fin)
+
+        def _draw(order: List[int], n: int) -> List[int]:
+            order = list(order)
+            out: List[int] = []
+            for _ in range(min(max(0, n), len(order))):
+                choice = rng.choices(order, weights=[_goal_w(i) for i in order], k=1)[0]
+                out.append(choice)
+                order.remove(choice)
+            return out
+
+        if k_pp is not None:
+            pp_order = [i for i in range(len(sog_events)) if sog_events[i]["pp"]]
+            ev_order = [i for i in range(len(sog_events)) if not sog_events[i]["pp"]]
+            picked = _draw(pp_order, k_pp) + _draw(ev_order, goals - k_pp)
+        else:
+            picked = _draw(list(range(len(sog_events))), goals)
 
         en_order = [i for i in picked if not sog_events[i].get("pp")] + [i for i in picked if sog_events[i].get("pp")]
         en_set = set(en_order[: max(0, int(en_goals or 0))])
@@ -17991,8 +18625,8 @@ class SimEngine:
                 _bump(dfd, plus_minus=-1.0)
             mates = [p for p in atk if p is not shooter]
             roll = rng.random()
-            # About 1.92 assists per goal. Almost every goal has two helpers.
-            n_ast = 0 if roll < 0.015 else (2 if roll < 0.94 else 1)
+            # About 1.71 assists per goal, as in the NHL: some goals are unassisted, some have one helper.
+            n_ast = 0 if roll < 0.06 else (2 if roll < 0.83 else 1)
             shot_xg = float(e.get("xg") or 0.0)
             assist_ids: List[str] = []
             if n_ast and mates:
@@ -18173,10 +18807,16 @@ class SimEngine:
             away_ice = {"segments": None, "unit_toi": {}}
         home_toi = self._gm_allocate_conserved_toi(rng, home_dressed, home) if home_dressed else {}
         away_toi = self._gm_allocate_conserved_toi(rng, away_dressed, away) if away_dressed else {}
+        self._gm_stamp_game_toi(home_dressed, home_toi)
+        self._gm_stamp_game_toi(away_dressed, away_toi)
 
         # Attempts × on-goal rate × xG per SOG tracks the strength model's λ.
         # Without λ, the talent attempt split sets the volume. With λ, that split
         # is not used — λ sizes, then possession, then the scoreboard nudge and tactics.
+        # The score step locks tonight's goalies instead of passing them. Without them every goalie counted
+        # as average here: the best ones got no goals saved above expected and a dull save percentage.
+        home_goalie = home_goalie or getattr(self, "_locked_home_goalie", None)
+        away_goalie = away_goalie or getattr(self, "_locked_away_goalie", None)
         _mu = strength_mu
         use_lambda = isinstance(_mu, tuple) and len(_mu) == 2
         if not use_lambda:
@@ -18194,12 +18834,14 @@ class SimEngine:
                 away_cf_n = max(40, total - home_cf_n)
                 home_cf_n = max(40, total - away_cf_n)
         else:
-            def _cf_from_lambda(mu: float) -> int:
+            def _cf_from_lambda(mu: float, faced: Any) -> int:
+                # The other goalie changes how many go in, not how many are taken. Real clubs shoot about 28 a night at 11%.
                 noise = rng.uniform(0.90, 1.10)
-                return int(round(max(24.0, min(92.0, float(mu) / (0.51 * 0.098) * noise))))
+                chances = float(mu) / self._gm_goalie_night_mult(faced)
+                return int(round(max(24.0, min(92.0, 0.5 * (chances + _GM_LEAGUE_TARGET_GPG) / (0.475 * 0.115) * noise))))
 
-            home_cf_n = _cf_from_lambda(_mu[0])
-            away_cf_n = _cf_from_lambda(_mu[1])
+            home_cf_n = _cf_from_lambda(_mu[0], away_goalie)
+            away_cf_n = _cf_from_lambda(_mu[1], home_goalie)
             try:
                 poss_h = float(self._team_offense_skill(home)) - 0.55 * float(self._team_defense_suppression(away))
                 poss_a = float(self._team_offense_skill(away)) - 0.55 * float(self._team_defense_suppression(home))
@@ -18207,7 +18849,8 @@ class SimEngine:
                 lam_share = float(home_cf_n) / float(total_att)
                 poss_share = max(0.30, min(0.70, 0.50 + 0.85 * (poss_h - poss_a)))
                 # Tonight's xG gap leads; talent possession only shades it.
-                share = max(0.20, min(0.80, 0.80 * lam_share + 0.20 * poss_share))
+                share = 0.80 * lam_share + 0.20 * poss_share + (self._team_draw_skill(home) - self._team_draw_skill(away)) * 0.06
+                share = max(0.20, min(0.80, share))
                 home_cf_n = max(24, int(round(total_att * share)))
                 away_cf_n = max(24, total_att - home_cf_n)
             except Exception:
@@ -18267,20 +18910,6 @@ class SimEngine:
         home_starter = _given_or_select(home_goalie or getattr(self, "_locked_home_goalie", None), home_gl, home, home_b2b)
         away_starter = _given_or_select(away_goalie or getattr(self, "_locked_away_goalie", None), away_gl, away, away_b2b)
 
-        for p in home_dressed:
-            pid = _id_str(p, "id")
-            toi = int(home_toi.get(pid, 0) or 0)
-            ev_toi, pp_toi, pk_toi = self._gm_estimate_special_teams_toi_splits(toi, p, home_units)
-            self._gm_ledger_add(
-                ledger, p, hid, toi_sec=toi, ev_toi_sec=ev_toi, pp_toi_sec=pp_toi, pk_toi_sec=pk_toi,
-            )
-        for p in away_dressed:
-            pid = _id_str(p, "id")
-            toi = int(away_toi.get(pid, 0) or 0)
-            ev_toi, pp_toi, pk_toi = self._gm_estimate_special_teams_toi_splits(toi, p, away_units)
-            self._gm_ledger_add(
-                ledger, p, aid, toi_sec=toi, ev_toi_sec=ev_toi, pp_toi_sec=pp_toi, pk_toi_sec=pk_toi,
-            )
 
         _ot_sk = int(ot_sec or 0) if bool(ot) else 0
         if _ot_sk > 0:
@@ -18322,33 +18951,33 @@ class SimEngine:
             _ot_add(home, hid, home_dressed, home_toi, home_units)
             _ot_add(away, aid, away_dressed, away_toi, away_units)
 
-        def _penalties_drawn(tm: Any, dressed: List[Any]) -> int:
-            if not dressed:
-                return max(0, min(8, int(round(rng.gauss(3.0, 1.05)))))
-            avg_risk = sum(self._gm_penalty_risk_weight(p) for p in dressed) / float(len(dressed))
-            base = 2.10 + 1.15 * float(avg_risk)
-            tac = getattr(tm, "_tactics", None) or {}
-            style = str(tac.get("forecheck") or tac.get("physicality") or "").lower()
-            if style in ("aggressive", "heavy", "high"):
-                base += 0.35
-            elif style in ("passive", "trap", "low"):
-                base -= 0.25
-            if isinstance(getattr(tm, "tactical_systems", None), dict):
-                try:
-                    from app.sim_engine.economy.coaching_ai import team_tactic_profile as _ttp_pen
-
-                    base *= float(_ttp_pen(tm).get("pen", 1.0))
-                except Exception:
-                    _swallowed_log.debug("suppressed exception", exc_info=True)
-            # Board of Governors penalty-rate rules (more power plays) — light path too.
-            _pen_m = float(self._board_game_rules().get("penalty_mult", 1.0))
-            base *= _pen_m
-            return max(0, min(max(8, int(round(8 * _pen_m))), int(round(rng.gauss(base, 1.05)))))
-
-        home_pen = _penalties_drawn(home, home_dressed)
-        away_pen = _penalties_drawn(away, away_dressed)
+        # The score roll already decided tonight's penalties and power-play goals.
+        _pending = getattr(self, "_gm_st_pending", None)
+        _st = _pending.pop((str(hid), str(aid)), None) if isinstance(_pending, dict) else None
+        if isinstance(_st, dict):
+            home_pen = int(_st.get("home_pen", 0) or 0)
+            away_pen = int(_st.get("away_pen", 0) or 0)
+        else:
+            _st = None
+            home_pen = self._gm_roll_penalties(rng, home, home_dressed)
+            away_pen = self._gm_roll_penalties(rng, away, away_dressed)
         home_ppo_est = max(0, away_pen)
         away_ppo_est = max(0, home_pen)
+
+        for p in home_dressed:
+            pid = _id_str(p, "id")
+            toi = int(home_toi.get(pid, 0) or 0)
+            ev_toi, pp_toi, pk_toi = self._gm_estimate_special_teams_toi_splits(toi, p, home_units, home_ppo_est, away_ppo_est)
+            self._gm_ledger_add(
+                ledger, p, hid, toi_sec=toi, ev_toi_sec=ev_toi, pp_toi_sec=pp_toi, pk_toi_sec=pk_toi,
+            )
+        for p in away_dressed:
+            pid = _id_str(p, "id")
+            toi = int(away_toi.get(pid, 0) or 0)
+            ev_toi, pp_toi, pk_toi = self._gm_estimate_special_teams_toi_splits(toi, p, away_units, away_ppo_est, home_ppo_est)
+            self._gm_ledger_add(
+                ledger, p, aid, toi_sec=toi, ev_toi_sec=ev_toi, pp_toi_sec=pp_toi, pk_toi_sec=pk_toi,
+            )
 
         _light_team_xg: Dict[str, float] = {}
 
@@ -18388,12 +19017,14 @@ class SimEngine:
                 pk1=away_units.get("pk1"), pk2=away_units.get("pk2"),
                 pk3=away_units.get("pk3"), pk_shares=(away_units.get("pk1_share"), away_units.get("pk2_share")),
                 pp1_share=home_units.get("pp1_share"),
-                target_xg=(float(_mu[0]) if isinstance(_mu, tuple) and len(_mu) == 2 else None),
+                target_xg=(float(_mu[0]) / self._gm_goalie_night_mult(away_goalie) if isinstance(_mu, tuple) and len(_mu) == 2 else None),
                 opp_ppo=away_ppo_est,
                 sh_pk1=home_units.get("pk1"), sh_pk2=home_units.get("pk2"),
                 sh_pk3=home_units.get("pk3"), sh_pk_shares=(home_units.get("pk1_share"), home_units.get("pk2_share")),
                 sh_opp_pp1=away_units.get("pp1"), sh_opp_pp2=away_units.get("pp2"),
                 en_goals=int(en_home or 0),
+                pp_goals=(int(_st.get("home_ppg", 0) or 0) if _st else None),
+                pp_conv=(float(_st.get("home_conv", 0) or 0) if _st else None),
             )
             away_sog_n, away_ppg, _away_xg, away_meta = self._gm_light_shift_attribute(
                 rng, away_sk, home_sk, aid, hid, away_reg_goals, away, home, away_cf_n, ledger,
@@ -18404,12 +19035,14 @@ class SimEngine:
                 pk1=home_units.get("pk1"), pk2=home_units.get("pk2"),
                 pk3=home_units.get("pk3"), pk_shares=(home_units.get("pk1_share"), home_units.get("pk2_share")),
                 pp1_share=away_units.get("pp1_share"),
-                target_xg=(float(_mu[1]) if isinstance(_mu, tuple) and len(_mu) == 2 else None),
+                target_xg=(float(_mu[1]) / self._gm_goalie_night_mult(home_goalie) if isinstance(_mu, tuple) and len(_mu) == 2 else None),
                 opp_ppo=home_ppo_est,
                 sh_pk1=away_units.get("pk1"), sh_pk2=away_units.get("pk2"),
                 sh_pk3=away_units.get("pk3"), sh_pk_shares=(away_units.get("pk1_share"), away_units.get("pk2_share")),
                 sh_opp_pp1=home_units.get("pp1"), sh_opp_pp2=home_units.get("pp2"),
                 en_goals=int(en_away or 0),
+                pp_goals=(int(_st.get("away_ppg", 0) or 0) if _st else None),
+                pp_conv=(float(_st.get("away_conv", 0) or 0) if _st else None),
             )
             home_ff_n = float(home_meta.get("ff") or 0)
             away_ff_n = float(away_meta.get("ff") or 0)
@@ -18454,10 +19087,13 @@ class SimEngine:
                     for p in def_unit:
                         if p is not None:
                             self._gm_ledger_add(ledger, p, tid_d, plus_minus=-1, ga_on=1.0)
+                    # The winner is a shot on goal for the club too, and one the goalie faced.
                     if win_home:
                         _home_xg += float(xg_ot)
+                        home_sog_n += 1
                     else:
                         _away_xg += float(xg_ot)
+                        away_sog_n += 1
                     light_goals.append({
                         "for_team_id": tid_w,
                         "scorer_id": _id_str(scorer, "id"),
@@ -18484,7 +19120,7 @@ class SimEngine:
                     g["gwg"] = True
                     break
         except Exception:
-            logging.getLogger(__name__).exception(
+            _logging_swallow.getLogger(__name__).exception(
                 "Bulk shift attribute failed for %s vs %s", hid, aid
             )
             raise
@@ -18502,15 +19138,21 @@ class SimEngine:
 
 
         # Peripherals — without these, bulk seasons show nearly empty hit/block columns.
-        home_hits = int(max(8, round(rng.gauss(22.5, 4.0) * self._gm_team_hit_mult(home))))
-        away_hits = int(max(8, round(rng.gauss(22.5, 4.0) * self._gm_team_hit_mult(away))))
+        home_hits = int(max(8, round(rng.gauss(27.5, 4.4) * self._gm_team_hit_mult(home))))
+        away_hits = int(max(8, round(rng.gauss(27.5, 4.4) * self._gm_team_hit_mult(away))))
         try:
             # On-ice systems: a heavy forecheck / physical style finishes more checks.
             from app.sim_engine.economy.coaching_ai import team_tactic_profile as _ttp_hits
 
             if self._systems_or_tactics(home, away):
-                home_hits = int(max(6, round(home_hits * float(_ttp_hits(home).get("hits", 1.0)))))
-                away_hits = int(max(6, round(away_hits * float(_ttp_hits(away).get("hits", 1.0)))))
+                def _style_hits(team: Any) -> float:
+                    # A physical system counts in full on the way down and a third of the way up:
+                    # at full weight 14 hard-checking clubs averaged 36 a night and one man had 490.
+                    h = float(_ttp_hits(team).get("hits", 1.0))
+                    return h if h <= 1.0 else 1.0 + (h - 1.0) * 0.35
+
+                home_hits = int(max(6, round(home_hits * _style_hits(home))))
+                away_hits = int(max(6, round(away_hits * _style_hits(away))))
         except Exception:
             _swallowed_log.debug("suppressed exception", exc_info=True)
         if home_sk and home_hits > 0:
@@ -18550,7 +19192,7 @@ class SimEngine:
                 return ("w", True) if home_side else ("l", False)
             if ag > hg:
                 return ("w", True) if not home_side else ("l", False)
-            _startup_log.warning("goalie decision fallback hg=%s ag=%s shootout=%s tie=%s", hg, ag, shootout, tie)
+            _logging_swallow.getLogger(__name__).warning("goalie decision fallback hg=%s ag=%s shootout=%s tie=%s", hg, ag, shootout, tie)
             return ("t", (ag if home_side else hg) == 0)
 
         home_ga = max(0, int(ag) - int(en_away or 0))
@@ -18614,7 +19256,7 @@ class SimEngine:
         away_ppo = int(away_ppo_est)
 
         # Penalty minutes: each opponent PP chance is one infraction by this club,
-        # plus the odd coincidental minor / fighting major that grants no PP.
+        # plus the odd matching minor or misconduct that grants no PP. Fights come on top.
         def _light_pim(offenders: List[Any], tid: str, n_pp: int) -> int:
             if not offenders:
                 return 0
@@ -18622,9 +19264,9 @@ class SimEngine:
             n_extra = 1 if rng.random() < 0.22 else 0
             for i in range(int(n_pp) + n_extra):
                 if i < int(n_pp):
-                    mins = int(rng.choices([2, 4], weights=[0.86, 0.14], k=1)[0])
+                    mins = int(rng.choices([2, 4, 5], weights=[0.83, 0.13, 0.04], k=1)[0])
                 else:
-                    mins = int(rng.choices([2, 5], weights=[0.7, 0.3], k=1)[0])
+                    mins = int(rng.choices([2, 10], weights=[0.8, 0.2], k=1)[0])  # matching minor, or a misconduct
                 who = self._gm_pick_weighted(rng, offenders, self._gm_penalty_risk_weight)
                 self._gm_ledger_add(ledger, who, tid, pim=mins)
                 total += mins
@@ -18632,6 +19274,9 @@ class SimEngine:
 
         home_pim = _light_pim(list(home_sk), hid, home_pen)
         away_pim = _light_pim(list(away_sk), aid, away_pen)
+        fights = self._gm_roll_fights(rng, home, away, list(home_sk), list(away_sk), hid, aid, ledger, is_playoff=bool(is_playoff))
+        home_pim += 5 * len(fights)
+        away_pim += 5 * len(fights)
 
         for p in home_dressed:
             self._gm_ledger_add(ledger, p, hid, gp=1)
@@ -18640,6 +19285,7 @@ class SimEngine:
         return {
             "home_pim": int(home_pim),
             "away_pim": int(away_pim),
+            "fights": fights,
             "home_goals": hg,
             "away_goals": ag,
             "overtime": bool(ot),
@@ -18831,6 +19477,7 @@ class SimEngine:
                     "away_ppga": int(result.get("away_ppga", 0) or 0),
                     "home_opp_ppo": int(result.get("home_opp_ppo", 0) or 0),
                     "away_opp_ppo": int(result.get("away_opp_ppo", 0) or 0),
+                    "fights": list(result.get("fights") or []),
                     "home_pim": int(result.get("home_pim", 0) or 0),
                     "away_pim": int(result.get("away_pim", 0) or 0),
                     "light_box": True,
@@ -18889,6 +19536,7 @@ class SimEngine:
                 "away_pp_seconds": float(result.get("away_pp_seconds", 0) or 0),
                 "home_pim": int(result.get("home_pim", 0)),
                 "away_pim": int(result.get("away_pim", 0)),
+                "fights": list(result.get("fights") or []),
                 "home_shot_attempts": int(result.get("home_shot_attempts", 0)),
                 "away_shot_attempts": int(result.get("away_shot_attempts", 0)),
                 "home_shots": int(result.get("home_sog", 0)),
@@ -18984,6 +19632,7 @@ class SimEngine:
             "away_xgf": round(float(result.get("away_xgf", 0) or 0), 4),
             "home_pim": int(result.get("home_pim", 0)),
             "away_pim": int(result.get("away_pim", 0)),
+            "fights": list(result.get("fights") or []),
             "home_pp_goals": int(result.get("home_pp_goals", 0)),
             "away_pp_goals": int(result.get("away_pp_goals", 0)),
             "home_ppo": int(estimate_pp_opportunities(rng, int(result.get("home_pp_goals", 0)), int(result.get("away_pim", 0)), explicit_ppo=int(result.get("home_ppo", 0)))),
@@ -19482,7 +20131,7 @@ class SimEngine:
 
         _rules = self._board_game_rules()
         _board_m = float(_board_light_goal_rate_mult(_rules))
-        base = 3.08 * _GM_LEAGUE_SCORING_PACE_MULT * _board_m
+        base = 2.90 * _GM_LEAGUE_SCORING_PACE_MULT * _board_m
         diff = s_home - s_away
         mk = float(_GM_STRENGTH_MATCHUP_GOAL_K)
         try:
@@ -19498,10 +20147,20 @@ class SimEngine:
         try:
             # Design Studio: the applied crest, jersey and barn move the home edge.
             _look = getattr(home, "_club_look", None) or {}
-            home_mu += float(_look.get("home_edge") or 0.0)
+            home_mu += float(_look.get("home_edge") or 0.0) + float(getattr(self, "_gm_night_edge", 0.0) or 0.0)  # a loud night (box office)
+            if getattr(self, "_gm_playoff_game_active", False):
+                # Playoff transformation of the building (towels, mosaics, a louder bowl).
+                home_mu += float(_look.get("playoff_edge") or 0.0)
         except (TypeError, ValueError):
             pass
         away_mu = base - mk * diff
+        try:
+            # The captaincy (services/legacy_hall.apply_brand_week): a respected C is a sliver
+            # of an edge for his club every night, home or away. No C, no edge.
+            home_mu += float((getattr(home, "_brand_fx", None) or {}).get("captain_edge") or 0.0)
+            away_mu += float((getattr(away, "_brand_fx", None) or {}).get("captain_edge") or 0.0)
+        except (TypeError, ValueError, AttributeError):
+            pass
         try:
             # A club's style sets the pace of ITS games (both nets), not a free goal edge:
             # run-and-gun used to add +0.14 to its own scoring only (~+11 GF a season).
@@ -19522,8 +20181,10 @@ class SimEngine:
             # 0.60 -> 1.00: with the per-team ceiling also binding, a top club (map ~0.72)
             # beat an average one only ~56% of the time (~98 pts) and the best rosters
             # couldn't separate. 1.00 puts the best club near 105-114 pts, the worst ~62-72.
-            home_mu *= math.exp(1.00 * (float(s_home) - 0.56))
-            away_mu *= math.exp(1.00 * (float(s_away) - 0.56))
+            # 0.65: the starter's own saves now separate clubs as well, and a full season
+            # ran 43 to 131 points (spread 20; the real NHL is about 15).
+            home_mu *= math.exp(0.65 * (float(s_home) - 0.56))
+            away_mu *= math.exp(0.65 * (float(s_away) - 0.56))
             home_mu *= self._gm_star_scoring_mult(home)
             away_mu *= self._gm_star_scoring_mult(away)
         except Exception:
@@ -19540,13 +20201,21 @@ class SimEngine:
         if _tac is not None:
             home_mu *= _tac[0]
             away_mu *= _tac[1]
-        # Coach's power-play setup / penalty-kill system (user plan; CPU stays 1.0).
+        # Special teams: every penalty is a power play, and the shooter's PP units
+        # against the other club's PK units and goalie decide how often it scores.
+        _st_plan: Optional[Dict[str, float]] = None
+        _pp_frac_h = _pp_frac_a = 0.0
         try:
-            _st_h, _st_a = self._gm_special_teams_goal_mults(home, away)
-            home_mu *= _st_h
-            away_mu *= _st_a
+            _st_plan = self._gm_st_game_plan(rng, home, away, home_goalie, away_goalie)
+            home_mu = max(0.6, home_mu + _st_plan["home_pp_xg"] - _st_plan["avg_pp_xg"])
+            away_mu = max(0.6, away_mu + _st_plan["away_pp_xg"] - _st_plan["avg_pp_xg"])
+            _hsp = self._gm_special_teams_profile(home)
+            _asp = self._gm_special_teams_profile(away)
+            home_mu *= 1.0 + 0.02 * (_hsp["sh_for"] * _asp["sh_against"] - 1.0)
+            away_mu *= 1.0 + 0.02 * (_asp["sh_for"] * _hsp["sh_against"] - 1.0)
         except Exception:
             _swallowed_log.debug("suppressed exception", exc_info=True)
+            _st_plan = None
         # Starter vs best healthy goalie. A rested or lesser starter lets in more.
         def _starter_adj(starter: Any, team: Any) -> float:
             healthy = [g for g in self._gm_goalies(team) if not self._injury_sidelined(g)] or list(self._gm_goalies(team) or [])
@@ -19558,6 +20227,10 @@ class SimEngine:
 
         away_mu *= _starter_adj(home_goalie, home)
         home_mu *= _starter_adj(away_goalie, away)
+        # His own saves. Team strength already counts him, but that moved shots for and against, never the
+        # save percentage: a 93 and a 79 both finished the year at .900.
+        away_mu *= self._gm_goalie_night_mult(home_goalie)
+        home_mu *= self._gm_goalie_night_mult(away_goalie)
         # Per-team clamps used to allow ~8.6 combined goals. Year 2+ strength
         # and star multipliers sat on that ceiling, so a star's share became
         # a 120–150 goal season. Hold the game to a modern combined pace.
@@ -19574,6 +20247,13 @@ class SimEngine:
         _pace_m = self._gm_pace_anchor_mult()
         home_mu *= _pace_m
         away_mu *= _pace_m
+        if bool(is_playoff):
+            home_mu *= _GM_PLAYOFF_GOAL_PACE
+            away_mu *= _GM_PLAYOFF_GOAL_PACE
+        if _st_plan is not None:
+            # Non-empty-net regulation goals run ~8% under λ, so the share is lifted to match.
+            _pp_frac_h = max(0.0, min(0.65, 1.09 * _st_plan["home_pp_xg"] / max(0.3, home_mu)))
+            _pp_frac_a = max(0.0, min(0.65, 1.09 * _st_plan["away_pp_xg"] / max(0.3, away_mu)))
 
         sg = max(0.72, min(1.62, float(noise_scale)))
         # Franchise Command "Upset Factor". Applied after the 0.8–1.3 clamp below,
@@ -19640,9 +20320,16 @@ class SimEngine:
         home_goals = 0
         away_goals = 0
         for _seg in range(6):
-            _d = max(-2, min(2, home_goals - away_goals))
-            _hr = _h_rate / 6.0 * ((1.0 - 0.15 * _d) if _d > 0 else (1.0 + 0.12 * -_d))
-            _ar = _a_rate / 6.0 * ((1.0 - 0.15 * -_d) if _d < 0 else (1.0 + 0.12 * _d))
+            _d = home_goals - away_goals
+            _t = _seg * 600.0
+            _share = 2.0 * self._gm_attempt_share(0.5, _d, _t)
+            _hr = _h_rate / 6.0 * _share * self._gm_score_quality(_d, _t)
+            _ar = _a_rate / 6.0 * (2.0 - _share) * self._gm_score_quality(-_d, _t)
+            # Six or more up, the bench rolls its fourth line and plays out the clock.
+            if _d >= 6:
+                _hr *= 0.5
+            elif _d <= -6:
+                _ar *= 0.5
             home_goals += _poisson(_hr)
             away_goals += _poisson(_ar)
 
@@ -19664,6 +20351,23 @@ class SimEngine:
             )
         except Exception:
             _swallowed_log.debug("suppressed exception", exc_info=True)
+
+        if _st_plan is not None:
+            # Which regulation goals came on the power play (never more than the chances).
+            _ppg_h = sum(1 for _ in range(max(0, home_goals - en_home)) if rng.random() < _pp_frac_h)
+            _ppg_a = sum(1 for _ in range(max(0, away_goals - en_away)) if rng.random() < _pp_frac_a)
+            pending = getattr(self, "_gm_st_pending", None)
+            if not isinstance(pending, dict):
+                pending = {}
+                self._gm_st_pending = pending
+            pending[(hid, aid)] = {
+                "home_pen": int(_st_plan["home_pen"]),
+                "away_pen": int(_st_plan["away_pen"]),
+                "home_ppg": min(int(_st_plan["away_pen"]), _ppg_h),
+                "away_ppg": min(int(_st_plan["home_pen"]), _ppg_a),
+                "home_conv": float(_st_plan["home_conv"]),
+                "away_conv": float(_st_plan["away_conv"]),
+            }
 
         if home_goals == away_goals:
             home_p = 0.52 + float(diff) * _GM_STRENGTH_TIEBREAK_SKILL_K
@@ -19968,25 +20672,37 @@ class SimEngine:
     ) -> None:
         """Waivers, claims, injury call-ups / send-downs (runs every franchise calendar day)."""
         self._standings_sync_team_metrics(standings, teams)
-        wire = list(getattr(self.league, "waiver_wire", None) or [])
+        # The user's club is the GM's: this legacy pass used to cut his NHL roster to 23
+        # onto a side wire (players vanished, or a CPU club "claimed" them) and could sign
+        # free agents for him. CPU overflow is assigned to the AHL instead of that wire,
+        # whose unclaimed entries were never returned to any roster.
+        _user_tid = str(getattr(self.league, "_franchise_user_team_id", "") or "")
         for tm in teams:
             tid = str(getattr(tm, "team_id", getattr(tm, "id", "")))
-            rs = list(getattr(tm, "roster", None) or [])
-            if len(rs) <= 23:
+            if _user_tid and tid == _user_tid:
                 continue
-            rs_sorted = sorted(rs, key=lambda p: float(self._gm_ovr_bonus(p)))
-            while len(rs_sorted) > 23 and rng.random() < 0.65:
-                cand = rs_sorted[0]
-                if self._injury_sidelined(cand):
-                    rs_sorted.pop(0)
-                    continue
-                wire.append({"player": cand, "from_team": tid})
-                try:
-                    rs_sorted.remove(cand)
-                except ValueError:
-                    break
-            tm.roster = rs_sorted
-        setattr(self.league, "waiver_wire", wire)
+            active = [
+                p for p in list(getattr(tm, "roster", None) or [])
+                if not getattr(p, "retired", False)
+                and not getattr(p, "in_minors", False)
+                and not getattr(p, "is_buried", False)
+            ]
+            if len(active) <= 23 or rng.random() >= 0.65:
+                continue
+            try:
+                from app.sim_engine.trades.roster_balance import auto_send_down_overflow
+
+                auto_send_down_overflow(tm)
+            except Exception:
+                _swallowed_log.debug("suppressed exception", exc_info=True)
+
+        if _user_tid:
+            # The franchise layer owns waivers and CPU roster moves (services/waivers.py,
+            # services/cpu_roster_moves.py) with real cap room, contract slots and claim order.
+            # The old pass below checked none of it: one club could claim 59 players in a
+            # season and sit $37M over the cap with 87-rated veterans in the AHL.
+            self._return_old_wire_players(teams)
+            return
 
         for ln in process_waivers(self.league) or []:
             counters["waiver_claims"] = int(counters.get("waiver_claims", 0)) + 1
@@ -20007,6 +20723,8 @@ class SimEngine:
         rank_by_tid = {str(getattr(x, "team_id", "") or ""): i for i, x in enumerate(tbl)}
         for tm in teams:
             tid = str(getattr(tm, "team_id", getattr(tm, "id", "")))
+            if _user_tid and tid == _user_tid:
+                continue
             rec = standings.records.get(tid)
             rank = int(rank_by_tid.get(tid, n_t))
             inj_ct = sum(1 for p in self._gm_skaters(tm) if self._injury_sidelined(p))
@@ -20031,6 +20749,25 @@ class SimEngine:
                             "priority": "LOW",
                         }
                     )
+
+    def _return_old_wire_players(self, teams: List[Any]) -> int:
+        """Saves made before this fix can hold players on the old wire, on no club at all."""
+        wire = list(getattr(self.league, "waiver_wire", None) or [])
+        old = [e for e in wire if isinstance(e, dict) and "player" in e and "player_ref" not in e and "player_id" not in e]
+        if not old:
+            return 0
+        by_id = {str(getattr(t, "team_id", getattr(t, "id", ""))): t for t in teams}
+        held = {id(p) for t in teams for a in ("roster", "ahl_roster", "echl_roster") for p in (getattr(t, a, None) or [])}
+        held |= {id(p) for p in (getattr(self.league, "free_agents", None) or [])}
+        back = 0
+        for e in old:
+            p, club = e.get("player"), by_id.get(str(e.get("from_team", "")))
+            if p is None or club is None or id(p) in held or getattr(p, "retired", False):
+                continue
+            club.roster = list(getattr(club, "roster", None) or []) + [p]
+            back += 1
+        self.league.waiver_wire = [e for e in wire if not any(e is x for x in old)]
+        return back
 
     def _daily_trade_market(
         self,
@@ -20157,7 +20894,7 @@ class SimEngine:
                 gp = w + l_ + otl
                 snap[str(tid_s)] = {"gp": gp, "pts": 2 * w + otl, "pts_pct": (2 * w + otl) / max(1, 2 * gp)}
             setattr(self.league, "_cpu_standings_snapshot", snap)
-            setattr(self.league, "_cpu_regular_season_games", int(getattr(self.league, "games_per_team", 82) or 82))
+            setattr(self.league, "_cpu_regular_season_games", int(getattr(self.league, "games_per_team", 84) or 84))
         except Exception:
             _swallowed_log.debug("suppressed exception", exc_info=True)
         if (not post_deadline) and (rng.random() < trade_prob or forced_market_check):
@@ -20297,7 +21034,7 @@ class SimEngine:
         except Exception:
             _swallowed_log.debug("suppressed exception", exc_info=True)
 
-        schedule = generate_regular_season_schedule(r, teams, games_per_team=82)
+        schedule = generate_regular_season_schedule(r, teams, games_per_team=84)
         standings = StandingsTable(teams)
         self._preseason_line_synergy_refresh(teams, r)
         self._refresh_league_scoring_elite_set(teams)

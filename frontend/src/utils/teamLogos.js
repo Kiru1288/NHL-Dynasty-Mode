@@ -285,6 +285,27 @@ export function getTeamLogoSrc(team) {
   return null;
 }
 
+// The folder holds old and third-jersey crests too ("Carolina 2"). These clubs wear a numbered file today; everyone else wears the plain one.
+const CREST_TODAY = { Ottawa: "Ottawa 2", Winnipeg: "Winnipeg 2", Vancouver: "Vancouver 2" };
+
+/** The crest a club really wears: its own redesigned one if it has one, never an old or alternate one. */
+export function getMainCrestSrc(team) {
+  const custom = customLogoForTeam(team);
+  if (custom) return custom;
+  const t = team && typeof team === "object" ? team : { name: String(team || "") };
+  const stem =
+    logoStemFromCanonicalName(t.full_name || t.fullName || t.name || t.team_name) ||
+    logoStemFromCanonicalName([t.city, t.nickname || t.name].filter(Boolean).join(" ")) ||
+    TEAM_LOGO_NAME_OVERRIDES[String(getTeamAbbreviation(t) || "").toUpperCase()];
+  if (stem && LOGO_CONTEXT) {
+    for (const file of [CREST_TODAY[stem], stem]) {
+      const key = file && LOGO_CONTEXT.keys().find((k) => k.replace(/^.\//, "").replace(/\.[^.]+$/, "") === file);
+      if (key) return toLogoUrl(LOGO_CONTEXT(key));
+    }
+  }
+  return toLogoUrl(getTeamLogoSrc(team));
+}
+
 /** Webpack/Cra logo imports may be a string URL or `{ default: url }`. */
 export function toLogoUrl(src) {
   if (!src) return "";

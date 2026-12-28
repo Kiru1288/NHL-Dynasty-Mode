@@ -433,6 +433,9 @@ def reconcile_lines(
                     "player_id": pid,
                     "player_name": player_name(player) if player is not None else _name_for_unknown(name_lookup, pid),
                     "reason": reason,
+                    "group": row["group"],
+                    "unit_id": row["unit_id"],
+                    "slot": row["slot"],
                 })
             continue
         key = player_key(player)
@@ -460,8 +463,12 @@ def reconcile_lines(
             empties = [r for r in iter_slots(payload) if not r["player_id"] and fits_slot(p, r["slot"])]
             if not empties:
                 continue
-            # Top-most open unit first; natural position breaks ties inside it.
-            top_index = min(r["index"] for r in empties)
+            # Top-most open unit first; natural position breaks ties inside it. A depth call-up
+            # starts at the bottom: he doesn't walk onto the first line.
+            mates = [player_ovr(m) for m in (lookup_player(idx, r["player_id"]) for r in iter_slots(payload) if r["player_id"])
+                     if m is not None and position_bucket(m) == position_bucket(p)]
+            depth = len(mates) >= 4 and position_bucket(p) != "G" and player_ovr(p) < sorted(mates)[len(mates) // 3]
+            top_index = (max if depth else min)(r["index"] for r in empties)
             same_unit = [r for r in empties if r["index"] == top_index]
             target = max(same_unit, key=lambda r: _slot_fit_bonus(p, r["slot"]))
             key = player_key(p)
@@ -588,6 +595,17 @@ def reconcile_user_lineup(
         name_lookup=_org_name_lookup(session),
     )
     session._lineup_roster_snapshot = snapshot_now
+    sat = [v for v in report.get("vacated") or [] if v.get("reason") == "suspended"]
+    if sat:
+        # Whoever empties the slot first (pregame check, roster move, daily watch) notes it,
+        # so the player always gets the same spot back when the suspension ends.
+        kept = dict(getattr(session, "_suspended_from_slot", None) or {})
+        before_ids = [r["player_id"] for r in iter_slots(normalize_lines(lines)) if r["player_id"]]
+        for v in sat:
+            kept[canonical_id(v["player_id"])] = {
+                **{k: v[k] for k in ("group", "unit_id", "slot", "label")}, "lineup_ids": before_ids,
+            }
+        session._suspended_from_slot = kept
     if report.get("changed"):
         block = dict((session.lines or {}).get("even_strength") or {})
         block["lines"] = new_lines
@@ -649,47 +667,114 @@ def describe_gaps(report: Dict[str, Any], limit: int = 6) -> str:
 def emergency_recall_for_shortage(session: Any, shortage: Dict[str, int]) -> List[Dict[str, Any]]:
     """Auto-sim only: recall the best healthy affiliate SPC for each missing position.
 
-    Respects the 23-man active limit; never demotes anyone.
+    On a full roster an injured player goes on IR (or a waiver-exempt spare goes down)
+    to open the spot; see services/roster_transactions.py.
     """
-    from services.contract_economy import _recall_affiliate_player, uses_nhl_contract_slot
-    from services.roster_compliance import ACTIVE_ROSTER_MAX, summarize_team_roster_capacity
+    from services.roster_transactions import recall
 
     team = user_team(session)
-    league = getattr(getattr(session, "sim", None), "league", None)
     if team is None:
         return []
+    dressed = _saved_sheet_ids(session)
     recalled: List[Dict[str, Any]] = []
     for bucket in ("G", "D", "F"):
         for _ in range(int(shortage.get(bucket) or 0)):
-            if int(summarize_team_roster_capacity(team).get("nhl_count") or 0) >= ACTIVE_ROSTER_MAX:
-                return recalled
-            pool = []
-            for attr in ("ahl_roster", "echl_roster"):
-                for p in list(getattr(team, attr, None) or []):
-                    if getattr(p, "retired", False) or position_bucket(p) != bucket:
-                        continue
-                    if is_injured(p) or is_suspended(p):
-                        continue
-                    try:
-                        if not uses_nhl_contract_slot(p):
-                            continue
-                    except Exception:
-                        continue
-                    pool.append((attr, p))
-            if not pool:
+            res = recall(session, team, bucket, protect=dressed, reason="open lineup spot")
+            if not res.get("ok"):
                 break
-            attr, pick = max(pool, key=lambda row: player_ovr(row[1]))
-            if not _recall_affiliate_player(team, pick, league, attr):
-                break
-            recalled.append({"player_id": player_key(pick), "player_name": player_name(pick), "bucket": bucket, "from": attr})
+            recalled.append({"player_id": res["player_key"], "player_name": res["name"], "bucket": bucket, "from": res["from"]})
     return recalled
+
+
+def _saved_sheet_ids(session: Any) -> set:
+    """Everyone the GM's saved even-strength sheet dresses."""
+    lines = saved_even_strength(session)
+    if lines is None:
+        return set()
+    return {row["player_id"] for row in iter_slots(normalize_lines(lines), required_only=False) if row["player_id"]}
+
+
+def note_user_roster_move(session: Any, text: str, *, headline: str = "") -> None:
+    """Timeline line + notification for a move the staff made on the GM's club."""
+    try:
+        session.timeline.append(text)
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
+    try:
+        notes = list(getattr(session, "notifications", None) or [])
+        notes.append({
+            "title": headline or "Roster move", "headline": headline or "Roster move", "text": text,
+            "source": "roster", "day": int(getattr(session, "calendar_cursor", 0) or 0),
+        })
+        session.notifications = notes[-180:]
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
+
+
+def _saved_goalie_ids(session: Any) -> set:
+    out: set = set()
+    es = saved_even_strength(session)
+    if not isinstance(es, dict):
+        return out
+    for unit in es.get("goalies") or []:
+        if isinstance(unit, dict):
+            for slot in ("Starter", "Backup"):
+                pid = canonical_id((unit.get("slots") or {}).get(slot))
+                if pid:
+                    out.add(pid)
+    return out
+
+
+def return_extra_emergency_goalies(session: Any) -> List[Dict[str, Any]]:
+    """Auto sims: an emergency goalie recall goes back down once two regulars are healthy.
+
+    He was never sent back, so the club carried three goalies and the extra one sat as a
+    healthy scratch for the rest of the season. Only goalies the staff recalled in an
+    emergency move, and never one the GM put in the Starter / Backup slot."""
+    team = user_team(session)
+    if team is None:
+        return []
+    goalies = [
+        p for p in list(getattr(team, "roster", None) or [])
+        if position_bucket(p) == "G" and not getattr(p, "retired", False)
+        and not getattr(p, "in_minors", False) and not is_injured(p) and not is_suspended(p)
+    ]
+    if len(goalies) <= 2:
+        return []
+    keep = _saved_goalie_ids(session)
+    moved: List[Dict[str, Any]] = []
+    for g in sorted(goalies, key=player_ovr):
+        if len(goalies) - len(moved) <= 2:
+            break
+        flag = getattr(g, "_emergency_goalie_recall", None)
+        if not flag or player_key(g) in keep:
+            continue
+        dest = "echl" if str((flag or {}).get("from") or "") == "echl_roster" else "ahl"
+        team.roster = [x for x in list(team.roster or []) if x is not g]
+        lst = list(getattr(team, f"{dest}_roster", None) or [])
+        lst.append(g)
+        setattr(team, f"{dest}_roster", lst)
+        _assign_affiliate(g, team, dest)
+        try:
+            g._emergency_goalie_recall = None
+            g._emergency_recall = None
+            g.is_buried = False
+        except Exception:
+            _swallowed_log.debug("suppressed exception", exc_info=True)
+        moved.append({"player_id": player_key(g), "player_name": player_name(g), "to": dest})
+        note_user_roster_move(
+            session,
+            f"STAFF: {player_name(g)} (G) returned to the {dest.upper()} — the emergency recall is over, two regular goalies are healthy again.",
+            headline="Emergency goalie returned",
+        )
+    return moved
 
 
 def ensure_two_goalies(session: Any, *, allow_recall: bool) -> Dict[str, Any]:
     """An NHL club must dress two goalies. Returns {ok, healthy, recalled, message}.
 
     With ``allow_recall`` the best healthy affiliate goalie is called up; if the active
-    roster is full, the lowest-rated skater is sent down to make the spot.
+    roster is full, services/roster_transactions.py opens the spot.
     """
     team = user_team(session)
     if team is None:
@@ -707,41 +792,21 @@ def ensure_two_goalies(session: Any, *, allow_recall: bool) -> Dict[str, Any]:
 
     healthy = _healthy_goalies()
     recalled: List[Dict[str, Any]] = []
+    if len(healthy) > 2 and allow_recall:
+        try:
+            recalled.extend(return_extra_emergency_goalies(session))
+        except Exception:
+            _swallowed_log.debug("suppressed exception", exc_info=True)
+        healthy = _healthy_goalies()
     if len(healthy) < 2 and allow_recall:
-        from services.contract_economy import _recall_affiliate_player
-        from services.roster_compliance import ACTIVE_ROSTER_MAX, summarize_team_roster_capacity
+        from services.roster_transactions import recall
 
-        league = getattr(getattr(session, "sim", None), "league", None)
         for _ in range(2 - len(healthy)):
-            pool = [
-                (attr, p)
-                for attr in ("ahl_roster", "echl_roster")
-                for p in list(getattr(team, attr, None) or [])
-                if position_bucket(p) == "G" and not getattr(p, "retired", False) and not is_injured(p) and not is_suspended(p)
-            ]
-            if not pool:
+            res = recall(session, team, "G", protect=_saved_sheet_ids(session), reason="open goalie spot")
+            recalled.extend(res.get("corresponding") or [])
+            if not res.get("ok"):
                 break
-            if int(summarize_team_roster_capacity(team).get("nhl_count") or 0) >= ACTIVE_ROSTER_MAX:
-                try:
-                    from app.sim_engine.trades.roster_balance import auto_send_down_overflow, send_down_candidates
-
-                    skaters = [c for c in send_down_candidates(team, count=3) if position_bucket(c) != "G"]
-                    if not skaters:
-                        break
-                    victim = skaters[0]
-                    team.roster = [x for x in list(team.roster or []) if x is not victim]
-                    ahl = list(getattr(team, "ahl_roster", None) or [])
-                    ahl.append(victim)
-                    team.ahl_roster = ahl
-                    victim.in_minors = True
-                    victim.roster_location = "ahl"
-                    recalled.append({"player_id": player_key(victim), "player_name": player_name(victim), "bucket": position_bucket(victim), "to": "ahl_roster"})
-                except Exception:
-                    break
-            attr, pick = max(pool, key=lambda row: player_ovr(row[1]))
-            if not _recall_affiliate_player(team, pick, league, attr):
-                break
-            recalled.append({"player_id": player_key(pick), "player_name": player_name(pick), "bucket": "G", "from": attr})
+            recalled.append({"player_id": res["player_key"], "player_name": res["name"], "bucket": "G", "from": res["from"]})
         healthy = _healthy_goalies()
     ok = len(healthy) >= 2
     msg = ""
@@ -788,8 +853,10 @@ def ensure_affiliate_goalies(session: Any, *, min_goalies: int = 2) -> List[Dict
         return []
     season_year = int(getattr(session, "season_calendar_year", 0) or getattr(league, "season_year", 2026) or 2026)
     moves: List[Dict[str, Any]] = []
+    user_tid = str(getattr(session, "user_team_id", "") or "")
     for team in list(getattr(league, "teams", None) or []):
         ahl = list(getattr(team, "ahl_roster", None) or [])
+        is_user = str(getattr(team, "team_id", "") or "") == user_tid
 
         def _healthy(lst: List[Any]) -> List[Any]:
             return [
@@ -807,6 +874,12 @@ def ensure_affiliate_goalies(session: Any, *, min_goalies: int = 2) -> List[Dict
             _assign_affiliate(g, team, "ahl")
             need -= 1
             moves.append({"team_id": str(getattr(team, "team_id", "") or ""), "player_name": player_name(g), "from": "echl"})
+            if is_user:
+                note_user_roster_move(
+                    session,
+                    f"STAFF: {player_name(g)} (G) moved up from the ECHL — your AHL club was down to {len(_healthy(ahl)) - 1} healthy goalie(s).",
+                    headline="AHL goalie moved up",
+                )
         team.echl_roster = echl
         team.ahl_roster = ahl
         if need <= 0:
@@ -845,4 +918,11 @@ def ensure_affiliate_goalies(session: Any, *, min_goalies: int = 2) -> List[Dict
             team.ahl_roster = ahl
             _assign_affiliate(g, team, "ahl")
             moves.append({"team_id": str(getattr(team, "team_id", "") or ""), "player_name": player_name(g), "from": attr})
+            if is_user:
+                note_user_roster_move(
+                    session,
+                    f"STAFF: signed free-agent goalie {player_name(g)} ({round(player_ovr(g))}) to a one-year AHL deal — "
+                    "your AHL club had fewer than two healthy goalies and none in the ECHL.",
+                    headline="AHL goalie signed",
+                )
     return moves

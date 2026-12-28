@@ -546,10 +546,15 @@ def _build_trade_down_package(
             picks.append({"kind": "pick", "id": pid, "value": val, "row": priced})
     picks.sort(key=lambda a: float(a["value"]))
 
+    # Draft-floor deals are picks for picks. Prospects only ride along on a top-10
+    # slot, where a club may not have the picks to cover the gap. (Pricing every prospect
+    # first and then dropping them was most of the wait on each pick.)
+    with_players = int(send_row.get("overall_pick") or 99) <= 10
+
     # No stored untouchable list on the team. Top-3 prospects by this same
     # value are the ones a club will not put in a sweetener.
     best_prospect: Dict[str, float] = {}
-    for attr in ("prospect_pool", "ahl_roster"):
+    for attr in () if not with_players else ("prospect_pool", "ahl_roster"):
         for p in getattr(partner_team, attr, None) or []:
             if not _eligible_trade_down_player(partner_team, p):
                 continue
@@ -568,14 +573,12 @@ def _build_trade_down_package(
     absorb_ctx["_partner_team_for_home"] = partner_team
     players: List[Dict[str, Any]] = []
     seen_ids: set = set()
-    for attr in ("prospect_pool", "ahl_roster", "roster"):
+    for attr in ("prospect_pool", "ahl_roster", "roster") if with_players else ():
         for p in getattr(partner_team, attr, None) or []:
             pid = str(getattr(p, "id", "") or "")
             if not pid or pid in seen_ids or pid in protected:
                 continue
             if not _eligible_trade_down_player(partner_team, p):
-                continue
-            if not _user_can_absorb(user_team, p, league, absorb_ctx):
                 continue
             try:
                 val = _user_value(p, ctx, user_team, partner_team, league)
@@ -587,11 +590,14 @@ def _build_trade_down_package(
             players.append({"kind": "player", "id": pid, "value": val, "player": p})
     players.sort(key=lambda a: float(a["value"]))
 
-    # Draft-floor deals are picks for picks. Prospects only ride along on a top-10
-    # slot, where a club may not have the picks to cover the gap.
-    if int(send_row.get("overall_pick") or 99) > 10:
-        players = []
-    chosen = _choose_trade_down_combo(send, partner_value, picks[:14], players[:8], band, rng)
+    # The combo only looks at the eight cheapest who fit: check the cap room on those.
+    fits: List[Dict[str, Any]] = []
+    for a in players:
+        if len(fits) >= 8:
+            break
+        if _user_can_absorb(user_team, a["player"], league, absorb_ctx):
+            fits.append(a)
+    chosen = _choose_trade_down_combo(send, partner_value, picks[:14], fits, band, rng)
     if chosen is None:
         return None
     chosen["send_row"] = send_row
@@ -730,6 +736,21 @@ def _mix_trade_down_bands(
 
 
 def generate_draft_day_trade_offers(
+    session: Any,
+    state: Optional[Dict[str, Any]] = None,
+    *,
+    max_offers: int = 3,
+    allow_cpu_late: bool = False,
+) -> List[Dict[str, Any]]:
+    from app.sim_engine.trades.trade_pick_registry import reconcile_once
+
+    with reconcile_once(getattr(getattr(session, "sim", None), "league", None)):
+        return _generate_draft_day_trade_offers(
+            session, state, max_offers=max_offers, allow_cpu_late=allow_cpu_late
+        )
+
+
+def _generate_draft_day_trade_offers(
     session: Any,
     state: Optional[Dict[str, Any]] = None,
     *,

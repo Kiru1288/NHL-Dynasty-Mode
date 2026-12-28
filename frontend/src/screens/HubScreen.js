@@ -1,9 +1,10 @@
+import { setLegacyFocus } from "../components/legacy/legacyApi";
 import React, { startTransition, useCallback, useEffect, useMemo, useState } from "react";
 import { useGameUI } from "../game/GameUIContext";
 import { HUB_MENU, SCREENS } from "../game/constants";
 import { GameFooter } from "../components/game/GameFooter";
 import { resolveFranchiseTeamLogo } from "../utils/teamLogos";
-import { clubPresentation, customArenaForTeam, customJerseyForTeam } from "../utils/clubPresentation";
+import { clubPresentation, customArenaForTeam } from "../utils/clubPresentation";
 import { getFranchisePhaseCta } from "../events/FranchiseEventOverlay";
 import FirstPersonOfficeHub, {
   FRANCHISE_COMMAND_REGISTRY,
@@ -39,7 +40,9 @@ const HUB_INDEX_FOR_SCREEN = {
   [ROUTE_SCREENS.OFFICE]: menuIndexById("office", 6),
   [ROUTE_SCREENS.GM_WORLD]: menuIndexById("office", 6),
   [ROUTE_SCREENS.LEAGUE_OPERATIONS]: menuIndexById("office", 6),
+  [ROUTE_SCREENS.NEGOTIATIONS]: menuIndexById("office", 6),
   [ROUTE_SCREENS.CAP_LEDGER]: menuIndexById("office", 6),
+  [ROUTE_SCREENS.FREE_AGENCY]: menuIndexById("office", 6),
   [ROUTE_SCREENS.SETTINGS]: menuIndexById("settings", 7),
   [ROUTE_SCREENS.STORYLINES]: menuIndexById("stats", 2),
   [ROUTE_SCREENS.PLACEHOLDER]: menuIndexById("office", 6),
@@ -59,6 +62,7 @@ const OFFICE_PANEL_TO_SCREEN = {
   [OFFICE_PANEL_IDS.DRAFT_CLASS]: ROUTE_SCREENS.DRAFT_CLASS,
   [OFFICE_PANEL_IDS.ROSTER]: ROUTE_SCREENS.ROSTER,
   [OFFICE_PANEL_IDS.STANDINGS]: ROUTE_SCREENS.STATS,
+  [OFFICE_PANEL_IDS.FREE_AGENCY]: ROUTE_SCREENS.FREE_AGENCY,
   [OFFICE_PANEL_IDS.MESSAGES]: ROUTE_SCREENS.TRADE,
   [OFFICE_PANEL_IDS.AWARDS]: ROUTE_SCREENS.LEGACY_HALL,
   [OFFICE_PANEL_IDS.GAME_DAY]: ROUTE_SCREENS.PLACEHOLDER,
@@ -133,6 +137,7 @@ function navigateFranchiseCommand(
   }
 
   if (resolution.type === "screen") {
+    if (resolution.legacySection) setLegacyFocus({section:resolution.legacySection});
     if (resolution.capTab && setCapLedgerTab) {
       setCapLedgerTab(resolution.capTab);
     }
@@ -341,12 +346,13 @@ function findNextGame(franchiseState, team) {
     );
   }
 
-  const firstBlock = blocks[0];
-  const game = Array.isArray(firstBlock?.games) ? firstBlock.games[0] : firstBlock;
+  const userId = String(team?.id ?? franchiseState?.user_team_id ?? "");
+  const games = blocks.flatMap((block) => (Array.isArray(block?.games) ? block.games : [block])).filter(Boolean);
+  // Your next game, not just the first one on the league's list.
+  const game = games.find((g) => userId && [g?.home_id ?? g?.home_team_id, g?.away_id ?? g?.away_team_id].some((id) => String(id ?? "") === userId)) || null;
 
   if (!game) return null;
 
-  const userId = String(team?.id ?? franchiseState?.user_team_id ?? "");
   const homeId = String(game?.home_id ?? game?.home_team_id ?? "");
   const awayId = String(game?.away_id ?? game?.away_team_id ?? "");
 
@@ -475,7 +481,6 @@ export function HubScreen({ active = true }) {
   const look = clubPresentation();
   const teamName = look?.name || team?.name || team?.team_name || "Franchise";
   const teamLogo = resolveFranchiseTeamLogo(team || { id: franchiseState?.user_team_id, name: teamName }, teamName);
-  const homeKit = customJerseyForTeam(team || { id: franchiseState?.user_team_id, team_id: franchiseState?.user_team_id });
   const rec = fmtRecord(team?.record || franchiseState?.record);
   const capSpace = getCapSpace(team, franchiseState);
   const standingsLine = getStandingsLine(franchiseState, team);
@@ -711,6 +716,7 @@ export function HubScreen({ active = true }) {
           franchiseState={hubOfficeSnapshot}
           team={team}
           players={rosterPlayers}
+          organizations={franchiseState?.roster_browser?.organizations}
           onOpenPanel={handleOpenPanel}
           onNavigate={handleNavigate}
           onSimNextGame={() => handleNavigate("sim-next-game")}
@@ -745,22 +751,6 @@ export function HubScreen({ active = true }) {
           web pills. The clock advance is the primary control; bulk simulation
           reads as one segmented dial so it cannot wrap onto a second row. */}
       <div className="hub-console">
-        <button type="button" className="hub-clublook" onClick={() => setScreen(ROUTE_SCREENS.FRANCHISE_IDENTITY)}>
-          {homeKit?.body ? (
-            <span className="hub-clubmark__jersey" style={{ background: homeKit.body, borderColor: homeKit.sleeve || "#fff" }}>
-              <i style={{ background: homeKit.shoulder || homeKit.sleeve || homeKit.body }} />
-              <b style={{ color: homeKit.number || "#fff" }}>{look?.abbr || ""}</b>
-            </span>
-          ) : null}
-          <span className="hub-clublook__copy">
-            <b>{franchiseState?.franchise_identity?.club_look?.grade ? `Club look ${franchiseState.franchise_identity.club_look.grade}` : "Design the club"}</b>
-            <small>
-              {franchiseState?.franchise_identity?.club_look
-                ? `${Number(franchiseState.franchise_identity.club_look.home_edge) >= 0 ? "+" : ""}${Number(franchiseState.franchise_identity.club_look.home_edge).toFixed(2)} goals at home · ${((Number(franchiseState.franchise_identity.club_look.gate_mult) - 1) * 100).toFixed(1)}% gate`
-                : "Logo, jersey and arena change home ice and the gate"}
-            </small>
-          </span>
-        </button>
         <div className="hub-console__row">
           <button type="button" className="hub-console__quiet" onClick={() => setScreen(ROUTE_SCREENS.CHEMISTRY)}>
             Team chemistry

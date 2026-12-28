@@ -537,6 +537,14 @@ def role_pact_game_mods(player: Any) -> Dict[str, float]:
     return {k: v * s for k, v in (ROLE_PACT_MODS.get(kind) or {}).items()}
 
 
+def _plan_mods(player: Any) -> Dict[str, float]:
+    if not getattr(player, "gm_programs", None):
+        return {}
+    from app.sim_engine.franchise.meeting_plans import game_mods  # noqa: WPS433
+
+    return game_mods(player)
+
+
 def merge_into_game_context(session: Any, context: Dict[str, Any]) -> Dict[str, Any]:
     """Add directive deltas onto the per-game player modifier rows (both sides)."""
     day = _current_day(session)
@@ -560,7 +568,7 @@ def merge_into_game_context(session: Any, context: Dict[str, Any]) -> Dict[str, 
                     tick_programs(session, p)
                 except Exception:
                     pass
-            for extra in (issue_game_mods(ents.get(pid)), role_pact_game_mods(p)):
+            for extra in (issue_game_mods(ents.get(pid)), role_pact_game_mods(p), _plan_mods(p)):
                 for k, v in extra.items():
                     d[k] = d.get(k, 0.0) + v
             if not d:
@@ -691,6 +699,16 @@ def _active_issue(entity: Dict[str, Any], kinds: Sequence[str], known_only: bool
     return best
 
 
+MAX_CAMPS_PER_SEASON = 2
+CAMP_FATIGUE = 0.9
+
+
+def _camps_this_season(ctx: Dict[str, Any]) -> int:
+    row = (ctx.get("entity") or {}).get("skill_camps_season")
+    season = int(getattr(ctx.get("session"), "season_calendar_year", 0) or 0)
+    return int(row.get("count") or 0) if isinstance(row, dict) and int(row.get("season") or 0) == season else 0
+
+
 def program_available(ctx: Dict[str, Any], pid: str) -> bool:
     player = ctx.get("player")
     entity = ctx.get("entity") or {}
@@ -707,6 +725,8 @@ def program_available(ctx: Dict[str, Any], pid: str) -> bool:
     if pid in SKILL_CAMPS:
         spec = SKILL_CAMPS[pid]
         if "skill" in book or bool(spec["goalie"]) != bool(ctx.get("is_goalie")):
+            return False
+        if _camps_this_season(ctx) >= MAX_CAMPS_PER_SEASON:
             return False
         return bool(ctx.get("on_nhl") or ctx.get("on_ahl"))
     if pid in CHAR_PROGRAMS:
@@ -903,7 +923,8 @@ def apply_program(session: Any, ctx: Dict[str, Any], outcome: Dict[str, Any], sc
         games = 25
         book["skill"] = {"id": pid, "label": spec["label"], "strength": res["strength"], "accepted": res["verdict"],
                          "set_day": day, "games": 0, "games_needed": games}
-        msg = f"{last} starts the {spec['label'].lower()}: {spec['text']} Runs about {games} games."
+        entity["skill_camps_season"] = {"season": int(getattr(session, "season_calendar_year", 0) or 0), "count": _camps_this_season({**ctx, "session": session}) + 1}
+        msg = f"{last} starts the {spec['label'].lower()}: {spec['text']} Runs about {games} games, and the extra work tires him."
     else:
         spec = CHAR_PROGRAMS[pid]
         issue = _active_issue(entity, spec["issue"]) if spec["issue"] else ""
@@ -1042,6 +1063,9 @@ def tick_programs(session: Any, player: Any) -> Dict[str, float]:
             age = _f(getattr(getattr(player, "identity", None), "age", None) or getattr(player, "age", None), 26)
             per = 0.05 * s * (1.0 if age <= 26 else 0.75 if age <= 31 else 0.5)
             _nudge(player, spec["keys"], per)
+            from app.sim_engine.world.fatigue import get_fatigue, set_fatigue  # noqa: WPS433
+
+            set_fatigue(player, get_fatigue(player) + CAMP_FATIGUE)  # extra work tires him
             sk["gained"] = round(_f(sk.get("gained"), 0.0) + per, 3)
             sk["games"] = int(sk.get("games") or 0) + 1
             if sk["games"] >= int(sk.get("games_needed") or 25):
@@ -1050,6 +1074,10 @@ def tick_programs(session: Any, player: Any) -> Dict[str, float]:
                         f"About +{sk['gained']:.1f} across those ratings after {sk['games']} games of extra work.")
                 book.pop("skill", None)
         changed = True
+    if "plan" in book:
+        from app.sim_engine.franchise.meeting_plans import tick as _tick_plan  # noqa: WPS433
+
+        changed = _tick_plan(session, player, book) or changed
     ch = book.get("character")
     if isinstance(ch, dict) and str(ch.get("id")) != "program_rehab":
         s = _f(ch.get("strength"), 0.0)
@@ -1295,7 +1323,9 @@ def programs_view(session: Any, player: Any, entity: Optional[Dict[str, Any]]) -
                          (min(1.0, (_current_day(session) - int(row.get("set_day") or 0)) / max(1, int(row.get("end_day") or 1) - int(row.get("set_day") or 0)))
                           if row.get("end_day") else None)),
         })
+    results = [{"id": r.get("id"), "label": r.get("label"), "result": r.get("result"), "text": r.get("text")}
+               for r in reversed((entity or {}).get("meeting_plan_results") or [])][:5]
     known = [{"kind": k, "label": ISSUE_LABEL.get(k, k), "severity": round(_f(v.get("severity"), 0)), "incidents": int(v.get("incidents") or 0)}
              for k, v in entity_issues(entity).items() if v.get("known")]
-    return {"programs": rows, "issues": known, "life_report": (entity or {}).get("gm_life_report"),
+    return {"programs": rows, "results": results, "issues": known, "life_report": (entity or {}).get("gm_life_report"),
             "archetype": _arch_of(player).replace("_", " ").title() if player is not None else ""}

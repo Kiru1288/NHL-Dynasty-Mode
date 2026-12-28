@@ -64,7 +64,7 @@ PLAYER_AGENTS: List[Dict[str, Any]] = [
     },
     {
         "id": "rossi",
-        "name": "Marco Rossi",
+        "name": "Marco Bellini",
         "agency": "Northline Athletes",
         "style": "media_savvy",
         "style_label": "Media Savvy / Stable",

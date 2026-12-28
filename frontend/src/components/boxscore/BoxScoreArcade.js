@@ -12,7 +12,7 @@ import PlayerHeadshot from "../PlayerHeadshot";
 import TeamLogoBadge from "../ui/TeamLogoBadge";
 import { resolveFranchiseTeamLogo } from "../../utils/teamLogos";
 
-const TEAM_COLORS = {
+export const TEAM_COLORS = {
   ANA: ["#f47a20", "#b9975b"],
   ARI: ["#8c2633", "#e2d6b5"],
   BOS: ["#ffb81c", "#111111"],

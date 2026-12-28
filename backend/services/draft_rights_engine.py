@@ -321,7 +321,7 @@ def available_rights_actions(player: Any) -> List[Dict[str, Any]]:
         actions.append({"id": "keep_college", "label": "Keep in college", "enabled": True})
     elif "EUROPE" in path or rights_type.startswith("european"):
         actions.append({"id": "keep_europe", "label": "Keep in Europe", "enabled": True})
-    else:
+    elif _safe_player_age(player) < 21:
         actions.append({"id": "return_junior", "label": "Return to junior", "enabled": True})
     # AHL is a professional roster — an unsigned prospect cannot be assigned there
     # until an ELC is in place. Surface the option (so the UI can show it, disabled)
@@ -626,6 +626,12 @@ def move_prospect_to_ahl(league: Any, player: Any, team: Any) -> bool:
     if not any(str(getattr(p, "id", "") or "") == pid for p in ahl):
         ahl.append(player)
         team.ahl_roster = ahl
+    # He leaves the other lists, or he shows up on two clubs' sheets at once.
+    for attr in ("roster", "echl_roster"):
+        rows = list(getattr(team, attr, None) or [])
+        kept = [p for p in rows if str(getattr(p, "id", "") or "") != pid]
+        if len(kept) != len(rows):
+            setattr(team, attr, kept)
     _detach_from_development_leagues(league, player)
     for attr, val in (
         ("roster_location", "ahl"),
@@ -713,6 +719,12 @@ def apply_prospect_rights_decision(
         setattr(player, "post_draft_league", "EUROPE")
         remove_prospect_from_ahl(team, player)
     elif aid == "return_junior":
+        if _safe_player_age(player) >= 21:
+            return {
+                "ok": False,
+                "reason": "A player 21 or older cannot be returned to junior",
+                "action": aid,
+            }
         # Keep junior family path when already junior; otherwise mark JUNIOR.
         cur = str(getattr(player, "development_path", "") or "")
         if "JUNIOR" not in cur.upper() and "CHL" not in cur.upper() and "USHL" not in cur.upper():
@@ -838,6 +850,7 @@ def _safe_player_ovr(player: Any) -> float:
 
 def _safe_player_age(player: Any) -> int:
     ident = getattr(player, "identity", None)
+    ages = []
     for raw in (
         getattr(ident, "age", None) if ident is not None else None,
         getattr(player, "age", None),
@@ -850,10 +863,10 @@ def _safe_player_age(player: Any) -> int:
             except TypeError:
                 continue
         try:
-            return int(raw)
+            ages.append(int(raw))
         except (TypeError, ValueError):
             continue
-    return 18
+    return max(ages) if ages else 18
 
 
 def development_environment_assessment(player: Any) -> Dict[str, Any]:
