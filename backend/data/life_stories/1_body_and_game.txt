@@ -1,0 +1,242 @@
+@body|The new body|training|age<=33
+S {n} shows up fifteen pounds lighter :: He cut everything he liked eating over the summer and nobody on the staff was told. The strength coach is thrilled and nervous.
+S {n} shows up fifteen pounds heavier :: He spent months in a barn gym trying to stop getting pushed off pucks. Now he has to carry all of it.
+S {n} hires his own trainer :: The man has no hockey background, trains rock climbers and charges a fortune. The club was informed by text message.
+S A fitness test embarrasses {n} :: He finished behind two men ten years older. He asked for the printout and taped it inside his stall.
+S {n} goes all in on yoga :: Five mornings a week, no exceptions, on the road too. Teammates laughed for about a week.
+S {n} hands his meals to a scientist :: Every plate is weighed and photographed. He has not had a slice of pizza since the plan began.
+S {n} starts training at five in the morning :: He says the empty gym is the only quiet place he has. The night guard now has a coffee ready.
+S A scan tells {n} one leg is much weaker :: It explains years of small injuries. Fixing it means learning to push off all over again.
+T+ {n} wins every sprint at practice :: The staff timed it twice because they did not believe the first number.
+T+ The late shifts are where {n} looks different :: He used to fade in third periods. Lately he is the one still skating.
+T+ Teammates start copying {n} :: Four of them are now on the same plan, and one is complaining about it loudly.
+T- {n} feels strong and slow :: The numbers in the gym are the best of his life. On the ice he is half a step behind.
+T- {n} is running on empty :: He pushed through a warning from the doctors and slept eleven hours after a light practice.
+T- The club and {n}'s trainer stop speaking :: Two plans, two bosses, one tired player in the middle.
+E4 {n} looks like a different player :: The change held. He is quicker to pucks, harder to move and still fresh at the end of games.
+E4 The best shape of {n}'s life sticks :: What started as an experiment is simply who he is now, and it shows on every shift.
+E3 {n} finds the right balance :: He kept the parts that worked, dropped the rest, and came out a little better.
+E3 {n} is sturdier than before :: No miracle, but he wins more battles than he used to.
+E2 {n} quietly drops the plan :: It cost him a few weeks of good hockey and most of his patience.
+E2 The new body never felt like {n}'s own :: He went back to old habits, and some of his old game did not come back with them.
+E1 {n}'s big change goes badly wrong :: He overdid it for months, and something in his skating has not come back.
+E1 {n} broke what was working :: He chased a perfect body and lost the timing that made him an NHL player.
+O support|Pay for a club specialist to run it with him
+O push|Set hard targets and test him every week
+O space|Trust him to run his own body
+
+@shot|The new shot|training|not goalie
+S {n} throws out every stick he owns :: He ordered a new curve, a new flex and forty of them. The equipment manager needed to sit down.
+S {n} spends a week with a retired sniper :: They shot four hundred pucks a day in an empty rink and did not talk about anything else.
+S {n} changes how he holds the stick :: His hands moved two inches. He says it feels like writing with the wrong hand.
+S {n} finds an old tape of himself scoring :: He was fourteen and shot without thinking. He wants that boy back.
+S {n} builds a shooting room at home :: His neighbours have already met the police over it. The puck marks go up to the ceiling.
+S A stranger's video picks apart {n}'s shot :: It has two million views and, annoyingly, it is right.
+S {n} bets {o} he can score ten from the blue line :: He hit two. The loser buys dinner for the room, and the loser is now obsessed.
+S The coach tells {n} his shot is easy to read :: It was meant kindly. He has stayed late every day since.
+T+ {n} beats his own goalie clean, twice :: The goalie asked to see the stick, then asked for a drill with someone else.
+T+ {n}'s shot starts making a new sound :: People in the building look up when it leaves his blade.
+T+ Goalies are guessing on {n} :: They set early and he waits. That did not happen a month ago.
+T- {n} keeps missing the net :: High, wide and off the glass. The harder he works, the worse it looks.
+T- {n} breaks a stick over the crossbar :: He apologised to the kids sitting behind the glass, then did it again at practice.
+T- {n} stops shooting altogether :: He passes from places where everybody in the building wants him to shoot.
+E4 {n} owns a real weapon now :: The release is quick and hidden, and he knows it. Defenders have to come out to him.
+E4 {n} becomes a scorer :: The long evenings paid off. It leaves his stick and the red light comes on.
+E3 {n} finishes chances he used to miss :: It is not a cannon, but it goes where he looks.
+E3 {n} settles on one stick and one shot :: The tinkering is over and the confidence stayed.
+E2 {n} goes back to the old stick :: He lost weeks to the idea and his hands feel strange with either one.
+E2 {n}'s shot is no better and he knows it :: He tries not to think about it, which means he thinks about it.
+E1 {n} forgets how to score :: He took his shot apart and could not put it back together.
+E1 The tinkering ruins {n}'s touch :: The new way never came and the old way is gone.
+O support|Bring in a shooting coach
+O push|Give him a power play spot and tell him to shoot
+O space|Say nothing and let him work it out
+
+@slump|The dry spell|confidence|slump and not goalie
+S {n} cannot buy one :: Good chances, bad bounces, and now a crowd that groans before he shoots.
+S {n} asks to watch the game from upstairs :: He wanted to see what everyone else was seeing. He did not say much on the way down.
+S {n} stops reading his phone :: He handed it to his roommate and asked for it back when things improve.
+S A fan mails {n} a lucky coin :: It came with a very long letter. He carries it, just in case.
+S {n} changes everything at once :: New tape, new gloves, new route to the rink. Nothing has helped yet.
+S {n} snaps at a question about his numbers :: He apologised a minute later, but the clip was already everywhere.
+S {n} sits alone in the stands after practice :: The cleaners worked around him for an hour before he left.
+S {n}'s father calls the coach :: He meant well. It did not help, and the whole room found out.
+T+ One goes in off {n}'s skate :: It was ugly and he celebrated like it was overtime.
+T+ {n} laughs for the first time in weeks :: {o} filled his gloves with popcorn. Nobody knows why it worked.
+T+ {n} plays one simple, hard game :: No points, but the bench stood up when he came off.
+T- {n} is booed at home :: He kept his head down. His teammates noticed that more than the noise.
+T- {n} is gripping it too tight :: He had an empty net and hit the side of it.
+T- {n} asks if he is being moved :: Nobody had said so. That he asked worries people.
+E4 {n} comes out of it better than he went in :: He learned to play well without the points, and then the points came too.
+E4 The dam breaks for {n} :: One good week turned into a different player, calmer and harder to rattle.
+E3 {n} finds his way back :: It took longer than he wanted, but he looks like himself again.
+E3 {n} stops chasing and starts playing :: The bad weeks are over and he is a bit wiser for them.
+E2 {n} gets through it, but something is missing :: The fear of the next bad stretch has not left him.
+E2 {n} settles for playing it safe :: He makes fewer mistakes and fewer things happen.
+E1 {n}'s confidence is gone :: What began as bad luck became the way he plays.
+E1 The dry spell swallows {n} whole :: He is no longer the player who went into it.
+O support|Sit down with him and back him in public
+O push|Move him down the lineup until he earns it back
+O space|Leave him where he is and let it pass
+
+@hidden|The injury he hid|body|age>=22
+S {n} is hiding an injury :: A trainer saw him struggle to tie his skates. He asked her not to write it down.
+S {n} plays through something in his hip :: He told {o} and nobody else. {o} does not like carrying that.
+S {n} is taping his own wrist :: He does it before anyone gets to the rink. The tape in his bin gave him away.
+S {n} skips the medical check :: He said he forgot. He has never forgotten one before.
+S {n} asks for painkillers a little too often :: The team doctor has started keeping a count.
+S {n} sees a doctor outside the club :: The bill was sent to the rink by mistake, and now everyone knows.
+S {n} winces every time he turns left :: Opponents have noticed too, and they are sending him that way.
+S {n} says it is nothing, for the ninth time :: The staff have begun to write the dates down.
+T+ {n} finally tells the truth :: He was braced for anger and got a hug from the head trainer.
+T+ Rest does more for {n} than he expected :: Ten easy days and he can sleep on that side again.
+T+ A new treatment helps {n} :: It hurts, it is boring, and it is working.
+T- {n} makes it worse in a meaningless drill :: Nobody touched him. He just stopped and stood there.
+T- {n}'s scan looks ugly :: The doctor asked how long this had been going on and did not like the answer.
+T- {n} is favouring his other side now :: One problem has become two.
+E4 {n} is fully healthy for the first time in years :: He had forgotten what it felt like to play without pain, and it shows.
+E4 Fixing the injury unlocks {n} :: It turns out he had been playing at three-quarters speed for ages.
+E3 {n} heals and learns his lesson :: He tells the trainers everything now, sometimes too much.
+E3 {n} gets back to full strength :: The staff changed his routine and the trouble has stayed away.
+E2 {n} will have to manage this forever :: It is not going away, and there are nights when it shows.
+E2 {n} loses half a step :: It healed, but not quite the way it was.
+E1 {n} waited too long :: What could have been two weeks has changed his career.
+E1 The injury takes something for good from {n} :: The doctors say he can play. They do not say he can play like before.
+O support|Shut him down and pay for the best doctor
+O push|He is an adult. Play him while he says yes
+O space|Let him decide, but in private
+
+@role|The job nobody wanted|role|not goalie and ovr<82
+S {n} is asked to kill penalties :: He has never done it in his life. He said yes before the coach finished the sentence.
+S {n} is moved off his favourite line :: The new job is to stop people scoring. He asked if that was a compliment.
+S {n} is told to become a checker :: He was a scorer everywhere he played. Nobody here needs another scorer.
+S {n} gets the shift no one asks for :: Last minute, one goal up, own end. He lost the first one and asked for another.
+S {n} is given a book of draws to study :: Every opponent, every habit. He took it on holiday.
+S {n} volunteers to stand in front of the net :: The bruises are the size of saucers. He has started counting them.
+S {n} moves to the other side of the ice :: Everything is backwards. He walks through his house that way to practise.
+S {n} asks for a job, any job :: He was tired of sitting. The coach gave him the worst one available.
+T+ {n} shuts down a star :: The other man broke his stick on the way off. {n} kept the pieces.
+T+ The bench roars for a blocked shot by {n} :: It was the loudest moment of the night and he will not be able to walk tomorrow.
+T+ {n} starts calling the plays before they happen :: The film study is paying off.
+T- {n} is caught out of place all night :: The new job has a lot of corners and he found every one.
+T- {n} misses who he used to be :: He watched the power play from the bench with a face like a wet weekend.
+T- {n} asks for his old job back :: The coach said soon, which everyone knows is not a day.
+E4 {n} becomes the best in the league at a dirty job :: Other coaches now plan around him. He pretends not to enjoy that.
+E4 {n} finds out what he is really good at :: It was never what anyone thought, including him.
+E3 {n} makes the job his own :: He is trusted late in games, and that means something here.
+E3 {n} adds a second string to his game :: He can do both now, and coaches love players who can do both.
+E2 {n} does the job without joy :: He is fine at it. Being fine is wearing him down.
+E2 {n} is half of two players :: The new role did not take and the old one has gone rusty.
+E1 {n} is lost between two jobs :: He plays as if he is waiting to be told off.
+E1 The experiment costs {n} his game :: They changed the player and lost what he had.
+O support|Tell him why it matters and what comes after
+O push|This is the job. Take it or sit
+O space|Ask him which role he wants
+
+@crease|Two goalies, one net|goalie|goalie
+S {n} is told the net is open :: The coach said it in front of everyone. The two goalies have not looked at each other since.
+S {n} loses the net for a week :: Nobody explained it. He took shots from the kids for an hour after practice.
+S {n} wins the net for a week :: He knows it is only a week. He slept in his pads, or so the story goes.
+S {n} and the other goalie stop sharing tips :: They used to compare notes on shooters. Now they compare save numbers.
+S {n} is asked to help the man after his job :: He did it, politely, and then went home and stared at a wall.
+S {n} finds out about a split from the television :: He was eating breakfast. He did not finish it.
+S {n} asks for the hard games :: He handed the coach a list of ten, all against the best teams.
+S {n} hears the crowd chant for the other goalie :: He clapped along with his blocker, which was either funny or not.
+T+ {n} steals one :: He was the only reason it was close, then he was the only reason it was won.
+T+ The two goalies go for dinner :: {n} paid. The jokes are back and so are the tips.
+T+ {n} looks huge in there :: Shooters are missing the net trying to be perfect.
+T- {n} lets in a soft one from the red line :: He stood still for a moment as if someone might take it back.
+T- {n} is pulled after ten minutes :: He walked straight past the bench and down the tunnel.
+T- {n} starts looking at the bench after every goal :: He is checking if someone is putting a mask on.
+E4 {n} takes the net and locks it :: There is no debate any more. The fight made him better than he has ever been.
+E4 {n} turns the battle into his best hockey :: He was pushed, and he found another level waiting.
+E3 {n} earns the bigger share :: He won it the slow way, one quiet night at a time.
+E3 The fight makes {n} sharper :: Whoever starts, he is ready, and that is new.
+E2 {n} settles into second place :: He says he is fine with it. He said it twice.
+E2 {n} never quite trusts his place :: One bad goal and he is looking over his shoulder.
+E1 {n} loses the net and his nerve :: He is fighting pucks that used to hit him in the chest.
+E1 The duel breaks {n} :: He came in as a starter. He is not sure what he is now.
+O support|Tell him he is your goalie
+O push|Best man plays, every single night
+O space|Stay out of it and let the coach decide
+
+@mask|The goalie takes himself apart|goalie|goalie
+S {n} rebuilds his whole stance :: Lower, wider, deeper. His old coach called it brave, which worried everyone.
+S {n} changes his glove hand position :: Three centimetres. He says it might as well be a new sport.
+S {n} hires a coach who was never a goalie :: He is a physics teacher. They talk about angles until midnight.
+S {n} discovers he loses the puck in traffic :: An eye doctor confirmed it. Now he trains with flashing goggles.
+S {n} sits with every goal he let in this year :: He made a wall chart. It is colour coded and slightly alarming.
+S {n} switches to bigger, older style pads :: They look like mattresses. Shooters have opinions.
+S {n} learns to play the puck :: The defence begged him to. The defence is now begging him to stop.
+S {n} starts juggling :: Three balls, then five, before every game. The ushers clap.
+T+ {n} is quiet in the crease :: No scrambling, no diving. The puck just keeps hitting him.
+T+ {n} reads a cross-ice pass before it is made :: The shooter looked at him as if he had cheated.
+T+ {n} stops everything in a shootout drill :: The skaters asked to do something else.
+T- {n} is a step late on everything :: He is thinking about his feet when he should be thinking about the puck.
+T- {n} forgets the new way under pressure :: Half a period one way, half the other. Goals in both.
+T- {n} hurts his groin doing it the new way :: Nothing torn. A warning.
+E4 {n} is a new goalie, and a better one :: He gambled with his career and won it.
+E4 It clicks for {n} :: Months of awkward hockey, and suddenly he looks as if he was born that way.
+E3 {n} keeps the best of both styles :: The holes are smaller and so are his worries.
+E3 {n} closes his weak spot :: Shooters will need a new place to aim.
+E2 {n} goes back to the old way :: He is a bit poorer for the trip.
+E2 {n} plugs one hole and opens another :: The scouts have already sent the memo.
+E1 {n} cannot find his game :: He took it to pieces and there are parts left over.
+E1 {n} gives away his instincts :: He knows exactly where to stand and gets there too late.
+O support|Give him a full-time goalie coach
+O push|Results now, experiments in the summer
+O space|His crease, his rules
+
+@old|One more year|veteran|age>=34
+S {n} admits this could be the end :: He said it to a kid asking for an autograph, and the kid's mother posted it.
+S {n} asks for less practice and more ice time :: The coach laughed until he saw that he meant it.
+S {n} hears a rookie call him sir :: He has told the story eleven times. It is getting sadder.
+S {n} buys a boat he cannot use until he stops playing :: It sits in the driveway. He looks at it a lot.
+S {n} is slower and knows it :: So he has started arriving earlier, everywhere, by thinking.
+S[kids] {n}'s children ask him to stay home :: He told them one more year. The youngest wrote it down.
+S {n} writes a list of rinks he wants to win in once more :: There are nine. He showed it to {o}.
+S {n} turns down a television job :: They offered him good money to sit in a warm chair. He went to morning skate instead.
+T+ {n} rolls back ten years for a night :: He was the best player on the ice and too tired to say so.
+T+ The kids start staying late with {n} :: He pretends it is a nuisance.
+T+ {n} feels no pain for a week :: He does not trust it and he is not telling anyone.
+T- {n} gets caught from behind :: There was a time nobody caught him. Everyone in the building did that sum at once.
+T- {n} needs an hour to get out of bed :: He told it as a joke. Nobody laughed properly.
+T- {n} sits out the second of two games :: Rest, they said. He called it something else.
+E4 {n} is not finished at all :: He found a way to play that does not need young legs, and it may be his smartest hockey yet.
+E4 {n} makes fools of the calendar :: Younger men are asking him what he eats.
+E3 {n} gives them a good last chapter :: Whatever comes next, he belongs out there.
+E3 {n} picks his moments and wins them :: Fewer minutes, better ones.
+E2 {n} hangs on :: The mind is quick. The rest arrives a moment later.
+E2 {n} becomes a passenger some nights :: Nobody says it to him. He has noticed that too.
+E1 The end comes for {n} in public :: It went quickly. The league is not kind about these things.
+E1 {n} stays one year too long :: He knew by the winter and had to play until spring.
+O support|Plan his rest and give him the big nights
+O push|No favours. He plays or he sits
+O space|Let him choose how it ends
+
+@bloom|Too old to be a prospect|minors|23<=age<=30 and ovr<76
+S {n} is told he is too old to be a prospect :: A scout said it on the radio. {n} was in the car.
+S {n} counts his minor league bus rides :: Four hundred and six. He would like it to stop there.
+S {n} takes a summer job, again :: He pours concrete with his uncle. The boss lets him leave early to skate.
+S {n} has one suit and wears it well :: He bought it for his first game up here. He has not dared to buy a second.
+S {n} is living in a hotel :: They told him not to rent anything. He has a plant now, as a protest.
+S {n} finds his name spelt wrong on his locker :: He left it. He says he will fix it when he has earned it.
+S {n} asks the coach what is missing :: He brought a pen. The list was longer than he hoped.
+S {n} is somebody's favourite player :: One small boy wears his number every night. {n} found out and could not speak.
+T+ {n} plays a shift nobody forgets :: He hit everything, won the puck twice and fell over his own bench.
+T+ The coach says {n}'s name without being asked :: Reporters noticed. So did {n}'s mother, who called three of them.
+T+ {n} stays in the lineup one more night :: And then one more after that.
+T- {n} packs a bag just in case :: It has been by the door for a week.
+T- {n} makes the mistake everyone was waiting for :: He stayed on the bench for the rest of the night, staring at it.
+T- {n} hears about a younger man at his position :: The kid is nice, which makes it worse.
+E4 {n} was a late bloomer after all :: He is a real NHL player, and people who gave up on him are checking their notes.
+E4 {n} buys a second suit :: He belongs. It took him longer than most and it means more.
+E3 {n} makes himself useful :: He is the sort of player good teams always seem to have.
+E3 {n} moves out of the hotel :: He took the plant with him.
+E2 {n} stays stuck between two leagues :: Too good for one, not trusted in the other.
+E2 {n}'s chance passes quietly :: Nobody told him it was over. It was just someone else's turn.
+E1 {n} stops believing :: He still skates hard. He no longer expects anything from it.
+E1 The dream shrinks for {n} :: He played it safe when it counted, and it cost him.
+O support|Promise him ten games to show it
+O push|Tell him this is his last look
+O space|Judge him like everybody else

@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
+import { bigMoment } from "../figure/moments";
 import { api } from "../../services/api";
 import { useGameUI } from "../../game/GameUIContext";
 import PlayerHeadshot from "../PlayerHeadshot";
@@ -53,6 +54,7 @@ export default function CaptainChoice({ season }) {
     try {
       const { data: out } = await api.post("/api/franchise/captain-choice", { captain_id: captainId, alternate_ids: captainId ? alts : [] });
       setDone(out);
+      if (captainId && String(captainId) !== String(data?.captain?.player_id || "")) bigMoment("captain", captainId);
     } catch (e) {
       const why = e?.response?.data?.detail;
       setError(typeof why === "string" ? why : "That did not save. Try again.");

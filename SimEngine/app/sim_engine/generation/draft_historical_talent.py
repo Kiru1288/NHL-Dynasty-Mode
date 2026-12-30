@@ -361,6 +361,21 @@ def _project_overall(rng: random.Random, slot: int, potential: int, overall: flo
     return round(max(46.0, overall - ramp * max(0.0, overall - target)), 2)
 
 
+#: Chance that a prospect who was not already a 90+ gets a higher ceiling, by round (1-2, 3-7).
+EXTRA_UPSIDE = (0.24, 0.13)
+EXTRA_UPSIDE_POINTS = (4.0, 8.0)
+
+
+def _add_upside(profiles: List[DraftTalentProfile], rng: random.Random) -> None:
+    """A dozen or so more high ceilings a class, spread over every round.
+
+    Only the ceiling moves: he is the same player on draft day, so finding him is scouting.
+    """
+    for prof in profiles[:DRAFT_PICKS]:
+        if prof.potential < 90 and rng.random() < EXTRA_UPSIDE[0 if prof.slot <= 64 else 1]:
+            prof.potential = int(min(95, round(prof.potential + rng.uniform(*EXTRA_UPSIDE_POINTS))))
+
+
 def build_draft_manifest(
     n: int,
     rng: random.Random,
@@ -422,6 +437,7 @@ def build_draft_manifest(
                 character=character,
             )
         )
+    _add_upside(profiles, rng)
     return profiles
 
 

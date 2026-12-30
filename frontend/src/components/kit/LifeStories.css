@@ -1,0 +1,141 @@
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) :is(.lfs, .lfs *, .crs-card, .crs-card *) { box-sizing: border-box !important; letter-spacing: 0 !important; text-shadow: none !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .lfs { display: grid !important; gap: 18px !important; min-width: 0 !important; font-family: "Luckiest Guy", "Archivo Black", sans-serif !important; font-size: 16px !important; line-height: 1.35 !important; color: #15112b !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) :is(.lfs, .crs-card) :is(h2, h3) { margin: 0 !important; font-family: "Luckiest Guy", "Archivo Black", sans-serif !important; font-weight: 400 !important; line-height: 1.05 !important; color: #15112b !important; -webkit-text-fill-color: currentColor !important; text-transform: none !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .lfs h2 { font-size: 26px !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) :is(.lfs, .crs-card) :is(p, ul, ol) { margin: 0 !important; padding: 0 !important; list-style: none !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .lfs-head { display: flex !important; flex-wrap: wrap !important; align-items: center !important; gap: 10px 18px !important; padding: 14px 18px 10px !important; background: #ffcf1f !important; border: 3px solid #15112b !important; box-shadow: 5px 5px 0 #15112b !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .lfs-head h2 { flex: 1 1 300px !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .lfs-head > div { display: flex !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .lfs-head button { padding: 11px 14px 7px !important; font-family: "Luckiest Guy", "Archivo Black", sans-serif !important; font-size: 16px !important; color: #15112b !important; background: #fff !important; border: 3px solid #15112b !important; border-radius: 0 !important; box-shadow: none !important; cursor: pointer !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .lfs-head button + button { border-left: 0 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .lfs-head button.is-on { color: #ffcf1f !important; background: #15112b !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .lfs select { min-height: 42px !important; padding: 8px 10px 5px !important; font-family: "Luckiest Guy", "Archivo Black", sans-serif !important; font-size: 16px !important; color: #15112b !important; background: #fff !important; border: 3px solid #15112b !important; border-radius: 0 !important; box-shadow: none !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .lfs-none { padding: 22px 18px !important; font-size: 18px !important; font-weight: 800 !important; background: #fff !important; border: 3px solid #15112b !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .lfs-stories { display: grid !important; grid-template-columns: repeat(auto-fit, minmax(min(100%, 520px), 1fr)) !important; gap: 18px !important; align-items: start !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .lfs-story { display: grid !important; min-width: 0 !important; background: #fff !important; border: 3px solid #15112b !important; border-radius: 0 !important; box-shadow: 5px 5px 0 #15112b !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .lfs-story > header { display: grid !important; grid-template-columns: 56px minmax(0, 1fr) 40px !important; gap: 12px !important; align-items: center !important; padding: 10px 14px !important; background: #173a8f !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .lfs-story > header h3 { font-size: 23px !important; color: #fff !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .lfs-name { display: inline !important; margin: 0 !important; padding: 0 !important; font-family: "Luckiest Guy", "Archivo Black", sans-serif !important; font-size: 17px !important; font-weight: 400 !important; text-align: left !important; color: #15112b !important; background: none !important; border: 0 !important; box-shadow: none !important; text-decoration: underline !important; text-underline-offset: 3px !important; cursor: pointer !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .lfs-story > header .lfs-name { color: #ffcf1f !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) :is(.lfs, .crs-card) :is(.bbe-logo, .bbe-logo img) { display: block !important; width: 40px !important; height: 40px !important; object-fit: contain !important; background: none !important; border: 0 !important; box-shadow: none !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .lfs-track { display: grid !important; grid-template-columns: repeat(3, minmax(0, 1fr)) !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .lfs-track li { display: flex !important; flex-direction: column !important; gap: 4px !important; min-width: 0 !important; margin: 0 !important; padding: 12px 14px 14px !important; background: #fff !important; border: 0 !important; border-top: 8px solid #173a8f !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .lfs-track li + li { border-left: 2px solid #15112b !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .lfs-track li.is-good { border-top-color: #12813a !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .lfs-track li.is-bad { border-top-color: #c8201f !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .lfs-track li.is-todo { color: #55506b !important; background: #eceaf3 !important; border-top-color: #a9a4bd !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .lfs-track small { font-size: 14px !important; font-weight: 800 !important; color: #4a4560 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .lfs-track b { font-size: 17px !important; font-weight: 900 !important; line-height: 1.2 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .lfs-track p { font-size: 15px !important; color: #2b2740 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .lfs-track em { margin-top: auto !important; padding-top: 6px !important; font-size: 15px !important; font-style: normal !important; font-weight: 900 !important; color: #173a8f !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .lfs-track .is-good em { color: #0c6a2e !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .lfs-track .is-bad em { color: #b01716 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .lfs-ask { display: grid !important; gap: 10px !important; padding: 12px 14px 16px !important; background: #fff3c4 !important; border-top: 3px solid #15112b !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .lfs-ask p { font-size: 16px !important; font-weight: 700 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .lfs-ask > div { display: grid !important; grid-template-columns: repeat(3, minmax(0, 1fr)) !important; gap: 10px !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .lfs-ask button { padding: 12px 10px !important; font-family: "Luckiest Guy", "Archivo Black", sans-serif !important; font-size: 16px !important; font-weight: 900 !important; line-height: 1.2 !important; color: #fff !important; background: #12753a !important; border: 3px solid #15112b !important; border-radius: 0 !important; box-shadow: 3px 3px 0 #15112b !important; cursor: pointer !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .lfs-ask button:disabled { opacity: 0.6 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .lfs-did { padding: 10px 14px !important; font-weight: 800 !important; background: #eceaf3 !important; border-top: 2px solid #15112b !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) :is(.lfs-people, .lfs-wishes, .lfs-over) { min-width: 0 !important; background: #fff !important; border: 3px solid #15112b !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .lfs-people > header { display: flex !important; flex-wrap: wrap !important; align-items: center !important; justify-content: space-between !important; gap: 10px !important; padding: 12px 16px 8px !important; border-bottom: 3px solid #15112b !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .lfs-people label { display: flex !important; align-items: center !important; gap: 8px !important; font-size: 16px !important; font-weight: 800 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .lfs-people li { display: grid !important; grid-template-columns: minmax(190px, 1.3fr) 54px minmax(170px, 1.4fr) minmax(130px, 1fr) minmax(130px, 1fr) !important; gap: 14px !important; align-items: center !important; margin: 0 !important; padding: 7px 16px !important; font-weight: 700 !important; border: 0 !important; border-bottom: 1px solid #c9c5d8 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .lfs-people li.lfs-cols { padding-top: 9px !important; font-size: 14px !important; font-weight: 800 !important; color: #fff !important; background: #15112b !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .lfs-who { display: flex !important; align-items: center !important; gap: 10px !important; min-width: 0 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .lfs-who > span:last-child { display: grid !important; min-width: 0 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .lfs small { font-size: 14px !important; font-weight: 700 !important; color: #4a4560 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .lfs-ovr { font-family: "Luckiest Guy", "Archivo Black", sans-serif !important; font-size: 26px !important; font-weight: 400 !important; color: #15112b !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .lfs-mood { display: grid !important; min-width: 0 !important; padding-left: 10px !important; border-left: 8px solid #8c87a3 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .lfs-mood.is-good { border-left-color: #12813a !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .lfs-mood.is-warn { border-left-color: #e38a00 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .lfs-mood.is-bad { border-left-color: #c8201f !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .lfs-mood b { font-size: 17px !important; font-weight: 900 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) :is(.lfs-wishes, .lfs-over) > h2 { padding: 13px 16px 8px !important; border-bottom: 3px solid #15112b !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .lfs-wishes ul { display: grid !important; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)) !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .lfs-wishes li { margin: 0 !important; padding: 9px 14px !important; font-weight: 700 !important; border: 0 !important; border-left: 8px solid #12813a !important; border-bottom: 1px solid #c9c5d8 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .lfs-over li { display: grid !important; grid-template-columns: 40px minmax(0, 1fr) minmax(120px, auto) !important; gap: 14px !important; align-items: center !important; margin: 0 !important; padding: 9px 14px !important; border: 0 !important; border-left: 8px solid #12813a !important; border-bottom: 1px solid #c9c5d8 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) :is(.lfs-wishes, .lfs-over) li.is-bad { border-left-color: #c8201f !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) :is(.lfs-wishes, .lfs-over) em { font-style: normal !important; font-weight: 900 !important; color: #0c6a2e !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) :is(.lfs-wishes, .lfs-over) .is-bad em { color: #b01716 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .lfs-wishes em { margin-left: 8px !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .lfs-over li > span:nth-child(2) { display: grid !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .lfs-over b { font-size: 17px !important; font-weight: 900 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .crs-grid { display: grid !important; grid-template-columns: repeat(auto-fit, minmax(min(100%, 460px), 1fr)) !important; gap: 18px !important; align-items: start !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .crs-card { display: grid !important; min-width: 0 !important; margin: 0 !important; padding: 0 !important; font-family: "Luckiest Guy", "Archivo Black", sans-serif !important; font-size: 16px !important; line-height: 1.35 !important; color: #15112b !important; background: #fff !important; border: 3px solid #15112b !important; border-radius: 0 !important; box-shadow: 5px 5px 0 #15112b !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .crs-card > header { display: grid !important; grid-template-columns: 72px minmax(0, 1fr) 40px !important; gap: 14px !important; align-items: center !important; padding: 12px 14px !important; background: #15112b !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .crs-card > header h3 { font-size: 25px !important; color: #ffcf1f !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .crs-card > header .lfs-name { font-size: 18px !important; color: #fff !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .crs-card > header b.lfs-name { text-decoration: none !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .crs-card > header p { font-size: 15px !important; font-weight: 700 !important; color: #dcd8ea !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .crs-chap { display: grid !important; gap: 6px !important; margin: 0 !important; padding: 12px 16px !important; border-left: 10px solid #12813a !important; border-top: 2px solid #15112b !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .crs-chap.is-bad { border-left-color: #c8201f !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .crs-when { font-size: 15px !important; font-weight: 700 !important; color: #4a4560 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .crs-when b { color: #15112b !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .crs-chap ol { display: grid !important; gap: 4px !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .crs-chap li { margin: 0 !important; padding: 0 !important; font-weight: 700 !important; border: 0 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .crs-chap li strong { display: block !important; font-size: 17px !important; font-weight: 900 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .crs-chap.is-big li strong { font-size: 20px !important; line-height: 1.2 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .crs-chap li span { font-weight: 600 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .crs-chap em { font-style: normal !important; font-weight: 900 !important; color: #0c6a2e !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .crs-chap.is-bad em { color: #b01716 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .crs-more { margin: 0 !important; padding: 11px 16px 8px !important; font-family: "Luckiest Guy", "Archivo Black", sans-serif !important; font-size: 16px !important; text-align: left !important; color: #15112b !important; background: #ffcf1f !important; border: 0 !important; border-top: 3px solid #15112b !important; border-radius: 0 !important; box-shadow: none !important; cursor: pointer !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) :is(.lfs-story, .lfs-people, .lfs-over, .lfs-wishes, .crs-card) :is(p, p *, small, .lfs-track p, li > span:not(.lfs-mood):not(.lfs-who):not(.bbe-logo)) { font-family: Nunito, "Nunito Sans", system-ui, sans-serif !important; font-weight: 800 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) :is(.lfs, .crs-card) li span[data-l] { font-size: 16px !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .crs-chap li span { display: block !important; }
+@media (max-width: 900px) {
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .lfs { gap: 12px !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .lfs h2 { font-size: 22px !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) :is(.lfs-track, .lfs-ask > div) { grid-template-columns: minmax(0, 1fr) !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .lfs-track li + li { border-left: 0 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .lfs-people li { grid-template-columns: minmax(0, 1fr) 44px !important; gap: 4px 10px !important; padding: 10px 12px !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .lfs-people li.lfs-cols { display: none !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .lfs-people li > :is(.lfs-mood, [data-l]) { grid-column: 1 / -1 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .lfs-people [data-l]::before { content: attr(data-l) ": " !important; font-weight: 900 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .lfs-over li { grid-template-columns: 40px minmax(0, 1fr) !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .lfs-over em { grid-column: 2 !important; }
+}
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .plf { font-family: "Nunito", sans-serif !important; font-weight: 700 !important; gap: 26px !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .plf > section { display: grid !important; gap: 10px !important; min-width: 0 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .plf h3 { font-size: 23px !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .plf > .plf-year { gap: 0 !important; border: 3px solid #15112b !important; box-shadow: 5px 5px 0 #15112b !important; background: #fff !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .plf-year > header { display: flex !important; flex-wrap: wrap !important; align-items: baseline !important; gap: 4px 20px !important; padding: 16px 18px 12px !important; background: #57507a !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .plf-year > header.is-good { background: #14245e !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .plf-year > header.is-bad { background: #c4271b !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .plf-year > header :is(h3, p, b) { color: #fff !important; -webkit-text-fill-color: currentColor !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .plf-year > header h3 { font-size: 34px !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .plf-year > header p { font-size: 18px !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .plf-year > ul { display: grid !important; grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr)) !important; gap: 3px !important; background: #15112b !important; border-top: 3px solid #15112b !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .plf-year > ul li { display: grid !important; align-content: start !important; gap: 4px !important; margin: 0 !important; padding: 14px 16px 16px !important; background: #8fd0ff !important; border: 0 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .plf-year > ul li.is-good { background: #2b4fb5 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .plf-year > ul li.is-bad { background: #c4271b !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .plf-year li:is(.is-good, .is-bad) :is(small, strong, dt, dd) { color: #fff !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .plf-year li.is-mid :is(small, strong, dt, dd) { color: #14245e !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .plf-year li small { font-size: 16px !important; font-weight: 800 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .plf-year li strong { font-family: "Luckiest Guy", sans-serif !important; font-size: 26px !important; font-weight: 400 !important; line-height: 1 !important; padding-top: 4px !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .plf-year li dl { display: grid !important; gap: 2px !important; margin: 6px 0 0 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .plf-year li dl div { display: flex !important; justify-content: space-between !important; gap: 12px !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .plf-year li :is(dt, dd) { margin: 0 !important; font-size: 16px !important; font-weight: 800 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .plf .plf-year .plf-last { padding: 13px 18px !important; font-size: 18px !important; background: #ffcf1f !important; border-top: 3px solid #15112b !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .plf-mind dl { display: grid !important; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)) !important; gap: 0 24px !important; margin: 0 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .plf-mind dl > div { padding: 10px 0 10px 14px !important; border-left: 8px solid #7a7391 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .plf-mind dl > div.is-good { border-color: #157a33 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .plf-mind dl > div.is-warn { border-color: #e08a00 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .plf-mind dl > div.is-bad { border-color: #c4271b !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .plf-mind dt { font-size: 15px !important; color: #57507a !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .plf .plf-mind dd { margin: 0 !important; font-size: 20px !important; font-weight: 900 !important; color: #15112b !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .plf-mind p { font-size: 15px !important; color: #57507a !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .plf-now .lfs-track { border: 3px solid #15112b !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .plf .plf-now .lfs-did { padding: 12px 14px 10px !important; font-size: 17px !important; background: #ffcf1f !important; border: 3px solid #15112b !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .plf-past li { display: grid !important; grid-template-columns: 90px minmax(0, 1fr) auto !important; gap: 4px 16px !important; align-items: center !important; margin: 0 !important; padding: 11px 0 !important; border-top: 2px solid #d6cfba !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .plf-past li > b { font-family: "Luckiest Guy", sans-serif !important; font-size: 19px !important; font-weight: 400 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .plf-past li p { font-size: 17px !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .plf-past em { padding: 8px 12px 5px !important; font-family: "Luckiest Guy", sans-serif !important; font-size: 16px !important; font-style: normal !important; color: #fff !important; background: #14245e !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .plf-past em.is-bad { background: #c4271b !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .plf-past em.is-mid { color: #14245e !important; background: #8fd0ff !important; }
+@media (max-width: 900px) {
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .plf-year > header h3 { font-size: 28px !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .plf-past li { grid-template-columns: minmax(0, 1fr) auto !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .plf-past li p { grid-column: 1 / -1 !important; order: 3 !important; }
+}
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .plf :is(p, p b, p strong, dt, dd, small, li > small) { font-family: "Nunito", sans-serif !important; font-weight: 800 !important; }
+html:not(#a#b#c#d#e#f#g#h#i#j#k#l#m#n#o#p#q) .plf :is(p b, p strong, dd) { font-weight: 900 !important; }

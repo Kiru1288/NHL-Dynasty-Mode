@@ -46,7 +46,7 @@ def test_fairness_pressure_requests_recovery_and_no_duplicate():
     assert _mind_extension_reluctance(s,"star") > original
     for key, name in roles.KINDS.items():
         m = stories._u_make_extended_interaction(s,"A","request_"+key+"_time","star","",random.Random(1),95)
-        assert key.upper()+"1" in m["title"]
+        assert ("first power play" if key == "pp" else "first penalty kill") in m["title"]
         assert m["choices"][1]["outcome"]["promise"]["type"] == name+"_opportunity"
     before = s.universe_players["star"]["state"]["morale"]
     game(s,8)
@@ -84,7 +84,7 @@ def test_second_unit_requests_and_persistence():
     for k in roles.KINDS:
         assert roles.book(s)["star"]["roles"][k]["expected"] == 2
         m = stories._u_make_extended_interaction(s,"A","request_"+k+"_time","star","",random.Random(1),95)
-        assert k.upper()+"2" in m["title"]
+        assert ("second power play" if k == "pp" else "second penalty kill") in m["title"]
     s.universe_players["star"]["team_id"] = "B"
     assert not roles.pressure(s,"star")
 

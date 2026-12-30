@@ -7,6 +7,7 @@ import { SCREENS } from "../../game/constants";
 import TeamLogoBadge from "../../components/ui/TeamLogoBadge";
 import PlayerHeadshot from "../../components/PlayerHeadshot";
 import SeriesRoom from "./SeriesRoom";
+import { bigMoment } from "../../components/figure/moments";
 
 /**
  * Stanley Cup Playoffs bracket hub (Broadcast Operations register).
@@ -1289,6 +1290,12 @@ export default function PlayoffStartMenu({
       phase === "offseason" ||
       Boolean(franchiseState?.playoffs_done || franchiseState?.flags?.playoffs_done);
   const canAct = isLive && !cupComplete;
+  // Only when you watch the Cup being won, not each time the bracket is opened again.
+  const hadChamp = useRef(championId);
+  useEffect(() => {
+    if (championId && !hadChamp.current && championId === uid) bigMoment("cup");
+    hadChamp.current = championId;
+  }, [championId, uid]);
 
   const r1Filled = seriesList.filter((s) => s.round_index === 1 && s.team_high_id && s.team_low_id).length;
 

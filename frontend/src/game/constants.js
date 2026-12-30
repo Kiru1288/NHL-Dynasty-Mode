@@ -3,6 +3,7 @@ export const GAME_W = 1280;
 export const GAME_H = 720;
 
 export const SCREENS = {
+  MENU: "menu",
   SETUP: "setup",
   HUB: "hub",
   ROSTER: "roster",
@@ -50,14 +51,6 @@ export const HUB_MENU = [
   { id: "puckgpt", label: "PUCKGPT" },
   { id: "settings", label: "SYSTEMS" },
   { id: "new", label: "NEW FRANCHISE" },
-];
-
-/** Discrete slider rows (local UI rules — not wired to sim yet). */
-export const SETTINGS_ROWS = [
-  { key: "roughing", label: "Roughing" },
-  { key: "hooking", label: "Hooking" },
-  { key: "slashing", label: "Slashing" },
-  { key: "interference", label: "Interference" },
 ];
 
 /** Canonical NHL code -> full team name (single source of truth). */

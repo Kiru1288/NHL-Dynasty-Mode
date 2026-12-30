@@ -1,9 +1,11 @@
 import React, { useEffect, useState } from "react";
 import { apiError, legacyApi, seasonLabel } from "./legacyApi";
 import { CrestSVG } from "./crest";
+import CareerStories, { CareerCard } from "./CareerStories";
 import "./living.css";
 
 export const galleries = [
+  ["careers","Life stories","What made or broke them","✎"],
   ["pulse","Record watch","Chases & anniversaries","↗"],
   ["stars","All-Star weekend","NHL & AHL","★"],
   ["farm","AHL Hall","Awards & development","◆"],
@@ -38,7 +40,7 @@ export function Honors({pid,compact=false,ballot=true}) {
   if (!d || d.error) return compact?null:<p>{d?.error || "Loading honours…"}</p>;
   if(!Array.isArray(d.honors) || !Array.isArray(d.watch) || !d.projection) return compact?null:<p>No honours available.</p>;
   if(compact && !d.honors.length && !d.watch.length && !d.rank) return null;
-  return <section className="living living-honors">
+  return <>{d.story && !compact && <CareerCard row={d.story}/>}<section className="living living-honors">
     <h3>{d.hof?"Hall of Fame · "+seasonLabel(d.hof.inducted_season):"Career honours"}
       {d.rank? " · "+d.team+" #"+d.rank+" in archived "+d.stat.toUpperCase():""}</h3>
     {ballot && !compact && !d.hof && <p>Projected ballot chance · {d.projection.probability}% from archived seasons
@@ -47,7 +49,7 @@ export function Honors({pid,compact=false,ballot=true}) {
     {d.honors.slice(0,compact?4:undefined).map((a,i)=><div key={i} className="lh-line"><b>{seasonLabel(a.season)}</b><span>{a.title}</span>{a.team} {a.group}</div>)}
     {!compact && !d.honors.length && <p>No honours recorded yet.</p>}
     {!compact && d.events.map((e,i)=><p key={i}>{e}</p>)}
-  </section>;
+  </section></>;
 }
 function Weekend({e,open}) {
   return <article><h3>{e.iso} · {e.title}</h3>
@@ -146,6 +148,7 @@ export function Gallery({page,tid,open,team,user}) {
   const [rev,setRev]=useState(0);
   const d=useHistoryPage(page,tid,undefined,rev);
   if(!d || d.error)return <div className="lgh-panel">{d?.error || "Loading history…"}</div>;
+  if(page==="careers") return <CareerStories key={tid} d={d} open={open}/>;
   return <div className="living">
     {page==="stars" && (d.events.length?d.events.map(e=><Weekend key={e.iso} e={e} open={open}/>):<p>First weekend in February · NHL exhibitions skip Olympic and 4 Nations seasons. The AHL Classic runs each February.</p>)}
     {page==="farm" && <Farm d={d} tid={tid} open={open}/>}

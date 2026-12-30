@@ -1,3 +1,5 @@
+import DeskButton from "../components/desks/Desks";
+import OfficeButton from "../components/desks/OfficeButton";
 import React, { useEffect, useMemo, useState } from "react";
 import { useGameUI } from "../game/GameUIContext";
 import { SCREENS } from "../game/constants";
@@ -533,6 +535,8 @@ export default function LeagueOperations() {
         <b>{data.user_team.abbreviation}</b><span>{money(data.user_team.revenue)} revenue</span>
         {known(data.user_team.fan_rating) && <span>{Math.round(data.user_team.fan_rating)} / 100 fan confidence</span>}
       </div>}
+      <DeskButton name="appeal">Suspension appeals</DeskButton>
+      <OfficeButton tabs={["allstar", "blood", "panel"]}>League events</OfficeButton>
     </header>
     <nav className="league-ops__nav" aria-label="League Operations">
       {TABS.map((name) => <button key={name} aria-current={name === tab ? "page" : undefined} onClick={() => open(name)}>{name}</button>)}

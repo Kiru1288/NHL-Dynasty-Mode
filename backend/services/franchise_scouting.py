@@ -600,6 +600,9 @@ def _scout_speed_mult(session: FranchiseSession, assigned: str, entry: Mapping[s
     spec = str(sc.get("region") or "")
     if (spec == "Goaltending" and pos == "G") or (spec and spec == region and pos != "G"):
         mult *= REGION_SPECIALIST_BONUS
+    from services.war_room import speed as war_speed
+
+    mult *= war_speed(session, sc.get("id"))
     pers = SCOUT_PERSONALITIES.get(_scout_personality(session, sc), {})
     if pers.get("producer_speed"):
         try:
@@ -1330,6 +1333,9 @@ def sync_desk_budget(session: FranchiseSession) -> float:
         budget += float(covert_budget_bonus(session) or 0.0)
     except Exception:
         pass
+    prize = getattr(session, "scouting_prize", None) or {}      # draft card, see draft_night
+    if int(prize.get("season") or 0) == int(getattr(session, "season_calendar_year", 0) or 0):
+        budget += float(prize.get("amount") or 0)
     state["budget"] = float(budget)
     state["budget_source"] = "revenue"
     return float(budget)

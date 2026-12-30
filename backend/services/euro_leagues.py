@@ -13,7 +13,7 @@ What the season does:
     ceiling. Aging is left to the year-end aging pass that already covers the pool.
   * European contracts run 1-3 years; some carry an NHL out-clause. An NHL club
     can sign him only when he is a European free agent, his deal has run out
-    (after the season closes), or his out-clause window is open (May 1 - Jun 15).
+    (after the season closes), or his out-clause window is open (May 1 - Jun 30).
   * September rollover: expired deals re-sign or get raided by richer leagues,
     unsigned NHL free agents head overseas, old players retire, empty roster
     spots are filled from the pool.
@@ -34,7 +34,8 @@ STATE_VERSION = 1
 SEASON_START = (9, 15)
 SEASON_CLOSE = (4, 22)          # playoffs done, awards + development + contracts
 OUT_CLAUSE_OPEN = (5, 1)
-OUT_CLAUSE_CLOSE = (6, 15)
+OUT_CLAUSE_CLOSE = (6, 30)
+MARKET_DAY = (6, 30)
 CORE_F_TOI = 17.5
 CORE_D_TOI = 21.5
 SKATER_TOI_PER_GAME = 300.0      # five skaters x 60 minutes
@@ -208,6 +209,11 @@ def _set_pot(p: Any, pot: float) -> None:
 
 
 def _today(session: Any) -> Optional[_dt.date]:
+    """The date in Europe. The calendar stands still on the last playoff day all summer, so
+    while the NHL market is open it is June 30 here: seasons over, expired deals and NHL
+    clauses open. Without this nobody but ten 50-overall men could ever be signed in July."""
+    if str(getattr(session, "phase", "") or "") == "offseason" and str(getattr(session, "offseason_stage", "") or "") == "free_agency":
+        return _dt.date(int(getattr(session, "season_calendar_year", 2025) or 2025) + 1, *MARKET_DAY)
     iso = ""
     try:
         from services.franchise_sim import _today_iso
@@ -372,7 +378,7 @@ def signability(session: Any, p: Any, today: Optional[_dt.date] = None, season: 
         lo = _dt.date(s + 1, *OUT_CLAUSE_OPEN)
         hi = _dt.date(s + 1, *OUT_CLAUSE_CLOSE)
         if lo <= today <= hi:
-            return True, f"NHL out-clause open until Jun 15 ({club})"
+            return True, f"NHL out-clause open until Jun 30 ({club})"
         return False, f"Under contract with {club} ({lg}) · NHL out-clause opens May 1"
     end_year = s + yrs
     return False, f"Under contract with {club} ({lg}) through {end_year}"
@@ -1386,7 +1392,7 @@ def _close_season(session: Any, st: Dict[str, Any], today: _dt.date) -> None:
         _popup(session, f"euro_close:{season}", {
             "kind": "euro_report", "gm_alert": True, "theme": "info", "source_label": "European Scouting",
             "headline": "European seasons wrap up: free agents available",
-            "summary": (f"{expiring} players' European contracts have expired. NHL out-clauses open May 1 and close Jun 15. "
+            "summary": (f"{expiring} players' European contracts have expired. NHL out-clauses open May 1 and close Jun 30. "
                         + ("Breakouts: " + "; ".join(f"{x['name']} ({x['club']}) {x['before']}→{x['after']}" for x in top) if top else "")),
             "actions": [{"id": "open_europe", "label": "European leagues", "primary": True}],
         })
@@ -1645,7 +1651,7 @@ def _phase_label(st: Dict[str, Any], today: Optional[_dt.date]) -> Dict[str, str
         return {"key": "playoffs", "label": "Playoffs"}
     lo, hi = _dt.date(s + 1, *OUT_CLAUSE_OPEN), _dt.date(s + 1, *OUT_CLAUSE_CLOSE)
     if lo <= today <= hi:
-        return {"key": "outclause", "label": "NHL out-clause window open · closes Jun 15"}
+        return {"key": "outclause", "label": "NHL out-clause window open · closes Jun 30"}
     if today < lo:
         return {"key": "fa", "label": "Season over · European free agents available"}
     return {"key": "summer", "label": "Summer · expired deals are free agents"}

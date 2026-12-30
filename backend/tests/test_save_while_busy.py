@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import copy
-import pickle
 import threading
 import time
 
@@ -15,7 +14,7 @@ class _Late:
 
     def __reduce__(self):
         time.sleep(0.002)
-        return (_Late, ())
+        return (dict, ())
 
 
 def _busy(target: dict, stop_after: float):
@@ -51,13 +50,14 @@ def test_copy_waits_for_a_background_job():
 
 
 def test_save_waits_for_a_background_job(tmp_path, monkeypatch):
-    monkeypatch.setattr(franchise_command, "save_dir", lambda: str(tmp_path))
-    monkeypatch.setattr(franchise_command, "_meta_for", lambda session, name: {"name": name})
-    monkeypatch.setattr(franchise_command, "list_saves", lambda: [])
+    from services import save_vault
+
+    monkeypatch.setenv("NHL_SAVES_DIR", str(tmp_path))
+    monkeypatch.setattr(save_vault, "card", lambda session, name, kind: {"name": name, "franchise": "busy"})
     s = _session()
     t = _busy(s.notes, 0.5)
     out = franchise_command.save_to_disk(s, "busy")
     t.join()
     assert out["ok"]
-    with open(tmp_path / f"{out['save']['slot']}.pkl", "rb") as fh:
-        assert set(range(40)) <= set(pickle.load(fh).notes)
+    back, _ = save_vault._unpack((tmp_path / f"{out['save']['slot']}.pkl").read_bytes())
+    assert set(range(40)) <= set(back.notes)

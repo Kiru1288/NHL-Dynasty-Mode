@@ -1,0 +1,113 @@
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .edraft-root:has(.rcp) { overflow-x: hidden !important; overflow-y: auto !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp { display: flex !important; flex-direction: column !important; gap: 14px !important; width: 100% !important; max-width: 1560px !important; margin: 0 auto !important; padding: 32px 18px 0 !important; color: #15112b !important; text-transform: none !important; letter-spacing: 0 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp :is(h2, h3, h4, p, ul, ol, li, dl, dt, dd) { margin: 0 !important; padding: 0 !important; list-style: none !important; font-family: inherit !important; font-weight: 400 !important; color: inherit !important; text-transform: none !important; letter-spacing: 0 !important; text-shadow: none !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp :is(b, strong) { font-weight: 400 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp small { font-size: 14px !important; color: #544a78 !important; text-transform: none !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp button { text-transform: none !important; letter-spacing: 0 !important; border-radius: 0 !important; cursor: pointer !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp button:focus-visible { outline: 4px solid #1d6fe0 !important; outline-offset: 2px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp .rcp-top { display: grid !important; grid-template-columns: 230px minmax(0, 1fr) !important; background: #fff !important; border: 4px solid #15112b !important; box-shadow: 6px 6px 0 #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp .rcp-top.is-empty { display: block !important; padding: 20px 22px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp .rcp-top.is-empty p { margin-top: 6px !important; font-size: 17px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp .rcp-grade { display: flex !important; flex-direction: column !important; align-items: center !important; justify-content: center !important; gap: 4px !important; padding: 14px !important; color: #fff !important; border-right: 4px solid #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp .rcp-grade strong { font-size: 128px !important; line-height: .9 !important; color: inherit !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp .rcp-grade span { font-size: 19px !important; line-height: 1.15 !important; color: inherit !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp :is(.rcp-grade, .rcp-mark).is-good { background: #157a33 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp :is(.rcp-grade, .rcp-mark).is-fine { background: #1d5fc4 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp :is(.rcp-grade, .rcp-mark).is-mid { color: #15112b !important; background: #ffcf1f !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp :is(.rcp-grade, .rcp-mark).is-bad { background: #c4271b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp .rcp-mark { display: inline-grid !important; place-items: center !important; flex: none !important; width: 44px !important; height: 34px !important; padding-top: 4px !important; font-size: 20px !important; line-height: 1 !important; color: #fff !important; border: 3px solid #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp .rcp-mark.is-big { width: 72px !important; height: 62px !important; font-size: 38px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp .rcp-why { min-width: 0 !important; padding: 14px 18px 12px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp .rcp-club { display: flex !important; align-items: center !important; gap: 8px !important; font-size: 16px !important; color: #544a78 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp .rcp-club img { width: 28px !important; height: 28px !important; object-fit: contain !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp h2 { font-size: 30px !important; line-height: 1.1 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp .rcp-why h2 { margin: 5px 0 10px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp .rcp-why li { display: grid !important; grid-template-columns: 210px 150px 44px minmax(0, 1fr) !important; gap: 14px !important; align-items: center !important; padding: 5px 0 !important; border-top: 2px solid #e1dcf2 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp .rcp-why li > span { display: flex !important; align-items: baseline !important; justify-content: space-between !important; gap: 8px !important; font-size: 19px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp .rcp-why li > p { font-size: 16px !important; line-height: 1.25 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp .rcp-why li i { height: 20px !important; background: #e9e4fb !important; border: 3px solid #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp .rcp-why li s { display: block !important; height: 100% !important; background: #c4271b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp .rcp-why li.is-good s { background: #157a33 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp .rcp-why li.is-fine s { background: #1d5fc4 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp .rcp-why li.is-mid s { background: #ffcf1f !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp main { min-width: 0 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp .rcp-split { display: grid !important; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr) !important; gap: 16px !important; align-items: start !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp .rcp-split.is-clubs { grid-template-columns: minmax(0, 5fr) minmax(0, 7fr) !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp :is(.rcp-list, .rcp-clubs, .rcp-team, .rcp-panel, .rcp-talk, .rcp-none) { min-width: 0 !important; background: #fff !important; border: 4px solid #15112b !important; box-shadow: 5px 5px 0 #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp .rcp-none { padding: 18px !important; font-size: 17px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp .rcp-talk .rcp-none { border: 0 !important; box-shadow: none !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp :is(.rcp-row, .rcp-alt) { display: flex !important; align-items: center !important; gap: 12px !important; width: 100% !important; min-height: 56px !important; padding: 7px 12px !important; text-align: left !important; color: #15112b !important; background: #fff !important; border: 0 !important; border-top: 2px solid #e1dcf2 !important; box-shadow: none !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp :is(.rcp-list, .rcp-team) .rcp-row:first-child { border-top: 0 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp button:is(.rcp-row, .rcp-alt):hover { background: #fff4c4 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp :is(.rcp-row, .rcp-alt).is-on { background: #ffcf1f !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp .is-on small { color: #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp .rcp-alt.is-me { background: #e9e4fb !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp :is(.rcp-row, .rcp-alt, .rcp-clubs) img { flex: none !important; width: 34px !important; height: 34px !important; object-fit: contain !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp .rcp-no { flex: none !important; width: 46px !important; font-size: 26px !important; line-height: 1 !important; text-align: center !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp .rcp-who { flex: 1 1 auto !important; min-width: 0 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp .rcp-who b { display: block !important; overflow: hidden !important; font-size: 19px !important; line-height: 1.15 !important; text-overflow: ellipsis !important; white-space: nowrap !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp .rcp-who small { display: block !important; line-height: 1.25 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp .dk-rate { flex: none !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp .rcp-alt em { flex: none !important; font-size: 16px !important; font-style: normal !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp .rcp-panel { position: sticky !important; top: 10px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp .rcp-panel > header { display: flex !important; align-items: center !important; gap: 14px !important; padding: 14px !important; background: #e9e4fb !important; border-bottom: 4px solid #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp .rcp-panel > header > div { flex: 1 1 auto !important; min-width: 0 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp .rcp-panel h3 { font-size: 26px !important; line-height: 1.05 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp .rcp-panel header p { margin-top: 3px !important; font-size: 16px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp .rcp-say { padding: 12px 14px 0 !important; font-size: 18px !important; line-height: 1.3 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp .rcp-panel dl { display: grid !important; grid-template-columns: repeat(3, minmax(0, 1fr)) !important; margin: 12px 14px !important; border: 3px solid #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp .rcp-panel dl div { padding: 7px 10px 5px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp .rcp-panel dl div + div { border-left: 3px solid #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp .rcp-panel dt { font-size: 14px !important; color: #544a78 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp .rcp-panel dd { font-size: 20px !important; line-height: 1.1 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp .rcp-btn { margin: 0 14px 14px !important; padding: 11px 14px 8px !important; font-size: 17px !important; line-height: 1 !important; color: #15112b !important; background: #fff !important; border: 3px solid #15112b !important; box-shadow: 3px 3px 0 #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp .rcp-btn:hover { background: #ffcf1f !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp .rcp-swap { border-top: 4px solid #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp :is(.rcp-swap h4, .rcp-talk h3, .rcp-team h3) { padding: 11px 14px 8px !important; font-size: 20px !important; line-height: 1.15 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp :is(h3, h4) small { display: block !important; margin-top: 2px !important; line-height: 1.25 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp .rcp-if { display: flex !important; flex-wrap: wrap !important; align-items: center !important; gap: 8px !important; padding: 12px 14px !important; color: #15112b !important; border-top: 4px solid #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp .rcp-if.is-good { background: #dff3e4 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp .rcp-if.is-bad { background: #fbe0dd !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp .rcp-if > b:last-child { font-size: 18px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp .rcp-clubs { display: grid !important; grid-template-columns: repeat(2, minmax(0, 1fr)) !important; grid-template-rows: repeat(16, auto) !important; grid-auto-flow: column !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp .rcp-clubs button { display: flex !important; align-items: center !important; gap: 9px !important; width: 100% !important; min-height: 48px !important; padding: 4px 10px !important; text-align: left !important; color: #15112b !important; background: #fff !important; border: 0 !important; border-bottom: 2px solid #e1dcf2 !important; box-shadow: none !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp .rcp-clubs li:nth-child(n + 17) button { border-left: 2px solid #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp .rcp-clubs button:hover { background: #fff4c4 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp .rcp-clubs button.is-me { background: #e9e4fb !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp .rcp-clubs button.is-on { background: #ffcf1f !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp .rcp-clubs button > span { flex: none !important; width: 26px !important; font-size: 17px !important; text-align: right !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp .rcp-clubs button > b:not(.rcp-mark) { flex: 1 1 auto !important; min-width: 0 !important; overflow: hidden !important; font-size: 17px !important; line-height: 1.1 !important; text-overflow: ellipsis !important; white-space: nowrap !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp .rcp-team h3 { font-size: 25px !important; background: #e9e4fb !important; border-bottom: 4px solid #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp .rcp-parts { display: flex !important; flex-wrap: wrap !important; gap: 8px 18px !important; padding: 10px 14px !important; font-size: 17px !important; border-bottom: 2px solid #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp .rcp-parts span { display: flex !important; align-items: center !important; gap: 7px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp .rcp-rounds { display: flex !important; flex-wrap: wrap !important; gap: 8px !important; margin-bottom: 14px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp .rcp-rounds button { min-height: 42px !important; padding: 10px 13px 7px !important; font-size: 16px !important; line-height: 1 !important; color: #15112b !important; background: #fff !important; border: 3px solid #15112b !important; box-shadow: none !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp .rcp-rounds button.is-on { color: #fff !important; background: #6b34dc !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp .rcp-three { display: grid !important; grid-template-columns: repeat(3, minmax(0, 1fr)) !important; gap: 16px !important; align-items: start !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp footer { position: sticky !important; bottom: 0 !important; z-index: 3 !important; display: flex !important; justify-content: flex-end !important; padding: 10px 0 14px !important; pointer-events: none !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp .rcp-go { min-height: 54px !important; padding: 15px 24px 11px !important; font-size: 21px !important; line-height: 1 !important; color: #15112b !important; background: #ffcf1f !important; border: 4px solid #15112b !important; box-shadow: 5px 5px 0 #15112b !important; pointer-events: auto !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp .rcp-go:hover { background: #ffe06b !important; }
+@media (max-width: 1000px) {
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp { padding: 32px 10px 0 !important; gap: 12px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .edraft-root:has(.rcp) .edraft-command-mid { display: none !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp .rcp-top { grid-template-columns: minmax(0, 1fr) !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp .rcp-grade { flex-flow: row wrap !important; gap: 4px 16px !important; padding: 10px !important; border-right: 0 !important; border-bottom: 4px solid #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp .rcp-grade strong { font-size: 68px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp h2 { font-size: 23px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp .rcp-why { padding: 12px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp .rcp-why li { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 44px !important; gap: 6px 10px !important; padding: 9px 0 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp .rcp-why li > p { grid-column: 1 / -1 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp .rcp-why li small { display: none !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp :is(.rcp-split, .rcp-split.is-clubs, .rcp-three) { grid-template-columns: minmax(0, 1fr) !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp .rcp-panel { position: static !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp .rcp-split:not(.is-clubs) .rcp-panel { order: -1 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp .rcp-clubs { grid-template-columns: minmax(0, 1fr) !important; grid-template-rows: none !important; grid-auto-flow: row !important; max-height: 340px !important; overflow-y: auto !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp .rcp-clubs li:nth-child(n + 17) button { border-left: 0 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp .rcp-no { width: 34px !important; font-size: 20px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp :is(.rcp-row, .rcp-alt) { gap: 8px !important; padding: 7px 8px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp .rcp-who b { font-size: 17px !important; white-space: normal !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp .rcp-panel h3 { font-size: 22px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp .rcp-rounds button { min-height: 44px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp .rcp-go { width: 100% !important; }
+}
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .rcp .dn-paper li { padding: 2px 0 2px 10px !important; }

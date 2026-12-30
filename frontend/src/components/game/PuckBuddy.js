@@ -54,12 +54,12 @@ const QUICK = [
   { id: SCREENS.TRADE, label: "Trades" },
 ];
 
-const HIDE_ON = new Set([SCREENS.SIM_TRACKER, SCREENS.SETUP, SCREENS.PUCKGPT]);
+const HIDE_ON = new Set([SCREENS.MENU, SCREENS.SIM_TRACKER, SCREENS.SETUP, SCREENS.PUCKGPT]);
 const STORE_KEY = "puckbuddy:collapsed";
 
 /** Pucky, the on-screen guide: a tip for the screen you're on and quick jumps. */
 export default function PuckBuddy() {
-  const { screen, setScreen } = useGameUI();
+  const { screen, setScreen, franchiseState } = useGameUI();
   const [open, setOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(() => {
     try {
@@ -87,7 +87,7 @@ export default function PuckBuddy() {
     }
   }, [collapsed]);
 
-  if (HIDE_ON.has(screen)) return null;
+  if (HIDE_ON.has(screen) || (screen === SCREENS.SETTINGS && !franchiseState)) return null;
 
   const go = (id) => {
     setOpen(false);

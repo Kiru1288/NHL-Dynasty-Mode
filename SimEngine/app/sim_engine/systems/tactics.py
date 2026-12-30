@@ -284,9 +284,10 @@ def group_for(team: Any, category: str) -> List[Tuple[Any, float]]:
     return _special_group(team, category) if SYSTEMS[category]["strength"] != "EV" else _weighted_group(team)
 
 
-def team_fit(team: Any, category: str, option: str) -> int:
+def team_fit(team: Any, category: str, option: str, group: Optional[List[Tuple[Any, float]]] = None) -> int:
+    """``group``: the category's ``group_for``, for callers comparing its options."""
     num = den = 0.0
-    for p, w in group_for(team, category):
+    for p, w in (group if group is not None else group_for(team, category)):
         f = player_fit(p, category, option)
         if f is not None:
             num += f * w
@@ -305,7 +306,8 @@ def team_learned(team: Any, category: str, option: str) -> float:
 
 def system_match(team: Any, category: str, option: str) -> int:
     """How well this system suits this roster compared with the alternatives (60 = neutral)."""
-    fits = {o: team_fit(team, category, o) for o in SYSTEMS[category]["options"]}
+    group = group_for(team, category)
+    fits = {o: team_fit(team, category, o, group) for o in SYSTEMS[category]["options"]}
     mean = sum(fits.values()) / max(1, len(fits))
     sel = fits.get(option, mean)
     return int(round(max(20, min(95, 60 + (sel - mean) * 2.5 + (sel - 60) * 0.25))))

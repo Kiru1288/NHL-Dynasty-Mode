@@ -47,7 +47,7 @@ function Growth({ player }) {
 }
 const whole = (v) => Math.round(Number(v) || 0);
 
-export function RosterTop({ crest, teamStyle, title, orgOptions, orgValue, onOrgChange, facts, attention, attentionOn, onAttention }) {
+export function RosterTop({ crest, teamStyle, title, orgOptions, orgValue, onOrgChange, facts, attention, attentionOn, onAttention, children }) {
   return (
     <header className="rs-top" style={teamStyle}>
       <div className="rs-crest">{crest}</div>
@@ -76,6 +76,7 @@ export function RosterTop({ crest, teamStyle, title, orgOptions, orgValue, onOrg
           <span>{attentionOn ? "Show everyone" : attention === 1 ? "needs attention" : "need attention"}</span>
         </button>
       ) : null}
+      {children}
     </header>
   );
 }

@@ -1023,6 +1023,8 @@ html:not(#_):not(#__):not(#___) .lg-onice { gap: 0; }
 html:not(#_):not(#__):not(#___) .lg-onice__team { border: 0; background: #0b0e17; }
 html:not(#_):not(#__):not(#___) .lg-onice__team + .lg-onice__team { border-top: 1px solid #1c2331; }
 html:not(#_):not(#__):not(#___) .lg-onice__key { font: 700 14px/1 "Barlow Condensed", var(--ccx-ui); color: #9aa7bf; }
+html:not(#_):not(#__):not(#___) :is(.lg-onice__nums, .lg-onice__key, .lg-onice__shift) { flex: 0 0 auto; }
+html:not(#_):not(#__):not(#___) .lg-onice__style { flex: 0 1 auto; min-width: 0; }
 html:not(#_):not(#__):not(#___) .lg-mom { padding: 0 14px; }
 html:not(#_):not(#__):not(#___) .lg-stage > .lg-mapcell { top: auto; bottom: 86px; left: 12px; border: 2px solid #2b3346; opacity: .9; background: #0b0e17; }
 
@@ -1090,7 +1092,7 @@ html:not(#_):not(#__):not(#___) .lg-flag { border: 0; border-bottom: 4px solid v
 html:not(#_):not(#__):not(#___) .lg-flag.is-team { color: #fff; background: rgba(5, 7, 13, .9); border-bottom-color: var(--st-bg); box-shadow: none; }
 html:not(#_):not(#__):not(#___) :is(.lg-flag.is-banner, .lg-flag.is-drama) { color: #05070d; background: var(--lg-gold); }
 html:not(#_):not(#__):not(#___) .lg-flag.is-delay { color: #fff; background: #c8102e; }
-html:not(#_):not(#__):not(#___) .lg-cam { border: 0; background: rgba(5, 7, 13, .86); bottom: auto; top: 104px; right: auto; left: 16px; }
+html:not(#_):not(#__):not(#___) .lg-cam { border: 0; background: rgba(5, 7, 13, .86); bottom: 12px; top: auto; right: 12px; left: auto; }
 html:not(#_):not(#__):not(#___) .lg-cam button { border: 0; color: #fff; background: #1a2030; }
 html:not(#_):not(#__):not(#___) .lg-cam button.is-word { background: #1a2030; font: 800 15px/1 "Barlow Condensed", var(--ccx-ui); }
 html:not(#_):not(#__):not(#___) .lg-cam button:hover { color: #05070d; background: var(--lg-gold); }
@@ -1100,6 +1102,9 @@ html:not(#_):not(#__):not(#___) .lg-stage.is-3d > .lg-below .lg-side { display: 
 html:not(#_):not(#__):not(#___) .lg-drawer { bottom: 0; background: #0b0e17; border-top: 4px solid var(--lg-gold); box-shadow: 0 -18px 40px rgba(0, 0, 0, .6); }
 html:not(#_):not(#__):not(#___) .lg-an { top: 0; background: rgba(8, 11, 19, .97); border-top: 4px solid var(--lg-gold); box-shadow: -14px 0 34px rgba(0, 0, 0, .5); }
 html:not(#_):not(#__):not(#___) .lg-goalburst { border: 0; box-shadow: 0 0 0 2px #000, 0 18px 50px rgba(0, 0, 0, .6); top: 12%; }
+@media (min-width: 1181px) { html:not(#_):not(#__):not(#___) .lg-goalburst { top: 92px; left: auto; right: 16px; translate: none; } }
+html:not(#_):not(#__):not(#___) .lg-scorer__face { width: 58px; height: 58px; }
+html:not(#_):not(#__):not(#___) .lg-scorer { padding: 0 14px; border-width: 0; }
 
 html:not(#_):not(#__):not(#___) .lg-playbtn { flex: 0 0 40px; }
 html:not(#_):not(#__):not(#___) .lg-call { min-width: 84px; }
@@ -1146,7 +1151,9 @@ html:not(#_):not(#__):not(#___) .lg-puck { color: #fff; }
   html:not(#_):not(#__):not(#___) .lg-dock .lg-calls { flex: 1 1 100%; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
   html:not(#_):not(#__):not(#___) .lg-call { min-width: 0; padding: 5px 4px; }
   html:not(#_):not(#__):not(#___) .lg-call b { font-size: 15px; white-space: nowrap; }
-  html:not(#_):not(#__):not(#___) .lg-cam { left: 6px; right: 6px; top: 78px; bottom: auto; }
+  html:not(#_):not(#__):not(#___) .lg-cam { left: 6px; right: 6px; top: auto; bottom: 6px; }
+  html:not(#_):not(#__):not(#___) body:has(.lg-stage.is-3d) .lg-puck { display: none; }
+  html:not(#_):not(#__):not(#___) .lg-caption p { font-size: 16px; -webkit-line-clamp: 3; }
   html:not(#_):not(#__):not(#___) .lg-stage { min-height: 0; }
 }
 @media (max-height: 500px) and (orientation: landscape) {
@@ -1356,8 +1363,7 @@ html:not(#_):not(#__):not(#___) .lg-xg dd { margin: 0; font: 800 22px/1 "Barlow 
 html:not(#_):not(#__):not(#___) .lg-xg p { margin: 0; padding: 5px 12px 6px; border-top: 1px solid rgba(255, 255, 255, .16); font: 600 15px/1.1 "Barlow Condensed", var(--ccx-ui); color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 html:not(#_):not(#__):not(#___) .lg-xg p span { color: #b9c2d6; }
 html:not(#_):not(#__):not(#___) .lg-xg p b { color: var(--lg-gold); font-weight: 800; }
-html:not(#_):not(#__):not(#___) .lg-cam { top: 190px; }
-@media (max-width: 1180px) { html:not(#_):not(#__):not(#___) .lg-above { top: 196px; } html:not(#_):not(#__):not(#___) .lg-stage.is-3d .lg-above { top: 246px; } }
+@media (max-width: 1180px) { html:not(#_):not(#__):not(#___) .lg-above { top: 196px; } }
 @media (max-width: 760px) {
   html:not(#_):not(#__):not(#___) .lg-xg { width: 100%; margin-top: 4px; }
   html:not(#_):not(#__):not(#___) .lg-xg__who { padding: 0 8px; font-size: 17px; }
@@ -1366,9 +1372,53 @@ html:not(#_):not(#__):not(#___) .lg-cam { top: 190px; }
   html:not(#_):not(#__):not(#___) .lg-xg dt { font-size: 13px; }
   html:not(#_):not(#__):not(#___) .lg-xg dd { font-size: 18px; }
   html:not(#_):not(#__):not(#___) .lg-xg p { padding: 3px 8px 4px; font-size: 14px; }
-  html:not(#_):not(#__):not(#___) .lg-cam { top: 148px; }
   html:not(#_):not(#__):not(#___) .lg-above { top: 154px; }
-  html:not(#_):not(#__):not(#___) .lg-stage.is-3d .lg-above { top: 204px; }
 }
 
 html:not(#_):not(#__):not(#___) .lg-flag.is-mine { padding: 10px 18px; background: #ffd21f; color: #15112b; font-size: 22px; }
+
+/* ---------- instant replay you open yourself: these controls stand in for the game's own ---------- */
+html:not(#_):not(#__):not(#___) .lg-root.is-tape :is(.lg-dock, .lg-below, .lg-mapcell, .lg-above, .lg-goalburst) { display: none; }
+html:not(#_):not(#__):not(#___) .lg-hold.is-pause .is-tape { color: #fff; background: #1a2030; box-shadow: inset 0 0 0 2px #4a5266; }
+html:not(#_):not(#__):not(#___) .lg-tapebtn { height: 40px; padding: 0 12px; font: 800 16px/1 "Barlow Condensed", var(--ccx-ui); letter-spacing: .03em; text-transform: uppercase; color: #fff; background: #1a2030; box-shadow: none; }
+html:not(#_):not(#__):not(#___) .lg-tapebtn:hover:not(:disabled) { background: #2b3346; transform: none; }
+html:not(#_):not(#__):not(#___) .lg-tape { display: grid; gap: 10px; padding: 12px 14px; background: #05070d; border-top: 4px solid var(--lg-gold); }
+html:not(#_):not(#__):not(#___) .lg-tape__line { display: grid; grid-template-columns: 120px minmax(0, 1fr) 96px; align-items: center; gap: 12px; font: 800 19px/1 "Barlow Condensed", var(--ccx-ui); font-variant-numeric: tabular-nums; color: #fff; }
+html:not(#_):not(#__):not(#___) .lg-tape__ago { text-align: right; font-size: 16px; color: #b9c2d6; white-space: nowrap; }
+html:not(#_):not(#__):not(#___) .lg-tape__bar { position: relative; display: grid; align-items: center; height: 32px; }
+html:not(#_):not(#__):not(#___) .lg-tape__bar input { --at: 0%; appearance: none; width: 100%; height: 32px; margin: 0; border: 0; border-radius: 0; background: linear-gradient(90deg, var(--lg-gold) var(--at), #2b3346 var(--at)) center / 100% 8px no-repeat; cursor: pointer; }
+html:not(#_):not(#__):not(#___) .lg-tape__bar input::-webkit-slider-runnable-track { height: 32px; background: transparent; border: 0; }
+html:not(#_):not(#__):not(#___) .lg-tape__bar input::-webkit-slider-thumb { appearance: none; width: 12px; height: 28px; margin-top: 2px; border: 0; border-radius: 0; background: #fff; box-shadow: 0 0 0 2px #05070d; }
+html:not(#_):not(#__):not(#___) .lg-tape__bar input::-moz-range-track { height: 32px; background: transparent; border: 0; }
+html:not(#_):not(#__):not(#___) .lg-tape__bar input::-moz-range-thumb { width: 12px; height: 28px; border: 0; border-radius: 0; background: #fff; box-shadow: 0 0 0 2px #05070d; }
+html:not(#_):not(#__):not(#___) .lg-tape__bar input:focus-visible { outline: 3px solid #fff; outline-offset: 2px; }
+html:not(#_):not(#__):not(#___) .lg-tape__bar i { position: absolute; top: 8px; width: 4px; height: 16px; margin-left: -2px; background: #b9c2d6; pointer-events: none; }
+html:not(#_):not(#__):not(#___) .lg-tape__bar i.is-goal { top: 4px; height: 24px; background: #ff3b46; }
+html:not(#_):not(#__):not(#___) .lg-tape__keys { display: flex; align-items: center; gap: 12px; }
+html:not(#_):not(#__):not(#___) .lg-tape__run, html:not(#_):not(#__):not(#___) .lg-tape__set { display: flex; gap: 1px; flex: none; }
+html:not(#_):not(#__):not(#___) .lg-tape button { min-width: 44px; height: 44px; padding: 0 12px; border: 0; border-radius: 0; font: 800 17px/1 "Barlow Condensed", var(--ccx-ui); color: #fff; background: #1a2030; cursor: pointer; white-space: nowrap; }
+html:not(#_):not(#__):not(#___) .lg-tape button:hover { background: #2b3346; }
+html:not(#_):not(#__):not(#___) .lg-tape button:focus-visible { outline: 3px solid #fff; outline-offset: -5px; }
+html:not(#_):not(#__):not(#___) .lg-tape button[aria-checked="true"] { color: #05070d; background: #fff; }
+html:not(#_):not(#__):not(#___) .lg-tape button.is-play { min-width: 76px; color: #05070d; background: #fff; }
+html:not(#_):not(#__):not(#___) .lg-tape__moments { display: flex; gap: 6px; min-width: 0; flex: 1; overflow-x: auto; scrollbar-width: none; }
+html:not(#_):not(#__):not(#___) .lg-tape__moments button { border-left: 6px solid #6f7d99; font-weight: 600; }
+html:not(#_):not(#__):not(#___) .lg-tape__moments b { font-weight: 800; }
+html:not(#_):not(#__):not(#___) .lg-tape__moments .is-goal b { color: var(--lg-gold); }
+html:not(#_):not(#__):not(#___) .lg-tape button.lg-tape__exit { margin-left: auto; padding: 0 20px; font-size: 19px; text-transform: uppercase; color: #05070d; background: var(--lg-gold); }
+@media (max-width: 1100px) { html:not(#_):not(#__):not(#___) .lg-tape__keys { flex-wrap: wrap; } html:not(#_):not(#__):not(#___) .lg-tape__moments { order: 5; flex: 1 1 100%; } }
+@media (max-width: 760px) {
+  html:not(#_):not(#__):not(#___) .lg-tape { gap: 6px; padding: 8px; }
+  html:not(#_):not(#__):not(#___) .lg-tape__line { grid-template-columns: 1fr auto; gap: 4px 8px; font-size: 17px; }
+  html:not(#_):not(#__):not(#___) .lg-tape__bar { grid-column: 1 / -1; grid-row: 2; }
+  html:not(#_):not(#__):not(#___) .lg-tape__keys { gap: 6px; }
+  html:not(#_):not(#__):not(#___) .lg-tape__run { flex: 1 1 100%; }
+  html:not(#_):not(#__):not(#___) .lg-tape__run button, html:not(#_):not(#__):not(#___) .lg-tape__set button { flex: 1; }
+  html:not(#_):not(#__):not(#___) .lg-tape__set { flex: 1; }
+  html:not(#_):not(#__):not(#___) .lg-tape button { padding: 0 6px; }
+  html:not(#_):not(#__):not(#___) .lg-tape__moments button { padding: 0 12px; }
+  html:not(#_):not(#__):not(#___) .lg-tape button.lg-tape__exit { flex: 1 1 100%; order: 6; }
+}
+html:not(#_):not(#__):not(#___) .lg-root.is-tape .lg-replayframe b { left: auto; right: 14px; top: 14px; }
+html:not(#_):not(#__):not(#___) .lg-dock .lg-watch { flex: none; }
+@media (min-width: 1251px) and (max-width: 1640px) { html:not(#_):not(#__):not(#___) .lg-dock { gap: 8px; } html:not(#_):not(#__):not(#___) .lg-dock .lg-tab { padding: 0 9px; } html:not(#_):not(#__):not(#___) .lg-dock .lg-transport { gap: 6px; } html:not(#_):not(#__):not(#___) .lg-dock .lg-call { min-width: 0; padding: 5px 8px; } html:not(#_):not(#__):not(#___) .lg-dock .lg-views button { padding: 0 7px; } html:not(#_):not(#__):not(#___) .lg-dock .lg-live { display: none; } }

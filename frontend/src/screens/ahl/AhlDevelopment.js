@@ -1,3 +1,5 @@
+import DeskButton from "../../components/desks/Desks";
+import OfficeButton from "../../components/desks/OfficeButton";
 import React from "react";
 import PlayerHeadshot from "../../components/PlayerHeadshot";
 import { formatFranchiseApiError } from "../../services/api";
@@ -94,6 +96,7 @@ export default function AhlDevelopment({ data, onSaved, onLines }) {
     <aside className="agd-side">
       <section>
         <h2>Your plan</h2>
+        <div className="dsk-row"><DeskButton name="ladder">Call-up order</DeskButton><OfficeButton tabs={["rookies"]}>Rookie tournament</OfficeButton></div>
         <div className="agd-plans" role="group" aria-label="AHL team plan">
           {dev.styles.map((s) => <button type="button" key={s.id} disabled={busy} aria-pressed={dev.style === s.id} className={dev.style === s.id ? "is-on" : ""} onClick={() => run(() => saveAhlDevelopment({ style: s.id }))}>
             <b>{s.label}</b><span>{STYLE_COPY[s.id]}</span>

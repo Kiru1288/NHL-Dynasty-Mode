@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
+import DeskButton from "../components/desks/Desks";
 import { useGameUI } from "../game/GameUIContext";
 import { getFranchiseChemistry } from "../services/franchiseService";
 import { SCREENS } from "../game/constants";
@@ -273,6 +274,7 @@ export default function ChemistryScreen() {
             {best ? <div className="chx-tile is-good"><small>Biggest strength</small><b>{best.label}</b><span>{Math.round(best.raw)}</span></div> : null}
             {worst ? <div className="chx-tile is-bad"><small>Biggest drag</small><b>{worst.label}</b><span>{Math.round(worst.raw)}</span></div> : null}
             <button type="button" className="chx-cta" onClick={() => setScreen(SCREENS.EDIT_LINES)}>Edit lines ▶</button>
+            <DeskButton name="pairs" />
           </div>
         </section>
 

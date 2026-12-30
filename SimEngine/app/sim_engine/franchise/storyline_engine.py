@@ -6904,6 +6904,9 @@ def _breaking_news_signal(sl: Dict[str, Any], user_team_id: str = "") -> Optiona
     cause = str(sl.get("cause_type") or "").upper()
     team_id = str(sl.get("team_id") or "")
     user_club = bool(utid and team_id == utid)
+    if str(sl.get("type") or "").startswith("drama_life_"):
+        # Life stories have their own page. Only a big name who needs you interrupts.
+        return "breaking" if user_club and sl.get("requires_action") and str(sl.get("category") or "") == "life_story_star" else None
     crisis = cause in (
         "PLAYER_ARRESTED",
         "PLAYER_DEATH",
@@ -7468,10 +7471,21 @@ def _u_all_players(session: Any) -> List[Tuple[str, Any]]:
     return _u_all_players_uncached(session)
 
 
-def _u_all_players_uncached(session: Any) -> List[Tuple[str, Any]]:
+def _u_all_players_uncached(session: Any, only: Optional[Set[str]] = None) -> List[Tuple[str, Any]]:
+    """Every (club, player) once. ``only``: the same rows for just those clubs (earlier clubs
+    are still walked, a player listed twice belongs to the first)."""
     rows: List[Tuple[str, Any]] = []
     seen = set()
+    left = set(only) if only is not None else None
     for team_id, team in (getattr(session, "team_by_id", None) or {}).items():
+        if left is not None:
+            if not left:
+                break
+            if str(team_id) not in left:
+                for bucket in ("roster", "ahl_roster"):
+                    seen.update(str(getattr(p, "id", "") or "") for p in getattr(team, bucket, None) or [])
+                continue
+            left.discard(str(team_id))
         for bucket in ("roster", "ahl_roster"):
             for player in getattr(team, bucket, None) or []:
                 pid = str(getattr(player, "id", "") or "")
@@ -10786,10 +10800,45 @@ def _u_personality_for_day(session: Any, player: Any, player_id: str) -> Dict[st
     key = (player_id, id(player))
     hit = cache.get(key)
     if hit is None:
-        hit = _u_personality(player, player_id)
+        # A new day rarely changes who he is: same traits, same answer.
+        sig = _u_personality_inputs(player)
+        prev = _U_PERSONALITY_HELD.get(id(player))
+        if prev is not None and prev[0] is player and prev[1] == sig:
+            hit = prev[2]
+        else:
+            hit = _u_personality(player, player_id)
+            if len(_U_PERSONALITY_HELD) > 6000:
+                _U_PERSONALITY_HELD.clear()
+            _U_PERSONALITY_HELD[id(player)] = (player, sig, dict(hit))
         cache[key] = dict(hit)
-        return hit
+        return dict(hit)
     return dict(hit)
+
+
+#: id(player) -> (player, inputs, personality). Process memory only.
+_U_PERSONALITY_HELD: Dict[int, Any] = {}
+
+
+def _u_personality_inputs(player: Any) -> Tuple[Any, ...]:
+    profile = getattr(player, "attribute_profile", None)
+    prof = profile if isinstance(profile, dict) else {}
+    out: List[Any] = []
+    for book in (prof.get("hidden"), prof.get("chapters"), getattr(getattr(player, "traits", None), "__dict__", None),
+                 getattr(getattr(player, "psych", None), "__dict__", None)):
+        out.append((tuple(book), [dict(v) if isinstance(v, dict) else list(v) if isinstance(v, list) else v for v in book.values()])
+                   if isinstance(book, dict) else None)
+    own = getattr(player, "__dict__", {})
+    out.append([own.get(k) for k in _U_TRAIT_NAMES])
+    if "character" not in (prof.get("chapters") or {}):
+        out.append(_u_character(player))  # then it is worked out from more than the fields above
+    return tuple(out)
+
+
+_U_TRAIT_NAMES = (
+    "introversion", "loyalty", "work_ethic", "patience", "volatility", "emotional_stability", "family_priority", "ego",
+    "coachability", "competitiveness", "resilience", "mental_toughness", "leadership", "media_comfort", "character",
+    "ambition", "clutch", "clutch_tendency", "money_focus", "greed", "adaptability", "confidence", "pressure_handling", "personality",
+)
 
 
 def _u_sync_player_entities(
@@ -10814,7 +10863,10 @@ def _u_sync_player_entities(
     player_rows: List[Tuple[str, Any]] = []
     if refresh_team_ids is not None:
         wanted = {str(t) for t in refresh_team_ids}
-        player_rows = [(tid, p) for tid, p in _u_all_players(session) if str(tid) in wanted]
+        if getattr(_U_ALL_PLAYERS_PASS, "rows", None) is not None:
+            player_rows = [(tid, p) for tid, p in _u_all_players(session) if str(tid) in wanted]
+        else:
+            player_rows = _u_all_players_uncached(session, wanted)
     elif scope_player:
         player = _player_from_roster(session, scope_player)
         if player is not None:
@@ -11387,7 +11439,8 @@ def _u_generate_minor_life_events(session: Any, rng: random.Random, days: int = 
             last = int(life.get("last_minor_event_day", -999) or -999)
             vol = float((entity.get("personality") or {}).get("volatility", 50))
             # Life beats are seasoning, not the meal: ~1 user-team beat every 2-3 days.
-            cooldown = 4 if bulk_burst else (6 if vol >= 62 else 9)
+            # Life stories (services/life_stories) carry the drama now; these stay in the background.
+            cooldown = 6 if bulk_burst else (10 if vol >= 62 else 15)
             if 0 <= day - last < cooldown:
                 continue
             if bulk_burst and team_id != user_team_id:
@@ -11395,7 +11448,7 @@ def _u_generate_minor_life_events(session: Any, rng: random.Random, days: int = 
             if bulk_burst:
                 chance = 0.22
             else:
-                chance = (0.07 if team_id == user_team_id else 0.03) * (0.75 + vol / 100.0)
+                chance = (0.04 if team_id == user_team_id else 0.03) * (0.75 + vol / 100.0)
                 span = max(1, min(int(days), day - last if last > -999 else int(days)))
                 if span > 1:
                     chance = 1.0 - (1.0 - chance) ** span
@@ -11851,7 +11904,7 @@ def _u_make_extended_interaction(session: Any, team_id: str, kind: str, actor_id
     if kind == "request_more_ice":
         interaction.update({
             "title": f"{name} asks for more ice time",
-            "summary": f"{name} believes his recent work warrants a larger role and wants a direct answer from management.",
+            "summary": f"{name} thinks he has earned more minutes, and he wants a straight answer from you.",
             "dialogue": [{"speaker": name, "text": "I want more responsibility. If you think I haven't earned it, tell me exactly what I need to do."}],
             "choices": [
                 _u_choice("honest", "Give an honest assessment", "Explain the current role and what must improve.", {"profile_changes": {"actor": {"state.gm_trust": 4, "state.focus": 2}}, "readiness_changes": [{"who": "actor", "ovr_delta": 0.25, "days": 5, "reason": "Clear role expectations", "stats": {"toi_readiness": 0.02}}], "public": False}),
@@ -11863,15 +11916,15 @@ def _u_make_extended_interaction(session: Any, team_id: str, kind: str, actor_id
         key = kind.split("_")[1]
         role = _st_roles.book(session).get(actor_id, {}).get("roles", {}).get(key, {})
         rank = role.get("expected") or 2
-        unit = f"{key.upper()}{rank}"
+        unit = f"{'first' if rank == 1 else 'second'} {'power play' if key == 'pp' else 'penalty kill'}"
         seconds = 60 if rank == 1 else 30
         interaction.update({
-            "title": f"{name} wants time on {unit}",
+            "title": f"{name} wants time on the {unit}",
             "summary": role.get("reason") or f"{name} wants a larger special-teams role.",
-            "dialogue": [{"speaker": name, "text": f"I want a shot on {unit}. Can you give me real minutes there?"}],
+            "dialogue": [{"speaker": name, "text": f"I want a shot on the {unit}. Can you give me real minutes there?"}],
             "choices": [
                 _u_choice("honest", f"Explain the {unit} decision", "Set expectations without making a promise.", {"profile_changes": {"actor": {"state.gm_trust": 3, "state.focus": 2}}, "public": False}),
-                _u_choice("promise", f"Promise a {unit} look", f"Play {seconds} seconds in one of eight games with opportunities.", {"profile_changes": {"actor": {"state.morale": 4, "state.confidence": 2}}, "promise": {"type": _st_roles.KINDS[key] + "_opportunity", "target_unit": rank, "player_id": actor_id, "due_games": 8, "description": f"Give him {seconds} seconds on {unit} in a game.", "success_potential_delta": 0.5, "success_attribute": "offensive_awareness" if key == "pp" else "defensive_awareness", "success_attribute_delta": 0.4, "failure_readiness": -2.0}, "public": False}),
+                _u_choice("promise", f"Promise him the {unit}", f"Play {seconds} seconds in one of eight games with opportunities.", {"profile_changes": {"actor": {"state.morale": 4, "state.confidence": 2}}, "promise": {"type": _st_roles.KINDS[key] + "_opportunity", "target_unit": rank, "player_id": actor_id, "due_games": 8, "description": f"Give him {seconds} seconds on {unit} in a game.", "success_potential_delta": 0.5, "success_attribute": "offensive_awareness" if key == "pp" else "defensive_awareness", "success_attribute_delta": 0.4, "failure_readiness": -2.0}, "public": False}),
                 _u_choice("decline", "Decline the request", "Keep the current units intact.", {"profile_changes": {"actor": {"state.morale": -3, "state.gm_trust": -3}}, "readiness_changes": [{"who": "actor", "ovr_delta": -0.6, "days": 7, "reason": f"{unit} role frustration", "stats": {"shot_involvement" if key == "pp" else "defensive_effort": -0.015}}], "public": False}),
             ],
         })

@@ -1,25 +1,17 @@
 import React, { useEffect, useState } from "react";
-import {
-  readUiScalePreference,
-  writeUiScalePreference,
-  UI_SCALE_PRESETS,
-} from "../utils/fluidUiScale";
-import {
-  GRAPHICS_QUALITY_PRESETS,
-  readGraphicsQuality,
-  writeGraphicsQuality,
-} from "../utils/graphicsQuality";
+import { readUiScalePreference, writeUiScalePreference, UI_SCALE_PRESETS } from "../utils/fluidUiScale";
+import { GRAPHICS_QUALITY_PRESETS, readGraphicsQuality, writeGraphicsQuality } from "../utils/graphicsQuality";
+import { menuMusicOn, setMenuMusic } from "../utils/menuMusic";
+import { momentsOn, setMoments } from "../components/figure/moments";
 import { useGameUI } from "../game/GameUIContext";
-import { SETTINGS_ROWS, SCREENS } from "../game/constants";
-import { GameFooter } from "../components/game/GameFooter";
-import { GameHeader } from "../components/game/GameHeader";
+import { SCREENS } from "../game/constants";
+import "../components/menu/MainMenu.css";
 
 const AUTO_REASON_TEXT = {
-  initial: "starting from your hardware profile",
-  "frame-rate": "frame rate dropped",
-  "cpu-load": "CPU was under heavy load",
-  battery: "battery is low and unplugged",
-  headroom: "your device has spare capacity",
+  "frame-rate": "because the picture was stuttering",
+  "cpu-load": "because the computer was busy",
+  battery: "because the battery is low",
+  headroom: "because the computer has power to spare",
 };
 
 function readLiveQuality() {
@@ -30,167 +22,67 @@ function readLiveQuality() {
   }
 }
 
-const SETTINGS_CATEGORIES = [
-  {
-    id: "penalties",
-    label: "Penalty Frequency",
-    note: "Local display rules — sim binding not wired",
-    keys: SETTINGS_ROWS.map((row) => row.key),
-  },
-];
-
-export function SettingsScreen() {
-  const {
-    franchiseState,
-    settingsRowIndex,
-    setSettingsRowIndex,
-    ruleSliders,
-    adjustSlider,
-    setScreen,
-  } = useGameUI();
-  const [uiScalePref, setUiScalePref] = useState(() => readUiScalePreference());
-  const [qualityPref, setQualityPref] = useState(() => readGraphicsQuality());
-  const liveQuality = readLiveQuality();
-
-  useEffect(() => {
-    function onKey(e) {
-      if (e.target.matches("input, textarea, select")) return;
-      if (e.key === "Escape") {
-        e.preventDefault();
-        setScreen(SCREENS.HUB);
-        return;
-      }
-      if (e.key === "ArrowUp") {
-        e.preventDefault();
-        setSettingsRowIndex((i) => Math.max(0, i - 1));
-      } else if (e.key === "ArrowDown") {
-        e.preventDefault();
-        setSettingsRowIndex((i) => Math.min(SETTINGS_ROWS.length - 1, i + 1));
-      } else if (e.key === "ArrowLeft") {
-        e.preventDefault();
-        const row = SETTINGS_ROWS[settingsRowIndex];
-        if (row) adjustSlider(row.key, -1);
-      } else if (e.key === "ArrowRight") {
-        e.preventDefault();
-        const row = SETTINGS_ROWS[settingsRowIndex];
-        if (row) adjustSlider(row.key, 1);
-      }
-    }
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [adjustSlider, setScreen, setSettingsRowIndex, settingsRowIndex]);
-
+function Choice({ title, note, items, value, onPick }) {
   return (
-    <div className="game-screen settings-screen register-shell" data-register="shell">
-      <GameHeader teamName={franchiseState?.team?.name || "—"} sectionTitle="SETTINGS" />
-      <div className="settings-shell">
-        <header className="settings-shell__head">
-          <span className="settings-shell__kicker">Settings</span>
-          <h2 className="settings-shell__title">Display &amp; Rules</h2>
-          <p className="settings-shell__copy">
-            Display scale applies immediately. Penalty sliders are saved locally and do not change simulation results yet.
-          </p>
-        </header>
-
-        <section className="settings-category">
-          <div className="settings-category__head">
-            <span className="settings-category__label">Display</span>
-            <span className="settings-category__status fcn-stamp">Live</span>
-          </div>
-          <div className="settings-scale-row">
-            {UI_SCALE_PRESETS.map((preset) => (
-              <button
-                key={preset.id}
-                type="button"
-                className={`settings-scale-btn ${uiScalePref === preset.id ? "is-active" : ""}`}
-                onClick={() => {
-                  setUiScalePref(preset.id);
-                  writeUiScalePreference(preset.id);
-                }}
-              >
-                {preset.label}
-              </button>
-            ))}
-          </div>
-          <p className="settings-note">
-            Match display picks spacing and type from the real window (laptop / 1080p / 1440p / 4K). It does not zoom the page.
-          </p>
-        </section>
-
-        <section className="settings-category">
-          <div className="settings-category__head">
-            <span className="settings-category__label">Graphics Quality</span>
-            <span className="settings-category__status fcn-stamp">Live</span>
-          </div>
-          <div className="settings-scale-row">
-            {GRAPHICS_QUALITY_PRESETS.map((preset) => (
-              <button
-                key={preset.id}
-                type="button"
-                className={`settings-scale-btn ${qualityPref === preset.id ? "is-active" : ""}`}
-                onClick={() => {
-                  setQualityPref(preset.id);
-                  writeGraphicsQuality(preset.id);
-                }}
-              >
-                {preset.label}
-              </button>
-            ))}
-          </div>
-          <p className="settings-note">
-            Auto watches frame rate, CPU load and battery while you play and switches the office
-            between High and Low on its own. Low caps the office at 30 fps, drops shadows and
-            accent lights, and turns off background blur and decorative animation across the game.
-            {qualityPref === "auto" && liveQuality?.mode === "auto"
-              ? ` Currently ${liveQuality.tier === "low" ? "Low" : "High"}${
-                  AUTO_REASON_TEXT[liveQuality.reason] ? ` — ${AUTO_REASON_TEXT[liveQuality.reason]}` : ""
-                }.`
-              : ""}
-          </p>
-        </section>
-
-        {SETTINGS_CATEGORIES.map((category) => (
-          <section key={category.id} className="settings-category">
-            <div className="settings-category__head">
-              <span className="settings-category__label">{category.label}</span>
-              <span className="settings-category__status fcn-stamp fcn-stamp--locked">
-                Not bound to sim
-              </span>
-            </div>
-
-            <div className="settings-list">
-              {SETTINGS_ROWS.filter((row) => category.keys.includes(row.key)).map((row) => {
-                const idx = SETTINGS_ROWS.findIndex((r) => r.key === row.key);
-                const v = ruleSliders[row.key] ?? 50;
-                const sel = idx === settingsRowIndex;
-                return (
-                  <div
-                    key={row.key}
-                    className={`settings-row ui-interactive ${sel ? "is-selected" : ""}`}
-                    data-tooltip="Local presentation rule — sim binding can wire later"
-                    onClick={() => setSettingsRowIndex(idx)}
-                    role="presentation"
-                  >
-                    <span className="settings-row__label">{row.label}</span>
-                    <div className="settings-slider">
-                      <div className="settings-slider__track">
-                        <div className="settings-slider__fill" style={{ width: `${v}%` }} />
-                      </div>
-                      <span className="settings-slider__val">{v}</span>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-
-            <p className="settings-note">{category.note}</p>
-          </section>
-        ))}
+    <section className="stg-row">
+      <div><h2>{title}</h2><p>{note}</p></div>
+      <div role="group" aria-label={title}>
+        {items.map((x) => <button key={String(x.id)} type="button" className={value === x.id ? "is-on" : ""} aria-pressed={value === x.id} onClick={() => onPick(x.id)}>{x.label}</button>)}
       </div>
-      <GameFooter hints="↑↓ ROW  ·  ←→ VALUE  ·  ESC BACK" />
-      {null}
-    </div>
+    </section>
   );
 }
 
+export function SettingsScreen() {
+  const { franchiseState, setScreen, goMainMenu } = useGameUI();
+  const [scale, setScale] = useState(() => readUiScalePreference());
+  const [quality, setQuality] = useState(() => readGraphicsQuality());
+  const [music, setMusic] = useState(() => menuMusicOn());
+  const [scenes, setScenes] = useState(() => momentsOn());
+  const [leaving, setLeaving] = useState("");
+  const inFranchise = Boolean(franchiseState?.team);
+  const live = readLiveQuality();
+  const auto = quality === "auto" && live?.mode === "auto"
+    ? ` Right now it is on ${live.tier === "low" ? "Low" : "High"}${AUTO_REASON_TEXT[live.reason] ? ` ${AUTO_REASON_TEXT[live.reason]}` : ""}.`
+    : "";
+  const back = () => setScreen(inFranchise ? SCREENS.HUB : SCREENS.MENU);
 
+  useEffect(() => {
+    const esc = (e) => { if (e.key === "Escape") setScreen(inFranchise ? SCREENS.HUB : SCREENS.MENU); };
+    window.addEventListener("keydown", esc);
+    return () => window.removeEventListener("keydown", esc);
+  }, [inFranchise, setScreen]);
+
+  const leave = async () => {
+    setLeaving("busy");
+    const { ok } = await goMainMenu();
+    if (!ok) setLeaving("failed");
+  };
+
+  return (
+    <div className="mmn stg">
+      <header className="stg-top"><button type="button" onClick={back}>Back</button><h1>Settings</h1></header>
+      <main>
+        <Choice title="Text and button size" note="Match display picks the size that suits your window." items={UI_SCALE_PRESETS} value={scale} onPick={(id) => { setScale(id); writeUiScalePreference(id); }} />
+        <Choice title="Graphics" note={`Low turns off shadows and moving decorations and saves battery. Auto switches for you.${auto}`} items={GRAPHICS_QUALITY_PRESETS} value={quality} onPick={(id) => { setQuality(id); writeGraphicsQuality(id); }} />
+        <Choice title="Menu music" note="The song on the main menu and the contract sheet." items={[{ id: true, label: "On" }, { id: false, label: "Off" }]} value={music} onPick={(on) => { setMusic(on); setMenuMusic(on); }} />
+        <Choice title="Big moments" note="Five seconds in 3D for a first-round pick, a big signing, a star traded in, a new captain and the Cup. Any key skips it." items={[{ id: true, label: "On" }, { id: false, label: "Off" }]} value={scenes} onPick={(on) => { setScenes(on); setMoments(on); }} />
+        {inFranchise ? (
+          <section className="stg-row">
+            <div><h2>League rules and difficulty</h2><p>Goals, penalties, injuries, trades and money are set in Franchise Command.</p></div>
+            <div><button type="button" onClick={() => setScreen(SCREENS.FRANCHISE_COMMAND)}>Open Franchise Command</button></div>
+          </section>
+        ) : null}
+        {inFranchise ? (
+          <section className="stg-row">
+            <div>
+              <h2>Leave for the main menu</h2>
+              <p role="status">{leaving === "failed" ? "It could not be saved just now, so you are still in the game. Try again in a moment." : "Your franchise is saved first. Continue brings you back here."}</p>
+            </div>
+            <div><button type="button" className="is-go" disabled={leaving === "busy"} onClick={leave}>{leaving === "busy" ? "Saving…" : "Save and leave"}</button></div>
+          </section>
+        ) : null}
+      </main>
+    </div>
+  );
+}

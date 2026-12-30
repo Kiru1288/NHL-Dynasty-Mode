@@ -414,19 +414,9 @@ export function InsidersDesk({ items = [], stories = [], beatWriters = [], dossi
       <div className="bba-desk__grid">
         <div className="bba-desk__main">
           <div className="bba-bar">
-            <div className="bba-bar__opts" role="tablist" aria-label="Sourcing level">
-              {LEVELS.map((l) => (
-                <button
-                  key={l.id}
-                  type="button"
-                  className={`bba-opt${level === l.id ? " is-on" : ""}`}
-                  onClick={() => setLevel(l.id)}
-                >
-                  {l.label}
-                  <b>{counts[l.id] ?? 0}</b>
-                </button>
-              ))}
-            </div>
+            <select className="bba-search bba-search--sel" value={level} onChange={(e) => setLevel(e.target.value)} aria-label="How sure is it">
+              {LEVELS.map((l) => <option key={l.id} value={l.id}>{l.label} ({counts[l.id] ?? 0})</option>)}
+            </select>
             <input
               type="search"
               className="bba-search"
@@ -601,28 +591,16 @@ export function ArchiveDesk({ eras = [], archive = [], onOpen }) {
     <section className="bba-desk">
       <BuzzPageHead
         kicker="The morgue"
-        title="Archive"
+        title="Old stories"
         sub={`${all.length} beats on file${totalOnRecord > all.length ? ` (${totalOnRecord} filed this era; older beats roll off the clip file)` : ""}`}
       />
       <div className="bba-desk__grid">
         <div className="bba-desk__main">
           <div className="bba-bar">
-            <div className="bba-bar__opts">
-              <button type="button" className={`bba-opt${cat === "all" ? " is-on" : ""}`} onClick={() => { setCat("all"); setLimit(PAGE); }}>
-                All<b>{all.length}</b>
-              </button>
-              {cats.slice(0, 9).map(([w, n]) => (
-                <button
-                  key={w}
-                  type="button"
-                  className={`bba-opt${cat === w ? " is-on" : ""}`}
-                  onClick={() => { setCat(w); setLimit(PAGE); }}
-                >
-                  {w}
-                  <b>{n}</b>
-                </button>
-              ))}
-            </div>
+            <select className="bba-search bba-search--sel" value={cat} onChange={(e) => { setCat(e.target.value); setLimit(PAGE); }} aria-label="Which stories">
+              <option value="all">All stories ({all.length})</option>
+              {cats.map(([w, n]) => <option key={w} value={w}>{w} ({n})</option>)}
+            </select>
             {eraList.length > 1 ? (
               <select className="bba-search bba-search--sel" value={eraId} onChange={(e) => { setEraId(e.target.value); setLimit(PAGE); }} aria-label="Era">
                 <option value="all">All eras</option>

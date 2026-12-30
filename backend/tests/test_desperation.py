@@ -136,7 +136,7 @@ def test_deadline_goalie_fits_and_the_sweetener_is_the_smallest():
     reason = compose_reason(hole, extra=f"your Smith becomes their {fit['role']} (+{fit['lineup_gain']:.1f} lineup)")
     assert "Why" not in reason
     assert "Smith" in reason and "Ullmark" in reason
-    assert "1 pt out of a wildcard" in reason or "playoff" in reason
+    assert "1 point out of a playoff spot" in reason or "playoff" in reason
     assert "9 day" in reason
 
     # Fair return sits under the goalie's value. Premium gap is about 15% of 50.
@@ -190,7 +190,7 @@ def test_contender_gap_needs_the_deadline_and_a_real_slot_hole():
     close = _ctx(days_left=12, in_playoff={"CAR": True}, pts_back={"CAR": 0}, slot_median={"G": 86, "C": 80, "W": 80, "LD": 80, "RD": 80})
     gaps = [n for n in needs_for_team(team, SimpleNamespace(), close) if n["kind"] == "CONTENDER_GAP"]
     assert len(gaps) == 1 and gaps[0]["position"] == "G"
-    assert "playoff median" in gaps[0]["reason_text"]
+    assert "playoff teams" in gaps[0]["reason_text"]
     assert "12 day" in gaps[0]["reason_text"]
 
 

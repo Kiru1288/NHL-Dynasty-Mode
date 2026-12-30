@@ -1,3 +1,5 @@
+import DeskButton from "../components/desks/Desks";
+import OfficeButton from "../components/desks/OfficeButton";
 import { gameConfirm } from "../components/common/gameConfirm";
 import { UnitReadout } from "../components/dossier/PlayerRecord";
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
@@ -3177,6 +3179,7 @@ function GoaliePlanPanel({ plan, onChange, starter, backup, starts = null, stats
     return `${st.gp} GP · ${st.w ?? 0} W · ${sv} SV% · ${st.gaa ?? "—"} GAA`;
   };
   return <div className="kg-plan">
+    <div className="dsk-row"><DeskButton name="nets">Pick starters by date</DeskButton><OfficeButton tabs={["ebug", "shots"]}>Emergency goalie</OfficeButton></div>
     <section className="kg-policy">
       <header><strong>How the coach splits the net</strong><span>Starts out of 84. Injuries, fatigue and form still move them around.</span>
         {[starter, backup].filter(Boolean).map((p) => <span key={p.id} className="kg-now"><b>{last(p)}</b> {line(p)}{starts?.[p.id]?.gp ? ` · started ${starts[p.id].gp}` : ""}</span>)}
@@ -3323,6 +3326,7 @@ function StrategyPanel({ kind, strategy, onChange, unitPlayers, team }) {
   return <div className="st-plan">
     <div className="st-plan-head">
       <strong>{isPP ? "Power-play formation" : "Penalty-kill formation"}</strong>
+      <OfficeButton className="st-office" tabs={isPP ? ["practice", "plays", "shots"] : ["practice", "plays"]}>Practice and plays</OfficeButton>
       <span>{chosen ? <>Running <b>{shownName}</b>.</> : <>Pick one. Nothing is set yet, so the rink shows <b>{shownName}</b>.</>}{seasonPct != null ? <> This season: <b>{Math.round(seasonPct * 1000) / 10}%</b>.</> : null}</span>
     </div>
     <div className="st-plan-cards">

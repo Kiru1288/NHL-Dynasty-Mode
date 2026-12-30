@@ -15,7 +15,7 @@ import {
 } from "../../utils/contractNegotiation";
 import { resolveAgentDealDifficulty } from "../../utils/playerAgentDisplay";
 import { InterestFactors } from "./NegotiationMeetingPanel";
-import { CLAUSES, DealStand, NegotiationTranscript, clauseLabel, dealAdvice, offerLine, openingLines, replyLine, termText } from "./NegotiationRoom";
+import { CLAUSES, DealStand, TermPicker, offerAfterTermChange, priceAtTerm, NegotiationTranscript, clauseLabel, dealAdvice, offerLine, openingLines, replyLine, termText } from "./NegotiationRoom";
 import { NegotiationScoutCard, WinHimOver } from "./NegotiationExtras";
 
 function safeNum(v, fallback = 0) {
@@ -235,7 +235,11 @@ export default function CapContractNegotiation({
   );
   const counterTerms = useMemo(() => extractCounter(response), [response]);
 
-  const wantAavM = Number.isFinite(evalSnap.wantAavM) ? evalSnap.wantAavM : ask.aav;
+  const isMinorOffer = ["ahl", "echl", "ahl_echl_two_way"].includes(String(contractCategory || ""));
+  const evaluation = isMinorOffer ? null : response?.evaluation;
+  // His price for the length on the table: known for every length, so it moves the moment the years do.
+  const termPrice = priceAtTerm(evaluation, offerYearsNum);
+  const wantAavM = termPrice ?? (Number.isFinite(evalSnap.wantAavM) ? evalSnap.wantAavM : ask.aav);
   const wantYears = Number.isFinite(evalSnap.wantYears) ? evalSnap.wantYears : ask.years;
   const preferredClause = evalSnap.preferredClause || clauseAsk || "None";
   const localInterest = useMemo(
@@ -566,7 +570,6 @@ export default function CapContractNegotiation({
   const isPending = isSubmitTurn && negoStatus === "pending";
   const isRejected = isSubmitTurn && negoStatus === "rejected";
 
-  const askPct = sliderMax > sliderMin ? ((ask.aav - sliderMin) / (sliderMax - sliderMin)) * 100 : null;
   const ovr = row?.overall ?? row?.ovr ?? "—";
 
   // Two sides of one table: what they want (left) and what you put down (right).
@@ -580,7 +583,8 @@ export default function CapContractNegotiation({
   const offerClause = offerNmc ? "NMC" : offerNtcMode === "FULL" ? "NTC" : offerNtcMode === "MODIFIED" ? "M-NTC" : "None";
 
   const teamAskM = safeNum(response?.evaluation?.team_ask_aav_m ?? response?.player_response?.team_ask_aav_m, NaN);
-  const askTarget = Number.isFinite(teamAskM) ? teamAskM : wantAavM;
+  const askTarget = termPrice ?? (Number.isFinite(teamAskM) ? teamAskM : wantAavM);
+  const askPct = sliderMax > sliderMin ? ((askTarget - sliderMin) / (sliderMax - sliderMin)) * 100 : null;
   const willAccept = previewFresh && typeof evalSnap.accepted === "boolean"
     ? evalSnap.accepted
     : Number.isFinite(negoInterest) && negoInterest >= acceptCut;
@@ -589,9 +593,15 @@ export default function CapContractNegotiation({
     touchedRef.current = true;
     setOfferAav(clampAav(isMinorDeal ? Math.round(v * 200) / 200 : Math.round(v * 40) / 40).toFixed(3));
   };
+  const pickYears = (y) => {
+    touchedRef.current = true;
+    const next = offerAfterTermChange(evaluation, offerAavNum, offerYearsNum, y);
+    if (next != null) setOfferAav(clampAav(next).toFixed(3));
+    setOfferYears(String(y));
+  };
   const matchAsk = () => {
     touchedRef.current = true;
-    setOfferAav(clampAav(askTarget).toFixed(3));
+    setOfferAav(clampAav(priceAtTerm(evaluation, Math.round(wantYears)) ?? askTarget).toFixed(3));
     if (Number.isFinite(wantYears)) setOfferYears(String(Math.max(1, Math.round(wantYears))));
     const c = clauseControls(preferredClause);
     setOfferNmc(c.nmc);
@@ -609,7 +619,7 @@ export default function CapContractNegotiation({
     interest: negoInterest,
     cut: acceptCut,
     offer: { aav: offerAavNum, years: offerYearsNum, clause: offerClause },
-    want: { aav: askTarget, years: wantYears, clause: preferredClause },
+    want: { aav: askTarget, years: wantYears, clause: preferredClause, priced: termPrice != null },
     reason: previewFresh ? evalSnap.feedback : "",
     show: formatMoneyM,
   });
@@ -640,7 +650,7 @@ export default function CapContractNegotiation({
           `Wants to stay: ${resignInterestLabel(row)}`,
           `Agent: ${agentName}${agentDiff.label ? ` (${agentDiff.label.toLowerCase()})` : ""}`,
         ]}
-        want={{ label: "He wants", value: formatMoneyM(askTarget), note: termText(wantYears, preferredClause) }}
+        want={{ label: "He wants", value: formatMoneyM(askTarget), note: termPrice != null && offerYearsNum !== wantYears ? `for ${termText(offerYearsNum, preferredClause)}. He'd rather have ${wantYears}.` : termText(wantYears, preferredClause) }}
         verdict={verdict}
         interest={negoInterest}
         cut={acceptCut}
@@ -674,7 +684,7 @@ export default function CapContractNegotiation({
                 onChange={(e) => { touchedRef.current = true; setOfferAav(e.target.value); }}
               />
               {askPct != null && askPct >= 0 && askPct <= 100 ? (
-                <i className="nd-range__ask" style={{ left: `${askPct}%` }} title={`Their ask ${formatMoneyM(ask.aav)}`} />
+                <i className="nd-range__ask" style={{ left: `${askPct}%` }} title={`His price ${formatMoneyM(askTarget)}`} />
               ) : null}
             </div>
             <div className="nd3-scale">
@@ -682,30 +692,16 @@ export default function CapContractNegotiation({
               <span>The mark is his price</span>
               <span>{formatMoneyM(sliderMax)}</span>
             </div>
-            {Number.isFinite(teamAskM) && Number.isFinite(wantAavM) && teamAskM > wantAavM + 0.01 ? (
+            {Number.isFinite(teamAskM) && Number.isFinite(evalSnap.wantAavM) && teamAskM > evalSnap.wantAavM + 0.01 ? (
               <p className="nd2-teamprice">
-                Other clubs would pay {formatMoneyM(wantAavM)}. You pay more{response?.evaluation?.team_premium_reason ? `: ${response.evaluation.team_premium_reason}` : ""}.
+                Other clubs would pay {formatMoneyM(evalSnap.wantAavM)}. You pay more{response?.evaluation?.team_premium_reason ? `: ${response.evaluation.team_premium_reason}` : ""}.
               </p>
             ) : null}
           </div>
 
           <div className="nd3-field nd3-field--row">
             <span>Years</span>
-            <div className="nd-seg" role="group" aria-label="Contract years">
-              {termOptions.map((y) => (
-                <button
-                  key={y}
-                  type="button"
-                  className={`${offerYearsNum === y ? "is-active" : ""}${wantYears === y ? " is-want" : ""}`}
-                  aria-pressed={offerYearsNum === y}
-                  disabled={busy}
-                  title={wantYears === y ? "His preferred term" : undefined}
-                  onClick={() => { touchedRef.current = true; setOfferYears(String(y)); }}
-                >
-                  {y}
-                </button>
-              ))}
-            </div>
+            <TermPicker options={termOptions} years={offerYearsNum} wantYears={wantYears} evaluation={evaluation} disabled={busy} onPick={pickYears} show={formatMoneyM} />
           </div>
 
           <div className="nd3-field nd3-field--row">

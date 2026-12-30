@@ -62,9 +62,11 @@ def profiles(session, team):
                      and players[q]["group"] == p["group"] and players[q][k] + 4 < p[k]]
             blocked = bool(want and (not unit or unit > want))
             weaker = min(peers, key=lambda q: q[k]) if blocked and peers else None
-            reason = f"{k.upper()} fit {p[k]:.0f} · #{rank} among {p['group']} · ambition {p['ambition']:.0f}"
+            men = "defensemen" if p["group"] == "D" else "forwards"
+            place = "best" if rank == 1 else f"{rank}{'th' if 10 < rank % 100 < 14 else {1: 'st', 2: 'nd', 3: 'rd'}.get(rank % 10, 'th')} best"
+            reason = f"The {place} of your {men} for the {'power play' if k == 'pp' else 'penalty kill'}{', and he wants more' if p['ambition'] >= 70 else ''}."
             if weaker:
-                reason += f" · Behind {weaker['name']} ({weaker[k]:.0f} fit)"
+                reason += f" {weaker['name']} plays there ahead of him and is not as good at it."
             role.update(expected=want, unit=unit, saved=bool(saved), reason=reason,
                         passed_over=bool(weaker), satisfaction=role.get("satisfaction", 60))
             result[pid][k] = role

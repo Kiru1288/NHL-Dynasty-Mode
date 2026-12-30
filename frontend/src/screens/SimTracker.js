@@ -2,11 +2,13 @@ import useAiBooth from "./useAiBooth";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { teamPalette } from "../components/boxscore/BoxScoreArcade";
 import PlayerHeadshot from "../components/PlayerHeadshot";
-import LiveRink from "../components/live/LiveRink";
+import LiveRink, { MEN_KEY } from "../components/live/LiveRink";
 import CoachBoard from "../components/live/CoachBoard";
 import Interlude from "../components/live/Interlude";
 import { FinalCard, Intermission, PregameShow, seriesLine, ShootoutBoard, WhistleCard, ShootoutPick, ChallengeCard, KickReview, ArgueBar } from "../components/live/LiveCards";
 import { announce, hypeMusic, playGoalSong, singChant } from "../components/live/arenaSound";
+import TapeDeck from "../components/live/TapeDeck";
+import { TAPE_BACK, netCam, openTape, runTape } from "../components/live/tape";
 import TeamMark from "../components/live/TeamMark";
 import { SPEEDS, WATCH_MODES, calmBefore, findRushes, nextJump, speedName, stillTrue, trimStop } from "../components/live/liveReel";
 import "../styles/live-game.css";
@@ -1408,7 +1410,7 @@ function ChanceBox({ side, teams, score, xg, last }) {
         {last ? (
           <>
             <span>Last shot</span> {abbr(last.side)} {last.who}
-            {last.end ? `, ${last.end}` : ""} <b>{num(last.xg).toFixed(2)} xG</b>
+            {last.end ? `, ${last.end}` : ""} {num(last.xg) >= 0.005 ? <b>{num(last.xg).toFixed(2)} xG</b> : null}
           </>
         ) : (
           <span>No shots yet</span>
@@ -1487,7 +1489,7 @@ function ScorerCard({ card, colors, teams }) {
   if (!card) return null;
   return (
     <div key={card.seq} className={`lg-scorer is-${card.side}`} style={colors[card.side]?.card}>
-      <PlayerHeadshot player={card.player} size="md" className="lg-scorer__face" teamColors={{ primary: colors[card.side]?.primary, secondary: colors[card.side]?.secondary }} showFlag={false} />
+      <PlayerHeadshot model player={card.player} size="md" className="lg-scorer__face" teamColors={{ primary: colors[card.side]?.primary, secondary: colors[card.side]?.secondary }} showFlag={false} />
       <div className="lg-scorer__txt">
         <small>{teams?.[card.side]?.abbr} goal</small>
         <b>
@@ -1507,7 +1509,7 @@ function PuckCard({ id, loose, roster, colors, teams }) {
   if (!r) return <div className="lg-puck is-empty" aria-hidden="true" />;
   return (
     <div className="lg-puck" style={colors[r.side]?.card}>
-      <PlayerHeadshot key={id} player={facePlayer(id, null, roster, teams)} size="md" className="lg-puck__face" teamColors={{ primary: colors[r.side]?.primary, secondary: colors[r.side]?.secondary }} showFlag={false} />
+      <PlayerHeadshot model key={id} player={facePlayer(id, null, roster, teams)} size="md" className="lg-puck__face" teamColors={{ primary: colors[r.side]?.primary, secondary: colors[r.side]?.secondary }} showFlag={false} />
       <span>
         <small>{loose ? "Last touch" : "On the puck"}</small>
         <b>{surname(roster, id)}</b>
@@ -1648,8 +1650,20 @@ function GamePanel({ stats, events, teams, colors, names, onNames, watch, onWatc
         <label className="lg-check" title="The big 3D rink: drag to go all the way round (I)">
           <input type="checkbox" checked={ice3d} onChange={onIce3d} /> 3D view
         </label>
+        <MenCheck />
       </section>
     </div>
+  );
+}
+
+/** 3D players with their own faces, or the pixel ones. */
+function MenCheck() {
+  const [on, setOn] = useState(() => readPref(MEN_KEY, "3d") !== "pixel");
+  const flip = () => { writePref(MEN_KEY, on ? "pixel" : "3d"); setOn(!on); window.dispatchEvent(new Event("nhl-live-men")); };
+  return (
+    <label className="lg-check" title="Players as 3D models with their own faces. Turn it off for the pixel players">
+      <input type="checkbox" checked={on} onChange={flip} /> 3D players
+    </label>
   );
 }
 
@@ -1679,6 +1693,7 @@ function Help({ teams, onClose }) {
               <li>Hover a player to see his name. Click him to keep it on. Change name tags with V.</li>
               <li>The camera follows the puck. TV is the fixed broadcast camera. Rink (F) shows the whole sheet. 3D (I) is the big 3D rink: drag to go all the way round it (or Q and E), scroll or pinch to come closer. The small map always shows everyone.</li>
               <li>After every goal a short replay runs in slow motion. Press R or Esc to skip it. You can turn replays off under Plays.</li>
+              <li>Want to see a play again? Press R, or pause and choose Watch replay. The game waits while you slow it down, step through it and move the camera.</li>
               <li>The score, scorers, shots and penalties come from the sim. How players move, pass and hit between them is worked out to match, and never changes the result.</li>
             </ul>
             <h3 className="lg-h">How much to watch</h3>
@@ -1756,7 +1771,7 @@ function Help({ teams, onClose }) {
               <dt>H or ?</dt>
               <dd>This help</dd>
               <dt>R</dt>
-              <dd>Skip replay</dd>
+              <dd>Instant replay: look at the last play again. Skips a replay that is running</dd>
               <dt>S</dt>
               <dd>Analytics drawer</dd>
               <dt>N</dt>
@@ -2719,6 +2734,7 @@ export default function SimTracker({ sessionId: sessionIdProp, onExit }) {
   const [shapes, setShapes] = useState(null); // power play and penalty kill, by name
   const [statPop, setStatPop] = useState(null);
   const [replay, setReplay] = useState(null);
+  const [tapeLook, setTapeLook] = useState({ run: true, rate: 0.5, cam: "tv" }); // the replay you opened yourself
   const [periodCard, setPeriodCard] = useState(null);
   const [banner, setBanner] = useState(null);
   const [intro, setIntro] = useState(false);
@@ -3784,10 +3800,14 @@ export default function SimTracker({ sessionId: sessionIdProp, onExit }) {
         const R = P.replay;
         if (R) {
           if (simToEndRef.current) R.skip = true;
-          R.t += dt * REPLAY_RATE;
+          if (R.kind === "tape") {
+            const was = R.run;
+            runTape(R, dt);
+            if (was && !R.run) setTapeLook((l) => ({ ...l, run: false }));
+          } else R.t += dt * REPLAY_RATE;
           P.vel = 0;
           viewT = R.t;
-          if (R.t >= R.to || R.skip) {
+          if ((R.t >= R.to && R.kind !== "tape") || R.skip) {
             P.replay = null;
             P.fxAt = P.head;
             rinkApi.current?.cut();
@@ -3889,6 +3909,8 @@ export default function SimTracker({ sessionId: sessionIdProp, onExit }) {
           const pk = smp.pk;
           const ph = near.ph || "play";
           if (!P.replay) P.gc = smp.gc;
+          else P.replay.gc = smp.gc;
+          const cam = P.replay?.kind === "tape" ? P.replay.cam : null; // the camera you picked for the replay
           const c0 = has(near.c) ? String(near.c) : null;
           if (pk) P.pk = pk;
           // the face changes once he has had it for a moment, so quick touches do not flicker
@@ -3928,8 +3950,9 @@ export default function SimTracker({ sessionId: sessionIdProp, onExit }) {
             flying: c0 || !pk ? null : shot ? "shot" : loose > 24 ? "pass" : null,
             dot: ph === "faceoff" ? near.fo?.dot || P.foDot : null,
             signal: near.dp ? { kind: "delayed" } : near.dl ? { kind: `dl_${near.dl[0]}` } : ph === "goal" ? { kind: "goal" } : STOP_PHASES.has(ph) && P.head - P.lastStopPt < 9 ? { kind: P.lastStopReason, what: P.lastCall } : null,
-            close: !!P.replay,
-            view: P.replay && P.replay.kind === "goal" ? "ice" : null,
+            close: !!P.replay && !cam,
+            view: cam ? (cam === "tv" ? "tv" : "ice") : P.replay && P.replay.kind === "goal" ? "ice" : null,
+            stand: cam === "net" && pk ? netCam(P.replay, pk) : undefined,
             mark: P.replay && P.replay.kind === "penalty" ? P.replay.who : null,
             fight: Array.isArray(near.ft) ? near.ft : null,
             tidy: ph === "faceoff" || ph === "play",
@@ -4017,8 +4040,8 @@ export default function SimTracker({ sessionId: sessionIdProp, onExit }) {
               setPhase({ ph, pos: posSide, zone });
             }
           }
-          // keep ~25 s of frames behind the head for replays
-          if (P.frames.length > 500 && P.frames[200]._p < P.head - 25 && !P.replay && !P.pendingReplay) P.frames.splice(0, 200);
+          // keep a minute and a half of frames behind the head for replays
+          if (P.frames.length > 500 && P.frames[200]._p < P.head - TAPE_BACK - 5 && !P.replay && !P.pendingReplay) P.frames.splice(0, 200);
         } else if (!P.replay) {
           P.gc = P.head; // no tracking at all: game clock follows the head
         }
@@ -4058,6 +4081,66 @@ export default function SimTracker({ sessionId: sessionIdProp, onExit }) {
     const R = pb.current.replay;
     if (R) R.skip = true;
   }, []);
+
+  /* ---------- instant replay: the game waits while you look at the last minute and a half again ---------- */
+  const tapeOn = replay?.kind === "tape";
+  const taped = pb.current.frames.length > 0 && pb.current.head - pb.current.frames[0]._p > 2; // after a reload the tape starts empty
+  const tapeNow = useCallback(() => (pb.current.replay?.kind === "tape" ? pb.current.replay : null), []);
+  const startTape = () => {
+    const P = pb.current;
+    if (!P.ready || simToEnd) return;
+    const nameOf = (id) => rosterRef.current.get(String(id ?? ""))?.name;
+    const R = openTape(P.frames, P.head, events, nameOf);
+    if (!R) return;
+    R.cam = tapeLook.cam;
+    P.replay = R;
+    P.fxAt = R.t;
+    rinkApi.current?.cut();
+    booth.hush();
+    setDrawer(null);
+    setHelp(false);
+    setStatsOpen(false);
+    setSoundMenu(false);
+    setLogOpen(false);
+    setTapeLook({ run: true, rate: R.rate, cam: R.cam });
+    setReplay({ kind: "tape" });
+  };
+  const tapeSet = (o) => {
+    const R = tapeNow();
+    if (!R) return;
+    Object.assign(R, o);
+    setTapeLook((l) => ({ ...l, ...o }));
+  };
+  const tapeGo = (t, run) => {
+    const R = tapeNow();
+    if (!R) return;
+    const to = Math.max(R.from, Math.min(R.to, t));
+    if (Math.abs(to - R.t) > 1.5) rinkApi.current?.cut();
+    R.t = to;
+    pb.current.fxAt = to;
+    tapeSet({ run });
+  };
+  const tapeClock = useCallback((gc) => {
+    const c = clockFromT(gc);
+    return `${periodName(c.period)} ${mmss(c.left)}`;
+  }, []);
+  const tapeCtl = {
+    seek: (t, run = false) => tapeGo(t, run),
+    jump: (t) => tapeGo(t, true),
+    step: (n) => tapeGo((tapeNow()?.t ?? 0) + n * 0.1, false),
+    toggle: () => {
+      const R = tapeNow();
+      if (!R) return;
+      if (!R.run && R.t >= R.to - 0.05) tapeGo(R.to - 8, true);
+      else tapeSet({ run: !R.run });
+    },
+    rate: (rate) => tapeSet({ rate }),
+    cam: (cam) => {
+      tapeSet({ cam });
+      rinkApi.current?.cut();
+    },
+    close: skipReplay,
+  };
 
   /* ---------- derived display ---------- */
   const view = useMemo(() => disp || server || {}, [disp, server]);
@@ -4114,6 +4197,8 @@ export default function SimTracker({ sessionId: sessionIdProp, onExit }) {
   const hold = server?.coach?.hold || null;                // the game is waiting for an answer from the bench
   const isPausedView = held || (serverPaused && playbackDone);
   const intermission = !!view.clock?.intermission || (serverInt && playbackDone);
+  // A horn after the third with a winner on the board ends the game: no break, no overtime card.
+  const decided = num(periodCard?.period) >= 3 && num(score.home) !== num(score.away);
   const shootout = !isFinal && (num(view.clock?.period) >= 5 || phase.ph === "shootout");
   // After the horn the clock reads 0:00 of the period just played, not 20:00 of the next.
   const hc = phase.ph === "intermission" && gameSec >= 1199 ? { ...clockFromT(gameSec - 2, otLen), left: 0 } : gameSec >= 3600 && gameSec < 3601 && num(score.home) !== num(score.away) ? { period: 3, left: 0 } : clockFromT(gameSec, otLen);
@@ -4183,7 +4268,7 @@ export default function SimTracker({ sessionId: sessionIdProp, onExit }) {
   const langLabel = (languages.find((l) => l.code === lang) || FALLBACK_LANGS.find((l) => l.code === lang) || { label: lang }).label;
 
   /* ---------- audio ---------- */
-  const ai=useAiBooth({enabled:soundOn && prefs.voice && aiVoice,sessionId,events,teams,score,volume:prefs.voiceVolume,lang,paused:isPausedView,speed});
+  const ai=useAiBooth({enabled:soundOn && prefs.voice && aiVoice,sessionId,events,teams,score,volume:prefs.voiceVolume,lang,paused:isPausedView || tapeOn,speed});
   const keepRef = useRef(null);
   keepRef.current = (line) => {
     const P = pb.current;
@@ -4522,6 +4607,14 @@ export default function SimTracker({ sessionId: sessionIdProp, onExit }) {
     const tag = String(e.target?.tagName || "").toLowerCase();
     if (tag === "input" || tag === "select" || tag === "textarea" || e.metaKey || e.ctrlKey || e.altKey) return;
     const k = e.key;
+    if (tapeOn) {
+      if (k === "Escape" || k === "r" || k === "R") tapeCtl.close();
+      else if (k === " " || k === "Spacebar") tapeCtl.toggle();
+      else if (k === "ArrowLeft" || k === "ArrowRight") tapeCtl.step(k === "ArrowLeft" ? -1 : 1);
+      else return;
+      e.preventDefault();
+      return;
+    }
     if (k === "Escape") {
       if (help) setHelp(false);
       else if (confirm) setConfirm(null);
@@ -4547,8 +4640,10 @@ export default function SimTracker({ sessionId: sessionIdProp, onExit }) {
     else if (k === "l" || k === "L") setDrawer((d) => (d === "coach" ? null : "coach"));
     else if (k === "h" || k === "H" || k === "?") setHelp((h) => !h);
     else if (k === "m" || k === "M") toggleSound();
-    else if (k === "r" || k === "R") skipReplay();
-    else if (k === "s" || k === "S") toggleStats();
+    else if (k === "r" || k === "R") {
+      if (replay) skipReplay();
+      else if (canTape) startTape();
+    } else if (k === "s" || k === "S") toggleStats();
     else if (k === "n" || k === "N") toggleLog();
     else if (k === "i" || k === "I") toggleAngle();
     else if (angle === "ice" && (k === "q" || k === "Q" || k === "e" || k === "E")) rinkApi.current?.turn(k === "q" || k === "Q" ? -30 : 30);
@@ -4695,7 +4790,7 @@ export default function SimTracker({ sessionId: sessionIdProp, onExit }) {
           if (go) Object.assign(board.current, { kept: score, at: Date.now() });
           sendCoach("challenge", { go });
         }} />;
-  } else if ((intermission || periodCard) && !(drawer === "coach")) {
+  } else if ((intermission || (periodCard && !decided)) && !(drawer === "coach")) {
     overlay = (
       <Intermission
         period={periodCard?.period || view.clock?.period}
@@ -4752,16 +4847,21 @@ export default function SimTracker({ sessionId: sessionIdProp, onExit }) {
         }}
       />
     );
-  } else if (isPausedView) {
+  } else if (isPausedView && !tapeOn) {
     overlay = (
       <div className="lg-hold is-pause">
         <span className="lg-stamp is-big">Paused</span>
         <button type="button" className="lg-btn is-lg" onClick={togglePause} title="Space">
           Resume
         </button>
+        <button type="button" className="lg-btn is-lg is-tape" onClick={startTape} disabled={!taped || simToEnd} title={taped ? "R" : "Nothing to replay yet"}>
+          Watch replay
+        </button>
       </div>
     );
   }
+
+  const canTape = !!server && !isFinal && !simToEnd && !tapeOn && taped && (!overlay || isPausedView);
 
   if (!server) {
     return (
@@ -4820,9 +4920,9 @@ export default function SimTracker({ sessionId: sessionIdProp, onExit }) {
 
   const dramaClass = drama ? ` is-drama is-${drama.split("-")[0]}` : "";
   return (
-    <div className={`lg-root${dramaClass}${celebration ? " is-goal" : ""}${replay ? " is-replay" : ""}`}>
+    <div className={`lg-root${dramaClass}${celebration ? " is-goal" : ""}${replay ? " is-replay" : ""}${tapeOn ? " is-tape" : ""}`}>
 
-      <main className={`lg-stage${drama ? ` is-${drama.split("-")[0]}` : ""}${angle === "ice" ? " is-3d" : ""}${statsOpen && statsPinned ? " has-an-pinned" : ""}`}>
+      <main className={`lg-stage${drama ? ` is-${drama.split("-")[0]}` : ""}${(tapeOn ? tapeLook.cam === "ice" : angle === "ice") ? " is-3d" : ""}${statsOpen && statsPinned ? " has-an-pinned" : ""}`}>
         <header className="lg-top">
           <Scorebug
             momentum={view.momentum}
@@ -4855,7 +4955,7 @@ export default function SimTracker({ sessionId: sessionIdProp, onExit }) {
           bench={benchIds}
           names={names}
           full={fullRink}
-          view={angle === "ice" ? "ice" : null}
+          view={tapeOn ? (tapeLook.cam === "ice" ? "ice" : null) : angle === "ice" ? "ice" : null}
           rafters={server.rafters}
           mood={num(view.crowd?.level, 0.25)}
           celebration={shootout ? null : celebration}
@@ -4921,7 +5021,8 @@ export default function SimTracker({ sessionId: sessionIdProp, onExit }) {
         ) : null}
       </main>
 
-      <footer className="lg-dock">
+      {tapeOn ? <TapeDeck tape={tapeNow} ctl={tapeCtl} look={tapeLook} colors={colors} clockOf={tapeClock} /> : null}
+      <footer className="lg-dock" hidden={tapeOn}>
         <nav className="lg-tabs" aria-label="Coaching">
           {DOCK_TABS.filter(([k]) => k !== "coach" || !isFinal).map(([k, label, tip]) => (
             <button key={k} type="button" className={`lg-tab${drawer === k ? " is-on" : ""}`} onClick={() => {
@@ -4949,6 +5050,9 @@ export default function SimTracker({ sessionId: sessionIdProp, onExit }) {
             </span>
             <button type="button" className={`lg-playbtn${held ? " is-paused" : ""}`} onClick={togglePause} disabled={isFinal} title="Pause / resume (Space)" aria-label={held ? "Resume" : "Pause"}>
               <i />
+            </button>
+            <button type="button" className="lg-btn lg-tapebtn" onClick={startTape} disabled={!canTape} title="Stop the game and look at the last play again (R)">
+              Replay
             </button>
             <div className="lg-speed" role="radiogroup" aria-label="Playback speed">
               {SPEEDS.map((s, i) => (
@@ -5184,7 +5288,7 @@ export default function SimTracker({ sessionId: sessionIdProp, onExit }) {
         </div>
       ) : null}
 
-      {coach.argue && !overlay && pb.current.head >= num(coach.argue.pt) - 0.2 && pb.current.head < num(coach.argue.until) ? <ArgueBar card={coach.argue} onArgue={() => sendCoach("argue", {})} /> : null}
+      {!tapeOn && coach.argue && !overlay && pb.current.head >= num(coach.argue.pt) - 0.2 && pb.current.head < num(coach.argue.until) ? <ArgueBar card={coach.argue} onArgue={() => sendCoach("argue", {})} /> : null}
       {err ? (
         <div className="lg-toast" role="alert">
           <b>!</b>

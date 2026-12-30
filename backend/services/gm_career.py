@@ -90,14 +90,14 @@ def _wire(s: Any, title: str, text: str, tid: str = "") -> None:
         _log.debug("job wire failed", exc_info=True)
 
 
-def _popup(s: Any, key: str, headline: str, body: str, button: str, tone: str = "info") -> None:
+def _popup(s: Any, key: str, headline: str, body: str, button: str, tone: str = "info", go: str = "open_job") -> None:
     try:
         from services.user_season_alerts import _popup as show
 
         show(s, f"gmjob:{_season(s)}:{_uid(s)}:{key}", {
             "headline": headline, "summary": body, "body": body, "source_label": "Your job", "theme": tone, "event_type": "gm_job",
             "summer": str(getattr(s, "phase", "")) not in ("regular", "preseason", "playoffs"),
-            "actions": [{"id": "open_job", "label": button}]})
+            "actions": [{"id": go, "label": button}]})
     except Exception:
         _log.debug("job popup failed", exc_info=True)
 

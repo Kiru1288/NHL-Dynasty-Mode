@@ -303,7 +303,7 @@ export default function PregameFilm({ data, teams, colors, roster, userSide, raf
       ) : null}
       {p ? (
         <div key={st.id} className="lg-film__third is-star" style={chip(st.side)}>
-          <PlayerHeadshot player={{ ...p, player_id: st.id }} size="lg" showFlag={false} teamColors={{ primary: colors[st.side]?.primary, secondary: colors[st.side]?.secondary }} />
+          <PlayerHeadshot model player={{ ...p, player_id: st.id }} size="lg" showFlag={false} teamColors={{ primary: colors[st.side]?.primary, secondary: colors[st.side]?.secondary }} />
           <span>
             <b>
               <i>{p.number}</i>

@@ -11,6 +11,8 @@
  * sends the whole identity once (backend validates, then appends one version). The Studio
  * previews the merch effect of a draft live (debounced, nothing saved).
  */
+import DeskButton from "../components/desks/Desks";
+import OfficeButton from "../components/desks/OfficeButton";
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useGameUI } from "../game/GameUIContext";
 import { SCREENS } from "../game/constants";
@@ -322,6 +324,8 @@ export default function FranchiseIdentity() {
             </div>
             <div className="fi-actions">
               <button type="button" className="fi-btn is-primary" onClick={() => setTab("studio")}>Open the Design Studio</button>
+              {data.is_user_team ? <DeskButton name="thirds">Third jersey nights</DeskButton> : null}
+              {data.is_user_team ? <OfficeButton tabs={["building", "naming", "tradition"]}>Your building</OfficeButton> : null}
               <button type="button" className="fi-btn" onClick={() => { setLegacyFocus({ type: "franchise" }); setScreen(SCREENS.LEGACY_HALL); }}>Legacy Hall</button>
             </div>
           </div>

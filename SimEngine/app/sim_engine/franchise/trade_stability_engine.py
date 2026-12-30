@@ -2024,16 +2024,16 @@ def primary_complaint_from_pressures(pressures: Dict[str, float]) -> str:
         return "general dissatisfaction"
     top = max(pressures.items(), key=lambda kv: kv[1])
     labels = {
-        "role": "deployment and ice time (TOI vs expected usage)",
-        "management": "management trust",
-        "winning": "team competitiveness",
-        "contract": "contract situation",
-        "development": "development path",
+        "role": "his ice time",
+        "management": "that he does not trust you",
+        "winning": "that the team is not winning",
+        "contract": "his contract",
+        "development": "how he is being developed",
         "belonging": "place in the locker room",
         "trade_exposure": "being shopped in trade talks",
-        "broken_promise": "broken organizational promises",
-        "performance": "role relative to production",
-        "organizational": "organizational direction",
+        "broken_promise": "the promises you broke",
+        "performance": "a small job for what he produces",
+        "organizational": "where the club is going",
         "temperament": "a short fuse about his role or results",
     }
     return labels.get(top[0], top[0].replace("_", " "))

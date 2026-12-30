@@ -222,6 +222,20 @@ def apply_yearly_body_maturation(player: Any, rng: Optional[random.Random] = Non
     return changed
 
 
+#: id(player) -> (player, ratings, skill averages). Ratings move every week or two; the
+#: averages were rebuilt from ~100 ratings on every pass.
+_LEANS: Dict[int, Any] = {}
+
+
+def _skill_leans(player: Any, schema: Optional[Tuple[Any, ...]]) -> Tuple[float, float, float, float, float]:
+    shot = _rating_avg(player, ("wrist_shot", "slap_shot", "one_timer", "off_finishing", "shot_iq", "puck_placement", "off_deception"), schema)
+    pass_r = _rating_avg(player, ("pm_pass", "playmaking_creativity", "assist_instinct", "puck_distribution", "offensive_read"), schema)
+    skate = _rating_avg(player, ("skg_",), schema)
+    defense = _rating_avg(player, ("def_",), schema)
+    phys = _rating_avg(player, ("phy_strength", "phy_checking", "phy_physicality", "phy_balance"), schema)
+    return shot, pass_r, skate, defense, phys
+
+
 def infer_playstyle_from_identity(player: Any, stats: Optional[Dict[str, Any]] = None) -> str:
     """Derive playstyle bucket from production + frame + skill lean."""
     st = extract_season_stats(player, stats)
@@ -236,11 +250,17 @@ def infer_playstyle_from_identity(player: Any, stats: Optional[Dict[str, Any]] =
     # and passing accuracy as both).
     _r = getattr(player, "ratings", None)
     schema = tuple(_r) if isinstance(_r, dict) else None
-    shot = _rating_avg(player, ("wrist_shot", "slap_shot", "one_timer", "off_finishing", "shot_iq", "puck_placement", "off_deception"), schema)
-    pass_r = _rating_avg(player, ("pm_pass", "playmaking_creativity", "assist_instinct", "puck_distribution", "offensive_read"), schema)
-    skate = _rating_avg(player, ("skg_",), schema)
-    defense = _rating_avg(player, ("def_",), schema)
-    phys = _rating_avg(player, ("phy_strength", "phy_checking", "phy_physicality", "phy_balance"), schema)
+    leans_key = (schema, tuple(_r.values())) if schema is not None else None
+    held = _LEANS.get(id(player)) if leans_key is not None else None
+    if held is not None and held[0] is player and held[1] == leans_key:
+        shot, pass_r, skate, defense, phys = held[2]
+        leans_key = None
+    else:
+        shot, pass_r, skate, defense, phys = _skill_leans(player, schema)
+    if leans_key is not None:
+        if len(_LEANS) > 12000:
+            _LEANS.clear()
+        _LEANS[id(player)] = (player, leans_key, (shot, pass_r, skate, defense, phys))
 
     if pos == "G":
         rebound = _rating_avg(player, ("rebound", "recovery"))

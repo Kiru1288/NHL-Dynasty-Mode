@@ -1,3 +1,5 @@
+import DeskButton from "../components/desks/Desks";
+import OfficeButton from "../components/desks/OfficeButton";
 import StoryCase from "../components/storylines/StoryCase";
 import "./TradeClauseMeeting.css";
 import "./PlayerMeetings.css";
@@ -24,7 +26,7 @@ import {
 } from "../services/franchiseService";
 import BurnerPanel from "../components/franchise/social/BurnerPanel";
 import { BurnerWatch, ForumThreads, FrontPage, NamesInTheNews } from "../components/franchise/social/SocialFront";
-import { Tabs } from "../components/kit";
+import SideMenu from "../components/kit/SideMenu";
 import { PlayerSocialRail } from "../components/franchise/social/PlayerSocial";
 import { PlayerProfileModal, normalizeRosterBrowserPlayer } from "./RosterScreen";
 import { collectLockerPulse } from "../utils/lockerRoomPulse";
@@ -36,6 +38,7 @@ import TradeBoard, { TradeValueLeaders } from "../components/storylines/TradeBoa
 import { TopProspectsBoard, ProspectPoolsBoard } from "../components/storylines/ProspectBoards";
 import PressRoomDesk from "../components/storylines/PressRoomDesk";
 import RoomAndLifeDesk from "../components/storylines/RoomAndLifeDesk";
+import LifeDesk from "../components/storylines/LifeDesk";
 import ThreeStarsDesk from "../components/storylines/ThreeStarsDesk";
 import MailbagDesk from "../components/storylines/MailbagDesk";
 import HotSeatDesk from "../components/storylines/HotSeatDesk";
@@ -114,17 +117,17 @@ const CATEGORY_META = {
 
 // Category chips. Rink Oddities live in their own strip, so the wire stays serious.
 const FILTERS = [
-  { id: "gossip", label: "✦ Gossip & drama" },
+  { id: "gossip", label: "Gossip and drama" },
   { id: "all", label: "All stories" },
   { id: "team", label: "Your Team" },
   { id: "league", label: "League" },
   { id: "major", label: "Major" },
   { id: "records", label: "Records" },
   { id: "wjc", label: "WJC" },
-  { id: "deals", label: "Contracts/Trades" },
+  { id: "deals", label: "Contracts and trades" },
   { id: "injuries", label: "Injuries" },
   { id: "life", label: "Off ice" },
-  { id: "goofy", label: "🎪 Goofy/Fun" },
+  { id: "goofy", label: "Just for fun" },
   { id: "wire", label: "Game wire" },
 ];
 
@@ -284,33 +287,39 @@ const FILTER_EMPTY = {
   goofy: "The rink is suspiciously normal. Give it a week.",
 };
 
-const DEPARTMENTS = [
-  { id: "front_page", label: "Stories" },
-  { id: "trade_desk", label: "Trades" },
-  { id: "rumour_ledger", label: "Were the rumours right?" },
-  { id: "insiders", label: "Insiders" },
-  { id: "archive", label: "Old stories" },
-  { id: "player_meetings", label: "Player meetings" },
-  { id: "press_room", label: "Reporters" },
-  { id: "locker_room", label: "Locker room" },
-  { id: "consequences", label: "Punishments" },
-  { id: "hot_seat", label: "Coaches in trouble" },
-  { id: "social", label: "Social media" },
-  { id: "mailbag", label: "Fan mail" },
-  { id: "rankings", label: "Hot and cold players" },
-  { id: "awards_race", label: "Award races" },
-  { id: "three_stars", label: "Three stars" },
-  { id: "prospect_leaderboard", label: "Best prospects" },
-  { id: "prospect_pools", label: "Best prospect groups" },
-];
-
-/** Seventeen desks in one row was a wall of buttons: five subjects first, then the desks inside the one you picked. */
-const DEPARTMENT_GROUPS = [
-  { id: "news", label: "News", desks: ["front_page", "trade_desk", "insiders", "rumour_ledger", "archive"] },
-  { id: "team", label: "Your team", desks: ["player_meetings", "press_room", "locker_room", "consequences"] },
-  { id: "fans", label: "Fans", desks: ["social", "mailbag"] },
-  { id: "league", label: "Around the league", desks: ["rankings", "awards_race", "three_stars", "hot_seat"] },
-  { id: "prospects", label: "Prospects", desks: ["prospect_leaderboard", "prospect_pools"] },
+/** Everything on this screen, in one menu. "social:x" is a page of the social media desk. */
+const MENU = [
+  { key: "news", label: "News", items: [
+    { key: "front_page", label: "Stories" },
+    { key: "trade_desk", label: "Trades" },
+    { key: "insiders", label: "Insiders" },
+    { key: "rumour_ledger", label: "Were they right?" },
+    { key: "archive", label: "Old stories" },
+  ] },
+  { key: "team", label: "Your team", items: [
+    { key: "lives", label: "Player lives" },
+    { key: "player_meetings", label: "Player meetings" },
+    { key: "press_room", label: "Reporters" },
+    { key: "locker_room", label: "Locker room" },
+    { key: "consequences", label: "Punishments" },
+  ] },
+  { key: "fans", label: "Fans", items: [
+    { key: "social:puckr", label: "Headlines" },
+    { key: "social:icehole", label: "Fan forums" },
+    { key: "mailbag", label: "Fan mail" },
+    { key: "social:watch", label: "Burner watch" },
+    { key: "social:burner", label: "Your burner" },
+  ] },
+  { key: "league", label: "Around the league", items: [
+    { key: "rankings", label: "Hot and cold" },
+    { key: "awards_race", label: "Award races" },
+    { key: "three_stars", label: "Three stars" },
+    { key: "hot_seat", label: "Coaches in trouble" },
+  ] },
+  { key: "prospects", label: "Prospects", items: [
+    { key: "prospect_leaderboard", label: "Best prospects" },
+    { key: "prospect_pools", label: "Best groups" },
+  ] },
 ];
 
 const PRIORITY_RANK = { CRITICAL: 4, HIGH: 3, MEDIUM: 2, LOW: 1 };
@@ -2410,7 +2419,6 @@ function moodLabel(v) {
   return "Furious";
 }
 
-const SOCIAL_TABS = [["puckr", "Headlines"], ["icehole", "Fan forums"], ["watch", "Burner watch"], ["burner", "Your burner"]];
 const FEED_TABS = [["all", "Everything"], ["mine", "My team"], ["players", "Players"], ["games", "Games"], ["trades", "Trades"], ["rumors", "Rumours"], ["draft", "Draft"], ["fa", "Free agency"], ["deadline", "Deadline"], ["wjc", "World Juniors"]];
 
 /** Dedicated fun strip for goofy beats (on-ice, front office, player life). */
@@ -4459,6 +4467,7 @@ export default function StorylinesScreen() {
   const lockerPulse = collectLockerPulse(franchiseState, { limit: 24 });
   // Red numbers: something needs you. Grey numbers: how much there is to read.
   const urgentCounts = {
+    lives: asArray(franchiseState?.storyline_events).filter((e) => e?.requires_action && str(e.type).startsWith("drama_life_")).length,
     player_meetings: meetingAlertCount,
     press_room: pressQueue.length,
     mailbag: asArray(benchBuzzFeatures?.mailbag?.letters).filter((l) => l && !l.answered).length,
@@ -4469,9 +4478,12 @@ export default function StorylinesScreen() {
     consequences: asArray(narrativeUniverse?.team_sanctions).filter((s) => s && s.active !== false && (s.is_user != null ? s.is_user : String(s.team_id ?? "") === utid)).length,
     locker_room: lockerPulse.lifeStories.length + stories.filter((s) => s.categoryKey === "personal_life" || s.categoryKey === "locker_room").length,
   };
-  const activeGroup = DEPARTMENT_GROUPS.find((g) => g.desks.includes(department)) || DEPARTMENT_GROUPS[0];
+  const sections = MENU.map((g) => ({ ...g, items: g.items.map((i) => ({ ...i, count: urgentCounts[i.key] || plainCounts[i.key] || 0, urgent: Boolean(urgentCounts[i.key]) })) }));
+  const menuKey = department === "social" ? `social:${socialSubTab}` : department;
   const goToDesk = (id) => {
-    setDepartment(id);
+    const [desk, page] = String(id).split(":");
+    setDepartment(desk);
+    if (page) setSocialSubTab(page);
     setFilter("all");
     setOpenCaseId(null);
   };
@@ -4480,7 +4492,7 @@ export default function StorylinesScreen() {
     ["rankings", "Who is hot and who is cold"],
     ["awards_race", "Who leads each award race"],
     ["prospect_leaderboard", "The best prospects in hockey"],
-    ["social", "What fans are saying"],
+    ["social:puckr", "What fans are saying"],
   ].filter(Boolean).slice(0, 4);
 
   return (
@@ -4535,45 +4547,20 @@ export default function StorylinesScreen() {
         </div>
       ) : null}
 
-      <div className="sl-app">
-        {/* ---------- top bar: where you are, five subjects, and what is waiting on you ---------- */}
-        <header className="bzz-top">
-          <button type="button" className="bzz-hub" onClick={() => setScreen?.(SCREENS.HUB)}>Hub</button>
-          <h1>The Bench Buzz</h1>
-          <nav aria-label="Subjects">
-            {DEPARTMENT_GROUPS.map((g) => {
-              const n = g.desks.reduce((s, id) => s + (urgentCounts[id] || 0), 0);
-              return (
-                <button key={g.id} type="button" className={activeGroup.id === g.id ? "is-on" : ""} aria-pressed={activeGroup.id === g.id} onClick={() => goToDesk(g.desks.find((id) => urgentCounts[id]) || g.desks[0])}>
-                  {g.label}
-                  {n ? <i>{n}</i> : null}
-                </button>
-              );
-            })}
-          </nav>
-          {pendingDecisions.length ? (
-            <button
-              type="button"
-              className="bzz-go"
-              onClick={() => { setDepartment("front_page"); setFilter("team"); openStory(pendingDecisions[0].id); }}
-            >
-              {pendingDecisions.length} waiting on your call
-            </button>
-          ) : null}
-        </header>
-
-        <nav className="bzz-desks" aria-label={activeGroup.label}>
-          {activeGroup.desks.map((id) => {
-            const n = urgentCounts[id] || plainCounts[id] || 0;
-            return (
-              <button key={id} type="button" className={department === id ? "is-on" : ""} aria-pressed={department === id} onClick={() => goToDesk(id)}>
-                {DEPARTMENTS.find((d) => d.id === id)?.label}
-                {n ? <small>{n}</small> : null}
-              </button>
-            );
-          })}
-        </nav>
-
+      <header className="smt">
+        <button type="button" className="smt-hub" onClick={() => setScreen?.(SCREENS.HUB)}>Hub</button>
+        <h1>The Bench Buzz</h1>
+        {pendingDecisions.length ? (
+          <button type="button" className="smt-go" onClick={() => { setDepartment("front_page"); setFilter("team"); openStory(pendingDecisions[0].id); }}>
+            {pendingDecisions.length} waiting on your call
+          </button>
+        ) : null}
+        <DeskButton name="letter">Letter to the fans</DeskButton>
+        <OfficeButton tabs={["book", "poll", "rival"]}>What they say</OfficeButton>
+      </header>
+      <div className="smx">
+      <SideMenu label="The Bench Buzz" sections={sections} value={menuKey} onPick={goToDesk} />
+      <div className="sl-app smx-page" key={menuKey}>
         {actionNotice ? (
           <div className="sl-action-notice" role="status">
             <span>{actionNotice}</span>
@@ -4600,6 +4587,15 @@ export default function StorylinesScreen() {
         ) : department === "rankings" ? (
           <PlayerRankings
             userTeamId={userTeamId(franchiseState)}
+            onOpenPlayer={(pid) => {
+              const p = findPlayerInState(franchiseState, pid);
+              if (p) setDossierProspect(p);
+              else setActionNotice("That player's full file isn't loaded on this screen yet. Open them from the roster.");
+            }}
+          />
+        ) : department === "lives" ? (
+          <LifeDesk
+            onChoose={onResolveStorylineChoice}
             onOpenPlayer={(pid) => {
               const p = findPlayerInState(franchiseState, pid);
               if (p) setDossierProspect(p);
@@ -4637,7 +4633,6 @@ export default function StorylinesScreen() {
             <header className="sn-mast">
               <div>
                 <h2>{socialSubTab === "icehole" ? "Fan forums" : socialSubTab === "watch" || socialSubTab === "burner" ? "The secret side" : "Today in hockey"}</h2>
-                <Tabs label="Social pages" value={socialSubTab} onChange={setSocialSubTab} items={SOCIAL_TABS} />
               </div>
               <dl>
                 <div><dt>{socialClub ? `${socialClub} fans` : "Fan mood"}</dt><dd>{moodLabel(social.mood)}</dd></div>
@@ -4646,7 +4641,11 @@ export default function StorylinesScreen() {
 
             {socialSubTab === "puckr" || socialSubTab === "icehole" ? (
               <div className="sn-filter">
-                <Tabs label="Topic" value={feedTab} onChange={(id) => { setAuthorFilter(""); setFeedTab(id); }} items={FEED_TABS} />
+                <label>About
+                  <select value={feedTab} onChange={(e) => { setAuthorFilter(""); setFeedTab(e.target.value); }}>
+                    {FEED_TABS.map(([id, text]) => <option key={id} value={id}>{text}</option>)}
+                  </select>
+                </label>
                 {socialSubTab === "icehole" && redditSubPills.length > 1 ? (
                   <label>Forum
                     <select value={redditSubFilter} onChange={(e) => setRedditSubFilter(e.target.value)}>
@@ -4902,20 +4901,11 @@ export default function StorylinesScreen() {
             ) : null}
 
             <div className="sl-toolbar">
-              <div className="sl-chips">
-                {deskFilters.map((f) => (
-                  <button
-                    key={f.id}
-                    type="button"
-                    className={`sl-chip ${filter === f.id ? "is-active" : ""}`}
-                    onClick={() => setFilter(f.id)}
-                  >
-                    {f.label}
-                    <b>{filterCounts[f.id] ?? 0}</b>
-                  </button>
-                ))}
-              </div>
+              <h3>{department === "trade_desk" ? "Every trade" : "All the news"}<small>{filtered.length}</small></h3>
               <div className="sl-tools">
+                <select value={filter} onChange={(e) => setFilter(e.target.value)} aria-label="Which stories">
+                  {deskFilters.map((f) => <option key={f.id} value={f.id}>{f.label} ({filterCounts[f.id] ?? 0})</option>)}
+                </select>
                 <input
                   type="search"
                   className="sl-input"
@@ -4931,11 +4921,6 @@ export default function StorylinesScreen() {
                   ))}
                 </select>
               </div>
-            </div>
-
-            <div className="sl-gridhead">
-              <h3>{department === "trade_desk" ? "The deal sheet" : "The rumour mill"}</h3>
-              <span>{filtered.length} filed</span>
             </div>
 
             {filtered.length === 0 ? (
@@ -4999,6 +4984,7 @@ export default function StorylinesScreen() {
           </>
         )}
 
+      </div>
       </div>
       {dossierProspect ? (
         <PlayerProfileModal

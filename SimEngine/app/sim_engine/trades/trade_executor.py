@@ -717,11 +717,15 @@ def execute_validated_trade(
         abbr = str(getattr(t, "abbreviation", "") or getattr(t, "abbr", "") or "").upper()
         return abbr or str(getattr(t, "name", "") or tid)
 
-    headline_bits = []
-    for m in moved_players[:4]:
-        headline_bits.append(f"{m.get('player_name')}: {_tname(m['source_team_id'])} -> {_tname(m['acquiring_team_id'])}")
-    for m in moved_picks[:2]:
-        headline_bits.append(f"{m.get('display_name') or 'Draft pick'}: {_tname(m['source_team_id'])} -> {_tname(m['acquiring_team_id'])}")
+    # Every club that gives something is named, so nobody ever seems to give picks away for nothing.
+    given: Dict[Any, List[str]] = {}
+    for m in moved_players:
+        given.setdefault((str(m["source_team_id"]), str(m["acquiring_team_id"])), []).append(str(m.get("player_name")))
+    for m in moved_picks:
+        given.setdefault((str(m["source_team_id"]), str(m["acquiring_team_id"])), []).append(str(m.get("display_name") or "Draft pick"))
+    headline_bits = [
+        f"{', '.join(what[:3])}{f' and {len(what) - 3} more' if len(what) > 3 else ''}: {_tname(a)} -> {_tname(b)}" for (a, b), what in given.items()
+    ]
     headline = "TRADE EXECUTED: " + ("; ".join(headline_bits) if headline_bits else "Assets moved")
 
     trade_id = f"trade_{uuid.uuid4().hex[:12]}"

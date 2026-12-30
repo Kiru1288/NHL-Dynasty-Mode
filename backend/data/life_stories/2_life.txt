@@ -1,0 +1,323 @@
+@homesick|A long way from home|home|age<=26 or fresh
+S {n} calls home four times a day :: The time difference means he is up at five to hear his mother make lunch.
+S {n} is eating dinner alone every night :: The waiter at the corner place knows his name, his order and most of his problems.
+S {n} has not unpacked :: Three months in and the boxes are still taped. {o} saw them and did not know what to say.
+S {n} cooks his grandmother's soup for the team :: It took nine hours. Two people asked what was in it and he got quiet.
+S {n} keeps two clocks on his wall :: One is for here and one is for home. He only looks at one of them.
+S {n} gets lost driving to the rink :: For the fifth time. He arrived with seconds to spare and a very red face.
+S {n} misses a family wedding :: He watched it on his phone in the dressing room with his skates already on.
+S {n} asks if the club can move his dog :: The dog is large and does not travel well. He would like it here very much.
+T+ {o} takes {n} in :: He came for one dinner and stayed for the weekend. The children voted to keep him.
+T+ {n} finds a bakery from home :: He bought the whole tray and brought it to practice.
+T+ {n}'s parents come to visit :: They sat in the front row and cried at the warm-up.
+T- {n} spends a holiday by himself :: He told everyone he had plans.
+T- {n} books a flight and cancels it :: Then he did it again.
+T- {n} asks his agent about clubs nearer home :: He said it was only a question.
+E4 {n} says this is home now :: He said it without thinking, which is how everybody knew it was true. He plays like it too.
+E4 {n} stops looking at the other clock :: He is settled, he is loud, and he is playing the best hockey of his life.
+E3 {n} finally unpacks :: There are pictures on the walls and a spring in his step.
+E3 {n} makes the city his own :: He gives directions to other people now.
+E2 {n} gets used to it, no more than that :: He does the job, goes back to a quiet flat and waits for summer.
+E2 {n} is here in body only :: The rest of him is several time zones away.
+E1 {n} cannot settle and it wrecks his game :: He is tired, sad and thinking about airports.
+E1 Loneliness gets the better of {n} :: A bright player has gone dim, and everybody saw it happen slowly.
+O support|Find him a family to live with
+O push|Tell him everyone goes through it
+O space|Give him a few days at home
+
+@baby|New arrival|family|partnered
+S[not kids] {n} is going to be a father :: He told the room by handing out tiny skates. Three grown men had to leave.
+S {n} leaves practice at a sprint :: He was still wearing his helmet when he got to the hospital.
+S {n} becomes a father of twins :: He was ready for one. He has the face of a man who has seen the bill.
+S {n} brings the baby to the rink :: The baby slept through a slap shot drill. The staff would like to know the secret.
+S {n} practises nappies on a goalie glove :: {o} timed him. The record is nineteen seconds.
+S {n} sleeps in the equipment room :: The baby was up all night. The trainers put a blanket on him and shut the door.
+S {n} misses the birth by eleven minutes :: The flight was late. He has not forgiven the airline and never will.
+S[not kids] {n} becomes a father for the first time :: He keeps looking at his hands as if they belong to somebody more careful.
+T+ {n} plays lighter :: He says a bad night does not follow him through the front door any more.
+T+ {n} scores and rocks an invisible baby :: It was not a good celebration. Nobody cared.
+T+ Grandparents move in to help {n} :: He slept eight hours and told everyone about it.
+T- {n} has not slept in a week :: He tried to open his car with a stick of tape.
+T- The baby gets sick and {n} is on the road :: It was only a fever. He played as if he were in another building, because he was.
+T- {n} leaves his skates at home :: He brought a bag of bottles instead. The room was kind about it for almost a minute.
+E4 Fatherhood brings out the best in {n} :: He is calmer, stronger and somehow never in a hurry. He has never played like this.
+E4 {n} finds something bigger than hockey and gets better at hockey :: He plays free, and free looks good on him.
+E3 {n} gets the hang of it :: He is tired and happy, and the hockey is happy with him.
+E3 {n} grows up fast :: The coaches say he makes better choices with the puck. His wife says the same about dinner.
+E2 {n} is worn thin :: He gives what he has. Some nights there is not much left by the evening.
+E2 {n} is always half somewhere else :: He does not regret it, and he does not hide it.
+E1 {n} cannot carry both :: He has lost weight, sleep and his place among the club's best.
+E1 {n}'s game disappears under the load :: He would not change a thing at home. The rink is another matter.
+O support|Let him skip travel when he needs to
+O push|The schedule is the same for everyone
+O space|Send a present and stay out of it
+
+@breakup|The empty house|family|partnered
+S {n} is sleeping in a hotel by the rink :: He says the house is being painted. It is not being painted.
+S[married] {n} takes off his ring :: He left it in his stall. The whole room pretended not to see.
+S[married] {n}'s marriage is in trouble :: He told the coach himself so that nobody else could.
+S {n} turns up with two suitcases :: {o} gave him the spare room and asked nothing.
+S {n} sings sad songs in the shower :: All of them. Every verse. The room is worried and also in pain.
+S {n} buys flowers for the fourth day in a row :: The florist has started giving him advice.
+S {n} is the last to leave every night :: There is nobody waiting and he would rather sweep the bench than say so.
+S {n} finds his things on the lawn :: A neighbour filmed it. It was the drum kit that really hurt.
+T+ {n} starts talking about it :: He talked for two hours on a bus and slept afterwards for the first time in weeks.
+T+ {n} throws himself into the work :: First in, last out, and not because he has nowhere else to be.
+T+ Dinner goes well for {n} :: Nobody shouted. He ordered dessert to make it last.
+T- {n} reads about it in a gossip column :: They had the date wrong and the rest of it right.
+T- {n} picks a fight at practice :: It was with a man half a foot taller who had only said good morning.
+T- {n} plays with red eyes :: He blamed the ice spray. In the middle of a hot, dry arena.
+E4 {n} comes out the other side stronger :: He rebuilt himself quietly, and the player who came back is better than the one before.
+E4 {n} gets his family back and his game with it :: He looks ten pounds lighter and two years younger.
+E3 {n} finds his feet :: There is a new flat, a new routine and a bit of peace.
+E3 Things settle down for {n} :: It ended kindly, or began again kindly. Either way he is sleeping.
+E2 {n} goes numb :: He is polite, on time and not really there.
+E2 {n} carries it on to the ice :: The legs are fine. The rest of him is in a lawyer's office.
+E1 {n} falls apart :: He held it together in public longer than anyone could have asked.
+E1 {n} loses more than a home :: By the time it was finished, so was the best of his game.
+O support|Give him a week off and someone to talk to
+O push|Keep him busy. The rink is the best place for him
+O space|It is private. Leave it private
+
+@parent|The phone call|family|True
+S {n}'s father is ill :: He got the call between periods and played the third anyway. He does not remember it.
+S {n}'s mother is in hospital :: He has moved a chair into her room and reviews game film there.
+S {n} loses the coach who raised him :: The man who drove him to every rink for ten years is gone. {n} carried the coffin.
+S {n} flies home between games :: Four hours there, two hours with his dad, four hours back.
+S {n}'s grandfather asks him for one goal :: He has seen every game since {n} was six. The doctors say he may not see many more.
+S {n} finds his father's old letters :: They were never posted. Most of them are about hockey, and none of them are.
+S {n} stops answering the phone :: It has been bad news three times in a row.
+S {n} wears someone else's initials on his glove :: He has not said whose. {o} knows, and shook his head when asked.
+T+ {n}'s father comes to a game :: He was in a wheelchair, in a team jersey two sizes too big, and very loud.
+T+ The team shows up for {n} :: Twenty-two of them flew in and filled the back rows.
+T+ Good news at last for {n} :: He told the driver, the doorman and a woman selling popcorn.
+T- {n} skates off in the middle of a drill :: Nobody blew a whistle. Nobody had to.
+T- The news gets worse for {n} :: He said he wanted to play. The coach said he knew.
+T- {n} says hockey feels small :: He was not complaining. He was just surprised.
+E4 {n} plays for someone now :: You can see it from the top row. He is the best he has ever been and he looks up after every goal.
+E4 {n} turns grief into something strong :: He says he was given a long lesson in what matters.
+E3 {n} finds his peace :: He laughs again. There is a photograph in his stall and he taps it on the way out.
+E3 {n} comes back steadier :: Things that used to rattle him do not any more.
+E2 {n} goes through the motions :: He is there every day. That is about all he can manage.
+E2 {n} is older than he was a year ago :: Everybody sees it, and nobody would dream of saying it.
+E1 {n} never quite comes back :: The jersey is the same. Something behind it has gone out.
+E1 {n}'s heart is not in it :: He is honest about it, and it breaks theirs.
+O support|Send him home for as long as it takes
+O push|Offer him the ice as a place to breathe
+O space|Let him choose each day
+
+@famous|Famous for something else|fame|ovr>=80
+S A film crew starts following {n} :: They want everything. He has already had to ask them to leave the bathroom.
+S {n} is on the side of a bus :: In underwear. {o} has bought a bus pass.
+S {n} cooks on live television :: He set fire to an oven glove and won the hearts of a nation.
+S A song about {n} is everywhere :: It rhymes his name with something he would rather it did not.
+S {n} is spotted with a film star :: He says they are friends. The photographers say otherwise, in eleven languages.
+S {n}'s dance goes around the world :: It lasted four seconds. It has been watched ninety million times.
+S {n} is asked to play himself in a movie :: He read for the part and they gave it to someone else.
+S {n} puts his face on a cereal box :: He says it is delicious. He was seen giving his away.
+T+ {n} fills the seats :: New fans, new noise, and he seems to like having them there.
+T+ {n} makes the camera crew carry sticks :: They are part of the team now. One of them can shoot.
+T+ {n} turns down a huge offer to rest :: The coach found out and nearly smiled.
+T- {n} arrives from a photo shoot in make-up :: He played the first period glowing.
+T- The room gets tired of {n}'s cameras :: Someone put tape over a lens. No one is confessing.
+T- {n} is asked more about parties than hockey :: He answered the ninth question with a noise.
+E4 {n} was made for this :: The brighter the lights, the better he plays. The rest of the league hates how easy he makes it look.
+E4 {n} becomes a star in both worlds :: He carries it all and somehow stands up straighter.
+E3 {n} learns when to say no :: The phone is off by eight and the hockey is better for it.
+E3 {n} enjoys it and moves on :: The noise faded. The confidence did not.
+E2 {n} spreads himself thin :: Two careers, one body, and neither gets all of him.
+E2 {n} believes his own posters :: The extra pass has gone. So has the second effort.
+E1 {n} loses himself in it :: He has never been better known or played worse.
+E1 Fame eats {n}'s game :: Everybody can pick him out of a crowd. Fewer can say what he does well.
+O support|Hire someone to guard his time
+O push|Hockey first or the cameras go
+O space|Good for ticket sales. Let it run
+
+@night|After midnight|trouble|age<=30
+S {n} is out until four, again :: He arrived at practice in last night's shirt. It had a pineapple on it.
+S {n} buys a share in a nightclub :: He says it is an investment. He is there checking on it most evenings.
+S {n} misses a team bus :: He caught up by taxi. The fare was more than his first car.
+S {n} hosts a party and the police attend :: They were not on the list. They stayed quite a while.
+S {n} loses a shoe and a phone in one night :: The phone came back. The shoe has its own fan page.
+S {n} makes new friends :: They are very fun, very available and none of them have jobs.
+S {n} falls asleep in a video session :: His snoring was in time with the film, which did not help his case.
+S {n} dances on a table he then breaks :: He paid for it. There is a small plaque there now.
+T+ {o} drags {n} home before midnight :: He complained the whole way and played beautifully the next day.
+T+ {n} gives up drink for a month :: He would like everyone to know, so everyone knows.
+T+ {n} cooks for the boys instead :: It was awful and they stayed until ten, which is early.
+T- {n} smells like a bad decision at morning skate :: The coach put him through it for forty minutes and then for twenty more.
+T- A video of {n} appears :: It is not criminal. It is just very, very silly.
+T- {n} promises to change on a Monday :: By Wednesday the table had been fixed and broken again.
+E4 {n} grows up overnight :: He sold his share, slept eight hours and turned into the player everybody had been promised.
+E4 {n} wakes up :: One morning he had simply had enough. He has been frighteningly good since.
+E3 {n} calms down :: Nights out are for summer now, and he is the better for it.
+E3 {n} finds the line and stays behind it :: He is still fun. He is also on time.
+E2 {n} is living on talent :: There is a lot of it, but he is spending more than he makes.
+E2 {n} is never quite fresh :: No single night did it. All of them did.
+E1 {n} burns through his gift :: Everyone told him. He would be the first to say so.
+E1 The late nights catch {n} :: His legs have gone years too early and no one needs to ask why.
+O support|Move him in with a veteran
+O push|Fine him and sit him
+O space|Trust him to grow out of it
+
+@online|One post too many|trouble|True
+S {n} argues with a fan online at two in the morning :: The fan is eleven. {n} did not know that. The fan won.
+S {n} likes the wrong post :: It said the coach should be sacked. He says his thumb slipped.
+S {n} opens an anonymous account :: He praised himself four times before anyone worked it out.
+S {n} posts the lineup by accident :: The other team said thank you, publicly.
+S {n} films {o} singing :: It has been seen eight million times. {o} has asked for a lawyer and a singing teacher.
+S {n} promises free pizza if he scores :: He scored. Forty thousand people would like their pizza.
+S {n} answers a critic with a graph :: It was a good graph. Then the critic made a better one.
+S {n} starts streaming video games until dawn :: He has a hundred thousand followers and very dry eyes.
+T+ {n} wins the internet back :: He read the meanest comments aloud in a soft voice, over a piano.
+T+ {n} deletes everything :: He says the birds outside are very loud. He had never noticed them.
+T+ {n} meets his loudest critic for lunch :: They argued for three hours and shook hands.
+T- {n} apologises and makes it worse :: The apology needed an apology.
+T- {n} reads every comment :: There are thirty-one thousand. He is on page four hundred.
+T- Sponsors ask questions about {n} :: One wants an explanation. Another wants its shoes back.
+E4 {n} stops caring what strangers think :: It was like taking off a heavy coat. He plays with his head up and his heart light.
+E4 {n} uses the noise as fuel :: He printed the worst one, stuck it in his helmet and has been unstoppable.
+E3 {n} learns to put it down :: The phone lives in a drawer and the player lives on the ice.
+E3 {n} makes people laugh and moves on :: It cost him some pride and a great deal of pizza.
+E2 {n} is still looking over his shoulder :: He plays to avoid being talked about.
+E2 {n} loses hours to it every night :: He is tired, tetchy and winning arguments nobody will remember.
+E1 {n} lets the noise inside :: He hears it on the bench, in bed and just before he shoots.
+E1 {n} is broken by strangers :: He read it so often that he began to believe it.
+O support|Get him someone to handle his accounts
+O push|Phones out of the building, starting today
+O space|It will blow over
+
+@business|A brilliant idea|money|age>=24
+S {n} opens a restaurant :: It serves only breakfast and only until nine. He sleeps until ten.
+S {n} invents a drink :: It is green. The players were told to say it tastes like apples.
+S {n} buys forty alpacas :: He saw one and it looked at him. That was the whole business plan.
+S {n} puts his savings into a friend's app :: It tells you when your plants are sad.
+S {n} starts a clothing line :: The first hoodie costs more than a used car and comes in one size.
+S {n} buys a minor league team :: He is now his cousin's boss. The cousin is a goalie. It is complicated.
+S {n} becomes a landlord :: He fixes the boilers himself, sometimes on game days.
+S {n} takes meetings between periods :: The coach found a man in a suit in the drying room.
+T+ {n}'s idea turns a profit :: Eleven dollars. He framed them.
+T+ {n} hires someone clever to run it :: He has got his afternoons back and some of his hair.
+T+ The whole team turns up for {n}'s launch :: They ate everything and paid for nothing. He has never been happier.
+T- {n} gets a letter from the tax office :: He put it in his glove. It was found by {o}.
+T- {n}'s partner stops answering :: So has the bank, in a different way.
+T- An alarm goes off and {n} has to leave :: It was the shop. It was a raccoon. It was during a team meeting.
+E4 {n} gets rich and relaxed :: He does not need the next contract, and he plays like a man who does not need anything.
+E4 {n} learns to lead from running a business :: He is organised, patient and suddenly the smartest player on the ice.
+E3 {n} sells up at the right time :: A tidy sum, a good story and a clear head.
+E3 {n} keeps it small and keeps it fun :: It is a hobby now, which is what it should have been.
+E2 {n} breaks even and wonders why :: A lot of tired mornings for nothing much.
+E2 {n}'s mind is on the shop :: He knows the price of eggs. He has forgotten the penalty kill.
+E1 {n} loses a fortune :: He is playing for the bank now, and it is a heavy thing to skate with.
+E1 {n} is ruined by a friend :: The money can come back. The trust will not, and neither has his game.
+O support|Send him to the club's money people
+O push|Tell him to pick one job
+O space|His money, his alpacas
+
+@mind|Talking to someone|mind|True
+S {n} starts seeing a sports psychologist :: He told nobody, then he told everybody.
+S {n} has a panic attack in the tunnel :: He thought it was his heart. The doctor sat on the floor with him until it passed.
+S {n} cannot sleep before games :: He has been awake for three of the last five nights, counting line changes.
+S {n} writes a letter to himself :: His doctor asked him to. It took a week and ran to nine pages.
+S {n} says out loud that he is not all right :: It was at a team dinner. There was a silence, then a hand on his shoulder, then another.
+S {n} counts everything :: Steps, taps, breaths. It used to help. Now it has started to run him.
+S {n} skips the team photo :: He was in his car. He had been there for two hours.
+S {n} learns to meditate from a goalie :: That should have been the warning.
+T+ {n} sleeps through the night :: He told the trainer as if he had scored in overtime.
+T+ {n} helps a kid who feels the same :: They talked behind the penalty box. The kid's father wrote to the club.
+T+ {o} says he has been there too :: {n} had no idea. Nobody did.
+T- {n} has a bad day in front of everyone :: He left in the second period. The coach drove him home himself.
+T- {n} stops going to his sessions :: He said he was too busy. He was not busy.
+T- {n} is asked about it on live television :: The question was cruel. His answer was not.
+E4 {n} is free of it :: He says he had been skating with a piano on his back. Watch him without the piano.
+E4 {n} finds a strength nobody could coach :: He knows himself now. Very little on the ice can frighten him.
+E3 {n} has the tools to handle it :: Bad days still come. They do not stay.
+E3 {n} is lighter these days :: He smiles in the tunnel now.
+E2 {n} holds it at arm's length :: It is quieter, not gone, and it takes a lot out of him.
+E2 {n} has gone back to saying he is fine :: He says it very well.
+E1 {n} is overwhelmed :: He needs to be a person for a while before he can be a player.
+E1 The weight wins for now with {n} :: He is getting help. The hockey will have to wait its turn.
+O support|Clear his schedule and stand beside him
+O push|Give him structure and small goals
+O space|Let him lead and just listen
+
+@school|The other life|life|True
+S {n} goes back to school :: Night classes in architecture. He has drawn the arena and says it is all wrong.
+S {n} is writing a novel :: It is about a goalie who solves murders. {o} is sure he is the murderer.
+S {n} learns a new language in a month :: He wanted to argue with {o} properly.
+S {n} takes up the piano :: He plays one song. The hotel lobby has asked him to stop.
+S {n} joins a chess club :: The average age is seventy-four. He has not won yet.
+S {n} volunteers at an animal shelter :: He went to help for a day and came home with a three-legged cat called Icing.
+S {n} studies to be a pilot :: He asked the team's pilot so many questions that they had to lock the door.
+S {n} grows tomatoes on the arena roof :: The rink staff water them when he is away. There is a rota.
+T+ {n} passes his first exam :: He stuck it on the fridge in the players' lounge, next to a drawing by someone's toddler.
+T+ {n} sees the ice differently :: He talks about it in the words of his other hobby and, oddly, it makes sense.
+T+ {n} comes to the rink rested :: The hours he used to spend worrying now go somewhere useful.
+T- {n} has an exam and a game on the same day :: He was late for one and lost in the other.
+T- {n} is teased about it by the coach :: It was a joke, the first time.
+T- {n} stays up until three with it :: He was a passenger the next evening and he knew it.
+E4 {n}'s other life makes him a better player :: He is curious again, and the game has slowed right down for him.
+E4 {n} becomes the calmest man in the building :: There is more to him than hockey, and that has made the hockey easy.
+E3 {n} strikes a balance :: He has something to go home to and something to come in for.
+E3 {n} finishes what he started :: He walks a little taller, and passes a little better.
+E2 {n} drifts :: The new thing is more fun than the old thing.
+E2 {n} does two things by halves :: Neither teacher nor coach is thrilled.
+E1 {n} falls out of love with hockey :: He still likes it. He used to need it.
+E1 {n}'s mind has left the rink :: He will be wonderful at whatever comes next. It has come a bit too soon.
+O support|Help him make time for it
+O push|Save it for the summer
+O space|Whatever keeps him happy
+
+@promise|The boy in row four|charity|True
+S {n} makes a promise to a boy in hospital :: He said he would score for him. He said it before thinking about it.
+S {n} pays a stranger's rent :: He read about her in the paper. He did not want anyone to know, so naturally everyone does.
+S {n} finds out his old rink is closing :: It is where he learned to skate. The roof leaks and the bank wants the land.
+S {n} runs an ice school for kids who cannot pay :: Sixty came on the first day. He had brought twenty pairs of skates.
+S {n} gives a girl his stick and she gives it back :: She told him he needed it more. She was not being kind.
+S {n} is writing to a prisoner :: The man sends him notes on his skating. They are very good notes.
+S {n} raises money by growing a terrible beard :: It has its own bank account. It is winning.
+S {n} pulls a man from a car wreck :: He was driving home from practice. He asked the police not to use his name.
+T+ {n} keeps his word :: He scored and pointed to row four, and the whole building understood.
+T+ The city gets behind {n} :: There were queues around the corner and a very small brass band.
+T+ {n} gets a drawing in the post :: He is eight feet tall in it and has a cape. It goes everywhere with him.
+T- {n} visits every day and it is wearing him down :: He cannot save everyone. No one has managed to tell him that.
+T- The money runs out for {n}'s project :: He put in his own and then some more of his own.
+T- {n} gets sad news from the hospital :: He asked for a minute. The coach gave him the day.
+E4 {n} finds his reason :: He does not get nervous any more. He has met braver people than anyone he plays against.
+E4 {n} does something bigger than hockey :: And came back to hockey a bigger man. His play has never been better.
+E3 {n} makes good on it :: The kids are skating, the lights are on and he is smiling.
+E3 {n} becomes the city's own :: He gets applause for taking out his bins.
+E2 {n} gives away more than he has :: Time, sleep, and a piece of his season.
+E2 {n} cannot fix it all :: He carries the ones he could not help.
+E1 {n} is heartbroken :: He did everything right and it did not matter. It has taken the fight out of him.
+E1 {n} gives until he is empty :: It was the finest thing he ever did, and it cost him.
+O support|Put the club's money behind it
+O push|Set limits so he can still play
+O space|It is his good deed. Let it be his
+
+@brother|Blood on the ice|family|True
+S {n}'s little brother is catching him up :: They play the same position. Their mother has stopped picking up the phone on game days.
+S {n} learns he has a half-brother :: He plays too, three leagues down, and he has the same skating stride.
+S {n}'s sister is the better player :: She said so on the radio. {n} rang in to agree and then to disagree.
+S {n} hires his brother as his agent :: What could go wrong, asked {n}. {o} made a list.
+S {n}'s father still films every game :: He sends notes by midnight, with diagrams. {n} is a grown man with a mortgage.
+S {n} has not spoken to his brother in two years :: They are about to play in the same building.
+S {n}'s cousin sells stories about him :: Nine so far. Eight are untrue. The ninth is about a duck.
+S[kids] {n}'s son says his favourite player is someone else :: He said it at breakfast. {n} is taking it very well, he keeps saying.
+T+ {n} and his family sit down at one table :: There was shouting, then crying, then a great deal of lasagne.
+T+ {n} trains with his family for a week :: No cameras, one frozen lake, four broken sticks.
+T+ {n} gets the call he had been waiting for :: It lasted nine minutes. He says it was enough.
+T- A family row spills into the car park :: Security knew everybody involved, which made it worse.
+T- {n} finds out who has been talking :: It was someone he had bought a house for.
+T- {n} is compared to his family on television :: Side by side, in slow motion, for six minutes.
+E4 {n} makes his peace and takes off :: He had been trying to prove something for years. Now he just plays.
+E4 {n} settles the family argument on the ice :: Nobody at that table will be bringing it up again.
+E3 {n} mends it :: They talk on Sundays. He plays well on Mondays.
+E3 {n} stands on his own feet :: He loves them. He has also changed his number.
+E2 {n} keeps his distance :: It is quieter that way and a bit colder.
+E2 {n} is still playing for someone else's approval :: It never arrives, and he keeps checking.
+E1 {n} is torn in two by it :: He picked a side and lost both, and the hockey went with them.
+E1 {n}'s family trouble ends up costing him everything :: He goes home to silence and plays like it.
+O support|Offer them somewhere private to talk
+O push|Family stays outside the building
+O space|Not your family, not your fight

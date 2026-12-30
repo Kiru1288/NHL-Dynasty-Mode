@@ -15,7 +15,7 @@ import {
   submitCpuDraftPick,
   submitDraftPick,
 } from "../../services/franchiseService";
-import { getTeamAbbreviation, getTeamLogoSrc } from "../../utils/teamLogos";
+import { getTeamAbbreviation } from "../../utils/teamLogos";
 import { flagApiUrl, resolveCountryCode } from "../../utils/countryFlags";
 import { resolveWjcDossierBlock } from "../../screens/prospectDossierHelpers";
 import { buildProspectDossierModel } from "../../components/dossier/prospectDossierModel";
@@ -29,6 +29,9 @@ import {
 } from "../shared/eventHelpers";
 import { uiPortalTarget } from "../../utils/fluidUiScale";
 import DraftRoom, { DraftAsk, PickTrade } from "./DraftRoom";
+import DraftRecap from "./DraftRecap";
+import PlayerFace from "../../components/PlayerFace";
+import { api } from "../../services/api";
 import {
   ProspectClassContext,
   ProspectVisualStyles,
@@ -396,20 +399,6 @@ export function useProspectFile(pick, revision) {
   return applyProspectProfile(pick, profile);
 }
 
-function getConfidence(p) {
-  const raw = p?.scouting_confidence ?? p?.confidence ?? p?.scout_confidence;
-  if (raw == null || raw === "") return null;
-  const n = Number(raw);
-  return Number.isFinite(n) ? n : null;
-}
-
-function getConfidenceRange(p) {
-  const lo = num(p?.confidence_low ?? p?.scouting_confidence_low);
-  const hi = num(p?.confidence_high ?? p?.scouting_confidence_high);
-  if (lo != null && hi != null) return [lo, hi];
-  return null;
-}
-
 
 function getDefiningTrait(p) {
   if (!p) return null;
@@ -620,100 +609,8 @@ export function needLabel(n) {
   return n?.category || n?.position || n?.need || n?.label || null;
 }
 
-function scoutedOvrLabel(p) {
-  if (!p) return null;
-  const lo = roundInt(
-    p.scouted_overall_estimate ??
-    p.current_ovr_estimate ??
-    p.floor_grade ??
-    (Array.isArray(p.current_ovr_range) ? p.current_ovr_range[0] : null)
-  );
-  const hi = roundInt(
-    p.dossier?.overallRangeHigh ??
-    (Array.isArray(p.current_ovr_range) ? p.current_ovr_range[1] : null)
-  );
-  if (lo != null && hi != null && lo !== hi) return `${lo}–${hi}`;
-  if (lo != null) return `${lo}`;
-  if (hi != null) return `${hi}`;
-  return null;
-}
-
-function revealedOvrValue(p) {
-  return roundInt(p?.drafted_overall ?? p?.true_ovr ?? p?.overall);
-}
-
 function isGoalie(p) {
   return String(getPlayerPosition(p) || "").toUpperCase() === "G";
-}
-
-function buildDraftGrade(userPicks) {
-  const picks = safeArray(userPicks);
-  if (!picks.length) return null;
-  let score = 75;
-  for (const p of picks) {
-    if (p.pick_classification === "Steal" || p.was_steal) score += 5;
-    if (p.pick_classification === "Reach" || p.was_reach) score -= 5;
-    if (p.pick_classification === "BPA") score += 3;
-    if (p.pick_classification === "Need Pick") score += 2;
-    if (p.pick_classification === "Goalie Gamble") score -= 2;
-  }
-  score = Math.max(0, Math.min(100, score));
-  if (score >= 94) return "A+";
-  if (score >= 90) return "A";
-  if (score >= 86) return "A-";
-  if (score >= 82) return "B+";
-  if (score >= 78) return "B";
-  if (score >= 74) return "B-";
-  if (score >= 70) return "C+";
-  if (score >= 65) return "C";
-  if (score >= 60) return "C-";
-  if (score >= 50) return "D";
-  return "F";
-}
-
-function pubDelta(pick) {
-  let d = pick?.public_rank_delta;
-  if (d == null) d = pick?.public_board_delta;
-  if (d == null) {
-    const o = Number(pick?.overall_pick || 0);
-    const f = Number(pick?.final_rank || 0);
-    d = o && f ? o - f : null;
-  }
-  return d == null || Number.isNaN(Number(d)) ? null : Math.round(Number(d));
-}
-
-function fmtSigned(v, digits = 0) {
-  if (v == null || Number.isNaN(Number(v))) return null;
-  const n = Number(v);
-  const s = digits ? n.toFixed(digits) : String(Math.round(n));
-  return n > 0 ? `+${s}` : s;
-}
-
-function recapVerdict(pick) {
-  const delta = pubDelta(pick);
-  if (delta == null) return null;
-  const label = delta >= 10 ? "VALUE" : delta <= -10 ? "REACH" : "EXPECTED";
-  const tone = label === "VALUE" ? "value" : label === "REACH" ? "reach" : "expected";
-  const shown = delta > 0 ? `+${delta}` : delta < 0 ? `−${Math.abs(delta)}` : "0";
-  return { label, tone, text: `${label} ${shown}` };
-}
-
-function projectionLeagueLabel(p) {
-  const raw = p?.development_path || p?.rights_card?.development_path || p?.dossier?.development_path;
-  if (raw == null || String(raw).trim() === "") return null;
-  return String(raw).trim();
-}
-
-function isStealOrReachLine(text) {
-  return /\b(steal|steals|reach|reaches)\b/i.test(String(text || ""));
-}
-
-const SCOUTED_NOTE = "Public rank is the consensus board at the moment of selection. Scouted OVR is the fogged pre-draft band; revealed OVR is the true ability unlocked once the player is off the board.";
-
-function potVal(p) {
-  const v = p?.drafted_potential ?? p?.ceiling_grade ?? p?.potential_score;
-  if (v != null && !Number.isNaN(Number(v))) return Math.round(Number(v));
-  return p?.potential_grade || "—";
 }
 
 /* ------------------------------------------------------------------ */
@@ -1194,6 +1091,7 @@ function StageDossier({
   return (
     <div className={`${PREFIX}-dossier`}>
       <header className={`${PREFIX}-idband`}>
+        <PlayerFace p={prospect} size={76} />
         <ProspectFlag country={nationality} code={natCode} width={40} />
         <div className={`${PREFIX}-idcopy`}>
           <h2>{name}</h2>
@@ -1209,7 +1107,7 @@ function StageDossier({
       <DossierCommandSheet
         model={dossierModel}
         tag={drafted ? [nhlClub, prospect.overall_pick != null ? formatPick(prospect.overall_pick) : null].filter(Boolean).join(" · ") : null}
-        portrait={<ProspectFlag country={nationality} code={natCode} width={36} />}
+        portrait={<PlayerFace p={prospect} size={96} />}
         slotNote={slotNote}
         eta={etaLabel || formatNhlArrivalEta(prospect)}
         playStyle={playStyle || archetype}
@@ -1361,805 +1259,6 @@ function StageDossier({
 /* ------------------------------------------------------------------ */
 
 /* ------------------------------------------------------------------ */
-/* Recap — draft-night broadcast (drx-*). Styles: EntryDraftRecap.css. */
-
-function RecapDash() {
-  return <span className="drx-dash">—</span>;
-}
-
-function recapCapTone(grade) {
-  const g = String(grade || "").trim().toUpperCase();
-  if (/^[AB]/.test(g)) return "good";
-  if (/^[DF]/.test(g) || g === "—") return "bad";
-  return "mid";
-}
-
-function parseLeagueRank(rankStr) {
-  const m = String(rankStr || "").match(/(\d+)/);
-  const n = m ? Number(m[1]) : null;
-  return Number.isFinite(n) && n >= 1 && n <= 32 ? n : null;
-}
-
-function recapOrdinal(n) {
-  const s = ["th", "st", "nd", "rd"];
-  const v = n % 100;
-  return `${n}${s[(v - 20) % 10] || s[v] || s[0]}`;
-}
-
-function buildGmHeadline(r, grade) {
-  const steals = Number(r.user_steal_count) || 0;
-  const reaches = Number(r.user_reach_count) || 0;
-  const picks = Number(r.user_pick_count) || 0;
-  const pl = (n, w, wp = `${w}s`) => `${n} ${n === 1 ? w : wp}`;
-  const g = String(grade || "").trim().toUpperCase();
-  const band = /^A/.test(g) ? "A" : /^B/.test(g) ? "B" : /^C/.test(g) ? "C" : "D";
-  const lines = {
-    A: [
-      `${pl(steals, "steal")} and a board that broke your way. This class travels.`,
-      `The room wanted noise. You walked out with ${pl(picks, "keeper")}.`,
-    ],
-    B: [
-      reaches
-        ? `${pl(reaches, "reach", "reaches")}, but the ledger still balances.`
-        : `Disciplined night. ${pl(steals, "steal")} to point at.`,
-      `${pl(picks, "pick")} in, ${pl(steals, "steal")} banked. The ceiling decides the grade from here.`,
-    ],
-    C: [
-      `Mixed reviews: ${pl(reaches, "reach", "reaches")}, ${pl(steals, "steal")}.`,
-      `The war room split on this ${picks}-pick class. Development has to carry it.`,
-    ],
-    D: [
-      reaches && !steals
-        ? `${pl(reaches, "reach", "reaches")}, zero steals. Scouts will remember this one.`
-        : `Rough night: ${pl(reaches, "reach", "reaches")}, ${pl(steals, "steal")}.`,
-      `${pl(picks, "pick")} and the board won most of them.`,
-    ],
-  };
-  const pool = lines[band];
-  return pool[(picks + steals + reaches) % pool.length];
-}
-
-function selectFranchisePick(picks, bestId) {
-  if (!picks.length) return null;
-  const sorted = picks.slice().sort((a, b) => Number(a.overall_pick || 0) - Number(b.overall_pick || 0));
-  const roundOne = sorted.find((p) => Number(p.round) === 1 && Number(p.overall_pick) <= 32);
-  if (roundOne) return roundOne;
-  if (bestId) {
-    const best = picks.find((p) => String(p.prospect_id) === bestId);
-    if (best) return best;
-  }
-  return sorted[0];
-}
-
-function recapNumeric(val) {
-  if (val == null || val === "" || Number.isNaN(Number(val))) return null;
-  return Math.round(Number(val));
-}
-
-function recapLowConfidence(p) {
-  const point = getConfidence(p);
-  if (point != null && point < 40) return true;
-  const range = getConfidenceRange(p);
-  return Boolean(range && range[1] < 40);
-}
-
-function buildScoutNote(pick) {
-  const scouted = scoutedOvrLabel(pick);
-  const revealed = recapNumeric(revealedOvrValue(pick));
-  const conf = getConfidence(pick);
-  if (conf != null && conf < 40) return `Boom-or-bust: ${Math.round(conf)}% confidence`;
-  if (scouted && revealed != null) return `Scouted ${scouted}, landed at ${revealed}`;
-  if (scouted) return `Scouted ${scouted}`;
-  const pub = getPublicRankAtPick(pick);
-  if (pub != null && revealed != null) return `Board #${pub} · revealed ${revealed}`;
-  return null;
-}
-
-function bestValueInsight(picks) {
-  let best = null;
-  let bestD = -Infinity;
-  picks.forEach((p) => {
-    const d = pubDelta(p);
-    if (d != null && d > bestD) {
-      bestD = d;
-      best = p;
-    }
-  });
-  if (!best || bestD < 5) return null;
-  const rd = best.round != null ? `Round ${best.round}` : `Pick ${formatPick(best.overall_pick)}`;
-  return `Best value: ${rd} (${fmtSigned(bestD)})`;
-}
-
-function stillBoardRank(entry) {
-  const rank = entry?.projected_rank ?? entry?.final_rank ?? entry?.rank;
-  if (rank != null && rank !== "" && Number.isFinite(Number(rank))) return `#${rank}`;
-  const projected = entry?.projected;
-  if (!projected || projected === "Unranked") return "";
-  const text = String(projected).trim();
-  if (!text) return "";
-  if (/^brd\b/i.test(text)) return text.replace(/^brd\s*/i, "");
-  return text.startsWith("#") ? text : `#${text}`;
-}
-
-function prefersReducedMotion() {
-  return typeof window !== "undefined"
-    && typeof window.matchMedia === "function"
-    && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-}
-
-function useCountUp(target, active) {
-  const [val, setVal] = useState(0);
-  useEffect(() => {
-    if (!active || target == null || Number.isNaN(Number(target))) {
-      setVal(target == null ? null : Number(target));
-      return undefined;
-    }
-    const end = Math.round(Number(target));
-    if (prefersReducedMotion() || typeof requestAnimationFrame !== "function") {
-      setVal(end);
-      return undefined;
-    }
-    const start = performance.now();
-    const dur = 700;
-    let frame = 0;
-    const tick = (now) => {
-      const t = Math.min(1, (now - start) / dur);
-      setVal(Math.round(end * (1 - (1 - t) ** 3)));
-      if (t < 1) frame = requestAnimationFrame(tick);
-    };
-    frame = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(frame);
-  }, [target, active]);
-  return val;
-}
-
-function DrxLogo({ teamId, teamName, size = "md" }) {
-  const src = getTeamLogoSrc({ team_id: teamId, name: teamName });
-  const abbr = getTeamAbbreviation({ team_id: teamId, name: teamName }) || teamAbbrev(teamId, teamName) || "TM";
-  return (
-    <span className={`drx-logo drx-logo--${size}`} title={teamName || abbr}>
-      {src ? <img src={src} alt="" loading="lazy" /> : <b>{abbr}</b>}
-    </span>
-  );
-}
-
-function DrxRankLadder({ rank }) {
-  if (!rank) return null;
-  return (
-    <div className="drx-ladder-wrap" aria-label={`Class ranked ${recapOrdinal(rank)} of 32`}>
-      <div className="drx-ladder">
-        {Array.from({ length: 32 }, (_, i) => {
-          const n = i + 1;
-          const cls = [n <= 8 ? "is-top" : "", n >= 25 ? "is-bottom" : "", n === rank ? "is-you" : ""]
-            .filter(Boolean)
-            .join(" ");
-          return <i key={n} className={cls || undefined} />;
-        })}
-      </div>
-      <div className="drx-ladder-label">
-        <span>1st</span>
-        <b>{recapOrdinal(rank)} of 32 classes</b>
-        <span>32nd</span>
-      </div>
-    </div>
-  );
-}
-
-function DrxRink({ posBreakdown, needItems }) {
-  const count = (k) => Number(posBreakdown?.[k] || 0);
-  const lw = count("LW");
-  const rw = count("RW") || (lw ? 0 : count("W"));
-  const spots = [
-    { key: "LW", n: lw },
-    { key: "C", n: count("C") },
-    { key: "RW", n: rw },
-    { key: "D", n: count("D") },
-    { key: "G", n: count("G") },
-  ];
-  const needByPos = {};
-  needItems.forEach((n) => {
-    const cat = String(n.category || "").toUpperCase();
-    if (cat.includes("GOAL")) needByPos.G = n;
-    else if (cat.includes("DEF")) needByPos.D = n;
-    else if (cat.includes("WING")) needByPos.RW = n;
-    else if (cat.includes("CENT")) needByPos.C = n;
-  });
-  return (
-    <div className="drx-rink-wrap">
-      <div className="drx-rink" aria-label="Class DNA by position">
-        {spots.map((s) => {
-          const need = needByPos[s.key];
-          return (
-            <div
-              key={s.key}
-              className={`drx-spot drx-spot--${s.key.toLowerCase()}${s.n ? " has" : ""}${need && !need.filled ? " is-need" : ""}`}
-              title={need ? needLabel(need) : undefined}
-            >
-              <b>{s.n || "–"}</b>
-              <small>{s.key}</small>
-            </div>
-          );
-        })}
-      </div>
-      <div className="drx-rink-cap">
-        <span className="drx-kicker">Class DNA</span>
-        {needItems.map((n, i) => (
-          <em key={n.category || i} className={n.filled ? "is-filled" : "is-open"} title={n.detail || undefined}>
-            {needLabel(n)} · {n.filled ? "filled" : "open"}
-          </em>
-        ))}
-      </div>
-    </div>
-  );
-}
-
-function potTier(pot, pos) {
-  if (pot == null) return null;
-  const P = String(pos || "").toUpperCase();
-  const grp = P.includes("G") ? "G" : /^(LD|RD|D)$/.test(P) || P.startsWith("D") ? "D" : "F";
-  const names = {
-    F: ["First-line ceiling", "Top-six ceiling", "Middle-six ceiling", "Depth ceiling"],
-    D: ["Top-pair ceiling", "Top-four ceiling", "Third-pair ceiling", "Depth ceiling"],
-    G: ["Franchise starter", "Starter ceiling", "Backup ceiling", "Depth ceiling"],
-  }[grp];
-  if (pot >= 88) return { key: "elite", label: names[0] };
-  if (pot >= 84) return { key: "high", label: names[1] };
-  if (pot >= 79) return { key: "mid", label: names[2] };
-  return { key: "low", label: names[3] };
-}
-
-const LANE_MIN = 60;
-const LANE_MAX = 95;
-function lanePct(v) {
-  return Math.max(0, Math.min(100, ((Number(v) - LANE_MIN) / (LANE_MAX - LANE_MIN)) * 100));
-}
-function laneZones(pos) {
-  const P = String(pos || "").toUpperCase();
-  const grp = P.includes("G") ? "G" : P.startsWith("D") || /^(LD|RD)$/.test(P) ? "D" : "F";
-  const names = {
-    F: ["Depth", "Middle six", "Top six", "First line"],
-    D: ["Depth", "Third pair", "Top four", "Top pair"],
-    G: ["Depth", "Backup", "Starter", "Franchise"],
-  }[grp];
-  const cuts = [LANE_MIN, 79, 84, 88, LANE_MAX];
-  return names.map((label, i) => ({
-    label,
-    key: ["low", "mid", "high", "elite"][i],
-    left: lanePct(cuts[i]),
-    width: lanePct(cuts[i + 1]) - lanePct(cuts[i]),
-  }));
-}
-
-/* Development lane: the lineup roles laid out left to right; a dot for where
-   he is now, a marker for where he can get to. Hockey roles, not a gauge. */
-function DrxLane({ ovr, pot, pos, labels = false }) {
-  const tier = potTier(pot, pos);
-  const zones = laneZones(pos);
-  const now = ovr != null ? lanePct(ovr) : null;
-  const cap = pot != null ? lanePct(Math.max(pot, ovr ?? pot)) : null;
-  return (
-    <span className={`drx-lane tier-${tier ? tier.key : "none"}${labels ? " has-labels" : ""}`}>
-      <span className="drx-lane__track">
-        {zones.map((z) => (
-          <span
-            key={z.key}
-            className={`drx-lane__zone is-${z.key}${tier && tier.key === z.key ? " is-target" : ""}`}
-            style={{ left: `${z.left}%`, width: `${z.width}%` }}
-          >
-            {labels ? <em>{z.label}</em> : null}
-          </span>
-        ))}
-        {now != null && cap != null ? (
-          <span className="drx-lane__climb" style={{ left: `${now}%`, width: `${Math.max(0, cap - now)}%` }} />
-        ) : null}
-        {now != null ? <span className="drx-lane__now" style={{ left: `${now}%` }} title={`Now ${ovr}`} /> : null}
-        {cap != null ? <span className="drx-lane__cap" style={{ left: `${cap}%` }} title={`Potential ${pot}`} /> : null}
-      </span>
-    </span>
-  );
-}
-
-function DrxPot({ ovr, pot, pos, big = false }) {
-  const tier = potTier(pot, pos);
-  return (
-    <span className={`drx-pot tier-${tier ? tier.key : "none"}${big ? " is-big" : ""}`}>
-      <strong>{pot ?? "—"}</strong>
-      <small>{ovr != null ? `Potential · now ${ovr}` : "Potential"}</small>
-    </span>
-  );
-}
-
-function verdictDisplay(verdict) {
-  if (!verdict) return "";
-  return verdict.text.replace(/^[A-Z]+/, (w) => w.charAt(0) + w.slice(1).toLowerCase());
-}
-
-function DrxStamp({ verdict, big = false, pub = null }) {
-  if (!verdict) return null;
-  return (
-    <span className={`drx-stamp drx-stamp--${verdict.tone}${big ? " is-big" : ""}`}>
-      <b>{verdictDisplay(verdict)}</b>
-      {pub != null ? <small>Board rank #{pub}</small> : null}
-    </span>
-  );
-}
-
-function pickNationality(pick) {
-  return pick.nationality || pick.country || pick.dossier?.nationality || null;
-}
-
-function pickParts(pick) {
-  return {
-    verdict: recapVerdict(pick),
-    ovr: recapNumeric(revealedOvrValue(pick)),
-    pot: recapNumeric(potVal(pick)),
-    league: projectionLeagueLabel(pick),
-    name: pick.prospect_name || getPlayerName(pick) || "",
-    pos: pick.position || getPlayerPosition(pick) || "",
-    pub: getPublicRankAtPick(pick),
-    low: recapLowConfidence(pick),
-    nat: pickNationality(pick),
-  };
-}
-
-function DrxFranchiseCard({ pick, onOpen, teamName, draftYear }) {
-  const { verdict, ovr, pot, league, name, pos, pub, low, nat } = pickParts(pick);
-  const tier = potTier(pot, pos);
-  const conf = getConfidence(pick);
-  const pickOrd = pick.overall_pick != null ? recapOrdinal(Number(pick.overall_pick)) : null;
-  return (
-    <button type="button" className={`drx-fcard tier-${tier ? tier.key : "none"}`} onClick={() => onOpen(pick)}>
-      <span className="drx-fcard__call">
-        {pickOrd ? `With the ${pickOrd} pick${draftYear ? ` in the ${draftYear} draft` : ""}, ` : ""}
-        {teamName ? `the ${teamName} select` : "you selected"}
-      </span>
-      <span className="drx-fcard__name">
-        {nat ? <ProspectFlag country={nat} width={30} /> : null}
-        <span>{name || <RecapDash />}</span>
-      </span>
-      <span className="drx-fcard__meta">
-        {[pos, league, buildScoutNote(pick)].filter(Boolean).join(" · ")}
-      </span>
-      <span className="drx-fcard__grid">
-        <DrxPot ovr={ovr} pot={pot} pos={pos} big />
-        <span className="drx-fcard__lane">
-          {tier ? <span className={`drx-tier tier-${tier.key} is-big`}>{tier.label}</span> : null}
-          <DrxLane ovr={ovr} pot={pot} pos={pos} labels />
-        </span>
-        <span className="drx-fcard__facts">
-          <DrxStamp verdict={verdict} pub={pub} big />
-          {conf != null ? (
-            <span className={`drx-fact${low ? " is-low" : ""}`}><b>{Math.round(conf)}%</b> scouting confidence</span>
-          ) : null}
-          <span className="drx-open">Open his file</span>
-        </span>
-      </span>
-    </button>
-  );
-}
-
-function DrxSlip({ pick, index, isBest, onOpen }) {
-  const { verdict, ovr, pot, league, name, pos, pub, low, nat } = pickParts(pick);
-  const tier = potTier(pot, pos);
-  return (
-    <button
-      type="button"
-      className={`drx-slip${isBest ? " is-best" : ""}`}
-      style={{ "--i": index }}
-      title={buildScoutNote(pick) || SCOUTED_NOTE}
-      onClick={() => onOpen(pick)}
-    >
-      <span className="drx-slip__stub">
-        <b>{pick.overall_pick ?? "—"}</b>
-        <small>Round {pick.round ?? "—"}</small>
-      </span>
-      <span className="drx-slip__id">
-        <span className="drx-slip__name">
-          {nat ? <ProspectFlag country={nat} width={20} /> : null}
-          <span>{name || <RecapDash />}</span>
-        </span>
-        <span className="drx-slip__sub">
-          <span className="drx-slip__pos">{pos}</span>
-          {tier ? <span className={`drx-tier tier-${tier.key}`}>{tier.label}</span> : null}
-          {league ? <em>{league}</em> : null}
-          {low ? <span className="drx-lowconf">{buildScoutNote(pick) || "Low confidence"}</span> : null}
-        </span>
-      </span>
-      <DrxLane ovr={ovr} pot={pot} pos={pos} />
-      <DrxPot ovr={ovr} pot={pot} pos={pos} />
-      <DrxStamp verdict={verdict} pub={pub} />
-    </button>
-  );
-}
-
-function DrxTeamBoard({ teamId, teamName, completed, onOpen, onClose }) {
-  const rows = safeArray(completed)
-    .filter((p) => String(p.team_id) === String(teamId))
-    .sort((a, b) => Number(a.overall_pick || 0) - Number(b.overall_pick || 0));
-  return (
-    <div className="drx-teamboard">
-      <div className="drx-teamboard__head">
-        <DrxLogo teamId={teamId} teamName={teamName} size="md" />
-        <h4>{teamName || teamAbbrev(teamId, teamName)}</h4>
-        <span>{rows.length} pick{rows.length === 1 ? "" : "s"}</span>
-        <button type="button" className="drx-card__more" onClick={onClose}>Close</button>
-      </div>
-      {rows.length ? (
-        <div className="drx-slips">
-          {rows.map((p, i) => (
-            <DrxSlip key={p.pick_id || p.overall_pick || p.prospect_id || i} pick={p} index={i} onOpen={onOpen} />
-          ))}
-        </div>
-      ) : (
-        <p className="drx-empty">No picks for this team.</p>
-      )}
-    </div>
-  );
-}
-
-function DrxCeilingMap({ picks }) {
-  const counts = { elite: 0, high: 0, mid: 0, low: 0 };
-  const labels = {};
-  picks.forEach((p) => {
-    const pos = p.position || getPlayerPosition(p) || "";
-    const t = potTier(recapNumeric(potVal(p)), pos);
-    if (!t) return;
-    counts[t.key] += 1;
-    if (!labels[t.key]) labels[t.key] = t.key === "elite" ? "Elite" : t.key === "high" ? "High" : t.key === "mid" ? "Middle" : "Depth";
-  });
-  const total = counts.elite + counts.high + counts.mid + counts.low;
-  if (!total) return null;
-  return (
-    <div className="drx-ceilmap" aria-label="Class ceiling">
-      <span className="drx-kicker">Class ceiling</span>
-      <div className="drx-ceilmap__bar">
-        {["elite", "high", "mid", "low"].map((k) => (counts[k] ? (
-          <i key={k} className={`tier-${k}`} style={{ flexGrow: counts[k] }} title={`${counts[k]} ${labels[k]}`} />
-        ) : null))}
-      </div>
-      <div className="drx-ceilmap__legend">
-        {["elite", "high", "mid", "low"].map((k) => (counts[k] ? (
-          <span key={k} className={`tier-${k}`}><b>{counts[k]}</b> {labels[k].toLowerCase()}</span>
-        ) : null))}
-      </div>
-    </div>
-  );
-}
-
-function moverBoardRank(p) {
-  const b = getPublicRankAtPick(p);
-  return b != null ? b : num(p?.final_rank);
-}
-
-function DrxMover({ pick, tone, lead, isUser, onOpen }) {
-  const d = pubDelta(pick);
-  const signed = fmtSigned(d);
-  const name = pick?.prospect_name || getPlayerName(pick) || "";
-  const pos = pick?.position || "";
-  const abbr = teamAbbrev(pick?.team_id, pick?.team_name);
-  const board = moverBoardRank(pick);
-  const spots = d != null ? Math.abs(d) : null;
-  const travel = spots != null ? Math.min(100, Math.max(12, (spots / 150) * 100)) : 40;
-  return (
-    <button
-      type="button"
-      className={`drx-mover tone-${tone}${lead ? " is-lead" : ""}${isUser ? " is-user" : ""}`}
-      onClick={() => onOpen(pick)}
-    >
-      <DrxLogo teamId={pick?.team_id} teamName={pick?.team_name} size={lead ? "lg" : "sm"} />
-      <span className="drx-mover__body">
-        <strong>{name || <RecapDash />}</strong>
-        <small>
-          {[pos, abbr].filter(Boolean).join(" · ")}
-          {!lead && board != null ? ` · #${board} → #${pick?.overall_pick ?? "—"}` : ""}
-          {isUser ? <em className="drx-you">Your pick</em> : null}
-        </small>
-        {lead ? (
-          <span className="drx-move-track">
-            <span>Board #{board ?? "—"}</span>
-            <i aria-hidden="true"><b style={{ width: `${travel}%` }} /></i>
-            <span>Pick #{pick?.overall_pick ?? "—"}</span>
-          </span>
-        ) : null}
-        {lead && spots != null ? (
-          <small className="drx-mover__move">{tone === "pos" ? `Slid ${spots} spots` : `Jumped ${spots} spots`}</small>
-        ) : null}
-      </span>
-      <span className="drx-mover__delta">{signed ?? "—"}</span>
-    </button>
-  );
-}
-
-function DrxMoverCard({ title, kind, rows, tone, empty, userTeamId, onOpen }) {
-  const [expanded, setExpanded] = useState(false);
-  const shown = rows.slice(0, expanded ? 10 : 3);
-  return (
-    <section className={`drx-card drx-card--${kind}`}>
-      <header className="drx-card__head">
-        <h4>{title}</h4>
-        <span className="drx-count">{rows.length}</span>
-      </header>
-      <div className={`drx-card__list${expanded ? " is-expanded" : ""}`}>
-        {shown.map((p, i) => (
-          <DrxMover
-            key={p?.pick_id || p?.overall_pick || p?.prospect_id || i}
-            pick={p}
-            tone={tone}
-            lead={i === 0}
-            isUser={String(p?.team_id) === String(userTeamId)}
-            onOpen={onOpen}
-          />
-        ))}
-        {!shown.length ? <p className="drx-empty">{empty}</p> : null}
-      </div>
-      {rows.length > 3 ? (
-        <button type="button" className="drx-card__more" onClick={() => setExpanded((v) => !v)}>
-          {expanded ? "Show less" : `View all ${rows.length}`} <Icon name={expanded ? "up" : "down"} size={11} />
-        </button>
-      ) : null}
-    </section>
-  );
-}
-
-function DrxBoardCard({ rows }) {
-  const [expanded, setExpanded] = useState(false);
-  const shown = rows.slice(0, expanded ? 10 : 3);
-  return (
-    <section className="drx-card drx-card--board">
-      <header className="drx-card__head">
-        <h4>Still on the board</h4>
-        <span className="drx-count">{rows.length}</span>
-      </header>
-      <div className={`drx-card__list${expanded ? " is-expanded" : ""}`}>
-        {shown.length ? shown.map((entry, i) => {
-          const name = entry?.name || entry?.prospect_name || "";
-          const pos = entry?.position ? String(entry.position).trim() : "";
-          const league = entry?.league || entry?.current_league || "";
-          const passed = Boolean(entry?.user_passed || entry?.passed_by_user);
-          return (
-            <div key={entry?.key || entry?.prospect_id || name || i} className={`drx-avail${passed ? " is-user" : ""}`}>
-              <span className="drx-avail__id">
-                <strong>
-                  {pos ? <span className="drx-pos">{pos}</span> : null}
-                  <span>{name || <RecapDash />}</span>
-                </strong>
-                <small>
-                  {[league, entry?.status].filter(Boolean).join(" · ") || "Undrafted"}
-                  {passed ? <em className="drx-you">You passed</em> : null}
-                </small>
-              </span>
-              <span className="drx-avail__rank">
-                <small>Board</small>
-                <b>{stillBoardRank(entry) || "—"}</b>
-              </span>
-            </div>
-          );
-        }) : <p className="drx-empty">The board cleared out.</p>}
-      </div>
-      {rows.length > 3 ? (
-        <button type="button" className="drx-card__more" onClick={() => setExpanded((v) => !v)}>
-          {expanded ? "Show less" : `View all ${rows.length}`} <Icon name={expanded ? "up" : "down"} size={11} />
-        </button>
-      ) : null}
-    </section>
-  );
-}
-
-function RecapShow({ draft, completed, userPicks, draftOrder, userTeamId, franchiseState, onContinue }) {
-  const r = draft?.recap || {};
-  const [profilePick, setProfilePick] = useState(null);
-  const [focusedTeamId, setFocusedTeamId] = useState(null);
-  const [sortBy, setSortBy] = useState("pick");
-  const picks = safeArray(userPicks).slice().sort((a, b) => Number(a.overall_pick || 0) - Number(b.overall_pick || 0));
-
-  const orderSlot = safeArray(draftOrder).find((s) => String(s.team_id) === String(userTeamId));
-  const teamId = picks[0]?.team_id ?? picks[0]?.team ?? userTeamId;
-  const teamName = picks[0]?.team_name || orderSlot?.team_name || "";
-  const teamLogo = getTeamLogoSrc({ team_id: teamId, name: teamName });
-
-  const grade = r.user_grade || draft?.user_draft_grade || buildDraftGrade(picks) || "—";
-  const capTone = recapCapTone(grade);
-  const posBreakdown = r.user_position_breakdown || r.position_breakdown || {};
-  const steals = Array.isArray(r.best_steals) ? r.best_steals : safeArray(completed).filter((p) => p.was_steal);
-  const reaches = Array.isArray(r.biggest_reaches) ? r.biggest_reaches : safeArray(completed).filter((p) => p.was_reach);
-  const extraStory = safeArray(r.headlines).find((line) => line && !isStealOrReachLine(line) && !/best value/i.test(line)) || "";
-  const needItems = safeArray(r.needs_report).filter((n) => n?.category);
-  const stillOnBoard = safeArray(r.still_on_board).filter((entry) => {
-    const name = entry?.name || entry?.prospect_name;
-    return Boolean(name) || Boolean(stillBoardRank(entry));
-  });
-  const bestId = String(r.best_user_pick?.prospect_id ?? "");
-  const valueInsight = bestValueInsight(picks);
-
-  const leagueTeams = [];
-  const seenTeams = new Set();
-  safeArray(draftOrder).forEach((slot) => {
-    const key = String(slot?.team_id ?? "");
-    if (!key || seenTeams.has(key)) return;
-    seenTeams.add(key);
-    leagueTeams.push(slot);
-  });
-
-  const avgRaw = r.user_avg_value_delta != null
-    ? Number(r.user_avg_value_delta)
-    : (picks.length ? picks.reduce((s, p) => s + (pubDelta(p) || 0), 0) / picks.length : 0);
-  const avgText = Number.isFinite(avgRaw) ? (fmtSigned(avgRaw, 1) ?? "0.0") : null;
-  const avgTone = avgRaw > 0 ? "pos" : avgRaw < 0 ? "neg" : "flat";
-  const gradeScoreRaw = r.user_grade_score != null && r.user_grade_score !== "" ? Number(r.user_grade_score) : null;
-  const scoreShown = useCountUp(gradeScoreRaw, true);
-  const classRank = parseLeagueRank(r.user_class_rank);
-  const pickCount = r.user_pick_count ?? picks.length;
-  const stealCount = Number(r.user_steal_count ?? 0);
-  const reachCount = Number(r.user_reach_count ?? 0);
-
-  const franchisePick = selectFranchisePick(picks, bestId);
-  const franchiseKey = franchisePick
-    ? String(franchisePick.pick_id || franchisePick.overall_pick || franchisePick.prospect_id)
-    : "";
-  const restPicks = franchisePick
-    ? picks.filter((p) => String(p.pick_id || p.overall_pick || p.prospect_id) !== franchiseKey)
-    : picks;
-  const compactPicks = sortBy === "pot"
-    ? restPicks.slice().sort((a, b) => (recapNumeric(potVal(b)) ?? 0) - (recapNumeric(potVal(a)) ?? 0))
-    : restPicks;
-
-  const openPick = (p) => setProfilePick(enrichPickFromBoard(p, draft));
-  const rightsCount = picks.filter((p) => p?.prospect_file_complete).length;
-  const footerStatus = rightsCount > 0
-    ? `${rightsCount} pick${rightsCount === 1 ? "" : "s"} signed to rights`
-    : `${pickCount} pick${pickCount === 1 ? "" : "s"} on the card`;
-
-
-  return (
-    <div className={`drx tone-${capTone}`}>
-      <header className="drx-hero">
-        {teamLogo ? (
-          <span className="drx-hero__mark" aria-hidden="true"><img src={teamLogo} alt="" /></span>
-        ) : null}
-        <div className="drx-grade-col">
-          <div className="drx-grade" aria-label={`Draft grade ${grade}`}>
-            <strong>{grade}</strong>
-          </div>
-          {gradeScoreRaw != null ? (
-            <span className="drx-grade__score">{scoreShown != null ? `${scoreShown}/100` : "—/100"}</span>
-          ) : null}
-        </div>
-
-        <div className="drx-hero__story">
-          <p className="drx-kicker drx-kicker--team">
-            <DrxLogo teamId={teamId} teamName={teamName} size="xs" />
-            <span>{teamName || teamAbbrev(teamId, teamName)} · {seasonLabel(franchiseState)} Entry Draft · Final</span>
-          </p>
-          <h2 className="drx-headline">{buildGmHeadline(r, grade)}</h2>
-          <DrxRankLadder rank={classRank} />
-          <DrxCeilingMap picks={picks} />
-        </div>
-
-        <div className="drx-board">
-          <div className={`drx-board__main tone-${avgTone}`}>
-            <span>Avg value</span>
-            <strong>{avgText || "—"}</strong>
-            <em>{avgRaw >= 0 ? "Beat the board" : "Missed the board"}</em>
-          </div>
-          <div className="drx-board__row">
-            <div>
-              <strong>{pickCount}</strong>
-              <span>Picks</span>
-            </div>
-            <div className={stealCount ? "tone-pos" : undefined}>
-              <strong>{stealCount}</strong>
-              <span>Steals</span>
-            </div>
-            <div className={reachCount ? "tone-neg" : undefined}>
-              <strong>{reachCount}</strong>
-              <span>Reaches</span>
-            </div>
-          </div>
-        </div>
-
-        <DrxRink posBreakdown={posBreakdown} needItems={needItems} />
-      </header>
-
-      <div className="drx-body">
-        <section className="drx-class" aria-label="Your class">
-          <div className="drx-head">
-            <h3>Your class</h3>
-            <span title={SCOUTED_NOTE}>{picks.length} picks</span>
-            {picks.length > 2 ? (
-              <div className="drx-sort" role="tablist" aria-label="Sort your class">
-                <button type="button" role="tab" aria-selected={sortBy === "pick"} className={sortBy === "pick" ? "is-on" : undefined} onClick={() => setSortBy("pick")}>By pick</button>
-                <button type="button" role="tab" aria-selected={sortBy === "pot"} className={sortBy === "pot" ? "is-on" : undefined} onClick={() => setSortBy("pot")}>By potential</button>
-              </div>
-            ) : null}
-          </div>
-          {picks.length ? (
-            <>
-              {franchisePick ? (
-                <DrxFranchiseCard pick={franchisePick} onOpen={openPick} teamName={teamName} draftYear={draftYearLabel(draft)} />
-              ) : null}
-              <div className="drx-slips">
-                {compactPicks.map((p, i) => (
-                  <DrxSlip
-                    key={p.pick_id || p.overall_pick || p.prospect_id || i}
-                    pick={p}
-                    index={i}
-                    isBest={Boolean(bestId) && String(p.prospect_id) === bestId}
-                    onOpen={openPick}
-                  />
-                ))}
-              </div>
-            </>
-          ) : (
-            <div className="drx-empty-state">
-              <h4>No picks on the card</h4>
-              <p>The war room stayed quiet. You did not make a selection this draft.</p>
-            </div>
-          )}
-        </section>
-
-        <aside className="drx-rail" aria-label="League recap">
-          {valueInsight ? <p className="drx-insight">{valueInsight}</p> : null}
-          <DrxMoverCard title="Best steals" kind="steal" rows={steals} tone="pos" empty="The board stayed honest." userTeamId={userTeamId} onOpen={openPick} />
-          <DrxMoverCard title="Biggest reaches" kind="reach" rows={reaches} tone="neg" empty="A disciplined night across the league." userTeamId={userTeamId} onOpen={openPick} />
-          <DrxBoardCard rows={stillOnBoard} />
-          {extraStory ? <p className="drx-insight is-story">{extraStory}</p> : null}
-        </aside>
-      </div>
-
-      {leagueTeams.length ? (
-        <section className="drx-league">
-          <div className="drx-league__bar">
-            <h4>Around the league</h4>
-            <span className="drx-league__hint">{focusedTeamId ? "" : "Pick a team to see its class"}</span>
-            <div className="drx-league__logos" role="tablist" aria-label="Teams">
-              {leagueTeams.map((slot) => {
-                const isUser = String(slot.team_id) === String(userTeamId);
-                const focused = String(slot.team_id) === String(focusedTeamId);
-                return (
-                  <button
-                    key={slot.team_id}
-                    type="button"
-                    role="tab"
-                    aria-selected={focused}
-                    className={`drx-league__team${isUser ? " is-user" : ""}${focused ? " is-focused" : ""}`}
-                    title={slot.team_name || teamAbbrev(slot.team_id, slot.team_name)}
-                    onClick={() => setFocusedTeamId(focused ? null : slot.team_id)}
-                  >
-                    <DrxLogo teamId={slot.team_id} teamName={slot.team_name} size="sm" />
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-          {focusedTeamId ? (
-            <DrxTeamBoard
-              teamId={focusedTeamId}
-              teamName={(leagueTeams.find((t) => String(t.team_id) === String(focusedTeamId)) || {}).team_name}
-              completed={completed}
-              onOpen={openPick}
-              onClose={() => setFocusedTeamId(null)}
-            />
-          ) : null}
-        </section>
-      ) : null}
-
-      <footer className="drx-footer">
-        <span className="drx-footer__status">
-          <DrxLogo teamId={teamId} teamName={teamName} size="xs" />
-          {footerStatus}
-        </span>
-        <button type="button" className="nhlcal-advance-button drx-continue" onClick={onContinue}>
-          Continue offseason <Icon name="next" size={12} />
-        </button>
-      </footer>
-
-      {profilePick ? (
-        <CompletedDossier pick={profilePick} draft={draft} onClose={() => setProfilePick(null)} />
-      ) : null}
-    </div>
-  );
-}
-
 /* Root                                                                */
 /* ------------------------------------------------------------------ */
 
@@ -2181,6 +1280,7 @@ export default function EntryDraftMenu({ franchiseState = {}, eventData = {}, on
   const [selectedCompletedPick, setSelectedCompletedPick] = useState(null);
   const [selectedAvailable, setSelectedAvailable] = useState(null);
   const [confirmDialog, setConfirmDialog] = useState(null);
+  const [recapPick, setRecapPick] = useState(null);
 
   const simLock = useRef(false);
   const draftHydratedRef = useRef(Boolean(rawDraft?.draft_started));
@@ -2277,6 +1377,18 @@ export default function EntryDraftMenu({ franchiseState = {}, eventData = {}, on
   }, [draft?.draft_year, setPendingTradeSeed, setScreen]);
 
   const [tradeUp, setTradeUp] = useState(null);
+  const [nightBusy, setNightBusy] = useState(false);
+  const actNight = useCallback(async (body) => {
+    setNightBusy(true);
+    try {
+      const { data } = await api.post("/api/franchise/draft-night", body);
+      setDraft((d) => ({ ...d, night: data.night }));
+    } catch (e) {
+      setError(e?.response?.data?.detail || "That did not go through. Try again.");
+    } finally {
+      setNightBusy(false);
+    }
+  }, []);
   const openTradeUp = useCallback(async (slot) => {
     if (!slot?.overall_pick) return;
     setTradeUp({ slot, loading: true });
@@ -2412,26 +1524,40 @@ export default function EntryDraftMenu({ franchiseState = {}, eventData = {}, on
       applyResponse(res);
       setStage("recap");
     } catch (e) {
-      setError(e?.message || "Complete draft failed");
+      setError(e?.response?.data?.detail || e?.message || "Could not sim the rest of the draft");
     } finally {
       setLoadingOp(null);
       simLock.current = false;
     }
   }, [applyResponse, draftDone]);
 
+  // Same as above: a yes that lands while a club is picking runs as soon as that pick is in.
+  const [wantEnd, setWantEnd] = useState(false);
+  useEffect(() => {
+    if (!wantEnd || loading) return;
+    setWantEnd(false);
+    executeSimFullDraft();
+  }, [wantEnd, loading, executeSimFullDraft]);
+
   const requestSimFullDraft = useCallback(() => {
-    if (simLock.current || draftDone) return;
+    if (draftDone) return;
+    const now = Number(overallNow || 0);
+    const left = safeArray(draftOrder).filter((p) => Number(p.overall_pick || p.overall) >= now && String(p.team_id) === uid).length;
     setConfirmDialog({
-      title: "Complete draft",
-      message: "Complete the entire remaining draft? This may skip your picks.",
-      confirmLabel: "Complete draft",
+      title: "Sim to the end of the draft?",
+      message: [
+        left ? `Your staff will make your ${left === 1 ? "last pick" : `${left} remaining picks`} for you.` : "You have no picks left.",
+        "This can't be undone.",
+      ].join("\n"),
+      confirmLabel: "Sim to end",
+      waits: true,
       danger: true,
       onConfirm: () => {
         setConfirmDialog(null);
-        executeSimFullDraft();
+        setWantEnd(true);
       },
     });
-  }, [draftDone, executeSimFullDraft]);
+  }, [draftDone, draftOrder, overallNow, uid]);
 
   const handleUserDraft = useCallback(async (prospect, { autoOnClock = false } = {}) => {
     const pick = prospect || (autoOnClock ? (resolveAvailableProspect(selectedAvailable, available) || available[0]) : null);
@@ -2706,12 +1832,15 @@ export default function EntryDraftMenu({ franchiseState = {}, eventData = {}, on
           onNext={simCurrentPick}
           onGoToMine={() => setWantMine(true)}
           going={wantMine || loadingOp === "simUser"}
+          ending={wantEnd || loadingOp === "complete"}
           onFinish={requestSimFullDraft}
           onBack={onBack}
           onCall={openTradeUp}
           onHub={openPickInTradeHub}
           onAccept={acceptTradeOffer}
           accepting={tradeAccepting}
+          onNight={actNight}
+          nightBusy={nightBusy}
         />
         <PickTrade
           trade={tradeUp}
@@ -2778,16 +1907,17 @@ export default function EntryDraftMenu({ franchiseState = {}, eventData = {}, on
       ) : null}
 
       {stage === "recap" ? (
-        <RecapShow
+        <DraftRecap
           draft={draft}
           completed={completed}
           userPicks={userPicks}
           draftOrder={draftOrder}
           userTeamId={uid}
-          franchiseState={franchiseState}
           onContinue={onContinue}
+          onOpen={(p) => setRecapPick(enrichPickFromBoard(p, draft))}
         />
       ) : null}
+      {recapPick ? <CompletedDossier pick={recapPick} draft={draft} onClose={() => setRecapPick(null)} /> : null}
 
     </section>
     </ProspectClassContext.Provider>

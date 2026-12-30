@@ -14,11 +14,11 @@ import { ensurePlayerHeadshotFields } from "../utils/playerHeadshots";
 import { resolveFranchiseTeamLogo } from "../utils/teamLogos";
 import CapContractNegotiation from "../components/contracts/CapContractNegotiation";
 import { InterestFactors } from "../components/contracts/NegotiationMeetingPanel";
-import NegotiationRoom, { CLAUSES, DealStand, NegotiationTranscript, dealAdvice, termText, offerLine, openingLines, replyLine } from "../components/contracts/NegotiationRoom";
+import NegotiationRoom, { CLAUSES, DealStand, TermPicker, offerAfterTermChange, priceAtTerm, NegotiationTranscript, dealAdvice, termText, offerLine, openingLines, replyLine } from "../components/contracts/NegotiationRoom";
 import { NegotiationScoutCard, WinHimOver } from "../components/contracts/NegotiationExtras";
 import ArbitrationRoom from "../components/game/ArbitrationRoom";
 import FaAnalyticsPanel from "../components/freeAgency/FaAnalyticsPanel";
-import { getContractOffice, qualifyRfa, releaseRfaRights, evaluateContractOffer, prospectRightsDecision, previewElcOffer, submitElcOffer, fileArbitration, settleArbitration, matchOfferSheet, declineOfferSheet, submitOfferSheet, advanceFreeAgencyDay, simFreeAgencyToSeasonStart, advanceContractNegotiationDay, signFreeAgent, getFreeAgentDetail, getFreeAgencyDesk } from "../services/franchiseService";
+import { getContractOffice, qualifyRfa, releaseRfaRights, evaluateContractOffer, prospectRightsDecision, previewElcOffer, submitElcOffer, fileArbitration, settleArbitration, matchOfferSheet, declineOfferSheet, submitOfferSheet, advanceFreeAgencyDay, simFreeAgencyToSeasonStart, faLiveMove, advanceContractNegotiationDay, signFreeAgent, getFreeAgentDetail, getFreeAgencyDesk } from "../services/franchiseService";
 import { useGameUI } from "../game/GameUIContext";
 import { estimateOfferInterestM, projectNegotiationCap } from "../utils/contractNegotiation";
 import { formatMoney, formatPick, getPlayerName, getPlayerOverall, getPlayerPosition, pickFranchiseData, safeArray } from "./shared/eventHelpers";
@@ -1578,17 +1578,6 @@ function RightsBadge({ prefix, row }) {
   );
 }
 
-const OVERSEAS_LEAGUES = ["KHL", "SHL", "LIIGA", "NL", "DEL", "CZE", "EXTRALIGA", "SM-LIIGA", "AHL-EU"];
-export function overseasLeague(row) {
-  if (!row) return "";
-  const pool = String(row.fa_pool || "").toLowerCase();
-  const lg = String(row.overseas_league || row.current_league || "").toUpperCase();
-  if (pool === "overseas") return lg || "EUR";
-  if (lg && OVERSEAS_LEAGUES.some((x) => lg.includes(x))) return lg;
-  return "";
-}
-
-
 function offerSheetCompensation(tiers, aavM) {
   const aav = Number(aavM) || 0;
   const sorted = safeArray(tiers)
@@ -1641,6 +1630,7 @@ function FreeAgencyDesk({
 }) {
   const prefix = "fa";
   const { mergeFranchiseState, setFranchiseEventForceOpen } = useGameUI();
+  const [kidNote, setKidNote] = React.useState("");
   const phase = String(franchiseState?.phase || franchiseState?.season_phase || "").toLowerCase();
   const inOffseasonWire =
     phase === "offseason" && String(franchiseState?.offseason_stage || "") === "free_agency";
@@ -1895,7 +1885,7 @@ function FreeAgencyDesk({
   const serverInterest = Number(response?.evaluation?.interest ?? response?.player_response?.interest);
   const localInterest = estimateOfferInterestM({
     offerAavM: offerAavNum,
-    wantAavM: Number(response?.evaluation?.team_ask_aav_m ?? response?.evaluation?.want_aav_m ?? selected?.askingAav ?? selected?.ask_aav_m ?? selected?.asking_aav_m) || offerAavNum,
+    wantAavM: priceAtTerm(response?.evaluation, offerYearsNum) || Number(response?.evaluation?.team_ask_aav_m ?? response?.evaluation?.want_aav_m ?? selected?.askingAav ?? selected?.ask_aav_m ?? selected?.asking_aav_m) || offerAavNum,
     offerYears: offerYearsNum,
     wantYears: Number(response?.evaluation?.want_years ?? selected?.askingTerm ?? selected?.asking_term ?? selected?.want_years) || offerYearsNum,
     stayInterest: Number(selected?.interest_to_user ?? selected?.stay_interest),
@@ -2043,8 +2033,8 @@ function FreeAgencyDesk({
       list = list.filter((p) => Number(p.age || 0) <= 26);
     } else if (filter === "watch") {
       list = list.filter((p) => watch.has(String(p.player_id || p.id)));
-    } else if (filter === "overseas") {
-      list = list.filter((p) => Boolean(overseasLeague(p)));
+    } else if (["college", "undrafted", "europe"].includes(filter)) {
+      list = list.filter((p) => p.fa_group === filter);
     } else if (filter === "hot") {
       list = list.filter((p) => Number(p.market_offers || p.competing_clubs || 0) >= 2);
     }
@@ -2461,7 +2451,8 @@ function FreeAgencyDesk({
                 <div className="nd nd3 nd3--fa">
                   {(() => {
                     const ev = response?.evaluation || {};
-                    const want = Number(ev.team_ask_aav_m ?? ev.want_aav_m ?? deskPlayer.askingAav ?? deskPlayer.ask_aav_m);
+                    const termPrice = contractCategory === "ahl" ? null : priceAtTerm(ev, offerYearsNum);
+                    const want = Number(termPrice ?? ev.team_ask_aav_m ?? ev.want_aav_m ?? deskPlayer.askingAav ?? deskPlayer.ask_aav_m);
                     const wantYrs = ev.want_years ?? deskPlayer.askingTerm ?? deskPlayer.asking_term;
                     const wantClause = String(ev.preferred_clause || deskPlayer.wants_clause || "None");
                     const club = selected.rights_team_name || selected.rights_team_abbrev || "His club";
@@ -2495,7 +2486,7 @@ function FreeAgencyDesk({
                         want={
                           isOfferSheet
                             ? { label: "It costs you", value: offerSheetCompensation(offerSheetInfo.tiers, offerCapHitNum), note: `if ${club} let him go` }
-                            : { label: "He wants", value: Number.isFinite(want) ? formatMoney(want) : "—", note: termText(wantYrs, wantClause) }
+                            : { label: "He wants", value: Number.isFinite(want) ? formatMoney(want) : "—", note: termPrice != null && Number(wantYrs) !== offerYearsNum ? `for ${termText(offerYearsNum, wantClause)}. He'd rather have ${wantYrs}.` : termText(wantYrs, wantClause) }
                         }
                         verdict={
                           isOfferSheet
@@ -2508,7 +2499,7 @@ function FreeAgencyDesk({
                                 interest: negoInterest,
                                 cut: negoAcceptCut,
                                 offer: { aav: offerAavNum, years: offerYearsNum, clause: faClause },
-                                want: { aav: want, years: wantYrs, clause: wantClause },
+                                want: { aav: want, years: wantYrs, clause: wantClause, priced: termPrice != null },
                                 rival: ev.best_rival_offer,
                                 reason: negoFeedback,
                                 show: formatMoney,
@@ -2528,7 +2519,8 @@ function FreeAgencyDesk({
                       <div className="nd3-scrolls">
                       {(() => {
                         const ev = response?.evaluation || {};
-                        const want = Number(ev.team_ask_aav_m ?? ev.want_aav_m ?? deskPlayer.askingAav ?? deskPlayer.ask_aav_m);
+                        const termPrice = contractCategory === "ahl" ? null : priceAtTerm(ev, offerYearsNum);
+                    const want = Number(termPrice ?? ev.team_ask_aav_m ?? ev.want_aav_m ?? deskPlayer.askingAav ?? deskPlayer.ask_aav_m);
                         // AHL deals pay minor-league money, well under the NHL minimum.
                         const minorDeal = contractCategory === "ahl";
                         const loM = minorDeal ? 0.055 : minSalaryM;
@@ -2551,7 +2543,8 @@ function FreeAgencyDesk({
                                     className="is-match"
                                     disabled={busy}
                                     onClick={() => {
-                                      setAav(want);
+                                      faTouchedRef.current = true;
+                                      setOfferAav(clamp(priceAtTerm(ev, Math.round(wantYrs)) ?? want).toFixed(3));
                                       if (Number.isFinite(wantYrs) && wantYrs > 0) setOfferYears(String(Math.round(wantYrs)));
                                       const w = wantClause.toUpperCase();
                                       setOfferNmc(w === "NMC");
@@ -2593,20 +2586,20 @@ function FreeAgencyDesk({
                       })()}
                       <div className="nd3-field nd3-field--row">
                         <span>Years</span>
-                        <div className="nd-seg" role="group" aria-label="Contract years">
-                          {termOptionsUfa.map((y) => (
-                            <button
-                              key={y}
-                              type="button"
-                              className={`${offerYearsNum === y ? "is-active" : ""}${Number(response?.evaluation?.want_years ?? deskPlayer.askingTerm) === y ? " is-want" : ""}`}
-                              aria-pressed={offerYearsNum === y}
-                              disabled={busy}
-                              onClick={() => { faTouchedRef.current = true; setOfferYears(String(y)); }}
-                            >
-                              {y}
-                            </button>
-                          ))}
-                        </div>
+                        <TermPicker
+                          options={termOptionsUfa}
+                          years={offerYearsNum}
+                          wantYears={Number(response?.evaluation?.want_years ?? deskPlayer.askingTerm)}
+                          evaluation={isOfferSheet || contractCategory === "ahl" ? null : response?.evaluation}
+                          disabled={busy}
+                          show={formatMoney}
+                          onPick={(y) => {
+                            faTouchedRef.current = true;
+                            const next = isOfferSheet || contractCategory === "ahl" ? null : offerAfterTermChange(response?.evaluation, offerAavNum, offerYearsNum, y);
+                            if (next != null) setOfferAav(next.toFixed(3));
+                            setOfferYears(String(y));
+                          }}
+                        />
                       </div>
                       {isOfferSheet ? null : (
                         <div className="nd3-field nd3-field--row">
@@ -2939,6 +2932,22 @@ function FreeAgencyDesk({
   const signings = safeArray(dayReport?.signings).length ? safeArray(dayReport.signings) : [...recent].reverse();
   const latest = signings[0];
 
+  const signKid = async (p) => {
+    const pid = String(p.player_id || p.id);
+    setBusy(true);
+    setKidNote("");
+    try {
+      const d = await faLiveMove("kid", { player_id: pid });
+      setRows((prev) => prev.filter((r) => String(r.player_id || r.id) !== pid));
+      setFeedback(d?.result?.text || "Signed");
+    } catch (e) {
+      const detail = e?.response?.data?.detail;
+      setKidNote(typeof detail === "string" ? detail : "The deal didn't go through. Try again.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <>
       <FaDecisionNight night={night} onClose={() => setNight(null)} />
@@ -2961,6 +2970,8 @@ function FreeAgencyDesk({
           setSortKey((k) => (next ? "attr" : k === "attr" ? "overall" : k));
         }}
         day={Number(market.fa_market_day) || 0}
+        onKid={signKid}
+        kidNote={kidNote}
         cap={capSpace}
         slots={slotUsed != null && slots.limit != null ? Math.max(0, slots.limit - slotUsed) : slots.open ?? null}
         sheets={sheetTargets}

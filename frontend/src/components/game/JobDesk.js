@@ -1,4 +1,5 @@
 import React, { useState } from "react";
+import ChallengeRun from "../setup/ChallengeRun";
 
 /* GM Office, "Your job": the owner's trust, this season's goal, and what happens when it runs out. */
 
@@ -41,6 +42,7 @@ function ChallengeCard({ c }) {
         <h2>{c.status === "on" ? c.goal : c.status === "won" ? "You did it" : "Challenge over"}</h2>
         {c.why ? <p>{c.why} The house rules are off.</p> : null}
         {c.rules.length ? <ul>{c.rules.map((r) => <li key={r}>{r}</li>)}</ul> : null}
+        <ChallengeRun className="gmo-btn gmo-btn--go chw-open" always />
         {c.limit ? <p>Payroll now: <b>${c.pay.toFixed(1)}M</b> of ${c.limit.toFixed(1)}M.</p> : null}
         {c.notes.length ? <details><summary>What changed at the start</summary><ul>{c.notes.map((n) => <li key={n}>{n}</li>)}</ul></details> : null}
       </div>

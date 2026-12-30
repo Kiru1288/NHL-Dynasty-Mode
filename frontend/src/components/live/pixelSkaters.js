@@ -10,7 +10,7 @@ export const SPRITE_W = 60;
 export const SPRITE_H = 56;
 export const FOOT_X = 30;
 export const FOOT_Y = 45;
-const FT = 4.9; // sprite pixels per foot
+export const FT = 4.9; // sprite pixels per foot
 const FLAT = 0.46; // how much depth is squashed: must match the rink camera
 const TALL = 0.86;
 export const DIRS = 16;
@@ -69,7 +69,7 @@ export function makeKit(u) {
     stripe2: tones(["double", "triple", "heritage"].includes(u.stripe) ? second : u.stripe === "none" ? body : stripe),
     pants: tones(mix(rgb(pants), rgb(INK), lum(rgb(pants)) > 0.35 ? 0.3 : 0.12)), sock: tones(u.sleeve || body), helmet: tones(helmet),
     glove: tones(mix(rgb(light ? main : u.stripe_color || body), rgb(INK), 0.25)), skate: tones("#1d1a33"), steel: tones("#e9f1ff"), stick: tones("#7a4c22"), blade: tones("#111022"),
-    pad: tones("#f2f3ee"), ink: pack(rgb(INK)), num, body,
+    pad: tones("#f2f3ee"), ink: pack(rgb(INK)), num, body, uniform: u, trousers: pack(mix(rgb(pants), rgb(INK), Math.max(0, lum(rgb(pants)) - 0.12) * 1.5 > 0.8 ? 0.8 : Math.max(0.25, Math.max(0, lum(rgb(pants)) - 0.12) * 1.5))),
   };
 }
 
@@ -263,6 +263,21 @@ function goalieSkeleton(pose, k) {
     S.blade = [2.6, -0.8, 0.15];
   }
   return S;
+}
+
+/** The same skeletons for the 3D players: every joint in one flat list, [forward, left, up] in feet.
+ *  Skaters: hip, chest, head, feet, low hand, top hand, heel and toe of the stick. Goalies: hip, chest, head, feet, knees, glove, blocker, stick. */
+export function rigOf({ pose, k, hand = "L", reach = 1.4, bank = 0, build = "mid" }) {
+  const [wide, tall] = BUILD[build] || BUILD.mid;
+  if (isGoalie(pose)) {
+    const flip = hand === "R" ? -1 : 1;
+    const G = goalieSkeleton(flip < 0 ? { 154: 155, 155: 154, 157: 158, 158: 157 }[pose] || pose : pose, k);
+    const b = G.blade || G.block;
+    return { flat: [G.hip, G.chest, G.head, G.feet[0], G.feet[1], G.knees[0], G.knees[1], G.glove, G.block, b].flat(), flip, wide: 1.06, tall: 1, bank: 0, grip: 9, stick: !!G.blade, down: G.hip[2] < 1.7 };
+  }
+  const B = skeleton(pose, k, hand, reach);
+  const b = B.blade || B.low;
+  return { flat: [B.hip, B.chest, B.head, B.feet[0], B.feet[1], B.low, B.top, b, [b[0] + 0.45, b[1] + (hand === "R" ? -0.95 : 0.95), b[2]]].flat(), flip: 1, wide, tall, bank, grip: 7, stick: !!B.blade, turn: B.turn, lefty: hand !== "R", down: B.hip[2] < 1.4 };
 }
 
 /** Paint one pose. Returns { canvas, back } where back is where a number sits when he faces away from the camera. */

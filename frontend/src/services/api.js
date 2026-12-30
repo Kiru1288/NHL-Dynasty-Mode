@@ -235,9 +235,23 @@ export const api = axios.create({
   headers: { "Content-Type": "application/json", "X-Compact": "1" },
 });
 
+/** A random id for this browser. On a public site it names the folder your saves are kept in. */
+let folderKey = "";
+function saveFolderKey() {
+  if (folderKey) return folderKey;
+  folderKey = safeStorageGet("nhl_gm_key") || "";
+  if (!folderKey) {
+    folderKey = window.crypto?.randomUUID?.() || Array.from({ length: 4 }, () => Math.random().toString(36).slice(2)).join("");
+    safeStorageSet("nhl_gm_key", folderKey);
+  }
+  return folderKey;
+}
+
 api.interceptors.request.use((config) => {
   config.metadata = { ...(config.metadata || {}), start: performance.now() };
   const url = config.url || "";
+  config.headers = config.headers || {};
+  config.headers["X-GM-Key"] = saveFolderKey();
   if (url.includes("/franchise/start") || url.includes("/franchise/teams")) {
     return config;
   }
@@ -375,7 +389,7 @@ export function writeSessionLineupCache(kind, value, sessionId) {
 export async function resetFranchiseServerSessions() {
   try {
     await api.post("/api/franchise/reset", null, {
-      timeout: 8000,
+      timeout: 30000,
       validateStatus: (status) => status >= 200 && status < 500,
     });
   } catch {

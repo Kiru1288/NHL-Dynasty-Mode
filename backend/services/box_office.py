@@ -117,9 +117,9 @@ def _club(s: Any) -> Dict[str, Any]:
     fans = float(r.get("fan_sentiment") or 55.0)
     seats = 18500
     try:
-        from services.legacy_hall import arena_report  # noqa: F401  (the club's own building, when it has one)
+        from services.legacy_hall import current_identity
 
-        ident = (getattr(s, "legacy", None) or {}).get("identity", {}).get(me) or {}
+        ident = current_identity(s, me)
         seats = int((ident.get("arena") or {}).get("capacity") or seats)
     except Exception:
         _log.debug("standard building size", exc_info=True)

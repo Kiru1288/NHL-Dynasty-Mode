@@ -74,6 +74,13 @@ def is_transcendent(player: Any) -> bool:
 
 def roster_has_transcendent(players: Any) -> bool:
     for player in players or []:
+        d = getattr(player, "__dict__", None)
+        if type(d) is dict:
+            if d.get("is_transcendent") or d.get("transcendent_talent"):
+                return True
+            tier = d.get("pipeline_tier")
+            if not tier:
+                continue
         if is_transcendent(player):
             return True
     return False

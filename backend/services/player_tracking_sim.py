@@ -257,6 +257,12 @@ def _pid(p: Any) -> str:
     return _id_str(p, "id")
 
 
+def _pen_len(p: Dict[str, Any], t: float) -> float:
+    """How long the penalty is, as far as anybody in the building knows at ``t``."""
+    cut = p.get("cut")
+    return float(cut[1]) if cut and t >= cut[0] else float(p["full"])
+
+
 def _penalty_duration_label(dur_sec: float) -> str:
     """Engine provides duration only — no infraction type."""
     mins = int(round(float(dur_sec) / 60.0))
@@ -1898,6 +1904,8 @@ class _EnginePass:
 
     def _cpu_after_goal(self, side: str, cur: Dict[str, Any]) -> None:
         """The CPU bench burns its timeout after two quick goals against: its top unit rests and comes back out."""
+        if side != self.user_side:
+            self.cpu_goals_against = []                    # an answer ends the run
         if side != self.user_side or self.cpu_rest_from is not None or cur["seg"] != "reg":
             return
         t = float(cur["local_t"])
@@ -1967,10 +1975,16 @@ class _EnginePass:
                 bench = self.minors[side].get(j)
                 if bench:                                 # shown from the ruling on
                     start, dur = float(start) - bench[1], float(dur) + bench[1]
+                # a goal in the first half of a double minor leaves the other two minutes: from then on the clock reads that
+                cut = None
+                if mins == 4 and float(dur) < full - 0.5:
+                    hit = next((float(a["local_t"]) for a in goals if a["side"] != side and a.get("strength_engine") == "PP" and a.get("seg") == "reg" and 0 <= float(a["local_t"]) - float(start) < 120.0), None)
+                    if hit is not None and float(dur) > hit - float(start) + 0.5:
+                        cut = (hit, hit - float(start) + 120.0)
                 self.penalties.append({
-                    "key": f"pen{side}{j}", "side": side, "team_id": tid, "player_id": pid or None,
+                    "cut": cut, "key": f"pen{side}{j}", "side": side, "team_id": tid, "player_id": pid or None,
                     "start": float(start), "full": full, "dur": float(dur), "mins": mins,
-                    "ended_by_goal": float(dur) < full - 0.5, "infraction": bench[0] if bench else _infraction(f"{self.loop.lg.seed}|{side}|{j}", mins, p), "bench": bool(bench),
+                    "ended_by_goal": float(dur) < (cut[1] if cut else full) - 0.5, "infraction": bench[0] if bench else _infraction(f"{self.loop.lg.seed}|{side}|{j}", mins, p), "bench": bool(bench),
                 })
 
         self.fights = []
@@ -2491,6 +2505,8 @@ class AlertEngine:
         if typ == "goal":
             self.add("goal", "high", {"team": loop.team_say(side, lang), "player": self._pname(ev.get("shooter_id"))},
                      t, seq, player_id=ev.get("shooter_id"), cooldown=0.0, key=str(seq))
+            if side == user:
+                self._against = []                         # an answer ends their run
             if side != user:
                 self._against = [x for x in self._against if t - x <= 180.0] + [t]
                 if len(self._against) >= 2 and not loop.timeout_used and int(ev["period"]) <= 3:
@@ -5936,14 +5952,14 @@ class LiveEventLoop:
             h = a = 5 if self.lg.is_playoff else 3
         elif cap is not None:
             act = [p for p in cap.penalties if p["start"] <= t < p["start"] + p["dur"]]
-            ends = [{"side": p["side"], "end": round(p["start"] + p["full"], 1), "gone": round(p["start"] + p["dur"], 1), "len": round(p["full"], 1), "id": p.get("player_id")} for p in act]
+            ends = [{"side": p["side"], "end": round(p["start"] + _pen_len(p, t), 1), "gone": round(p["start"] + p["dur"], 1), "len": round(p["full"], 1), "id": p.get("player_id")} for p in act]
             hb = sum(1 for p in act if p["side"] == "home")
             ab = sum(1 for p in act if p["side"] == "away")
             h, a = max(3, 5 - hb), max(3, 5 - ab)
             if h != a:
                 short = "home" if h < a else "away"
                 pp_side = _opp(short)
-                lefts = [p["start"] + p["full"] - t for p in act if p["side"] == short]
+                lefts = [p["start"] + _pen_len(p, t) - t for p in act if p["side"] == short]
                 pp_left = round(max(0.0, min(lefts)), 1) if lefts else None
         user = self.lg.user_side
         mine, theirs = (h, a) if user == "home" else (a, h)
@@ -6582,11 +6598,11 @@ class LiveEventLoop:
         if h["kind"] == "challenge":
             a = h["att"]
             return {"kind": "challenge", "why": h["why"], "look": h["look"], "side": a.get("side"), "scorer": self.book.short(a.get("shooter_id")),
-                    "minutes": self._challenge_minutes(), "seq": h.get("seq"), "pt": h.get("pt"), "when": self._goal_clock(a), "clip": h.get("clip")}
+                    "minutes": self._challenge_minutes(), "seq": h.get("seq"), "pt": h.get("pt"), "when": self._goal_clock(a, h.get("pt")), "clip": h.get("clip")}
         if h["kind"] == "kick":
             a = h["att"]
             return {"kind": "kick", "why": "kick", "side": a.get("side"), "scorer": self.book.short(a.get("kicker") or a.get("shooter_id")), "good": not h["bad"], "minutes": 0,
-                    "seq": h.get("seq"), "pt": h.get("pt"), "when": self._goal_clock(a), "clip": h.get("clip")}
+                    "seq": h.get("seq"), "pt": h.get("pt"), "when": self._goal_clock(a, h.get("pt")), "clip": h.get("clip")}
         user = self.lg.user_side
         rows = []
         stats = getattr(self.session, "player_season_stats", None) or {}
@@ -6597,10 +6613,14 @@ class LiveEventLoop:
         return {"kind": "shootout", "skaters": rows, "goalie": self.book.name(g) or None, "first": getattr(self, "_so_first", None) == user,
                 "order": list(self.so_order), "pt": h.get("pt")}
 
-    @staticmethod
-    def _goal_clock(a: Dict[str, Any]) -> str:
-        """"4:12 left in the 2nd"."""
+    def _goal_clock(self, a: Dict[str, Any], pt: Any = None) -> str:
+        """"4:12 left in the 2nd", by the clock on the scoreboard: the picture can reach the goal a few seconds after the engine."""
         t = float(a.get("local_t") or 0.0)
+        try:
+            shown = float(self.motion.gc_at(float(pt)))
+            t = shown if t - 15.0 <= shown <= t + 40.0 and t // 1200.0 * 1200.0 <= shown < (t // 1200.0 + 1) * 1200.0 else t
+        except (AttributeError, TypeError, ValueError, IndexError):
+            pass
         p = min(2, int(t // 1200.0))
         left = max(0, int(round((p + 1) * 1200.0 - t)))
         return f"{left // 60}:{left % 60:02d} left in the {('1st', '2nd', '3rd')[p]}"
@@ -7962,6 +7982,13 @@ def _outdoors(session: Any, lg: Any, card: Dict[str, Any]) -> Dict[str, Any]:
             look = dict(card.get("look") or {})
             look["arena"] = {**(look.get("arena") or {}), "name": ev["venue"], "outdoor": {"title": ev["title"], "venue": ev["venue"]}}
             card["look"] = look
+        from services.gm_desks_more import third_tonight
+
+        if third_tonight(session, lg.home_id, lg.calendar_day):
+            look = dict(card.get("look") or {})
+            unis = look.get("uniforms") or {}
+            if unis.get("alternate"):
+                card["look"] = {**look, "uniforms": {**unis, "home": unis["alternate"]}}
         from services.games_abroad import overlay_for_day as abroad
 
         ev = abroad(session, og._iso_for_day(session, int(lg.calendar_day)))

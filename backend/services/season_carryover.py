@@ -173,6 +173,12 @@ def archive_player_lines(session: Any, season_year: int) -> int:
         close_season(session, int(season_year))
     except Exception:
         _swallowed_log.warning("moneyball season copy failed", exc_info=True)
+    try:
+        from services.player_card import close_season as close_cards
+
+        close_cards(session, int(season_year))
+    except Exception:
+        _swallowed_log.warning("player card season copy failed", exc_info=True)
     arch = dict(getattr(session, "player_season_archive", None) or {})
     arch[str(season_year)] = compact
     # No season cap: older blocks from saves made before compaction are slimmed in place.

@@ -1,4 +1,6 @@
+import DeskButton from "../components/desks/Desks";
 import React from "react";
+import { ago, where as savedWhere } from "../components/menu/MainMenu";
 import { useGameUI } from "../game/GameUIContext";
 import { SCREENS } from "../game/constants";
 import { api, setFranchiseSessionId } from "../services/api";
@@ -316,6 +318,7 @@ export default function FranchiseCommand() {
             <span>{lock.locked ? lock.note : "Locks at the first regular season game"}</span>
           </div>
           <div className="fcmd-acts">
+            <DeskButton name="stops">Stop the sim when</DeskButton>
             <button type="button" className="fcmd-btn" disabled={busy || lock.locked} onClick={() => post({ randomize: true }, "Random league set")}>Surprise me</button>
             <button type="button" className="fcmd-btn is-plain" disabled={busy || lock.locked || !changedAll} onClick={() => post({ reset: true }, "Everything back to normal")}>Reset all</button>
           </div>
@@ -385,14 +388,14 @@ export default function FranchiseCommand() {
             <input value={saveName} maxLength={60} placeholder={`${data.team || "Franchise"} ${data.season || ""}`.trim()} onChange={(e) => setSaveName(e.target.value)} />
           </label>
           <button type="button" className="fcmd-btn is-go" disabled={busy} onClick={doSave}>Save franchise</button>
-          <p className="fcmd-note">Using the same name replaces the old save.</p>
+          <p className="fcmd-note">Using the same name replaces the old save. Earlier copies, renaming and deleting are under Load franchise on the main menu.</p>
           <div className="fcmd-savelist">
             {(data.saves || []).length === 0 ? <p className="fcmd-note">No saves yet.</p> : null}
             {(data.saves || []).map((sv) => (
               <div key={sv.slot} className="fcmd-save">
                 <div>
-                  <strong>{sv.name}</strong>
-                  <small>{[sv.team, sv.season, sv.date, sv.saved_at].filter(Boolean).join(" · ")}</small>
+                  <strong>{sv.kind === "auto" ? `Autosave, ${sv.team || "franchise"}` : sv.name}</strong>
+                  <small>{[sv.kind === "auto" ? "" : sv.team, savedWhere(sv), sv.record].filter(Boolean).join(", ")}. Saved {ago(sv.stamp)}</small>
                 </div>
                 <button type="button" className="fcmd-btn is-small" disabled={busy} onClick={() => doLoad(sv.slot)}>Load</button>
               </div>

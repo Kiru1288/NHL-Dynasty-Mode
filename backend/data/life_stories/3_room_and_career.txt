@@ -1,0 +1,377 @@
+@friends|Two of a kind|friendship|other|bond
+S {n} and {o} finish each other's sentences :: Mostly the rude ones. The coach has put them together to see what happens.
+S {n} and {o} are roommates now :: One is tidy. One is {n}.
+S {n} and {o} invent a secret handshake :: It has fourteen steps and has already caused one injury.
+S {n} and {o} get lost in the woods :: It was meant to be a short walk. They came back at midnight as best friends.
+S {n} teaches {o} to drive :: Neither will say what happened to the fence.
+S {n} and {o} bet on everything :: Whose bag comes out first. Which bird leaves first. It is getting expensive.
+S {n} sits next to {o} by accident :: The seating plan was wrong. Nobody has dared to fix it.
+S {n} and {o} buy a terrible car together :: It has no doors. They have named it.
+T+ {n} finds {o} without looking :: Blind pass, back door, no idea how. They both shrugged.
+T+ {n} stands up for {o} :: He is not a fighter. He is now, briefly, for one person.
+T+ {n} and {o} stay on until the lights go out :: The rink staff turned them off with the two of them still on the ice.
+T- {n} and {o} fall out over a card game :: There was cheating. There was definitely cheating.
+T- {n} hears {o} said something about him :: It was half true and twice as bad for it.
+T- {n} only looks for {o} :: The other three men out there have started waving.
+E4 {n} and {o} are something special :: They think with one head. {n} has never played better, and he knows why.
+E4 {n} found the teammate he was missing :: Some players need a coach. He needed a friend.
+E3 {n} and {o} click :: It is good for the room and good for {n}'s game.
+E3 {n} is happier for having {o} around :: And happy players skate faster.
+E2 {n} and {o} drift apart :: Nothing dramatic. They just stopped saving each other a seat.
+E2 {n} leans on {o} too much :: On his own he looks a little lost.
+E1 {n} and {o} are finished :: They do not pass, speak or look. {n} has taken it hard.
+E1 {n} is betrayed by a friend :: He told him something in private. It did not stay there.
+O support|Keep them together no matter what
+O push|Split them up so each stands alone
+O space|Let the friendship run
+
+@enemies|Bad blood|feud|other|feud
+S {n} and {o} are not speaking :: It began with a borrowed charger. It is not about a charger.
+S {n} and {o} swing at each other in practice :: The puck was forty feet away. So was everyone else.
+S {n} says {o} is lazy :: He said it quietly. The microphone was not off.
+S {n} and {o} want the same job :: Only one of them has been told that.
+S {n} hides {o}'s skates :: It was a joke for about a day.
+S {n} finds out {o} earns twice as much :: He did the sum on a napkin and left the napkin where {o} would see it.
+S {n} and {o} argue over a song :: The dressing room has one speaker and two kings.
+S {n} blames {o} for a goal :: He pointed. In front of eighteen thousand people.
+T+ {n} and {o} are locked in a room by the captain :: There was yelling for an hour and laughter by the second.
+T+ {n} covers for {o} in a game :: He says it was instinct. {o} tapped his pads and said nothing.
+T+ {n} says sorry first :: He practised in the mirror. The mirror took it better.
+T- The room starts picking sides over {n} and {o} :: There are two tables at breakfast now.
+T- {n} does not pass to {o} :: He was wide open. The whole bench saw it.
+T- {n} asks for one of them to go :: He did not say which one. He did not need to.
+E4 {n} and {o} turn it into fire :: They push each other every day, and {n} has never been so hard to beat.
+E4 {n} makes peace and lets it all go :: A year of anger left him at once. So did whatever was holding back his game.
+E3 {n} and {o} learn to work together :: They will never share a taxi. They can share a line.
+E3 {n} rises above it :: He grew up a bit, and it shows with the puck.
+E2 {n} plays with one eye on {o} :: It is tiring to dislike someone that much.
+E2 {n} is bitter about it still :: He nods along and gives a little less.
+E1 {n} loses the room :: They liked {o} more. Nobody passes him the salt.
+E1 {n}'s feud eats him up :: He came to hate the place, and you can see it in every shift.
+O support|Sit both down with you in the room
+O push|Bench both until it stops
+O space|Let the players sort it out
+
+@pupil|The student|mentor|age<=23 and other|bond
+S {n} follows {o} everywhere :: To the gym, to lunch, once to the dentist.
+S {n} is told to watch how {o} does it :: He brought a notebook. {o} finds it unnerving.
+S {n} asks {o} a hundred questions :: {o} answered ninety and then hid.
+S {n} sits next to {o} on every flight :: He has the window. {o} would like the window.
+S {n} copies {o}'s routine exactly :: Including the bad knee brace. His knee is fine.
+S {o} moves {n} into his basement :: Rent is one chore a day and no loud music.
+S {o} sees himself in {n} :: He said it to the coach, half proud and half worried.
+S {n} loses to {o} at everything :: Cards, darts, races, eating. He keeps coming back.
+T+ {n} does the thing {o} taught him :: In a game, at speed. {o} was up off the bench before the crowd was.
+T+ {o} gives {n} his old stick :: He has it on the wall and will not let anyone touch it.
+T+ {n} beats {o} for the first time :: {o} demanded a rematch and looked delighted.
+T- {n} gets the hard version from {o} :: It was fair. It was also in front of everyone.
+T- {n} picks up {o}'s bad habits too :: He has started complaining about hotel pillows.
+T- {n} stops listening :: He is young and it went well for two weeks, so he knows everything.
+E4 {n} passes his teacher :: It is the best thing that ever happened to either of them.
+E4 {n} learns in months what takes others years :: He will tell you exactly who to thank.
+E3 {n} is a proper pro now :: He turns up early and knows why.
+E3 {n} steps out on his own :: He took what he needed and added some of himself.
+E2 {n} is a decent copy :: What he has not found is his own game.
+E2 {n} plateaus :: The lessons stopped and so did he.
+E1 {n} falls out with his teacher and loses his way :: There was a lot he had not learned yet.
+E1 {n} tried to be someone else :: He is not {o}, and now he is not quite himself.
+O support|Make it official and pay {o} to teach him
+O push|Throw him in and let him learn by playing
+O space|Leave the two of them to it
+
+@teacher|The old head|mentor|age>=29 and other|bond
+S {n} takes {o} under his wing :: Nobody asked him to. He says someone once did it for him.
+S {n} is asked to look after {o} :: He agreed on one condition, which was that {o} would cut the hair.
+S {n} cannot watch {o} do it wrong any longer :: He put down his coffee and walked on to the ice in shoes.
+S {n} starts a school after practice :: Three pupils on Monday, seven on Friday. {o} sits at the front.
+S {n} gives {o} his lucky number :: He says he never liked it. Everyone knows he loved it.
+S {n} teaches {o} to lose at cards :: It is a lesson about patience, says {n}, counting the money.
+S {n} buys {o} a suit :: The old one had a cartoon on the lining.
+S {n} finds {o} crying in the laundry room :: He sat on a dryer and told him about his own first year.
+T+ {n} learns something from {o} :: He would like it known that this went both ways.
+T+ {n} is having fun again :: The staff have not seen him first on the ice in years.
+T+ {n} is thanked on live television :: He pretended his eyes were itchy.
+T- {n} neglects his own game :: He is so busy with {o} that he has forgotten to be {n}.
+T- {n} is ignored by {o} :: He gave good advice. It bounced off.
+T- {n} sees that {o} is after his spot :: He laughed about it. Then he went to the gym.
+E4 {n} teaches himself young again :: Explaining the game made him see it fresh, and he is playing like it.
+E4 {n} becomes the heart of the place :: The kids adore him, the coaches rely on him, and his own game has caught fire.
+E3 {n} finds a second purpose :: He is steadier for it, and so is everyone near him.
+E3 {n} is proud and it shows :: There is a little more jump in the old legs.
+E2 {n} gives more than he gets back :: It is noble. It is also tiring.
+E2 {n} feels old for the first time :: He made the kid better and then had to stand beside him.
+E1 {n} trains the man who replaces him :: He knew the risk. It hurts anyway.
+E1 {n} has nothing left for himself :: He poured it all into someone else.
+O support|Thank him and give him a say in the plan
+O push|Remind him he is still paid to play
+O space|Let it happen on its own
+
+@prove|Playing for the next one|contract|expiring
+S {n} is playing for his next contract :: He says he does not think about it. He has mentioned it nine times.
+S[partnered] {n} turns down an offer :: He wants to bet on himself. His partner would like to see the odds.
+S {n} hears the club may let him go :: He read it on his phone in the club's own car park.
+S {n} puts his house up for sale :: His agent says it means nothing. The street says otherwise.
+S {n} asks for a promise nobody will make :: The answer was a very long sentence with no yes in it.
+S {n} watches a friend sign for a fortune :: He clapped. Then he went and counted his own goals.
+S {n} fires his agent :: The new one wears two watches and calls everyone champ.
+S {n} writes a number on his mirror :: It is how much he thinks he is worth. He shaves around it.
+T+ {n} is the hardest worker in the building :: Money will do that, says one cynic. Good, says the coach.
+T+ {n} stops asking and starts playing :: He told his agent not to call before summer.
+T+ Two clubs send people to watch {n} :: He was told, and he put on a show.
+T- {n} takes a bad shot when he had a better pass :: He was thinking about his numbers. His linemates were thinking about him.
+T- {n} is told he wants too much :: He heard it third-hand, which is the worst way.
+T- {n} is scared of getting hurt :: He pulled out of a corner. It is on film.
+E4 {n} wins his bet :: He played himself into a different price bracket and a different class.
+E4 {n} thrives when it matters most :: Pressure turned out to be the thing he was missing.
+E3 {n} earns his money :: He did what he had to and a bit more.
+E3 {n} makes them think again :: It is harder to let him go now than it was in the autumn.
+E2 {n} tries too hard :: He played every shift as if it were an interview.
+E2 {n} loses sleep over it :: The numbers are there. The spark is not.
+E1 {n} loses his bet :: He priced himself for one player and turned into another.
+E1 {n} folds under it :: Every bad night cost him money, and he could hear it going.
+O support|Open talks now and show him he is wanted
+O push|Tell him to earn it on the ice
+O space|No contract talk until summer
+
+@rich|The big cheque|contract|big
+S {n} has the contract and now the questions :: Every quiet night comes with its price printed next to it.
+S {n} buys a house with a moat :: It has ducks. He is afraid of the ducks.
+S {n} is told what he earns per shift :: A fan had worked it out and made a sign.
+S {n} lends money to eleven cousins :: He has four cousins.
+S {n} pays for everyone's dinner, every time :: He does not know how to stop. The room has discovered lobster.
+S {n} is asked if he is worth it :: He said ask me in the spring. They will.
+S {n} feels he has to do it all himself :: He tried to beat five men twice in one night.
+S {n} gives his first cheque to his mother :: She sent it back and told him to skate harder.
+T+ {n} earns it in one night :: The sign was gone by the third period.
+T+ {n} stops checking the price :: He told a reporter it was only paper, and he seemed to mean it.
+T+ {n} gives half a month's pay to the rink staff :: They told someone. He was furious.
+T- {n} hears the word overpaid :: It was his own barber.
+T- {n} coasts through a week :: The film session was silent and very long.
+T- {n} is worn out by being the answer :: He asked if someone else could take a turn.
+E4 {n} is worth every cent :: He carried the number on his back and grew into it.
+E4 {n} makes the contract look cheap :: Nobody asks the question any more.
+E3 {n} learns to live with it :: He plays his game, and the money is just money.
+E3 {n} settles in as a leader :: They pay him to be calm and now he is.
+E2 {n} looks heavy :: It is not his weight. It is the zeros.
+E2 {n} loses his edge :: He used to need every shift. Now he has a moat.
+E1 {n} stops being hungry :: He got what he wanted, and that turned out to be the problem.
+E1 The money crushes {n} :: The harder he tries to be worth it, the further away it gets.
+O support|Tell the press the contract was your idea
+O push|Remind him what the money is for
+O space|Give him time to grow into it
+
+@snub|The list|grudge|True
+S {n} keeps a list of everyone who doubted him :: It is laminated. {o} is on it for something in training camp.
+S {n} learns what a scout once wrote about him :: Too small, too slow, too nice. He has framed it.
+S {n} remembers every name picked before him :: He can say them in order. He does, at parties.
+S {n} meets the coach who cut him at fifteen :: The man did not remember him. {n} has never forgotten that.
+S {n} is left off a list of the best players :: He asked who made it, how old they were and where they lived.
+S {n} gets the last invitation to everything :: It was sent to the wrong address and used his brother's name.
+S {n} reads an old story calling him a bust :: He called the writer and thanked him. The writer has moved house.
+S {n} is laughed at by an opponent :: It was one second long. He has watched it a hundred times.
+T+ {n} crosses off a name :: He did it with a very thick pen.
+T+ {n} plays angry and plays well :: The two do not always go together. They are getting along nicely.
+T+ {n} gets an apology :: He said no problem and then told absolutely everyone.
+T- {n} takes a stupid penalty :: He was settling a score from under-sixteens.
+T- {n} hears a new insult :: It was rather good. That made it worse.
+T- {n} adds his own coach to the list :: It is in pencil for now.
+E4 {n} proves all of them wrong :: Every single one. He has run out of names, and he has become a star of his own story.
+E4 {n} burns the list and flies :: He did not need it any more. Look what was underneath.
+E3 {n} uses it well :: A little anger goes a long way when you point it.
+E3 {n} wins the argument :: Quietly, over months, which is the best way.
+E2 {n} runs out of anger :: And has not found what comes next.
+E2 {n} is fighting people who left years ago :: They do not even know there is a fight.
+E1 {n} proves them right :: He was so busy with them that he forgot about himself.
+E1 {n} is eaten up by it :: The list got longer and the player got smaller.
+O support|Tell him what you see in him
+O push|Add your own name to the list
+O space|A little anger is healthy
+
+@moved|New team, new life|move|fresh
+S {n} arrives with one bag :: The rest is somewhere over the ocean, along with his good skates.
+S {n} walks into the wrong dressing room :: He shook four hands before anyone told him.
+S {n} is still wearing his old team's socks :: He says they are lucky. Nobody here is laughing.
+S {n} is told he was the one they really wanted :: He has been told that before.
+S {n} was not consulted :: He found out from a delivery driver, who was very sorry.
+S {n} learns twenty-five names in a day :: He has got twenty-two. One of them is a coach. He is worried.
+S {n} finds a letter from his old fans :: Four hundred names on it. He read it in the car park.
+S {n} takes over a dead man's locker :: That is what they called it. The man had only been traded.
+T+ {n} hears his name sung in a new city :: They had the tune slightly wrong. He loved it.
+T+ {n} makes the first joke :: It was risky and it landed. He is one of them now.
+T+ {n} scores and does not know where to skate :: The whole bench came to him instead.
+T- {n} calls the team by the wrong name :: Out loud. To the owner.
+T- {n} is measured against the man he was traded for :: That man had two goals last night.
+T- {n} does not know the system :: He was standing perfectly for a team he no longer plays for.
+E4 {n} needed the change :: A fresh start has made a new man of him, and somebody back there is getting awkward phone calls.
+E4 {n} becomes the steal of the year :: He was one player there. He is another one here.
+E3 {n} fits in :: As if he had always been there, says the woman who runs the canteen.
+E3 {n} finds his place :: He knows the names, the plays and the short way home.
+E2 {n} never quite lands :: He is here. He is still a guest.
+E2 {n} is a bit less than advertised :: No scandal. Just a shrug.
+E1 {n} is lost here :: Whatever made him good was left behind in another city.
+E1 {n}'s move turns sour :: He looks at the old team's scores before his own.
+O support|Meet him at the airport and give him a role
+O push|Throw him in tonight
+O space|Give him a few weeks to breathe
+
+@doghouse|In the doghouse|coach|ovr<88
+S {n} and the coach stop saying good morning :: It has been nine days. The rest of the room says it louder to make up for it.
+S {n} is left on the bench for a whole period :: He taped the same stick four times.
+S {n} is late by one minute :: The coach had been waiting by the door with a stopwatch since dawn.
+S {n} does it his own way :: It worked. That made the coach angrier.
+S {n} is made to watch his mistakes on the big screen :: In the empty arena. With sound.
+S {n} laughs at the wrong moment :: The coach was talking about defence. {n} was thinking about a duck.
+S {n} is called uncoachable :: It was said with a sigh, in the lift, with {n} in the lift.
+S {n} asks why :: The coach said that was exactly the problem.
+T+ {n} takes the hard job without a word :: The coach saw. He pretended he had not.
+T+ {n} and the coach talk about fishing :: It lasted an hour and neither mentioned hockey.
+T+ {n} is first over the boards again :: One tap on the shoulder. He nearly fell out there.
+T- {n} rolls his eyes on camera :: The camera has excellent resolution.
+T- {n} is told to sit with the rookies :: He is not a rookie. That was the point.
+T- {n}'s agent makes a call :: It did not help. It has never once helped.
+E4 {n} wins the coach over completely :: He is trusted in every situation now, and it has brought out a player nobody knew was there.
+E4 {n} learns the hard way and learns it for good :: He hated every day of it. He is twice the player.
+E3 {n} is out of the doghouse :: The coach almost used his first name.
+E3 {n} meets him halfway :: A bit more work, a bit less yelling. It suits both of them.
+E2 {n} does as he is told and no more :: He plays not to be shouted at.
+E2 {n} stays on thin ice :: One mistake a night is all he is allowed, and he knows it.
+E1 {n} has had enough :: He gave up arguing, then he gave up trying.
+E1 {n} is broken down and not built back up :: The coach wanted a different player. He got a worse one.
+O support|Speak to the coach on his behalf
+O push|Back the coach
+O space|Do not get between them
+
+@voice|Finding his voice|leader|age>=22
+S {n} speaks up for the first time :: He had not planned to. The room went quiet and stayed quiet.
+S {n} calls a meeting with no coaches :: He stood on a bench. The bench broke. It helped.
+S {n} is asked to give a speech :: He wrote four pages and used one line.
+S {n} takes the blame for everyone :: It was not his fault. He stood in front of the microphones and said it was.
+S {n} throws a bucket :: He is not a bucket thrower. That is why it worked.
+S {n} is chosen to welcome the new players :: He made name badges. He made one for the coach.
+S {n} tells {o} the truth :: Nobody else would. They both looked as if they had been hit by a door.
+S {n} writes something on the board :: Three words. The coach has told the cleaners to leave it there.
+T+ {n} is listened to :: He talks less now, and it carries further.
+T+ {n} does what he told others to do :: Blocked shot, last minute, no fuss.
+T+ {n} calms the bench :: Two goals down and he was telling a story about a goat.
+T- {n} is told to worry about himself :: By a man with twice as many games.
+T- {n} talks a better game than he plays :: Somebody said so. Somebody had a point.
+T- {n} loses his temper with a kid :: He apologised for a long time.
+E4 {n} is a leader and it has made him great :: They follow him, and he keeps giving them somewhere to follow him to.
+E4 {n} grows into a giant :: Same height. Ask anyone who has to play against him.
+E3 {n} earns the room's respect :: He says what is needed and then goes and does it.
+E3 {n} carries it well :: A little responsibility has been good for his game.
+E2 {n} takes on too much :: He knows how everyone else is doing. Nobody has asked him.
+E2 {n} goes quiet again :: He tried it on and it did not fit.
+E1 {n} wears himself out carrying the room :: There was nothing left when it was his shift.
+E1 {n} loses them :: He pushed too hard, and the silence afterwards has got into his game.
+O support|Tell the room he speaks for you
+O push|Tell him leaders are judged by their play
+O space|Let it grow without you
+
+@prodigy|The chosen one|hype|age<=22 and pot>=84
+S {n} is called the next great one :: By a man on television who has said that about six people.
+S {n} sees his face on a mural :: Four storeys high. They gave him very big ears.
+S {n} is given a crown by a fan :: It was cardboard. He was told not to wear it. He wore it.
+S {n} signs autographs for three hours :: One man asked him to sign a baby. He signed the hat.
+S {n} is told he will save the club :: He is not old enough to rent a car.
+S {n} has a bodyguard now :: They play cards. The bodyguard wins.
+S {n} asks to be treated like anybody else :: They carried his bags for him while he said it.
+S {n} is booed in a city he has never visited :: He took it as a sign of good manners.
+T+ {n} does something nobody has seen before :: Players on the other bench were laughing. They could not help it.
+T+ {n} shuts off the noise :: He spent a day building a snow fort with kids who did not care who he was.
+T+ {n} asks for the hardest matchup :: He lost it and asked for it again.
+T- {n} hears the word disappointing :: He is barely older than the boy who sold him the paper.
+T- {n} tries to win it alone :: Three men on him, two open, one lost puck.
+T- {n} is homesick for being nobody :: He told {o} in a car, in the dark.
+E4 {n} is everything they said :: Perhaps a little more. The league has a new problem.
+E4 {n} takes the leap :: One month he was a talent. The next he was unfair.
+E3 {n} grows at his own pace :: The mural is starting to look about right.
+E3 {n} learns to enjoy it :: He is good, he is young, and he has remembered both.
+E2 {n} is good, and good is a let-down :: He did nothing wrong except not be a miracle.
+E2 {n} hides a little :: He makes the safe play now, and the building sighs.
+E1 {n} buckles under the hype :: They wanted a saviour. He was a kid.
+E1 {n} stops growing :: Everybody told him he had arrived, so he unpacked.
+O support|Protect him from the press and the pressure
+O push|Give him the big minutes now
+O space|Let the kid be a kid
+
+@temper|The short fuse|temper|True
+S {n} breaks a door :: It was the wrong door. It was somebody's office.
+S {n} is thrown out of a charity game :: For children. They thought it was wonderful.
+S {n} swings at a camera :: He missed the camera and hit a very expensive microphone.
+S {n} is offered anger lessons :: He was furious about it.
+S {n} argues with a referee in the car park :: The referee was trying to find his keys.
+S {n} takes three penalties in one night :: The third was for discussing the second.
+S {n} gets into it with his own goalie :: The goalie did not even take his mask off.
+S {n} throws his stick into the crowd :: A man caught it, brought it back and told him off.
+T+ {n} walks away from one :: Both benches waited. He just skated off. It was unnerving.
+T+ {n} takes up knitting to calm down :: He has made {o} a scarf. {o} is wearing the scarf.
+T+ {n} puts it into his checks :: Clean, hard and completely terrifying.
+T- {n} costs them a game :: One second of temper, two minutes in the box, one goal against.
+T- {n} is wound up on purpose :: Every team has the recipe now. It takes about four words.
+T- {n} gets a call from the league :: It was not to say hello.
+E4 {n} masters his temper :: He kept the fire and got rid of the smoke. He is a frightening player now.
+E4 {n} gets smart :: Nobody can find the button any more, and he has started pushing other people's.
+E3 {n} counts to ten :: It takes him to about seven, which is enough.
+E3 {n} is calmer and better for it :: He spends more time on the ice, for one thing.
+E2 {n} loses the fire with the temper :: He is polite now. Nobody is scared of polite.
+E2 {n} is one bad call from trouble :: Everyone near him is tense, him most of all.
+E1 {n} cannot be trusted :: The coach looks down the bench and looks past him.
+E1 {n}'s temper takes over :: He plays angry, sits angry and goes home angry. The hockey left some time ago.
+O support|Get him help and stick by him
+O push|One more and he sits for a week
+O space|Do not touch the thing that makes him good
+
+@luck|The lucky sock|odd|True
+S {n} will not wash his sock :: He has a streak going. {o} has asked to change stalls.
+S {n} eats the same sandwich before every game :: Same shop, same seat. He once made a man move.
+S {n} finds a cat before a big win :: The cat now has a pass and its own chair.
+S {n} is told he is cursed :: By a woman on a train. She gave him her card.
+S {n} must be last out of the tunnel :: So must the other team's captain. It took eleven minutes.
+S {n} loses his lucky coin :: The club stopped training to look for it. They found a different coin and lied.
+S {n} dreams the score :: He was right twice. People have started asking him about other things.
+S {n} lets a six-year-old pick his number for the day :: She picked a hundred. There was a discussion.
+T+ It keeps working for {n} :: He knows it is silly. He is also not stopping.
+T+ {n} forgets the routine and plays well anyway :: He only realised in the shower. He had to sit down.
+T+ The whole room joins in with {n} :: It is grown men, a cat and a sandwich. They are winning.
+T- {n}'s charm goes missing :: He played as if someone had taken his skates.
+T- Another team finds out about {n}'s routine :: Someone bought every sandwich in the shop.
+T- {n} adds a new step after every bad night :: It takes him two hours to get dressed.
+E4 {n} was the lucky charm all along :: He threw it all in the bin, went out and played better than he ever had with it.
+E4 {n} believes, and it works :: Call it what you like. He walks out there certain, and certain players are hard to stop.
+E3 {n} keeps one small habit :: One is charming. Eleven was a problem.
+E3 {n} laughs at himself and relaxes :: The sock was washed. There was a small ceremony.
+E2 {n} is a slave to the routine :: He is ready for everything except something going wrong.
+E2 {n}'s luck runs out :: He had handed it all the credit, so now there is none left for him.
+E1 {n} is convinced he is cursed :: And he plays like it, which rather proves the point.
+E1 {n} trusts the sock more than himself :: The sock cannot play hockey. Lately, neither can he.
+O support|Play along. Order another chair for the cat
+O push|Ban it all
+O space|If it works, it works
+
+@late|Something to finish|legacy|age>=29 and ovr>=80
+S {n} wants one more great year :: There is a gap on his shelf. He dusts it.
+S {n} counts how many chances he has left :: He did it out loud on a bus and the bus went quiet.
+S {n} is asked what he will be remembered for :: He did not have an answer. He has been cross about it ever since.
+S {n} turns down an easier life elsewhere :: More money, warmer weather, less to prove. He said he was not done here.
+S {n} watches his worst defeat again :: Every year, alone, all of it. This year he asked {o} to watch it with him.
+S {n} is passed by a man he used to beat :: In every column. He has bought new skates.
+S {n} finds his rookie card in a bargain bin :: It was fifty cents. He bought the whole bin.
+S {n} meets a hero who never won it :: The old man said one thing to him. He will not repeat it.
+T+ {n} is everywhere :: Forecheck, backcheck, broken stick, still going. He looked nineteen.
+T+ {n} makes the others believe it :: He did not give a speech. He just would not let the game end.
+T+ {n} plays the best game he has played in years :: He was asked how. He said he was in a hurry.
+T- {n} forces it :: He wants it so badly that he cannot sit still long enough to get it.
+T- {n} snaps at a joke about his age :: There were many jokes. It was the kind one that did it.
+T- {n} runs into the wall :: He has been playing March hockey since October.
+E4 {n} writes his own ending :: He is playing the best hockey of his life when most men are cleaning out a stall.
+E4 {n} refuses to be a footnote :: You will be telling people you saw him.
+E3 {n} is still one of the ones who matter :: The questions have stopped, for now.
+E3 {n} makes his peace with it and plays better :: It turns out wanting it a bit less was the trick.
+E2 {n} is left with nearly :: He was close. He has been close a lot.
+E2 {n} spends himself early :: By the time it counted there was not much in the tank.
+E1 {n} watches the door close :: He knows what it sounds like now.
+E1 {n} chases it until it breaks him :: He gave it everything, and it took everything.
+O support|Tell him you are building this around him
+O push|Ask him for more. He has it
+O space|He knows what to do

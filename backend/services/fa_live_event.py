@@ -900,6 +900,27 @@ def bid(session: Any, *, player_id: str, years: int, punch: str = "jab", max_aav
         return view(session, focus=pid)
 
 
+def sign_kid(session: Any, *, player_id: str) -> Dict[str, Any]:
+    """A college or undrafted player: one flat entry-level deal, an answer on the spot. Works on any market day."""
+    from services.summer_kids import sign_user
+
+    with _lock(session):
+        _check_stage(session)
+        res = sign_user(session, str(player_id or ""))
+        if not res.get("ok"):
+            raise LiveError(str(res.get("reason") or "The deal could not be filed."))
+        _drop_ctx(session, _utid(session))
+        st = _state(session)
+        if st is not None:
+            st["signs"].append({"tid": _utid(session), "pid": str(player_id), "name": res["name"], "pos": "", "ovr": 0, "aav": res["aav_m"],
+                                "years": res["years"], "ask": 0.0, "t": round(st["t"], 1)})
+            _feed(st, "mine", res["text"], tid=_utid(session), pid=str(player_id), big=True)
+        out = view(session)
+        out["result"] = {"kind": "ok", "text": res["text"]}
+        out["roster_changed"] = True
+        return out
+
+
 def call(session: Any, *, player_id: str) -> Dict[str, Any]:
     """Bring any unsigned player onto the ice without bidding yet."""
     with _lock(session):

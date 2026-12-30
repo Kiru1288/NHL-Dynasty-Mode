@@ -66,7 +66,13 @@ def clear_all_sessions() -> int:
 def get_session(session_id: str) -> FranchiseSession | None:
     session = _SESSIONS.get(session_id)
     if session is None:
-        return None
+        # The server was restarted or updated: carry on from the player's autosave.
+        from services import save_vault
+
+        session = save_vault.revive(session_id)
+        if session is None:
+            return None
+        _SESSIONS[session.session_id] = session
     stamped = str(getattr(session, "code_revision", "") or "").strip()
     live = _LIVE_CODE_REVISION
     if live and stamped != live:

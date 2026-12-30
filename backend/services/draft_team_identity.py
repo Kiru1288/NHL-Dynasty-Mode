@@ -586,6 +586,7 @@ def score_available_for_team(
     window = _reach_window(overall)
     from services.draft_rumours import shift as rumour_shift
     from services.hockey_schools import shift as school_shift
+    from services.war_room import shift as story_shift
 
     scored: List[Tuple[float, Dict[str, Any], Dict[str, Any]]] = []
     for e in available:
@@ -596,7 +597,7 @@ def score_available_for_team(
             row = {"value": -math.log(_pub_rank(e) + RANK_K), "public_rank": _pub_rank(e), "private_rank": _pub_rank(e), "story": None, "conviction": 0.0}
         score = float(row["value"]) + _need_adjustment(e, needs, identity, overall)
         score -= character_risk_discount(e, identity)
-        score += rumour_shift(session, team_id, pid) + school_shift(session, team_id, pid)
+        score += rumour_shift(session, team_id, pid) + school_shift(session, team_id, pid) + story_shift(session, team_id, pid)
         # The public list is one input already baked into the club's own value.
         # A name the public has later is not vetoed when this staff's board
         # has him at the pick. Both lists have to agree he is a reach.

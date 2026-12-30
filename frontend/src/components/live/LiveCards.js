@@ -349,7 +349,7 @@ export function PregameShow({ data, teams, colors, roster, userSide, rivalry, ni
     const p = x && get(x.player_id);
     return x && x.pts ? (
       <div className="lg-pre__star">
-        <PlayerHeadshot player={{ ...p, player_id: x.player_id }} size="md" showFlag={false} teamColors={{ primary: colors[s]?.primary, secondary: colors[s]?.secondary }} />
+        <PlayerHeadshot model player={{ ...p, player_id: x.player_id }} size="md" showFlag={false} teamColors={{ primary: colors[s]?.primary, secondary: colors[s]?.secondary }} />
         <span>
           <small>Leading scorer</small>
           <b>{p.name}</b>
@@ -387,7 +387,7 @@ export function PregameShow({ data, teams, colors, roster, userSide, rivalry, ni
                 <React.Fragment key={s}>
                   {i ? <span className="lg-pre__at">vs</span> : null}
                   <div className="lg-pre__team" style={colors[s]?.card}>
-                    <PlayerHeadshot player={{ ...p, player_id: g.player_id }} size="lg" showFlag={false} teamColors={{ primary: colors[s]?.primary, secondary: colors[s]?.secondary }} />
+                    <PlayerHeadshot model player={{ ...p, player_id: g.player_id }} size="lg" showFlag={false} teamColors={{ primary: colors[s]?.primary, secondary: colors[s]?.secondary }} />
                     <b>{p.name || "Goalie"}</b>
                     {g.gp ? (
                       <strong>
@@ -501,7 +501,7 @@ export function Stars({ stars, teams, colors }) {
       {stars.slice(0, 3).map((s, i) => (
         <li key={s.id}>
           <small>{STAR[i]}</small>
-          <PlayerHeadshot player={s.face} size="md" showFlag={false} teamColors={{ primary: colors[s.side]?.primary, secondary: colors[s.side]?.secondary }} />
+          <PlayerHeadshot model player={s.face} size="md" showFlag={false} teamColors={{ primary: colors[s.side]?.primary, secondary: colors[s.side]?.secondary }} />
           <b>{s.name}</b>
           <span>
             {teams?.[s.side]?.abbr} · {s.line}

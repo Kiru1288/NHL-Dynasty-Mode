@@ -2,6 +2,8 @@ import { setLegacyFocus } from "../components/legacy/legacyApi";
 import React, { startTransition, useCallback, useEffect, useMemo, useState } from "react";
 import { useGameUI } from "../game/GameUIContext";
 import { HUB_MENU, SCREENS } from "../game/constants";
+import PauseMenu from "../components/menu/PauseMenu";
+import ChallengeRun from "../components/setup/ChallengeRun";
 import { GameFooter } from "../components/game/GameFooter";
 import { resolveFranchiseTeamLogo } from "../utils/teamLogos";
 import { clubPresentation, customArenaForTeam } from "../utils/clubPresentation";
@@ -800,6 +802,8 @@ export function HubScreen({ active = true }) {
       </div>
 
       <GameFooter />
+      <PauseMenu active={active} />
+      {active ? <ChallengeRun /> : null}
     </div>
   );
 }

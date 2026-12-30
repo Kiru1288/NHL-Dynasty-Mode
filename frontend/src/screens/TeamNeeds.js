@@ -1,4 +1,6 @@
 import React, { useMemo, useState } from "react";
+import DeskButton from "../components/desks/Desks";
+import OfficeButton from "../components/desks/OfficeButton";
 import { useGameUI } from "../game/GameUIContext";
 import { SCREENS } from "../game/constants";
 import { resolveFranchiseTeamLogo } from "../utils/teamLogos";
@@ -179,6 +181,8 @@ function TeamNeeds(props = {}) {
           </section>
 
           <section className="teamneeds-actions">
+            <DeskButton name="shop" />
+            <OfficeButton tabs={["number", "machine"]}>Moneyball</OfficeButton>
             <button type="button" onClick={() => handleNavigate(SCREENS.ROSTER)}>
               View Roster
             </button>

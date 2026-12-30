@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { setLegacyFocus } from "../legacy/legacyApi";
 import RetirementTalk, { isRetirementDecision } from "../../events/retirements/RetirementTalk";
 import { useGameUI } from "../../game/GameUIContext";
@@ -11,7 +11,7 @@ import { SCREENS } from "../../game/constants";
 import { isFranchiseCinematicPopup } from "../../events/franchiseEventKinds";
 import { getTeamLogoSrc, resolveFranchiseTeamLogo, toLogoUrl } from "../../utils/teamLogos";
 import { claimWaiverPlayer, declineInboundTradeOffer } from "../../services/franchiseService";
-import { FinderOfferCard } from "../../screens/TradeHub";
+import CallCard from "./CallCard";
 import PlayerHeadshot from "../PlayerHeadshot";
 
 function resolveAlertTheme(pop) {
@@ -116,6 +116,10 @@ function formatCapHit(m) {
   const n = Number(m);
   return `$${n.toFixed(n >= 10 ? 1 : 2)}M`;
 }
+
+/** The raw number runs from -20 to 2,500 and says nothing on its own. A word does. */
+const TRADE_WORDS = { Franchise: "Huge", Elite: "Very high", "Top Asset": "High", Useful: "Fair", Depth: "Low", Replacement: "Almost none", "Negative Value": "Below zero" };
+const tradeWord = (tier) => TRADE_WORDS[tier] || tier;
 
 function formatStat(v, digits = 0) {
   if (v == null || v === "") return "—";
@@ -478,9 +482,9 @@ function AlertIdentity({ pop }) {
             <small>POT</small>
           </div>
         ) : null}
-        {tv != null ? (
-          <div className="pa-num is-tv" title={c.value_tier ? `Trade value tier: ${c.value_tier}` : "Trade value"}>
-            <b>{formatStat(tv)}</b>
+        {tv != null && c.value_tier ? (
+          <div className="pa-num is-tv is-word">
+            <b>{tradeWord(c.value_tier)}</b>
             <small>Trade value</small>
           </div>
         ) : null}
@@ -554,8 +558,7 @@ function PlayerCardSections({ card }) {
   const money = [
     card.cap_hit_m != null ? ["Cap hit", `$${Number(card.cap_hit_m).toFixed(2)}M`] : null,
     card.years_left != null ? ["Term left", `${card.years_left} ${card.years_left === 1 ? "year" : "years"}`] : null,
-    card.trade_value != null ? ["Trade value", formatStat(card.trade_value)] : null,
-    card.value_tier ? ["Value tier", card.value_tier] : null,
+    card.value_tier ? ["Trade value", tradeWord(card.value_tier)] : null,
   ].filter(Boolean);
   const skills = Array.isArray(card.skills) ? card.skills : [];
   const wv = card.waiver || null;
@@ -742,7 +745,7 @@ function MediaAlertShell({ pop, children, onDismiss, onAction, actions = [], que
         </h3>
       </div>
 
-      {pop.trade_offer ? null : <AlertIdentity pop={pop} />}
+      {pop.trade_offer || pop.weekly_report ? null : <AlertIdentity pop={pop} />}
 
       <div className="media-alert__body-scroll">
         {cardOpen ? card : null}
@@ -891,49 +894,13 @@ function ObituaryBody({ pop, onDismiss }) {
   );
 }
 
-/* Inbound trade call: the full offer card (both sides, age, contract, season line,
-   WAR, value bars, balance and cap change), not a one-line summary. */
-/** Scales its content down until it fits the viewport, so the trade call never scrolls. */
-function FitToScreen({ children }) {
-  const outer = useRef(null);
-  const inner = useRef(null);
-  const [fit, setFit] = useState({ scale: 1, h: null });
-  useLayoutEffect(() => {
-    const o = outer.current;
-    const i = inner.current;
-    if (!o || !i) return undefined;
-    const measure = () => {
-      const natural = i.offsetHeight; // transforms don't change layout, so this is the unscaled height
-      const top = o.getBoundingClientRect().top;
-      const avail = window.innerHeight - Math.max(0, top) - 24;
-      const scale = Math.max(0.5, Math.min(1, avail / Math.max(1, natural)));
-      setFit((f) => (Math.abs(f.scale - scale) < 0.005 && f.h === Math.ceil(natural * scale) ? f : { scale, h: Math.ceil(natural * scale) }));
-    };
-    measure();
-    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : null;
-    ro?.observe(i);
-    window.addEventListener("resize", measure);
-    return () => {
-      ro?.disconnect();
-      window.removeEventListener("resize", measure);
-    };
-  }, []);
-  return (
-    <div ref={outer} className="kd-fit" style={{ height: fit.h != null ? `${fit.h}px` : undefined, overflow: "hidden" }}>
-      <div ref={inner} style={{ transform: `scale(${fit.scale})`, transformOrigin: "top left", width: `${100 / fit.scale}%` }}>
-        {children}
-      </div>
-    </div>
-  );
-}
-
+/* Inbound trade call: see CallCard.js. */
 function TradeCallBody({ pop, onDismiss, queueCount = 0 }) {
   const { franchiseState, setScreen, setPendingTradeSeed, openScreenAfterSim, cancelSimResume } = useGameUI();
   const offer = pop.trade_offer || {};
   const [busy, setBusy] = useState(false);
   const today = Number(franchiseState?.calendar_cursor ?? franchiseState?.calendar_idx);
   const daysLeft = Number.isFinite(today) && offer.expires_day != null ? Math.max(0, Number(offer.expires_day) - today) : null;
-  const team = { id: offer.partner_team_id, name: offer.partner_name, abbr: pop.team_abbr };
   const load = () => {
     setPendingTradeSeed?.({ partnerId: String(offer.partner_team_id || ""), inboundOffer: offer });
     // Opening the desk ends a paused bulk sim. Cancel the resume BEFORE closing the alert:
@@ -941,7 +908,7 @@ function TradeCallBody({ pop, onDismiss, queueCount = 0 }) {
     cancelSimResume?.();
     onDismiss();
     // Mid-sim: finish today's games first, then open the desk with the offer loaded.
-    if (openScreenAfterSim) openScreenAfterSim(SCREENS.TRADE, `Stopping after today's games to open the ${team.name || "trade"} call…`);
+    if (openScreenAfterSim) openScreenAfterSim(SCREENS.TRADE, `Stopping after today's games to open the ${offer.partner_name || "trade"} call…`);
     else setScreen?.(SCREENS.TRADE);
   };
   const decline = () => {
@@ -961,21 +928,19 @@ function TradeCallBody({ pop, onDismiss, queueCount = 0 }) {
     onDismiss();
   };
   return (
-    <MediaAlertShell pop={pop} onDismiss={onDismiss} onAction={() => {}} actions={[]} queueCount={queueCount}>
-      <div className="kd-root kd-popup-offer">
-        <FitToScreen>
-          <FinderOfferCard
-            offer={offer}
-            team={team}
-            onLoad={load}
-            onDecline={decline}
-            callInfo={{ daysLeft }}
-          />
-        </FitToScreen>
-      </div>
+    <MediaAlertShell
+      pop={pop}
+      onDismiss={onDismiss}
+      onAction={(act) => ({ load, no: decline }[act.id] || onDismiss)()}
+      actions={[{ id: "load", label: "Take it to the Trade Desk", primary: true }, { id: "no", label: "Say no" }, { id: "later", label: "Decide later" }]}
+      queueCount={queueCount}
+    >
+      <CallCard offer={offer} daysLeft={daysLeft} />
     </MediaAlertShell>
   );
 }
+
+const shortDay = (iso) => (/^\d{4}-\d{2}-\d{2}/.test(String(iso || "")) ? new Date(`${String(iso).slice(0, 10)}T12:00:00`).toLocaleDateString("en-US", { month: "short", day: "numeric" }) : "");
 
 /** Weekly report: your week, the room, next week, and the league. */
 function WeeklyReportBody({ pop, onDismiss, onAction, queueCount = 0 }) {
@@ -990,19 +955,19 @@ function WeeklyReportBody({ pop, onDismiss, onAction, queueCount = 0 }) {
     <MediaAlertShell pop={pop} onDismiss={onDismiss} onAction={onAction} actions={pop.actions || []} queueCount={queueCount}>
       <div className="wkr">
         <div className="wkr-tiles">
-          <div className="wkr-tile is-yellow"><small>Week</small><b>{you.record || "No games"}</b></div>
+          <div className="wkr-tile is-yellow"><small>Your week</small><b>{you.record || "No games"}</b></div>
           <div className="wkr-tile"><small>Goals</small><b>{you.gf ?? 0}–{you.ga ?? 0}</b></div>
           {st ? <div className="wkr-tile is-sky"><small>{st.conference || "Conference"}</small><b>{ord(st.rank)}</b></div> : null}
-          {st ? <div className="wkr-tile"><small>Points</small><b>{st.pts}</b><em>{st.pace}-pt pace</em></div> : null}
+          {st ? <div className="wkr-tile"><small>Points</small><b>{st.pts}</b><em>Heading for {st.pace}</em></div> : null}
           {st && st.cut_gap != null ? (
             <div className={`wkr-tile ${st.cut_gap >= 0 ? "is-lime" : "is-coral"}`}>
-              <small>vs 8th</small><b>{st.cut_gap >= 0 ? `+${st.cut_gap}` : st.cut_gap}</b>
+              <small>Playoff line</small><b>{Math.abs(st.cut_gap)}</b><em>{st.cut_gap === 0 ? "level with 8th" : `${Math.abs(st.cut_gap) === 1 ? "point" : "points"} ${st.cut_gap > 0 ? "above" : "below"}`}</em>
             </div>
           ) : null}
           {room.avg != null ? (
             <div className={`wkr-tile ${room.avg >= 60 ? "is-lime" : room.avg < 48 ? "is-coral" : ""}`}>
               <small>Room mood</small><b>{room.avg}</b>
-              {room.change != null && room.change !== 0 ? <em>{room.change > 0 ? `▲ ${room.change}` : `▼ ${Math.abs(room.change)}`}</em> : null}
+              {room.change != null && room.change !== 0 ? <em>{room.change > 0 ? `Up ${room.change}` : `Down ${Math.abs(room.change)}`}</em> : null}
             </div>
           ) : null}
         </div>
@@ -1014,7 +979,7 @@ function WeeklyReportBody({ pop, onDismiss, onAction, queueCount = 0 }) {
               <ul className="wkr-games">
                 {arr(you.games).map((g, i) => (
                   <li key={i} className={`is-${String(g.result || "").startsWith("W") ? "w" : String(g.result || "").startsWith("OTL") ? "otl" : "l"}`}>
-                    <span>{g.iso ? g.iso.slice(5) : ""}</span>
+                    <span>{shortDay(g.iso)}</span>
                     <b>{g.home ? "vs" : "@"} {g.opp}</b>
                     <i>{g.score}</i>
                     <em>{g.result}</em>
@@ -1060,7 +1025,7 @@ function WeeklyReportBody({ pop, onDismiss, onAction, queueCount = 0 }) {
               <h4>Next 7 days</h4>
               <ul className="wkr-games is-next">
                 {arr(r.next_week).map((g, i) => (
-                  <li key={i}><span>{g.iso ? g.iso.slice(5) : ""}</span><b>{g.home ? "vs" : "@"} {g.opp}</b></li>
+                  <li key={i}><span>{shortDay(g.iso)}</span><b>{g.home ? "vs" : "@"} {g.opp}</b></li>
                 ))}
               </ul>
             </section>
@@ -1163,7 +1128,7 @@ function StorylineBody({ pop, onDismiss, onDismissAllTrades, onAction, queuedTra
     stats.push({
       label: "Trade value",
       value: `${demand.value_before ?? "—"} → ${demand.value_after ?? "—"}`,
-      sub: demand.value_delta != null ? `Δ ${demand.value_delta}` : "",
+      sub: Number(demand.value_delta) ? `${Number(demand.value_delta) > 0 ? "Up" : "Down"} ${Math.abs(Number(demand.value_delta))}` : "",
     });
     if (demand.remaining_seconds != null) {
       const sec = Math.max(0, Math.floor(Number(demand.remaining_seconds) || 0));
@@ -1647,7 +1612,7 @@ function PermissionDecisionCard({ decision, onResolve }) {
             ))}
           </dl>
         ) : null}
-        <p className="pdc__body">{decision?.message || decision?.description || decision?.summary || "Choose before the day can advance."}</p>
+        <p className="pdc__body">{decision?.message || decision?.description || decision?.summary || "Choose one to go on."}</p>
         <div className={`pdc__options${options.length > 3 ? " is-grid" : ""}`}>
           {options.map((opt, i) => (
             <button
@@ -1671,7 +1636,7 @@ function PermissionDecisionCard({ decision, onResolve }) {
           ))}
         </div>
         {problem ? <p className="pdc__problem" role="alert">{problem}</p> : null}
-        <footer className="pdc__foot">The sim waits until you choose.</footer>
+        <footer className="pdc__foot">The day goes on once you choose.</footer>
       </section>
     </div>
   );
@@ -1988,6 +1953,7 @@ export function ShowcasePopupLayer() {
       }
       setScreen?.(SCREENS.LEGACY_HALL);
     }
+    else if (act.id === "open_war") setScreen?.(SCREENS.SCOUTING);
     else if (act.id === "open_building") {
       try {
         sessionStorage.setItem("gmo-tab", "building");
@@ -2020,6 +1986,10 @@ export function ShowcasePopupLayer() {
         /* storage off */
       }
       setScreen?.(SCREENS.GM_OFFICE);
+    }
+    else if (act.id === "open_challenge") {
+      setScreen?.(SCREENS.HUB);
+      window.setTimeout(() => window.dispatchEvent(new Event("nhl-open-challenge")), 500); // the hub draws first
     }
     else if (act.id === "open_job") {
       try {

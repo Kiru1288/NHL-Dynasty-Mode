@@ -13,6 +13,7 @@ import {
   HUB_WARMUP_LABELS,
 } from "../game/GameUIContext";
 import {
+  SCREENS,
   buildDefaultFranchiseTeamList,
   teamNameToNhlAbbr,
 } from "../game/constants";
@@ -327,6 +328,7 @@ function AppointmentDeedSheet({
   setNewClub,
   challenge,
   setChallenge,
+  onChallenge,
   onAccept,
   loading,
   error,
@@ -392,7 +394,7 @@ function AppointmentDeedSheet({
                 type="button"
                 className={playerUniverse !== "real_nhl" ? "setup-token is-on" : "setup-token"}
                 aria-pressed={playerUniverse !== "real_nhl"}
-                onClick={() => setPlayerUniverse("generated")}
+                onClick={() => { setPlayerUniverse("generated"); if (challenge?.community) setChallenge(null); }}
               >
                 <span className="setup-token-orb" aria-hidden="true" />
                 <strong>Generated</strong>
@@ -448,7 +450,7 @@ function AppointmentDeedSheet({
               </button>
             </div>
           </fieldset>
-          <ChallengePicker value={challenge} onPick={(c) => { setChallenge(c); if (c) { setFantasyDraft(false); setNewClub(null); } }} />
+          <ChallengePicker value={challenge} onPick={onChallenge} />
           {building ? <NewClubPicker value={newClub} onClose={closeBuilder} onPick={(c) => { setNewClub(c); setFantasyDraft(false); setChallenge(null); setBuilding(false); }} /> : null}
         </div>
 
@@ -575,6 +577,7 @@ function SetupLoadingScreen({
 
 export function SetupScreen() {
   const {
+    setScreen,
     teams,
     setupTeamIndex,
     setSetupTeamIndex,
@@ -649,11 +652,26 @@ export function SetupScreen() {
       if (!team) return;
       setPickedTeamCode(team.code || "");
       setNewClub(null);
+      setChallenge((c) => (c?.community && c.club !== team.code ? null : c)); // it belongs to its own club
       setSetupTeamIndex(team.index);
       setStatusText(`${team.name} selected.`);
     },
-    [orderedTeams, setSetupTeamIndex, setNewClub]
+    [orderedTeams, setSetupTeamIndex, setNewClub, setChallenge]
   );
+
+  const pickChallenge = useCallback((c) => {
+    setChallenge(c);
+    if (!c) return;
+    setFantasyDraft(false);
+    setNewClub(null);
+    if (!c.community) return;
+    setPlayerUniverse("real_nhl"); // the maker built it from the real rosters
+    const team = orderedTeams.find((t) => t.code === c.club);
+    if (team) {
+      setPickedTeamCode(team.code);
+      setSetupTeamIndex(team.index);
+    }
+  }, [orderedTeams, setChallenge, setFantasyDraft, setNewClub, setPlayerUniverse, setSetupTeamIndex]);
 
   const startFranchise = useCallback(async () => {
     setAppStage(APP_STAGE.STARTING);
@@ -679,6 +697,7 @@ export function SetupScreen() {
     >
       {appStage === APP_STAGE.CONFIGURE ? (
         <main className="setup-config-layout setup-config-layout--desk">
+          <button type="button" className="setup-tomenu" onClick={() => setScreen(SCREENS.MENU)}>Main menu</button>
           <DeskProps />
           <div className="setup-config-grid">
             <AppointmentDeedSheet
@@ -695,6 +714,7 @@ export function SetupScreen() {
               setNewClub={setNewClub}
               challenge={challenge}
               setChallenge={setChallenge}
+              onChallenge={pickChallenge}
               onAccept={startFranchise}
               loading={loading}
               error={error}

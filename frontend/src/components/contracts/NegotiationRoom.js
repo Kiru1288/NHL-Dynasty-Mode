@@ -93,6 +93,57 @@ export const clauseLabel = (code) => CLAUSES.find(([k]) => k === String(code || 
 const yearsText = (n) => (Number(n) ? `${n} ${Number(n) === 1 ? "year" : "years"}` : "");
 export const termText = (n, clause) => [yearsText(n), clause && clause !== "None" ? clauseLabel(clause).toLowerCase() : ""].filter(Boolean).join(", ");
 
+/** His price at one contract length, from the server's list (null when lengths aren't priced). */
+export function priceAtTerm(evaluation, years) {
+  const row = (evaluation?.term_prices || []).find((t) => Number(t.years) === Number(years));
+  return row ? Number(row.aav_m) : null;
+}
+
+/** The offer to show after a change of length: at his price it follows his price, else it keeps the same share of it. */
+export function offerAfterTermChange(evaluation, aav, fromYears, toYears) {
+  const was = priceAtTerm(evaluation, fromYears);
+  const now = priceAtTerm(evaluation, toYears);
+  if (!was || !now) return null;
+  return Math.abs(aav - was) < 0.02 ? now : (aav / was) * now;
+}
+
+const LEAN_TEXT = {
+  long: "He wants a long deal. Fewer years cost you more a year.",
+  short: "He wants a short deal. More years cost you more a year.",
+  flat: "Same price at any length.",
+};
+
+/** Contract length, with his price on every button. */
+export function TermPicker({ options, years, wantYears, evaluation, disabled, onPick, show = money }) {
+  const lean = LEAN_TEXT[evaluation?.term_lean];
+  const priced = (evaluation?.term_prices || []).length > 0;
+  const refused = (evaluation?.term_prices || []).find((t) => Number(t.years) === Number(years))?.ok === false;
+  return (
+    <div>
+      <div className={`nd-seg${priced ? " nd-seg--priced" : ""}`} role="group" aria-label="Contract years">
+        {options.map((y) => {
+          const price = priceAtTerm(evaluation, y);
+          return (
+            <button
+              key={y}
+              type="button"
+              className={`${years === y ? "is-active" : ""}${Number(wantYears) === y ? " is-want" : ""}`}
+              aria-pressed={years === y}
+              aria-label={`${yearsText(y)}${price ? `, his price ${show(price)}` : ""}${Number(wantYears) === y ? ", the length he wants" : ""}`}
+              disabled={disabled}
+              onClick={() => onPick(y)}
+            >
+              <b>{y}</b>
+              {price ? <small>{show(price)}</small> : null}
+            </button>
+          );
+        })}
+      </div>
+      {priced && lean ? <p className="nd3-note">{refused ? "He won't sign for that long at his age." : lean}</p> : null}
+    </div>
+  );
+}
+
 /** What to change so he signs, in plain words. */
 export function dealAdvice({ accept, waits = false, interest, cut, offer = {}, want = {}, rival = null, reason = "", show = money }) {
   const gap = Number(offer.aav) - Number(want.aav);
@@ -100,7 +151,8 @@ export function dealAdvice({ accept, waits = false, interest, cut, offer = {}, w
   if (accept) return { tone: "yes", title: "He'd sign this", help: gap > 0.05 ? `You're paying ${show(gap)} more than he asks.` : "Make the offer to lock it in." };
   const fixes = [];
   if (gap < -0.004) fixes.push(`${show(-gap)} more a year`);
-  if (Number(want.years) && Number(offer.years) !== Number(want.years)) fixes.push(yearsText(want.years));
+  // Priced lengths: the years are already in the money, so only the money is short.
+  if (!want.priced && Number(want.years) && Number(offer.years) !== Number(want.years)) fixes.push(yearsText(want.years));
   if (want.clause && want.clause !== "None" && want.clause !== offer.clause && offer.clause !== "NMC") fixes.push(`a ${clauseLabel(want.clause).toLowerCase()} clause`);
   if (rival && Number(rival.aav_m) > Number(offer.aav)) fixes.push(`an offer that beats ${rival.team_abbrev || rival.team_name} (${show(rival.aav_m)})`);
   const list = fixes.length > 1 ? `${fixes.slice(0, -1).join(", ")} and ${fixes[fixes.length - 1]}` : fixes[0];

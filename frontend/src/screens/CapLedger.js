@@ -1,3 +1,5 @@
+import DeskButton from "../components/desks/Desks";
+import OfficeButton from "../components/desks/OfficeButton";
 import { gameConfirm } from "../components/common/gameConfirm";
 import { Honors } from "../components/legacy/LivingHall";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
@@ -1542,6 +1544,8 @@ export default function CapLedger() {
             </button>
           ))}
         </nav>
+        <DeskButton name="planner">Four-year plan</DeskButton>
+        <OfficeButton tabs={["org", "sale", "agents"]}>Budget</OfficeButton>
       </header>
 
       <main className="ctr-page">

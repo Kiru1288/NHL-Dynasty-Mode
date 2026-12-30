@@ -48,7 +48,7 @@ function CoachingNudge({ popups }) {
   if (!rows.length && film) {
     const done = () => onDismissShowcasePopups?.([film.id]);
     return (
-      <aside className="coach-nudge" role="status">
+      <aside className="coach-nudge is-film" role="status">
         <small>Film room</small>
         <p><b>{film.headline}.</b> {film.body}</p>
         <div>

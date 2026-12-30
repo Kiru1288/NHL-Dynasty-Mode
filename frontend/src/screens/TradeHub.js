@@ -1,3 +1,5 @@
+import CallCard from "../components/game/CallCard";
+import DeskButton from "../components/desks/Desks";
 import LiveDraftBar from "../components/tradehub/LiveDraftBar";
 import DealOdds from "../components/tradehub/DealOdds";
 import LegacyLink from "../components/legacy/LegacyLink";
@@ -32,6 +34,7 @@ import TradeClauseMeeting, { protectionOf, useTradeMeetings } from "./TradeClaus
 import ClauseWaiverDesk from "./ClauseWaiverDesk";
 import PlayerHeadshot from "../components/PlayerHeadshot";
 import { EventMediaBar } from "../components/franchise/social/PlayerSocial";
+import { bigMoment } from "../components/figure/moments";
 import BackRoom from "../components/game/BackRoom";
 import { TeamIdentityTag } from "../components/teamIdentity/TeamIdentity";
 import PS1PlayerPortrait from "../components/portraits/PS1PlayerPortrait";
@@ -7952,26 +7955,22 @@ function DdwCall({ call, busy, coffee, onAct, fresh }) {
           <strong>{call.team?.gm}</strong>
           <em>{call.team?.abbr} · {call.label}</em>
         </span>
-        <span className="ddw-call__timer" title="The offer expires at this time">⏱ {call.expires_label}</span>
+        <span className="ddw-call__timer" title="The offer expires at this time">Until {call.expires_label}</span>
       </header>
       <p className="ddw-call__quote">“{call.quote}”</p>
-      <div className="ddw-call__deal">
-        <div className="is-give"><em>You give</em><DdwAssets list={o.user_gives} empty="Nothing" /></div>
-        <b className="ddw-call__swap" aria-hidden="true">⇄</b>
-        <div className="is-get"><em>You get</em><DdwAssets list={o.user_gets} empty="Cap space" /></div>
-      </div>
+      <CallCard offer={o} />
       {lev ? (
         <div className="ddw-bluff" title="Your read on whether this GM is bluffing. It can be wrong.">
-          <em>Bluff-o-meter</em>
-          <i><s style={{ width: `${Math.max(0, Math.min(100, Number(call.bluff_meter) || 0))}%` }} /></i>
-          <b>{call.verified ? "LEGIT" : `${call.bluff_meter}%`}</b>
+          <em>Is he bluffing?</em>
+          <i><s style={{ "--w": `${Math.max(0, Math.min(100, Number(call.bluff_meter) || 0))}%` }} /></i>
+          <b>{call.verified ? "No, it is real" : `${call.bluff_meter}% likely`}</b>
         </div>
       ) : null}
       {call.reply ? <p className="ddw-call__reply">{call.reply}</p> : null}
       <div className="ddw-call__acts">
         <button type="button" className="ddw-btn is-go" disabled={busy} onClick={() => onAct("accept", { callId: call.id })}>Accept</button>
         {lev && !call.verified ? (
-          <button type="button" className="ddw-btn is-bluff" disabled={busy || coffee <= 0} onClick={() => onAct("call_bluff", { callId: call.id })}>☕ Call his bluff</button>
+          <button type="button" className="ddw-btn is-bluff" disabled={busy || coffee <= 0} onClick={() => onAct("call_bluff", { callId: call.id })}>Call his bluff</button>
         ) : null}
         <button type="button" className="ddw-btn is-hang" disabled={busy} onClick={() => onAct("decline", { callId: call.id })}>Hang up</button>
       </div>
@@ -8032,7 +8031,7 @@ function DddTable({ title, rows, picks, picked, onToggle, maxValue, tone }) {
           return (
             <button type="button" key={`${r.type}-${r.id}`} className={`ddd-row${on ? " is-on" : ""}${r.injured ? " is-hurt" : ""}`} onClick={() => onToggle(r)} aria-pressed={on}>
               {r.type === "pick" ? <i className="ddw-pickchip">R{r.round}</i> : <i className="ddw-ovr">{r.ovr}</i>}
-              <span className="ddd-who"><b>{r.type === "pick" ? `${r.year} round ${r.round}` : r.name}{r.rental ? <i className="ddw-rental">RENTAL</i> : null}{r.injured ? <i className="ddd-hurt">INJ</i> : null}</b>
+              <span className="ddd-who"><b>{r.type === "pick" ? `${r.year} round ${r.round}` : r.name}{r.rental ? <i className="ddw-rental">Last year of deal</i> : null}{r.injured ? <i className="ddd-hurt">INJ</i> : null}</b>
                 <em>{r.type === "pick" ? dddLine(r) : `${r.pos}${r.tier ? ` · ${r.tier}` : ""}`}</em></span>
               {r.type === "pick" ? null : <span className="ddd-age">{r.age ?? "—"}</span>}
               {r.type === "pick" ? null : <span className="ddd-line">{dddLine(r)}</span>}
@@ -8245,28 +8244,28 @@ export function DeadlineDayScreen() {
       <header className="ddw-top">
         <button type="button" className="ddw-back" onClick={leave}>◀ Hub</button>
         <div className="ddw-logo" aria-label="Deadline Day">
-          <span>DEADLINE</span><b>DAY</b><i className={live ? "is-live" : ""}>{live ? "● LIVE" : "FINAL"}</i>
+          <span>DEADLINE</span><b>DAY</b><i className={live ? "is-live" : ""}>{live ? "Live" : "Over"}</i>
         </div>
         <div className="ddw-clock">
-          <em>{dd.frenzy ? "🔥 FINAL HOUR 🔥" : "Time to the buzzer"}</em>
+          <em>{dd.frenzy ? "Final hour" : "The time is"}</em>
           <strong>{dd.clock_label}</strong>
           <i className="ddw-clockbar"><s style={{ width: `${Math.round((Number(dd.progress) || 0) * 100)}%` }} /></i>
-          <small>{live ? `${Math.floor(minutes / 60)}h ${String(minutes % 60).padStart(2, "0")}m left · buzzer ${dd.close_label}` : `Closed at ${dd.close_label}`}</small>
+          <small>{live ? `${Math.floor(minutes / 60)}h ${String(minutes % 60).padStart(2, "0")}m left. Trades close at ${dd.close_label}` : `Closed at ${dd.close_label}`}</small>
         </div>
         <div className="ddw-stats">
           <span><em>Cap space</em><b>{team.cap_space_m != null ? `$${Number(team.cap_space_m).toFixed(2)}M` : "—"}</b></span>
           <span><em>Roster</em><b>{team.roster_n ?? "—"}/23</b></span>
-          <span><em>League deals</em><b>{dd.league_trades}</b></span>
-          <span><em>Your deals</em><b>{safeArray(dd.your_trades).length}</b></span>
+          <span><em>League trades</em><b>{dd.league_trades}</b></span>
+          <span><em>Your trades</em><b>{safeArray(dd.your_trades).length}</b></span>
         </div>
-        <div className="ddw-coffee" title="Coffee: each shop, leak, call or bluff-call costs a cup">
-          <em>Coffee</em>
-          <span>{Array.from({ length: Number(dd.coffee_max) || 6 }).map((_, i) => <i key={i} className={i < coffee ? "is-full" : ""}>☕</i>)}</span>
+        <div className="ddw-coffee" title="Offering a player around, leaking a name, calling a GM and calling a bluff each use one move">
+          <em>Moves left</em>
+          <span>{Array.from({ length: Number(dd.coffee_max) || 6 }).map((_, i) => <i key={i} className={i < coffee ? "is-full" : ""} />)}</span><b>{coffee}</b>
         </div>
         <div className="ddw-go">
-          <button type="button" className="ddw-btn is-go is-big" disabled={busy || !live} onClick={() => tick(1)}>{busy ? "Working the phones…" : "⏩ Next 30 min"}</button>
-          <button type="button" className={`ddw-btn is-desk${deskOpen ? " is-on" : ""}`} onClick={() => setDeskOpen((v) => !v)}>🛠 Build a trade</button>
-          <button type="button" className="ddw-btn is-red" disabled={busy || !live} onClick={() => tick(12)}>⏭ To the buzzer</button>
+          <button type="button" className="ddw-btn is-go is-big" disabled={busy || !live} onClick={() => tick(1)}>{busy ? "Working the phones…" : "Next 30 minutes"}</button>
+          <button type="button" className={`ddw-btn is-desk${deskOpen ? " is-on" : ""}`} onClick={() => setDeskOpen((v) => !v)}>Build a trade</button>
+          <button type="button" className="ddw-btn is-red" disabled={busy || !live} onClick={() => tick(12)}>Skip to 3:00 PM</button>
         </div>
       </header>
 
@@ -8280,8 +8279,8 @@ export function DeadlineDayScreen() {
       <main className="ddw-grid">
         <section className="ddw-col ddw-phones">
           <header className="ddw-col__head">
-            <h2><span className={`ddw-ring${calls.length ? " is-ringing" : ""}`}>☎</span> Phone lines</h2>
-            <span className="ddw-chip">{calls.length} on hold</span>
+            <h2>Offers for you</h2>
+            <span className="ddw-chip">{calls.length} waiting</span>
             {pages > 1 ? (
               <span className="ddw-pager">
                 <button type="button" onClick={() => setPage(Math.max(0, pg - 1))} disabled={pg === 0}>◀</button>
@@ -8294,7 +8293,7 @@ export function DeadlineDayScreen() {
             {shownCalls.length ? shownCalls.map((c) => (
               <DdwCall key={c.id} call={c} busy={busy || !live} coffee={coffee} onAct={act} fresh={freshIds.includes(c.id)} />
             )) : (
-              <div className="ddw-quiet"><b>📵</b><strong>The phone's quiet.</strong><span>Shop a player, call about a target, or leak something to the panel.</span></div>
+              <div className="ddw-quiet"><strong>Nobody is calling.</strong><span>Offer one of your players around, or call about a player you want.</span></div>
             )}
           </div>
           {safeArray(dd.recent_calls).length ? (
@@ -8309,7 +8308,7 @@ export function DeadlineDayScreen() {
 
         <section className="ddw-col ddw-panel">
           <header className="ddw-col__head">
-            <h2>📺 The Panel</h2>
+            <h2>Trades and rumours</h2>
             <span className="ddw-insiders">
               {safeArray(dd.insiders).map((i) => (
                 <i key={i.key} title={`${i.name} · ${i.role}`} style={{ "--ih": i.hue }}>{i.tag}</i>
@@ -8345,7 +8344,7 @@ export function DeadlineDayScreen() {
 
         <section className="ddw-col ddw-room">
           <header className="ddw-col__head">
-            <h2>🧠 War room</h2>
+            <h2>Your moves</h2>
             <span className={`ddw-chip is-${team.direction || "middle"}`}>{dirLabel}</span>
           </header>
           <div className="ddw-needs">
@@ -8353,27 +8352,27 @@ export function DeadlineDayScreen() {
             {safeArray(team.needs).map((n) => <span key={n}>{n}</span>)}
           </div>
           <div className="ddw-sub">
-            <h3>On the block <small>heat = how hot the phones are</small></h3>
+            <h3>Players you could trade <small>Longer bar: more clubs want him</small></h3>
             <ul className="ddw-block">
               {safeArray(dd.block).slice(0, 5).map((p) => (
                 <li key={p.id}>
                   <i className="ddw-ovr">{p.ovr}</i>
                   <span className="ddw-block__who"><b>{p.name}</b><em>{p.pos}{p.age ? ` · ${p.age}y` : ""} · {p.years != null ? `${p.years} yr${p.years === 1 ? "" : "s"}` : "—"} · ${Number(p.cap_m || 0).toFixed(1)}M</em></span>
-                  <span className="ddw-heat" title={`Heat ${p.heat}`}><s style={{ width: `${Math.max(4, p.heat)}%` }} /></span>
-                  <button type="button" className="ddw-btn is-mini" disabled={busy || !live || coffee <= 0} onClick={() => act("shop", { playerId: p.id })} title="Shop him around the league (1 coffee)">Shop</button>
-                  <button type="button" className="ddw-btn is-mini is-leak" disabled={busy || !live || coffee <= 0} onClick={() => act("leak", { playerId: p.id })} title="Leak to an insider: the phones heat up next half-hour (1 coffee)">Leak</button>
+                  <span className="ddw-heat" title={`Interest: ${p.heat} of 100`}><s style={{ width: `${Math.max(4, p.heat)}%` }} /></span>
+                  <button type="button" className="ddw-btn is-mini" disabled={busy || !live || coffee <= 0} onClick={() => act("shop", { playerId: p.id })} title="Ask every club for an offer. Uses one move.">Offer</button>
+                  <button type="button" className="ddw-btn is-mini is-leak" disabled={busy || !live || coffee <= 0} onClick={() => act("leak", { playerId: p.id })} title="Let a reporter know he is available. More clubs call in the next half hour. Uses one move.">Leak</button>
                 </li>
               ))}
             </ul>
           </div>
           <div className="ddw-sub">
-            <h3>Shopping list <small>sellers' best, rentals first</small></h3>
+            <h3>Players you could get <small>Contract ends this summer first</small></h3>
             <ul className="ddw-block is-targets">
               {safeArray(dd.targets).slice(0, 5).map((p) => (
                 <li key={p.id}>
                   <span className="ddw-tlogo"><TradeLogo team={p.team} size={28} /></span>
-                  <span className="ddw-block__who"><b>{p.name}{p.rental ? <i className="ddw-rental">RENTAL</i> : null}</b><em>{p.team?.abbr} · {p.pos} · {p.ovr} OVR{p.age ? ` · ${p.age}y` : ""} · ${Number(p.cap_m || 0).toFixed(1)}M</em></span>
-                  <button type="button" className="ddw-btn is-mini is-call" disabled={busy || !live || coffee <= 0} onClick={() => act("call_target", { playerId: p.id, teamId: p.team?.id })} title="Call their GM (1 coffee)">☎ Call</button>
+                  <span className="ddw-block__who"><b>{p.name}{p.rental ? <i className="ddw-rental">Last year of deal</i> : null}</b><em>{p.team?.abbr} · {p.pos} · {p.ovr} OVR{p.age ? ` · ${p.age}y` : ""} · ${Number(p.cap_m || 0).toFixed(1)}M</em></span>
+                  <button type="button" className="ddw-btn is-mini is-call" disabled={busy || !live || coffee <= 0} onClick={() => act("call_target", { playerId: p.id, teamId: p.team?.id })} title="Ask their GM what he wants. Uses one move.">Call</button>
                 </li>
               ))}
               {!safeArray(dd.targets).length ? <li className="ddw-none">No sellers are taking calls.</li> : null}
@@ -8383,7 +8382,7 @@ export function DeadlineDayScreen() {
       </main>
 
       <footer className="ddw-ticker">
-        <b>DEADLINE TICKER</b>
+        <b>League trades</b>
         <div className="ddw-ticker__win">
           <div className="ddw-ticker__track">
             {[...tickerItems, ...tickerItems].map((f, i) => <span key={`${f.n}-${i}`} className={`is-${f.kind}`}>{f.time} · {f.text}</span>)}
@@ -8394,28 +8393,28 @@ export function DeadlineDayScreen() {
       {toast ? <div className={`ddw-toast is-${toast.tone}`} role="status">{toast.text}</div> : null}
 
       {live && dd.clock === 540 && !safeArray(dd.your_trades).length && feed.length <= 3 ? (
-        <button type="button" className="ddw-skip" disabled={busy} onClick={skip} title="Your staff takes the calls. CPU clubs still trade.">Let my staff handle it</button>
+        <button type="button" className="ddw-skip" disabled={busy} onClick={skip} title="Your staff takes the calls. Other clubs still trade.">Let my staff do it</button>
       ) : null}
 
       {!live ? (
         <div className="ddw-final" role="dialog" aria-label="Deadline Day report">
           <div className="ddw-final__card">
-            <span className="ddw-final__kicker">{dd.status === "skipped" ? "Your staff handled it" : "Deadline Day report card"}</span>
-            <h2>{dd.summary?.headline || "THAT'S THE BUZZER!"}</h2>
+            <span className="ddw-final__kicker">{dd.status === "skipped" ? "Your staff did it" : "How your day went"}</span>
+            <h2>{dd.summary?.headline || "Trades are closed"}</h2>
             {dd.summary ? <div className={`ddw-grade is-${String(dd.summary.grade || "C").charAt(0)}`}>{dd.summary.grade}</div> : null}
             <p>{dd.summary?.verdict || `${dd.league_trades} trades around the league. Your staff kept the phones quiet.`}</p>
             <div className="ddw-final__stats">
-              <span><b>{safeArray(dd.your_trades).length}</b><em>Your deals</em></span>
-              <span><b>{dd.league_trades}</b><em>League deals</em></span>
-              <span><b>{dd.poker || 0}</b><em>Bluffs busted</em></span>
-              <span><b>{coffee}</b><em>Coffee left</em></span>
+              <span><b>{safeArray(dd.your_trades).length}</b><em>Your trades</em></span>
+              <span><b>{dd.league_trades}</b><em>League trades</em></span>
+              <span><b>{dd.poker || 0}</b><em>Bluffs you caught</em></span>
+              <span><b>{coffee}</b><em>Moves left</em></span>
             </div>
             {safeArray(dd.your_trades).length ? (
               <ul className="ddw-final__deals">
                 {safeArray(dd.your_trades).map((t, i) => <li key={i}><time>{t.time}</time><span>From {t.team?.abbr}: <b>{t.gets || "futures"}</b> for {t.gives || "cap space"}</span></li>)}
               </ul>
             ) : null}
-            <button type="button" className="ddw-btn is-go is-big" onClick={leave}>Back to the season ▶</button>
+            <button type="button" className="ddw-btn is-go is-big" onClick={leave}>Back to the season</button>
           </div>
         </div>
       ) : null}
@@ -9347,8 +9346,8 @@ export default function TradeHub() {
         }
 
         const res = await submitTradePackage({ assets_by_team: assetsPayload });
+        const record = res?.trade_result?.history_record || res?.trade_result?.execution?.history_record;
         if (res?.state) {
-          const record = res.trade_result?.history_record || res.trade_result?.execution?.history_record;
           setFranchiseState((prev) => {
             const next = prev ? { ...prev, ...res.state } : res.state;
             return next?.roster_browser
@@ -9393,6 +9392,7 @@ export default function TradeHub() {
         };
 
         showDecisionToast(acceptedToast);
+        bigMoment("trade", (record?.moved_players || []).filter((m) => String(m.acquiring_team_id) === String(franchiseState?.user_team_id ?? franchiseState?.team?.id)).map((m) => m.asset_id));
         const rosterWarn = res?.trade_result?.roster_warning;
         if (rosterWarn?.message) {
           setTimeout(() => {
@@ -9743,6 +9743,8 @@ export default function TradeHub() {
           ))}
           <LegacyLink page="trees" className="kd-tab">Trade trees</LegacyLink>
         </nav>
+        <DeskButton name="fit">Would he fit?</DeskButton>
+        <DeskButton name="calls">Call log</DeskButton>
         <span className="kd-top-cap">
           {hubView !== "negotiate" && userTeam?.capSpace != null ? <>Your cap space <b>{formatMoneyM(userTeam.capSpace)}</b></> : null}
         </span>

@@ -1611,6 +1611,9 @@ def does_contract_use_contract_slot(contract: Any, season: Optional[int] = None)
     return True
 
 
+_PLAIN_VALUES = frozenset((str, int, float, bool, type(None)))
+
+
 def uses_nhl_contract_slot(player: Any, season: Optional[int] = None) -> bool:
     """NHL SPC consumes a 50-contract reserve slot regardless of NHL/AHL/ECHL assignment.
 
@@ -1627,8 +1630,12 @@ def uses_nhl_contract_slot(player: Any, season: Optional[int] = None) -> bool:
     # Every cap snapshot re-counts the 50-contract list, fully normalizing each deal
     # (~175k normalizations per 30 sim days). Memo on the player, keyed by everything
     # the normalization reads, so any change at all recomputes.
-    if isinstance(c, dict) and (raw_fp := _contract_bytes(c)) is not None:
-        fp = raw_fp
+    if type(c) is dict:
+        fp = (tuple(c), tuple([
+            v if v.__class__ in _PLAIN_VALUES else tuple(v) if v.__class__ is list
+            else tuple(sorted((str(a), repr(b)) for a, b in v.items())) if v.__class__ is dict else v
+            for v in c.values()
+        ]))
     elif isinstance(c, dict):
         fp = (id(c),) + tuple(
             (
@@ -5349,6 +5356,10 @@ def run_waiver_claim_pass(
             _swallowed_log.debug("suppressed exception", exc_info=True)
         entry["claimed_by"] = claim_tid
         entry["waiver_status"] = "claimed"
+        if getattr(league, "_challenge", None):
+            from services.challenges import note_in
+
+            note_in(league, best_team, player)
         claims.append({
             "player_id": entry.get("player_id"),
             "from_team_id": orig_tid,
@@ -6108,6 +6119,54 @@ def compute_player_demand(
     }
 
 
+def term_price_lean(player: Any, demand: Mapping[str, Any]) -> str:
+    """Which way he leans on contract length: 'long', 'short' or 'flat' (depth on the minimum, max-money stars)."""
+    want_years = max(1, int(demand.get("want_years") or 1))
+    if demand.get("depth_tier"):
+        return "flat"
+    try:
+        from app.sim_engine.progression.transcendent_gravity import is_transcendent
+
+        if is_transcendent(player):
+            return "flat"
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
+    if _player_age(player) >= 32:
+        return "short"
+    prof = demand.get("profile") or {}
+    tilt = float(prof.get("security_pref") or 0.5) - float(prof.get("gamble_pref") or 0.5)
+    if want_years >= 5:
+        return "long"
+    if want_years <= 2:
+        return "short"
+    return "long" if tilt >= 0 else "short"
+
+
+def term_price_multiplier(player: Any, demand: Mapping[str, Any], years: int) -> float:
+    """His price at this length, as a share of his price at the length he wants.
+
+    Wants a long deal: every year you cut costs more, an extra year earns a small discount.
+    Wants a short deal: every year you add costs more (you are buying seasons he could sell
+    for more later), a shorter one is slightly cheaper.
+    """
+    lean = term_price_lean(player, demand)
+    want_years = max(1, int(demand.get("want_years") or 1))
+    gap = int(years) - want_years
+    if lean == "flat" or gap == 0:
+        return 1.0
+    prof = demand.get("profile") or {}
+    security = max(0.0, min(1.0, float(prof.get("security_pref") or 0.5)))
+    gamble = max(0.0, min(1.0, float(prof.get("gamble_pref") or 0.5)))
+    if lean == "long":
+        if gap < 0:
+            return 1.0 + min(0.30, -gap * (0.045 + 0.035 * security))
+        return 1.0 - min(0.06, gap * (0.015 + 0.015 * security))
+    if gap > 0:
+        upside = max(0.0, min(12.0, _player_potential(player) - _player_ovr(player))) if _player_age(player) <= 26 else 0.0
+        return 1.0 + min(0.45, gap * (0.035 + 0.035 * gamble + 0.003 * upside))
+    return 1.0 - min(0.06, -gap * (0.02 + 0.02 * gamble))
+
+
 def fa_preferred_clause(ovr: float, years: int, security: float, days_unsigned: int = 0) -> str:
     """Trade protection a player expects for this term. Stars / security-minded want clauses."""
     if days_unsigned >= 25 and ovr >= 88:
@@ -6325,6 +6384,11 @@ def player_destination_factors(
         _abroad_text, _abroad_pts = abroad_pull(player, team)
         if _abroad_pts:
             _add("abroad", _abroad_text, _abroad_pts)
+        from services.gm_desks_more import pull as visit_pull
+
+        _visit_text, _visit_pts = visit_pull(player, team)
+        if _visit_pts:
+            _add("visit", _visit_text, _visit_pts)
         from services.house_rules import pull as house_pull
 
         _house_text, _house_pts = house_pull(player, team)
@@ -6555,6 +6619,23 @@ def evaluate_contract_offer(
             demand["want_years"] = want_years
         except Exception:
             _swallowed_log.debug("suppressed exception", exc_info=True)
+    # The GM's own talks: his price moves with the length on the table.
+    _sess_t = offer.get("_franchise_session") or offer.get("_session")
+    _tid_t = str(getattr(team, "team_id", "") or getattr(team, "id", "") or "")
+    term_priced = bool(_sess_t is not None and _tid_t and _tid_t == str(getattr(_sess_t, "user_team_id", "") or ""))
+    term_mult = 1.0
+    term_lean = "flat"
+    _price_cap = 0.0
+    _price_floor = LEAGUE_MINIMUM_AAV_M
+    if term_priced:
+        term_lean = term_price_lean(player, demand)
+        term_mult = term_price_multiplier(player, demand, years)
+        _price_cap = max(top_salary_m(player, league), float(want_aav))
+        _price_floor = float(league_minimum_aav(league))
+        _was = float(want_aav)
+        want_aav = round(max(_price_floor, min(_price_cap, _was * term_mult)), 3)
+        term_mult = want_aav / _was if _was > 0 else 1.0
+        min_acceptable = round(max(_price_floor, min(float(min_acceptable) * term_mult, want_aav)), 3)
     prof = demand["profile"]
     security = float(prof["security_pref"])
     gamble = float(prof["gamble_pref"])
@@ -6800,6 +6881,10 @@ def evaluate_contract_offer(
     # and a +$750K rule rejected offers at, and even 20-40% over, the ask.
     _clause_ok = _offer_protection_tier(ntc_mode, nmc) >= _preferred_protection_tier(preferred_clause)
     _term_ok = years >= max(1, want_years - 1) and not (age >= 32 and years > want_years + 2)
+    if term_priced and years < want_years:
+        # The shorter deal is already in his price: paying it settles the length.
+        term_short = False
+        _term_ok = True
     # A city he doesn't want costs a premium over his ask (about 1.2% per point,
     # 15%+ when he won't play in that market at all).
     fit_premium = max(0.0, -dest_score) * 0.012
@@ -7156,8 +7241,21 @@ def evaluate_contract_offer(
     elif ntc_mode == "FULL" or ntc:
         risk_tags.append("NTC")
 
+    # His price at every length, so the room can print it on the year buttons.
+    term_prices: List[Dict[str, Any]] = []
+    if term_priced and term_mult > 0:
+        _line = float(fit_ask if _premium_binds else want_aav) / term_mult
+        for _y in range(1, cba_max_term(league, own_team=str(context or "").lower() not in ("ufa", "free_agent", "fa", "free_agency")) + 1):
+            term_prices.append({
+                "years": _y,
+                "aav_m": round(max(_price_floor, min(max(_price_cap, float(fit_ask)), _line * term_price_multiplier(player, demand, _y))), 3),
+                "ok": not (age >= 32 and _y > want_years + 2),
+            })
+
     return {
         "accepted": bool(accepted),
+        "term_prices": term_prices,
+        "term_lean": term_lean,
         "meets_ask": bool(meets_ask and accepted and not outbid),
         "instant_accept": bool(instant_accept),
         "pending_decision": bool(accepted and not instant_accept),
@@ -8529,6 +8627,27 @@ def sign_player_to_team(
     season_year: int,
     offer: Dict[str, Any],
 ) -> Dict[str, Any]:
+    """The one door every signing goes through. A challenge counts the new players that come in by it."""
+    ch = getattr(league, "_challenge", None)
+    if not ch or offer.get("evaluate_only"):
+        return _sign_player_to_team(player, team, league, season_year, offer)
+    from services.challenges import note_in, ours
+
+    new = not ours(team, player)
+    res = _sign_player_to_team(player, team, league, season_year, offer)
+    minor = str(offer.get("contract_category") or offer.get("contract_type") or "").lower() in ("ahl", "echl", "ahl_echl", "ahl_echl_two_way")
+    if new and not minor and ours(team, player):
+        note_in(league, team, player)
+    return res
+
+
+def _sign_player_to_team(
+    player: Any,
+    team: Any,
+    league: Any,
+    season_year: int,
+    offer: Dict[str, Any],
+) -> Dict[str, Any]:
     category = str(offer.get("contract_category") or offer.get("contract_type") or "").lower()
     if category in (
         "ahl",
@@ -8591,7 +8710,7 @@ def sign_player_to_team(
     _ctx = str(offer.get("context") or "").lower()
     from services.challenges import block_signing
 
-    _house = block_signing(league, team, player, aav_m)
+    _house = block_signing(league, team, player, aav_m, years)
     if _house:
         return {"ok": False, "status": "rejected", "allowed": False, "reason": _house,
                 "evaluation": {"accepted": False, "instant_accept": False, "reason": _house},
@@ -11522,7 +11641,16 @@ def _cpu_negotiate_offer(
     (item 1). Players can refuse; the team responds with limited counter rounds,
     chasing the player's counter only within a sane budget ceiling. Returns
     (agreed, final_aav, final_years). Ceiling is compared against prorated cap hit."""
-    aav = float(start_aav)
+    # A career year: careful clubs pay less and for fewer years, others pay for the goals he just scored.
+    from app.sim_engine.progression.career_year import club_term, club_worth
+
+    worth = club_worth(team, player)
+    years = club_term(team, player, years)
+    aav = max(LEAGUE_MINIMUM_AAV_M, float(start_aav) * worth)
+    if ceiling is not None and worth < 1.0:
+        ceiling = max(aav, float(ceiling) * worth)
+    elif ceiling is not None and worth > 1.0:
+        aav = min(aav, max(float(start_aav), float(ceiling)))
     ntc_mode = "NONE"
     nmc = False
     signing_bonus_m = 0.0
@@ -11540,6 +11668,7 @@ def _cpu_negotiate_offer(
         space_frac = 0.98 if ovr >= 88 else (0.90 if ovr >= 82 else 0.75)
         ceiling = min(space * space_frac, max(market * 1.22, float(start_aav) * 1.12))
         ceiling = max(ceiling, min(space * 0.99, LEAGUE_MINIMUM_AAV_M))
+        ceiling = max(aav, ceiling * worth) if worth < 1.0 else ceiling
         ceiling = min(ceiling, top_salary_m(player, league))  # nobody chases a star past what the biggest real deals pay
 
     def _cap_hit(a: float, y: int, b: float) -> float:
@@ -12176,6 +12305,20 @@ def _trades_open(session: Any) -> bool:
         return True
 
 
+def usable_cap_space_m(team: Any, league: Any, sim: Any, season_year: int) -> float:
+    """``usable_cap_space_m`` of the full snapshot, without the contract count and next-season
+    books. For daily checks that only ask "is this club over?"."""
+    books = _get(league, "_session_cap_books", None)
+    if isinstance(books, dict) and books.get("opening_day") and not books.get("in_season"):
+        return float(get_team_cap_snapshot_full(team, league, sim, season_year=season_year).get("usable_cap_space_m") or 0.0)
+    raw = calculate_team_cap_snapshot(
+        team, league=league, sim=sim,
+        season_label=f"{int(season_year)}-{(int(season_year) + 1) % 100:02d}",
+        calendar_cursor=0, regular_season_last_index=192, include_expiring=False, opening_day=False,
+    )
+    return float(raw.get("usableCapSpace") or raw.get("capSpace") or 0.0)
+
+
 def fix_clubs_over_cap(session: Any) -> Dict[str, Any]:
     """In season: a CPU club that drifted over the cap (a return from injury, a claim) gets legal."""
     league = getattr(session.sim, "league", None)
@@ -12185,8 +12328,7 @@ def fix_clubs_over_cap(session: Any) -> Dict[str, Any]:
     for team in list(_get(league, "teams", None) or []):
         if _team_id(team) == user_tid:
             continue
-        snap = get_team_cap_snapshot_full(team, league, session.sim, season_year=season_year)
-        if float(snap.get("usable_cap_space_m") or 0.0) < -0.01:
+        if usable_cap_space_m(team, league, session.sim, season_year) < -0.01:
             over.append(team)
     if not over:
         return {"count": 0}
@@ -12306,6 +12448,12 @@ def _next_season_committed_m(team: Any) -> float:
     return total
 
 
+def _career_club_worth(team: Any, player: Any) -> float:
+    from app.sim_engine.progression.career_year import club_worth
+
+    return club_worth(team, player)
+
+
 def run_cpu_in_season_extensions(session: Any, calendar_idx: int) -> Dict[str, Any]:
     """CPU clubs extend players in the final year of their deals during the season.
 
@@ -12423,6 +12571,9 @@ def run_cpu_in_season_extensions(session: Any, calendar_idx: int) -> Dict[str, A
                 score -= 0.4
             if rfa:
                 score -= 0.2                                 # club keeps his rights anyway
+            # A career year: a careful club waits to see if it is real, an easily impressed one hurries.
+            _worth = _career_club_worth(team, player)
+            score += 1.5 * (_worth - 1.0) if _worth > 1.0 else 2.5 * (_worth - 1.0)
             if score < 0.2:
                 continue                                     # decide in the summer
 
@@ -16290,6 +16441,7 @@ def _build_contract_office_impl(session: Any) -> Dict[str, Any]:
         except Exception:
             _swallowed_log.debug("suppressed exception", exc_info=True)
         seen_fa: set = set()
+        kids = (getattr(league, "_summer_kids", None) or {}).get("men") or {}
         fa_market_day = int(getattr(session, "fa_market_day", 0) or 0)
         # Keep European signables visible year-round except during the July exclusivity window.
         overseas_wire_open = fa_open or (not awaiting_july1) or fa_market_day >= 10
@@ -16337,6 +16489,15 @@ def _build_contract_office_impl(session: Any) -> Dict[str, Any]:
                 try:
                     row = _build_free_agent_row(p, season_year, session)
                     row["fa_pool"] = "overseas" if is_overseas else "domestic"
+                    if is_overseas:
+                        row["fa_group"] = "europe"
+                    elif pid in kids:
+                        from services.summer_kids import answer as _kid_answer
+
+                        row["fa_group"], row["school"] = kids[pid]["group"], kids[pid]["from"]
+                        row["entry_level"] = _kid_answer(session, p)
+                    elif (getattr(p, "_fa_wire_tags", None) or {}).get("origin") in ("junior_aged_out", "undrafted"):
+                        row["fa_group"] = "undrafted"
                     tags = getattr(p, "_fa_wire_tags", None) or {}
                     if isinstance(tags, dict) and tags:
                         row["fa_origin"] = tags.get("origin") or row.get("fa_origin")

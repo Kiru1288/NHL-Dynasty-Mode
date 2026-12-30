@@ -1,3 +1,5 @@
+import DeskButton from "../components/desks/Desks";
+import OfficeButton from "../components/desks/OfficeButton";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { useGameUI } from "../game/GameUIContext";
 import { SCREENS } from "../game/constants";
@@ -178,7 +180,7 @@ function WatchList({ data, filter, setFilter, onOpen }) {
     <section className="eu-card eu-watch">
       <header className="eu-card__head">
         <h3>NHL Watch</h3>
-        <span>Who you can sign from Europe, and when. European free agents and expired deals can be signed any day; out-clauses run May 1 – Jun 15.</span>
+        <span>Who you can sign from Europe, and when. European free agents and expired deals can be signed any day; out-clauses run May 1 to Jun 30.</span>
       </header>
       <div className="eu-filters">
         {WATCH_FILTERS.map((f) => (
@@ -359,6 +361,8 @@ export default function EuropeScreen() {
             </button>
           ))}
         </nav>
+        <DeskButton name="visits">Visit a player</DeskButton>
+        <OfficeButton tabs={["country", "abroad", "school"]}>Your club abroad</OfficeButton>
       </header>
 
       <div className="eu-leaguebar">

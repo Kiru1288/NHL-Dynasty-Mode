@@ -2084,6 +2084,11 @@ def _evaluate_player_asset_value_impl(
     age = _player_age(player)
     pos = _player_pos(player)
     market_ovr, perf_ovr, perf_w, _ = _resolve_market_ovr(player, league, ovr)
+    if market_ovr > ovr:
+        # Scoring above his rating: a careful buyer believes less of a lucky or contract-year season.
+        from app.sim_engine.progression.career_year import club_worth
+
+        market_ovr = ovr + (market_ovr - ovr) * _clamp(1.0 + 4.0 * (club_worth(acquiring_team, player) - 1.0), 0.0, 1.4)
     full_cap_hit = player_cap_hit_millions(player)
     retained_frac = _clamp(float(retained_pct or 0.0), 0.0, 50.0) / 100.0
     # Acquiring club only carries the non-retained share — price the contract on that.

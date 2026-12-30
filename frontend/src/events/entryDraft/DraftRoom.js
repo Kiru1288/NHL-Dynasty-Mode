@@ -1,11 +1,13 @@
 import React from "react";
 import { getPlayerName, getPlayerPosition, safeArray } from "../shared/eventHelpers";
+import PlayerFace from "../../components/PlayerFace";
 import { flagApiUrl, resolveCountryCode } from "../../utils/countryFlags";
-import { Tabs, TeamLogo } from "../../components/kit";
+import { RateChip, Tabs, TeamLogo } from "../../components/kit";
 import {
   fellBy, formatPickClockSeconds, getId, getPickDisplayTag, getRank, getTeamRank, isPhilosophyNeedLabel, isStarred,
   needGroups, needLabel, posGroupOf, resolveCurrentOvrLabel, resolvePotentialOvrLabel, useProspectFile,
 } from "./EntryDraftMenu";
+import Night, { Booth, useBoothVoice } from "./DraftNight";
 import "./DraftRoom.css";
 
 /** The live draft: every prospect on the left, the one you're looking at on the right. */
@@ -55,8 +57,8 @@ function Nums({ p, big }) {
   const pot = resolvePotentialOvrLabel(p);
   return (
     <span className={`dr-nums${big ? " is-big" : ""}`}>
-      <span><b>{now || "?"}</b><small>OVR</small></span>
-      <span className="is-pot"><b>{pot || "?"}</b><small>POT</small></span>
+      <span><RateChip text={now} /><small>OVR</small></span>
+      <span className="is-pot"><RateChip text={pot} /><small>POT</small></span>
     </span>
   );
 }
@@ -96,12 +98,13 @@ function List({ rows, sort, onSort, selectedId, compareIds, onPick, onCompare, o
             <button type="button" className="dr-hit" onClick={() => onPick(p)} aria-label={`Open ${getPlayerName(p)}`} />
             <b className="c-rank">{getRank(p) ?? "–"}</b>
             <span className="c-mine">{getTeamRank(p) ?? "–"}</span>
-            <span className="c-name">
+            <span className="c-name has-face">
+              <PlayerFace p={p} size={46} />
               <strong>{getPlayerName(p)}</strong>
               <small><b>{getPlayerPosition(p)}</b> {styleOf(p)}{need(p, needs) ? <em>You need one</em> : null}{fell >= 5 ? <em className="is-fall">Fell {fell}</em> : null}</small>
             </span>
-            <b className="c-ovr">{resolveCurrentOvrLabel(p) || "?"}</b>
-            <b className="c-pot">{resolvePotentialOvrLabel(p) || "?"}</b>
+            <RateChip className="c-ovr" text={resolveCurrentOvrLabel(p)} />
+            <RateChip className="c-pot" text={resolvePotentialOvrLabel(p)} />
             <span className="c-size">{heightOf(p)}<small>{p.weight ? `${p.weight} lb` : ""}</small></span>
             <span className="c-prod">{goalie ? pct3(s.sv) : `${s.g}G ${s.a}A`}<small>{s.gp} games</small></span>
             <span className="c-act">
@@ -139,6 +142,7 @@ function File({ prospect, revision, isUserPick, loading, onDraft, needs, stars, 
       <button type="button" className="dr-back" onClick={onBack}>Back to the list</button>
       <header>
         <div className="dr-id">
+          <PlayerFace p={p} size={84} />
           <Flag p={p} />
           <h2>{getPlayerName(p)}</h2>
           <p>{[getPlayerPosition(p), styleOf(p), p.age ? `age ${p.age}` : "", heightOf(p), p.weight ? `${p.weight} lb` : ""].filter(Boolean).join(", ")}</p>
@@ -266,7 +270,7 @@ function Picks({ picks, onPick, selectedId, uid, empty }) {
             <button type="button" onClick={() => onPick(p)}>
               <b className="dr-no">{p.overall_pick}</b>
               <TeamLogo team={{ team_id: p.team_id, name: p.team_name, abbr: "" }} className="dr-logo" />
-              <span className="dr-who"><strong>{p.prospect_name || getPlayerName(p)}</strong><small>{getPlayerPosition(p)}, {String(p.team_id) === uid ? "your pick" : p.team_name}</small></span>
+              <span className="dr-who has-face"><PlayerFace p={p} size={42} /><strong>{p.prospect_name || getPlayerName(p)}</strong><small>{getPlayerPosition(p)}, {String(p.team_id) === uid ? "your pick" : p.team_name}</small></span>
               {tag && !/expected|bpa/i.test(tag) ? <em className={`is-${tone}`}>{tag}</em> : <span />}
               <Nums p={p} />
             </button>
@@ -335,8 +339,8 @@ export function DraftAsk({ ask, loading }) {
         <h2>{ask.title}</h2>
         {String(ask.message || "").split("\n").map((t) => <p key={t}>{t}</p>)}
         <footer>
-          <button type="button" className="dk-btn" autoFocus disabled={loading} onClick={cancel}>Cancel</button>
-          <button type="button" className={`dk-btn ${ask.danger ? "is-stop" : "is-go"}`} disabled={loading} onClick={() => ask.onConfirm?.()}>{ask.confirmLabel || "Confirm"}</button>
+          <button type="button" className="dk-btn" autoFocus disabled={loading && !ask.waits} onClick={cancel}>Cancel</button>
+          <button type="button" className={`dk-btn ${ask.danger ? "is-stop" : "is-go"}`} disabled={loading && !ask.waits} onClick={() => ask.onConfirm?.()}>{ask.confirmLabel || "Confirm"}</button>
         </footer>
       </div>
     </div>
@@ -380,10 +384,20 @@ export function PickTrade({ trade, onChoose, onConfirm, onHub, onClose }) {
 
 /* ---------------- the room ---------------- */
 
+function useWidth() {
+  const [w, setW] = React.useState(() => window.innerWidth);
+  React.useEffect(() => {
+    const f = () => setW(window.innerWidth);
+    window.addEventListener("resize", f);
+    return () => window.removeEventListener("resize", f);
+  }, []);
+  return w;
+}
+
 export default function DraftRoom(props) {
   const {
     draft, completed, available, needs, uid, overallNow, isUserPick, loading, error, clock, revision,
-    selected, onSelect, compareIds, onCompare, stars, onStar, onDraft, onNext, onGoToMine, onFinish, onBack, onCall, onHub, onAccept, accepting, going,
+    selected, onSelect, compareIds, onCompare, stars, onStar, onDraft, onNext, onGoToMine, onFinish, onBack, onCall, onHub, onAccept, accepting, going, ending, onNight, nightBusy,
   } = props;
   const [tab, setTab] = React.useState("all");
   const [pos, setPos] = React.useState("all");
@@ -391,6 +405,9 @@ export default function DraftRoom(props) {
   const [sort, setSort] = React.useState("rank");
   const [side, setSide] = React.useState("one"); // one player, or compare
   const [open, setOpen] = React.useState(false); // phones show the list or the player
+  const width = useWidth();
+  const night = draft.night?.room ? draft.night : null;
+  const voice = useBoothVoice(night?.booth, going);
   const now = Number(overallNow || 0);
   const needSet = React.useMemo(() => needGroups(needs), [needs]);
   const offers = isUserPick ? safeArray(draft.trade_offers) : [];
@@ -423,11 +440,21 @@ export default function DraftRoom(props) {
     setSide(has && compared.length <= 1 ? "one" : "compare");
     if (!has && window.innerWidth <= 900 && (compared.length || (shown && getId(shown) !== id))) setOpen(true);
   };
+  // The crowd has one tab of its own. Your turn always brings the player back.
+  const tabbed = Boolean(night) && width > 900;
+  React.useEffect(() => { if (tabbed) setSide((x) => (x === "night" && isUserPick ? "one" : x)); }, [tabbed, isUserPick]);
   React.useEffect(() => { if (side === "compare" && !compared.length) setSide("one"); }, [side, compared.length]);
   React.useEffect(() => { if (tab === "offers" && !offers.length) setTab("all"); }, [tab, offers.length]);
+  React.useEffect(() => { if (!night || width <= 900) setSide((x) => (x === "night" ? "one" : x)); if (!night || width > 900) setTab((t) => (t === "night" ? "all" : t)); }, [width, night]);
+  const crowd = night ? (
+    <Night night={night} act={onNight} busy={loading || nightBusy} voice={voice} order={order} onGet={onCall}
+      onOpen={(id) => { const p = available.find((x) => getId(x) === id) || done.find((x) => getId(x) === id); if (p) pick(p); }} />
+  ) : null;
+  const showCrowd = () => { if (width > 900) setSide("night"); else setTab("night"); };
 
   const needNames = safeArray(needs).map(needLabel).filter((n) => n && !isPhilosophyNeedLabel(n));
   const round = Number(draft.current_pick?.round || draft.current_round || 1);
+  const toEnd = <button type="button" className="dk-btn" disabled={ending} onClick={onFinish}>{ending ? "Simming the draft" : "Sim to end"}</button>;
   const low = isUserPick ? clock.left <= 60 : false;
 
   return (
@@ -444,20 +471,24 @@ export default function DraftRoom(props) {
             <>
               <p><b>Pick #{now}</b><small>{needNames.length ? `You need: ${needNames.join(", ").toLowerCase()}` : "Take the best player"}</small></p>
               <button type="button" className="dk-btn" disabled={loading || !clock.canAdd} onClick={clock.add}>{clock.canAdd ? "Add 2 minutes" : "Time added"}</button>
+              {toEnd}
             </>
           ) : (
             <>
               <p><b>{mine.length ? `You pick #${mine[0]}` : "No picks left"}</b><small>{mine.length ? (away === 1 ? "Next up" : `${away} picks away`) : "Trade for one under Coming up"}</small></p>
               <button type="button" className="dk-btn is-main" disabled={going || !mine.length} onClick={onGoToMine}>{going ? "On the way" : "Go to my pick"}</button>
               <button type="button" className="dk-btn" disabled={loading} onClick={onNext}>Next pick</button>
+              {toEnd}
             </>
           )}
         </div>
       </header>
 
       {error ? <p className="dr-error" role="alert">{error}</p> : null}
+      <div className="dr-now">
+      <Booth night={night} onOpen={showCrowd} />
       <ol className="dr-last" aria-label="Latest picks">
-        {done.slice(0, 5).map((p) => (
+        {done.slice(0, 3).map((p) => (
           <li key={p.overall_pick}>
             <button type="button" onClick={() => pick(p)}>
               <b>{p.overall_pick}</b><TeamLogo team={{ team_id: p.team_id, name: p.team_name, abbr: "" }} className="dr-logo" />
@@ -465,8 +496,9 @@ export default function DraftRoom(props) {
             </button>
           </li>
         ))}
-        {!done.length ? <li className="dr-pad">No picks yet. The first name is about to be called.</li> : null}
+        {!done.length ? <li className="dr-pad">No picks yet.</li> : null}
       </ol>
+      </div>
 
       <div className={`dr-body${side === "compare" ? " is-compare" : ""}`}>
         <section className="dr-left" aria-label="Draft lists">
@@ -474,8 +506,8 @@ export default function DraftRoom(props) {
             ["all", "Prospects"], ["short", `Shortlist ${available.filter((p) => isStarred(p, stars)).length}`],
             ...(offers.length ? [["offers", `Offers for #${now} (${offers.length})`]] : []),
             ["order", "Coming up"], ["done", `Taken ${done.length}`], ["mine", `My picks ${myPicks.length}`],
-          ]} />
-          {tab === "all" || tab === "short" ? (
+          ].flatMap((x) => (x[0] === "short" && night && width <= 900 ? [x, ["night", "Live"]] : [x]))} />
+          {tab === "night" ? crowd : tab === "all" || tab === "short" ? (
             <>
               <div className="dr-find">
                 <input type="search" placeholder="Find a prospect" aria-label="Find a prospect" value={find} onChange={(e) => setFind(e.target.value)} />
@@ -491,13 +523,12 @@ export default function DraftRoom(props) {
           ) : tab === "offers" ? <Offers offers={offers} now={now} onAccept={onAccept} busy={accepting} />
             : tab === "order" ? <Order order={order} now={now} uid={uid} onCall={onCall} onHub={onHub} loading={loading} />
               : <Picks picks={tab === "mine" ? myPicks : done} onPick={pick} uid={uid} selectedId={shown && getId(shown)} empty={tab === "mine" ? "You haven't picked yet." : "No picks yet."} />}
-          {tab === "order" ? <button type="button" className="dr-more is-stop" disabled={loading} onClick={onFinish}>Let the staff finish the whole draft</button> : null}
         </section>
         <div className="dr-right">
-          {compared.length ? (
-            <Tabs label="Player or compare" value={side} onChange={setSide} items={[["one", shown ? getPlayerName(shown) : "Player"], ["compare", `Compare ${compared.length}`]]} />
+          {compared.length || tabbed ? (
+            <Tabs label="Player, compare or live" value={side} onChange={setSide} items={[["one", shown ? getPlayerName(shown) : "Player"], ...(compared.length ? [["compare", `Compare ${compared.length}`]] : []), ...(tabbed ? [["night", "Live"]] : [])]} />
           ) : null}
-          {side === "compare" && compared.length ? (
+          {side === "night" && crowd ? crowd : side === "compare" && compared.length ? (
             <Compare rows={compared} needs={needSet} isUserPick={isUserPick} loading={loading} onDraft={onDraft} onRemove={onCompare} onPick={pick} onBack={() => setOpen(false)} />
           ) : shown ? (
             <File key={getId(shown)} prospect={shown} revision={revision} isUserPick={isUserPick} loading={loading} onDraft={onDraft} needs={needSet} stars={isStarred(shown, stars)} onStar={onStar} onCompare={compare} comparing={compareIds.includes(getId(shown))} onBack={() => setOpen(false)} />

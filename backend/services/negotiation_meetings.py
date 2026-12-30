@@ -857,8 +857,9 @@ def _family_ask(player: Any, team: Any) -> float:
         from services.games_abroad import ask_multiplier as abroad_ask
         from services.house_rules import ask_multiplier as house_ask
         from services.the_room import ask_multiplier as friend_ask
+        from services.gm_desks_more import ask_multiplier as visit_ask
 
-        return ask_multiplier(player, team) * friend_ask(player, team) * school_ask(player, team) * house_ask(player, team) * abroad_ask(player, team)
+        return ask_multiplier(player, team) * friend_ask(player, team) * school_ask(player, team) * house_ask(player, team) * abroad_ask(player, team) * visit_ask(player, team)
     except Exception:
         return 1.0
 

@@ -386,6 +386,11 @@ def return_emergency_recalls(session: Any, team: Any, *, protect: Iterable[str] 
 
     keep = {canonical_id(x) for x in protect if x} | {str(x) for x in protect if x}
     out: List[Dict[str, Any]] = []
+    if not any(
+        getattr(p, "_emergency_recall", None) or getattr(p, "_emergency_goalie_recall", None)
+        for p in list(getattr(team, "roster", None) or [])
+    ):
+        return out
     flagged = [
         p for p in healthy_active(team)
         if getattr(p, "_emergency_recall", None) or getattr(p, "_emergency_goalie_recall", None)
@@ -433,9 +438,12 @@ def balance_club(session: Any, team: Any, *, protect: Iterable[str] = ()) -> Lis
         moves.append({"team_id": tid, "action": "send_down", "reason": "emergency_over",
                       "player_id": row["player_id"], "name": row["player_name"], "position": row["bucket"]})
 
+    have: Dict[str, int] = {}
+    for p in healthy_active(team):
+        have[position_bucket(p)] = have.get(position_bucket(p), 0) + 1
     for bucket in ("G", "D", "F"):
         for _ in range(4):
-            if len(healthy_active(team, bucket)) >= DRESS_MIN[bucket]:
+            if (have.get(bucket, 0) if not moves else len(healthy_active(team, bucket))) >= DRESS_MIN[bucket]:
                 break
             # The GM's own holes are his to fill. Staff cover injuries only when he turned
             # alerts off; otherwise the injury card / call-up card asks him first.
@@ -622,6 +630,11 @@ def cover_injury(session: Any, player: Any) -> Dict[str, Any]:
         return {"mode": "called_up", "name": res["name"], "moved": res.get("corresponding") or []} if res.get("ok") else {"mode": "short"}
     if call_up_declined(session, bucket) or _open_card_covers(session, team, bucket):
         return {"mode": "short"}
+    from services.gm_desks_more import next_up
+
+    res = next_up(session, team, bucket)         # the GM's own call-up order answers before he is asked
+    if res.get("ok"):
+        return {"mode": "called_up", "name": res["name"], "moved": res.get("corresponding") or []}
     options = call_up_options(session, team, bucket)
     if not options:
         return {"mode": "short"}

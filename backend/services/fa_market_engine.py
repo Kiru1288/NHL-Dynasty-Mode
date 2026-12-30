@@ -36,6 +36,9 @@ STAR_FA_CAP_RICH = 2  # clubs with a truly huge war chest may land a second
 ROSTER_FILL_TARGET = 21
 
 
+from app.sim_engine.progression.career_year import club_term, club_worth  # noqa: E402
+
+
 def _live_entry_ovr(entry: Dict[str, Any]) -> float:
     """Overall at bid time, from the player, not the number stored on day one."""
     player = entry.get("player_ref") if isinstance(entry, dict) else None
@@ -226,9 +229,12 @@ def _iter_domestic_fa_pool(league: Any) -> List[Any]:
         _swallowed_log.debug("suppressed exception", exc_info=True)
     out: List[Any] = []
     seen: set = set()
+    kids = (getattr(league, "_summer_kids", None) or {}).get("men") or {}
     for p in list(_get(league, "free_agents", None) or []):
         if getattr(p, "retired", False):
             continue
+        if str(getattr(p, "id", "") or "") in kids:
+            continue  # entry-level only: no bidding, services/summer_kids.py settles them
         pid = _player_id(p)
         key = pid or id(p)
         if key in seen:
@@ -910,6 +916,12 @@ def _collect_cpu_offers(
             )
             if offer_aav is None:
                 continue
+            # Coming off a career year: careful clubs bid low and short, or not at all. Others chase the goals.
+            _worth = club_worth(team, player)
+            if _worth != 1.0:
+                if _worth < 0.90 and rng.random() < 3.0 * (0.90 - _worth) + 0.15:
+                    continue
+                offer_aav = round(max(LEAGUE_MINIMUM_AAV_M, min(float(offer_aav) * _worth, spendable * 0.98)), 3)
             try:
                 from services.contract_economy import league_max_salary_m
 
@@ -936,6 +948,7 @@ def _collect_cpu_offers(
                 continue
 
             _, years, _ = generate_contract_terms(player, team, league, rng, context="ufa")
+            years = club_term(team, player, years)
             if window == "rebuilder":
                 years = min(years, 4)
             elif window == "cap_strapped":

@@ -1,5 +1,7 @@
 import React from "react";
 import PlayerHeadshot from "../../components/PlayerHeadshot";
+import FaDossier from "./FaDossier";
+import PlayerLife from "../../components/dossier/PlayerLife";
 import { PlayerCareer, PlayerStats } from "../../components/dossier/PlayerFile";
 import { Rating, Tabs, TeamLogo } from "../../components/kit";
 import { ensurePlayerHeadshotFields } from "../../utils/playerHeadshots";
@@ -18,6 +20,7 @@ export const years = (n) => `${n} year${Number(n) === 1 ? "" : "s"}`;
 const clock = (s) => `${Math.floor(Math.max(0, s) / 60)}:${String(Math.floor(Math.max(0, s) % 60)).padStart(2, "0")}`;
 export const POS = { C: "Centre", LW: "Left wing", RW: "Right wing", LD: "Left defence", RD: "Right defence", D: "Defence", G: "Goalie" };
 const GROUP = { F: "Forwards", D: "Defence", G: "Goalies" };
+const MANY = { F: "forwards", D: "defencemen", G: "goalies" };
 const ONE = { F: "forward", D: "defenceman", G: "goalie" };
 const MINIMUM = 0.9;
 const BIDS = [
@@ -64,6 +67,48 @@ export const Face = ({ row, size = "md" }) => (
 
 export const Logo = ({ team }) => (team ? <TeamLogo team={team} className="fz-logo" /> : <span className="fz-logo is-mystery" aria-label="Mystery club">?</span>);
 
+/** Where a free agent comes from. The board can show one group at a time. */
+export const FROM = [["", "All"], ["college", "College"], ["undrafted", "Undrafted"], ["europe", "Europe"]];
+
+export function FromBar({ rows, value, onChange }) {
+  return (
+    <div className="fz-terms fz-from" role="group" aria-label="Where players come from">
+      {FROM.map(([k, label]) => {
+        const n = k ? rows.filter((r) => r.fa_group === k).length : 0;
+        return <button key={k} type="button" aria-pressed={value === k} className={value === k ? "is-on" : ""} onClick={() => onChange(k)}>{label}{k ? <small>{n}</small> : null}</button>;
+      })}
+    </div>
+  );
+}
+
+export const KID_SETTLES = 5;
+const kidSays = (p, day) => Boolean(p.entry_level?.yes || day >= KID_SETTLES);
+
+/** College and undrafted players: one flat deal, no bidding, an answer on the spot. */
+export function KidDeal({ p, day = 0, busy, note, onSign }) {
+  const d = p.entry_level;
+  if (!d) return null;
+  const yes = kidSays(p, day);
+  const from = d.group === "college" ? `Played college hockey for ${d.from}` : `Played for ${d.from}`;
+  return (
+    <>
+      <section className="fz-think">
+        <h3>The deal</h3>
+        <dl>
+          <div><dt>Entry-level contract</dt><dd>{money(d.aav_m)}</dd><small>{years(d.years)}. Every club pays the same, so there is no bidding</small></div>
+          <div><dt>Starts with</dt><dd>Your AHL club</dd><small>You decide when to call up</small></div>
+          <div className={yes ? "is-good" : "is-bad"}><dt>{d.wish}</dt><dd>{yes ? "Says yes" : "Says no today"}</dd><small>{yes ? "Rival clubs sign a few of these players every day" : `Your club doesn't offer that. Anyone still unsigned after day ${KID_SETTLES} says yes`}</small></div>
+          <div><dt>Never drafted</dt><dd>Age {p.age}</dd><small>{from}</small></div>
+        </dl>
+      </section>
+      <div className="fz-controls">
+        {note ? <p className="fz-note" role="status">{note}</p> : null}
+        <button type="button" className="dk-btn is-go is-big" disabled={busy || !yes} onClick={() => onSign(p)}>{yes ? `Sign for ${money(d.aav_m)} a year` : "Says no today"}</button>
+      </div>
+    </>
+  );
+}
+
 const groupOf = (pos) => (pos === "G" ? "G" : ["D", "LD", "RD"].includes(pos) ? "D" : "F");
 const keen = (r) => (r.interest_to_user == null ? "" : r.interest_to_user >= 65 ? "Keen on you" : r.interest_to_user >= 45 ? "Open to you" : "Not keen on you");
 
@@ -79,18 +124,19 @@ const BoardRow = React.memo(function BoardRow({ row, ask, want, no, lot, sign, a
   let state;
   if (done) state = done.tid ? <><Logo team={teams[done.tid]} /><span>{done.tid === me ? "You signed" : "Signed"}</span></> : <span>No deal, back soon</span>;
   else if (bidding) state = lot.lead ? <><Logo team={lot.lead === "?" ? null : teams[lot.lead]} /><span>{lead ? "You lead" : behind ? "Outbid" : "Leads"}</span></> : <span>No bids yet</span>;
+  else if (row.entry_level) state = <span>{row.entry_level.yes ? "Would sign today" : row.entry_level.wish}</span>;
   else state = <span>{no ? "Won't join you" : soon != null ? `Opens in ${clock(soon)}` : clubs ? `${clubs} ${clubs === 1 ? "club" : "clubs"} waiting` : "Nobody waiting"}</span>;
   return (
     <button type="button" className={cls} aria-pressed={on} onClick={() => onPick(row.pid)}>
       <span className="fz-face"><Face row={row} size="sm" /></span>
-      <span className="fz-who"><strong>{row.name}</strong><small>{[row.position, `age ${row.age}`, bidding ? "" : keen(row)].filter(Boolean).join(", ")}</small></span>
+      <span className="fz-who"><strong>{row.name}</strong><small>{[row.position, `age ${row.age}`, row.school || (row.fa_group === "europe" && row.overseas_league) || "", bidding || row.school ? "" : keen(row)].filter(Boolean).join(", ")}</small></span>
       <Rating ovr={row.overall} pot={row.potential} />
       <span className="fz-state">{state}</span>
       <span className="fz-ask">
-        <b>{money(done?.aav || lot?.lead_bid?.aav || ask)}</b>
-        <small>{done?.years ? years(done.years) : lot?.lead_bid ? years(lot.lead_bid.years) : want ? `asks ${years(want)}` : ""}</small>
+        <b>{money(done?.aav || lot?.lead_bid?.aav || row.entry_level?.aav_m || ask)}</b>
+        <small>{row.entry_level && !done ? "entry-level" : done?.years ? years(done.years) : lot?.lead_bid ? years(lot.lead_bid.years) : want ? `asks ${years(want)}` : ""}</small>
       </span>
-      <span className={`fz-secs ${left <= 12 ? "is-hot" : ""}`}>{bidding ? Math.ceil(left) : ""}</span>
+      <span className={`fz-secs ${left <= 12 ? "is-hot" : ""}`}>{bidding ? clock(Math.ceil(left)) : ""}</span>
     </button>
   );
 });
@@ -103,11 +149,12 @@ function Market({ rows, asks, lots, signs, now, at, running, teams, me, pick, ne
   const [show, setShow] = React.useState("open");
   const [sort, setSort] = React.useState("overall");
   const [q, setQ] = React.useState("");
+  const [from, setFrom] = React.useState("");
   const [count, setCount] = React.useState(PAGE);
-  React.useEffect(() => setCount(PAGE), [pos, show, sort, q]);
+  React.useEffect(() => setCount(PAGE), [pos, show, sort, q, from]);
   const signed = React.useMemo(() => new Map(signs.map((s) => [s.pid, s])), [signs]);
   const byPid = React.useMemo(() => new Map(rows.map((r) => [r.pid, r])), [rows]);
-  const fits = (r) => (!pos || groupOf(r.position) === pos) && (!q || String(r.name).toLowerCase().includes(q.trim().toLowerCase()));
+  const fits = (r) => (!from || r.fa_group === from) && (!pos || groupOf(r.position) === pos) && (!q || String(r.name).toLowerCase().includes(q.trim().toLowerCase()));
   const lotRow = (l) => byPid.get(l.pid) || { ...l.face, pid: l.pid, name: l.name, position: l.pos, overall: l.ovr, age: l.age };
   const hot = show === "open" ? lots.map((l) => ({ row: lotRow(l), lot: l })).filter((x) => fits(x.row)) : [];
   const onIce = new Set(lots.map((l) => l.pid));
@@ -116,7 +163,7 @@ function Market({ rows, asks, lots, signs, now, at, running, teams, me, pick, ne
   const priced = Object.keys(asks || {}).length > 0;
   if (show === "open") {
     // A signed player keeps his place for a few seconds, so you see him go.
-    rest = rows.filter((r) => fits(r) && !onIce.has(r.pid) && (signed.has(r.pid) ? now - signed.get(r.pid).t < 8 : !priced || asks[r.pid] != null));
+    rest = rows.filter((r) => fits(r) && !onIce.has(r.pid) && (signed.has(r.pid) ? now - signed.get(r.pid).t < 8 : !priced || r.entry_level || asks[r.pid] != null));
     const val = (r) => (sort === "ask" ? -(asks[r.pid]?.[0] || 0) : sort === "interest" ? Number(r.interest_to_user || 0) : sort === "potential" ? Number(r.potential || 0) : Number(r.overall || 0));
     rest.sort((a, b) => val(b) - val(a) || Number(b.overall) - Number(a.overall) || String(a.name).localeCompare(String(b.name)));
   } else if (show !== "rfa") {
@@ -130,6 +177,7 @@ function Market({ rows, asks, lots, signs, now, at, running, teams, me, pick, ne
     <section className={`fz-market is-${show}`} aria-label="Free agents">
       <div className="fz-tools">
         <Tabs label="Which players" value={show} onChange={setShow} items={[["open", "Open market"], ["rfa", `Restricted ${safeArray(sheets?.targets).length || ""}`.trim()], ["signed", `Signed ${signs.length || ""}`.trim()], ["mine", `Yours ${mineN || ""}`.trim()]]} />
+        {show === "open" ? <FromBar rows={rows.filter((r) => !signed.has(r.pid))} value={from} onChange={setFrom} /> : null}
         <div className="fz-filters">
           <select aria-label="Position" value={pos} onChange={(e) => setPos(e.target.value)}>
             <option value="">All positions</option><option value="F">Forwards</option><option value="D">Defence</option><option value="G">Goalies</option>
@@ -148,7 +196,7 @@ function Market({ rows, asks, lots, signs, now, at, running, teams, me, pick, ne
         {rest.slice(0, count).map((r) => <BoardRow key={r.pid} row={r} ask={asks[r.pid]?.[0]} want={asks[r.pid]?.[1]} no={asks[r.pid]?.[2] === 0} sign={signed.get(r.pid)} soon={soon.get(r.pid)} on={pick === r.pid} {...props} />)}
         {rfas.map((t) => <RestrictedRow key={t.player_id} t={t} tiers={sheets?.tiers} on={pick === t.player_id} onPick={onPick} />)}
         {rest.length > count ? <button type="button" className="dk-btn fz-more" onClick={() => setCount((n) => n + PAGE)}>Show more</button> : null}
-        {!hot.length && !rest.length && !rfas.length ? <p className="dk-none fz-pad">{!rows.length ? "Loading players" : show === "mine" ? "You haven't signed anyone yet." : show === "rfa" ? "No restricted players are open to offers." : show === "signed" ? "Nobody has signed yet." : q || pos ? "Nobody matches. Clear a filter to see more." : "Nobody is left on the open market."}</p> : null}
+        {!hot.length && !rest.length && !rfas.length ? <p className="dk-none fz-pad">{!rows.length ? "Loading players" : show === "mine" ? "You haven't signed anyone yet." : show === "rfa" ? "No restricted players are open to offers." : show === "signed" ? "Nobody has signed yet." : q || pos ? "Nobody matches. Clear a filter to see more." : from ? "Nobody from this group is left." : "Nobody is left on the open market."}</p> : null}
       </div>
     </section>
   );
@@ -229,7 +277,7 @@ function Thinking({ row, fit, price, term, me, ask, like, clauses }) {
   const end = Number(row.age) + Number(term);
   const promise = clauses?.[1] ? "Wants a no-move promise" : clauses?.[0] ? "Wants a no-trade promise" : "No trade promises needed";
   const items = [
-    ["Role for you", fit.role, fit.role === "Extra player" ? "bad" : /First|Top|Starter/.test(fit.role) ? "good" : "", need ? `You are ${need} ${ONE[fit.group]}${need > 1 ? "s" : ""} short` : fit.bumps ? `Pushes out ${fit.bumps.name} (${fit.bumps.ovr})` : `You have ${fit.have} already`],
+    ["Role for you", fit.role, fit.role === "Extra player" ? "bad" : /First|Top|Starter/.test(fit.role) ? "good" : "", need ? `You are ${need} ${need > 1 ? MANY[fit.group] : ONE[fit.group]} short` : fit.bumps ? `Pushes out ${fit.bumps.name} (${fit.bumps.ovr})` : `You have ${fit.have} already`],
     ["Fair price", money(fit.fair), gap > 0.12 ? "bad" : gap < -0.05 ? "good" : "", gap > 0.02 ? `This bid is ${Math.round(gap * 100)}% over it` : gap < -0.02 ? `This bid is ${Math.round(-gap * 100)}% under it` : "This bid is right on it"],
     ["Cap room after", money(Math.max(0, after)), after < others * MINIMUM ? "bad" : after > others * MINIMUM * 3 ? "good" : "", others ? `For ${others} more roster ${others === 1 ? "spot" : "spots"}` : "Roster is full after this"],
     ["Age when it ends", end, end >= 36 ? "bad" : end <= 30 ? "good" : "", end >= 36 ? "Expect a decline before then" : end <= 30 ? "All prime years" : "Some decline by the end"],
@@ -243,10 +291,10 @@ function Thinking({ row, fit, price, term, me, ask, like, clauses }) {
   );
 }
 
-const FILE_TABS = [["bids", "Bidding"], ["stats", "Stats and analytics"], ["career", "Career"]];
+const FILE_TABS = [["bids", "Bidding"], ["stats", "Stats and analytics"], ["career", "Career"], ["life", "Life"]];
 
 /** The right side: one player. Bidding, full stats and career are tabs of the same file. */
-function PlayerPanel({ row, lot, quote, at, running, teams, me, meData, ask, want, no, tab, setTab, term, sheet, children }) {
+function PlayerPanel({ row, lot, quote, at, running, teams, me, meData, ask, want, no, tab, setTab, term, sheet, onFile, children }) {
   const live = lot?.status === "open";
   const left = useLeft(lot?.left, at, running && live);
   const over = lot && !live;
@@ -264,7 +312,8 @@ function PlayerPanel({ row, lot, quote, at, running, teams, me, meData, ask, wan
         : lot.mine ? (cheaper ? "You're behind: prefers the other club at this money" : "You've been outbid")
           : lot.lead ? "You haven't made an offer" : "Nobody has made an offer yet";
     tone = youLead ? "win" : lot.mine ? "lose" : "";
-  } else if (sheet) mood = `Restricted: ${sheet.rights_team_name} can match any offer`;
+  } else if (row.entry_level) mood = row.school ? `Never drafted, from ${row.school}` : "Never drafted";
+  else if (sheet) mood = `Restricted: ${sheet.rights_team_name} can match any offer`;
   else mood = no ? "Won't play in your city" : "Not up for bids yet. Your bid starts it";
   const src = lot || quote || {};
   const price = src.prices?.[term]?.[youLead ? "hook" : "jab"] ?? null;
@@ -274,29 +323,29 @@ function PlayerPanel({ row, lot, quote, at, running, teams, me, meData, ask, wan
       <header className="fz-hero">
         <span className="fz-hero__face"><Face row={row} size="lg" /></span>
         <div className="fz-hero__who">
-          <h2>{row.name}{sheet ? <b className="fz-rfa is-big">RFA</b> : null}</h2>
+          <h2><button type="button" className="fz-name" title="Open the full file" onClick={onFile}>{row.name}</button>{sheet ? <b className="fz-rfa is-big">RFA</b> : null}</h2>
           <p>{POS[row.position] || row.position}, age {row.age}{row.previous_team_abbrev ? `, was ${row.previous_team_abbrev}` : ""}</p>
-          <p>Asks <b>{money(lot?.ask ?? quote?.ask ?? ask)}</b>{want || lot?.want_years ? ` for ${years(lot?.want_years || want)}` : ""}{lastSeason(row) ? <span>{lastSeason(row)}</span> : null}</p>
+          <p>{row.entry_level ? "Entry-level" : "Asks"} <b>{money(row.entry_level?.aav_m ?? lot?.ask ?? quote?.ask ?? ask)}</b>{want || lot?.want_years ? ` for ${years(lot?.want_years || want)}` : ""}{lastSeason(row) ? <span>{lastSeason(row)}</span> : null}</p>
         </div>
         <Rating ovr={row.overall} pot={row.potential} />
         {lot ? <p className={`fz-hero__clock ${left <= 12 && !over ? "is-hot" : ""}`}><b>{over ? "Done" : Math.ceil(left)}</b>{over ? null : <span>{running ? "seconds" : "paused"}</span>}</p> : null}
       </header>
       <p className={`fz-mood ${tone ? `is-${tone}` : ""}`} aria-live="polite">{mood}{extra ? <em>{extra}</em> : null}</p>
-      <Tabs label="Player file" value={tab} onChange={setTab} items={sheet ? [["bids", "Offer sheet"], ...FILE_TABS.slice(1)] : FILE_TABS} />
+      <Tabs label="Player file" value={tab} onChange={setTab} items={sheet ? [["bids", "Offer sheet"], ...FILE_TABS.slice(1)] : row.entry_level ? [["bids", "The deal"], ...FILE_TABS.slice(1)] : FILE_TABS} />
       <div className="fz-body">
         {tab === "stats" ? <PlayerStats playerId={row.pid} empty="No NHL games in this franchise yet." />
-          : tab === "career" ? <PlayerCareer playerId={row.pid} player={row} />
-            : sheet ? null : (
+          : tab === "career" ? <PlayerCareer playerId={row.pid} player={row} /> : tab === "life" ? <PlayerLife playerId={row.pid} />
+            : sheet || row.entry_level ? null : (
               <div className="fz-cols">
                 {lot ? <OfferBoard lot={lot} teams={teams} me={me} /> : (
-                  <section className="fz-offers"><h3>Offers</h3><p className="dk-none">{Number(row.competing_clubs || 0) ? `${row.competing_clubs} clubs are waiting. Nobody has bid yet.` : "Nobody has bid yet."}</p></section>
+                  <section className="fz-offers"><h3>Offers</h3><p className="dk-none">{Number(row.competing_clubs || 0) ? `${Number(row.competing_clubs) === 1 ? "1 club is" : `${row.competing_clubs} clubs are`} waiting. Nobody has bid yet.` : "Nobody has bid yet."}</p></section>
                 )}
                 {over ? null : <Thinking row={row} fit={src.fit} price={price} term={term} me={meData} ask={src.ask ?? ask} like={(src.likes_you || 0) + (src.boost ? 8 : 0)} clauses={src.clauses} />}
               </div>
             )}
-        {tab === "bids" && sheet ? children : null}
+        {tab === "bids" && (sheet || row.entry_level) ? children : null}
       </div>
-      {sheet ? null : children}
+      {sheet || row.entry_level ? null : children}
     </section>
   );
 }
@@ -577,6 +626,19 @@ export default function FrenzyLive({ onContinue, onBack, onReopenStage, onDone, 
     return () => { gone = true; window.clearTimeout(timer); };
   }, [live, fast, take]);
 
+  // Clicking a player opens the whole file. The clock waits while you read it.
+  const [reading, setReading] = React.useState(null);
+  const held = React.useRef(false);
+  const openFile = (pid) => {
+    choose(pid);
+    setReading(pid);
+    if (live && !fast && !data?.paused) { held.current = true; move("pause", { on: true }); }
+  };
+  const closeFile = () => {
+    setReading(null);
+    if (held.current) { held.current = false; move("pause", { on: false }); }
+  };
+
   const wasLive = React.useRef(false);
   React.useEffect(() => {
     if (live) wasLive.current = true;
@@ -627,7 +689,8 @@ export default function FrenzyLive({ onContinue, onBack, onReopenStage, onDone, 
   // then the best player up for bids, then the best on the board.
   const goneTo = signs.find((s) => s.pid === pick);
   const nextLot = [...open].sort((a, b) => Number(Boolean(b.mine)) - Number(Boolean(a.mine)) || b.ovr - a.ovr)[0] || null;
-  const waiting = !shown && pick && asks[pick] != null && !goneTo ? byRow.get(pick) : null;
+  const kid = !goneTo && byRow.get(pick)?.entry_level ? byRow.get(pick) : null;
+  const waiting = kid || (!shown && pick && asks[pick] != null && !goneTo ? byRow.get(pick) : null);
   const best = React.useMemo(() => rows.reduce((a, r) => (asks[r.pid] != null && (!a || r.overall > a.overall) ? r : a), null), [rows, asks]);
   const lot = shown || null;
   const fallback = nextLot?.pid || (live && !fast ? "" : best?.pid) || "";
@@ -701,11 +764,11 @@ export default function FrenzyLive({ onContinue, onBack, onReopenStage, onDone, 
 
       {file ? <button type="button" className="fz-back" onClick={() => setFile(false)}>Back to all players</button> : null}
       <main className="fz-floor">
-        <Market rows={rows} asks={asks} lots={lots} signs={signs} now={data.length - (data.left ?? data.length)} at={at} running={running} teams={teams} me={me} pick={pick} next={data.next} onPick={choose} sheets={sheets} />
+        <Market rows={rows} asks={asks} lots={lots} signs={signs} now={data.length - (data.left ?? data.length)} at={at} running={running} teams={teams} me={me} pick={pick} next={data.next} onPick={openFile} sheets={sheets} />
         {row ? (
           <PlayerPanel row={{ ...row, pid: row.pid || pick }} lot={sheet ? null : lot} quote={quote} at={at} running={running} teams={teams} me={me} meData={mine}
-            ask={sheet ? sheetPrice(sheet) : (asks[pick] || [])[0]} want={(asks[pick] || [])[1] || sheet?.want_years} no={(asks[pick] || [])[2] === 0} tab={tab} setTab={setTab} term={term} sheet={sheet}>
-            {sheet ? <SheetForm t={sheet} sheets={sheets} me={mine} live={live && !boxed} onSent={(id) => setSheets((s) => ({ ...s, targets: s.targets.map((x) => (x.player_id === id ? { ...x, offer_sheet_pending: true } : x)) }))} />
+            ask={sheet ? sheetPrice(sheet) : (asks[pick] || [])[0]} want={(asks[pick] || [])[1] || sheet?.want_years} no={(asks[pick] || [])[2] === 0} tab={tab} setTab={setTab} term={term} sheet={sheet} onFile={() => openFile(pick)}>
+            {kid ? <KidDeal p={kid} day={Number(data.day ?? day.current ?? 0)} busy={busy} onSign={() => move("kid", { player_id: pick })} /> : sheet ? <SheetForm t={sheet} sheets={sheets} me={mine} live={live && !boxed} onSent={(id) => setSheets((s) => ({ ...s, targets: s.targets.map((x) => (x.player_id === id ? { ...x, offer_sheet_pending: true } : x)) }))} />
               : lobby ? <div className="fz-controls"><p className="fz-note">Open the market to bid.</p></div>
                 : lot && lot.status !== "open" ? (
                   <div className="fz-controls">
@@ -721,6 +784,7 @@ export default function FrenzyLive({ onContinue, onBack, onReopenStage, onDone, 
           </PlayerPanel>
         ) : <section className="fz-panel"><p className="dk-none fz-pad">Pick a player from the board.</p></section>}
       </main>
+      {reading ? <FaDossier player={byRow.get(reading) || sheet || row || { pid: reading }} onClose={closeFile} /> : null}
       {stamp ? <div key={stamp.id} className={`fz-stamp is-${stamp.kind}`} aria-live="assertive"><b>{stamp.text}</b>{stamp.note ? <span>{stamp.note}</span> : null}</div> : null}
     </div>
   );

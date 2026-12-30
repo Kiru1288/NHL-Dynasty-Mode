@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import PlayerHeadshot from "../../components/PlayerHeadshot";
+import { bigMoment } from "../../components/figure/moments";
 import { pickHeadshotIdentityFields } from "../../utils/playerHeadshots";
 import {
   buildAwardsCeremonySlides,
@@ -427,6 +428,14 @@ function usesLogo(slide) {
 function winnerCards(slide) {
   const cards = slide?.candidateCards?.length ? slide.candidateCards : slide?.finalistCards;
   return safeArray(cards).filter((card) => isWinnerCard(card, slide));
+}
+
+/** One of yours won it: he lifts the trophy. Team and roster awards stay on the page. */
+function cheerWinner(slide, userTeam) {
+  if (isTeamSlide(slide) || !wonByClub(slide, userTeam)) return;
+  const card = winnerCards(slide)[0];
+  const id = card?.player?.id ?? card?.player?.player_id ?? card?.entityId ?? card?.entity_id;
+  if (id) bigMoment("award", id, { title: slide.awardLabel });
 }
 
 function wonByClub(slide, userTeam) {
@@ -932,7 +941,7 @@ export default function AwardsNight({ franchiseState = {}, eventData = {}, onCon
   else if (view === VIEW.RESULTS) primary = { label: "Continue to retirements", act: handleContinue };
   else if (!show.length) primary = { label: "See the results", act: goToResults };
   else if (view === VIEW.OPEN) primary = { label: "Start the show", act: () => goTo(0) };
-  else if (!revealed) primary = { label: "Reveal the winner", act: () => setRevealedIds((prev) => new Set(prev).add(slide.id)) };
+  else if (!revealed) primary = { label: "Reveal the winner", act: () => { setRevealedIds((prev) => new Set(prev).add(slide.id)); cheerWinner(slide, userTeam); } };
   else if (next) primary = { label: `Next: ${plainName(next)}`, act: () => goTo(index + 1) };
   else primary = { label: "See all results", act: goToResults };
 

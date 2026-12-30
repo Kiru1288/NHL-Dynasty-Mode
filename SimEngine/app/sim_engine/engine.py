@@ -26,6 +26,7 @@ it means engine.py got overwritten accidentally. Keep those in run_sim.py ONLY.
 from dataclasses import asdict, dataclass, field
 from typing import Any, Dict, Optional, List, Tuple, Callable, Set, Sequence, NamedTuple
 import hashlib
+import itertools
 import math
 import os
 import random
@@ -400,6 +401,7 @@ _DEF_ASSIST_SHARE_PRIOR = 0.46  # ~27% of assist draws to D (2·0.46 / (3·0.83 
 # -------------------------------
 # AI systems
 # -------------------------------
+from app.sim_engine.progression.career_year import involve_mult as career_year_involve
 from app.sim_engine.ai.personality import (
     PersonalityFactory,
     PersonalityArchetype,
@@ -4495,6 +4497,18 @@ def _legal_pool_weight_mult(char: int) -> float:
 _LEGAL_CRIME_BASE_CHANCE = 0.000015  # ultra-rare league-wide (~1–2 / season target)
 _MAJOR_STORYLINE_SEASON_CAP = 2
 _LEGAL_MAJOR_SEASON_CAP = 2
+_MAJOR_SECONDS = 299.0
+
+
+def penalty_after_goal(start: float, dur: float, t: float) -> float:
+    """How long a penalty lasts once the other side scores on the power play at ``t``. A minor is over, a double
+    minor loses only the half being served, a five-minute major runs on."""
+    if dur >= _MAJOR_SECONDS:
+        return dur
+    gone = max(0.0, t - start)
+    return gone + 120.0 if start + dur - t > 120.0 else gone
+
+
 _FRANCHISE_MAJOR_DAY_GATE = 0.0025  # daily chance a major slot opens when under cap
 
 
@@ -9051,9 +9065,14 @@ class SimEngine:
             for k, v in raw_arch.items():
                 arch_map[str(k)] = str(v).lower()
 
+        # The GM decides who makes his club: his prospects used to be put straight onto the
+        # NHL roster here every summer.
+        user_tid = str(getattr(league, "_franchise_user_team_id", "") or "")
         candidates: List[Dict[str, Any]] = []
         for team in teams:
             tid = _id_str(team, "team_id", "id")
+            if user_tid and tid == user_tid:
+                continue
             arch = arch_map.get(tid, "balanced")
             roster = [p for p in (getattr(team, "roster", None) or []) if not getattr(p, "retired", False)]
             roster_n = len(roster)
@@ -9145,6 +9164,8 @@ class SimEngine:
         if need_relax:
             for team in teams:
                 tid = _id_str(team, "team_id", "id")
+                if user_tid and tid == user_tid:
+                    continue
                 arch = arch_map.get(tid, "balanced")
                 roster = [p for p in (getattr(team, "roster", None) or []) if not getattr(p, "retired", False)]
                 roster_n = len(roster)
@@ -12107,6 +12128,10 @@ class SimEngine:
             ratio = (float(pts) + 6.0) / (float(exp) + 6.0)
             weight = min(1.0, gp / 70.0)
             signal = (ratio - 1.0) * 0.55 * weight
+            if signal > 0:
+                from app.sim_engine.progression.career_year import lasting_share
+
+                signal *= lasting_share(p)
             new = 1.0 + 0.70 * signal + 0.30 * (prev - 1.0)
         new = float(max(0.86, min(1.20, new)))
         try:
@@ -12876,6 +12901,20 @@ class SimEngine:
         ovr = max(62.0, min(99.0, ovr))
         return (ovr / 84.0) ** 1.25
 
+    # How much more often a star takes the shot, how much more often it is his that goes in,
+    # and how much more often the pass before it is his.
+    # Goals are drawn inside the team's total, so this moves goals up the lineup, not onto the score.
+    _GM_TOP_SHOT = 0.15
+    _GM_TOP_FINISH = 0.09
+    _GM_TOP_ASSIST = 1.0
+    # The line he is on gets more of the team's goals, whoever on it scores them.
+    _GM_TOP_LINE = 0.22
+
+    def _gm_top_end(self, p: Any) -> float:
+        """0 up to an 86, 1 at a 96, a little more above that. A defenceman gets a third of it."""
+        x = max(0.0, min(1.3, (float(self._gm_ovr_0_100(p)) - 86.0) / 10.0))
+        return x * (0.33 if self._gm_is_defense(p) else 1.0)
+
     def _gm_shot_selection_weight(self, p: Any, *, strength: str = "EV") -> float:
         cache = self._gm_player_runtime_cache(p)
         if "bulk_tend" not in cache:
@@ -12886,6 +12925,7 @@ class SimEngine:
         # Overall decides who shoots. A 97 takes more of the line than an 88.
         # Close overalls stay close. Nobody is handed a fixed share of the five.
         w *= self._gm_talent_share_weight(p) * float(getattr(p, "_shadowed", None) or 1.0)
+        w *= 1.0 + self._GM_TOP_SHOT * self._gm_top_end(p)
         if str(strength or "").upper() == "PP" and self._gm_pos_str(p).upper() == "D":
             w *= 1.15
         # GM shooting directive (shoot more / less, pass more / less) from player meetings.
@@ -13124,30 +13164,47 @@ class SimEngine:
         )
         from app.sim_engine.economy.coaching_ai import team_chance_mix
 
-        pools = {"EV": _CHANCE_EV_WEIGHTS, "PP": _CHANCE_PP_WEIGHTS, "SH": _CHANCE_SH_WEIGHTS}
         prof = self._gm_shot_profile(p)
-        try:
-            a_mix, d_mix = team_chance_mix(atk_team)[0], team_chance_mix(def_team)[1]
-        except Exception:
-            a_mix, d_mix = {}, {}
+        # The two clubs' half of the sum is the same for every shooter in the game.
+        mix_key = ("mix", id(atk_team), id(def_team))
+        table = cache.get(mix_key) if isinstance(cache, dict) else None
+        if table is None:
+            pools = {"EV": _CHANCE_EV_WEIGHTS, "PP": _CHANCE_PP_WEIGHTS, "SH": _CHANCE_SH_WEIGHTS}
+            try:
+                a_mix, d_mix = team_chance_mix(atk_team)[0], team_chance_mix(def_team)[1]
+            except Exception:
+                a_mix, d_mix = {}, {}
+            table = []
+            for st, share in self._LIGHT_XG_STRENGTH_MIX:
+                am, dm = a_mix.get(st, {}), d_mix.get(st, {})
+                table.append((st, share, [
+                    (ct, float(w), max(0.20, float(am.get(ct, 1.0)) * float(dm.get(ct, 1.0))),
+                     UNBLOCKED_ON_GOAL_BASE[st] * chance_on_goal_mult(ct, st), float(CHANCE_TYPE_RAW_XG.get(ct, 0.065)))
+                    for ct, w in pools[st]
+                ]))
+            if isinstance(cache, dict):
+                cache[mix_key] = table
         xg_sum = og_sum = 0.0
-        for st, share in self._LIGHT_XG_STRENGTH_MIX:
-            am, dm = a_mix.get(st, {}), d_mix.get(st, {})
+        for st, share, rows in table:
             w_tot = xg_st = og_st = 0.0
-            for ct, w in pools[st]:
-                wt = float(w) * max(0.05, float(prof.get(ct, 1.0))) * max(0.20, float(am.get(ct, 1.0)) * float(dm.get(ct, 1.0)))
-                og = UNBLOCKED_ON_GOAL_BASE[st] * chance_on_goal_mult(ct, st)
+            for ct, w, mix, og, raw_xg in rows:
+                wt = w * max(0.05, float(prof.get(ct, 1.0))) * mix
                 w_tot += wt
                 og_st += wt * og
-                xg_st += wt * og * float(CHANCE_TYPE_RAW_XG.get(ct, 0.065))
+                xg_st += wt * og * raw_xg
             if w_tot > 0:
                 xg_sum += share * xg_st / w_tot * XG_RECORD_CALIBRATION[st]
                 og_sum += share * og_st / w_tot
         if og_sum <= 0:
             return 0.095
-        atk_off = self._team_offense_skill(atk_team)
-        def_sup = self._team_defense_suppression(def_team)
-        team_k = max(0.88, min(1.14, 0.99 + (atk_off - 0.55) * 0.30)) * max(0.86, min(1.06, 1.0 - (def_sup - 0.07) * 0.90))
+        k_key = ("k", id(atk_team), id(def_team))
+        team_k = cache.get(k_key) if isinstance(cache, dict) else None
+        if team_k is None:
+            atk_off = self._team_offense_skill(atk_team)
+            def_sup = self._team_defense_suppression(def_team)
+            team_k = max(0.88, min(1.14, 0.99 + (atk_off - 0.55) * 0.30)) * max(0.86, min(1.06, 1.0 - (def_sup - 0.07) * 0.90))
+            if isinstance(cache, dict):
+                cache[k_key] = team_k
         val = float(xg_sum / og_sum * team_k * self._LIGHT_XG_STRUCTURE)
         if isinstance(cache, dict):
             cache[(id(p), id(atk_team), id(def_team))] = val
@@ -13229,6 +13286,8 @@ class SimEngine:
         val = max(0.04, (base + star_curve * 0.42) * usage * nudge * depth_penalty)
         # Prior-season production memory (stamped at season start).
         val *= float(getattr(p, "_scoring_carryover_mult", 1.0) or 1.0)
+        # The right line, or a contract to play for (services/career_years).
+        val *= career_year_involve(p, getattr(self.league, "season_year", 0))
         val *= self._gm_franchise_alloc_mult(
             p, "overall_equivalent", "effort", "composure", "offensive_awareness", "readiness_ovr_delta"
         )
@@ -15599,6 +15658,10 @@ class SimEngine:
         available = [g for g in goalies if not self._injury_sidelined(g)]
         if not available:
             available = list(goalies)
+        # A date the GM gave to one goalie (services/gm_desks.py): he starts it if he is healthy.
+        named = (getattr(team, "_gm_goalie_days", None) or {}).get(int(calendar_day))
+        if named and not is_playoff:
+            available = [g for g in available if str(getattr(g, "id", "")) == named] or available
         if len(available) == 1:
             chosen = available[0]
         else:
@@ -16175,10 +16238,11 @@ class SimEngine:
             return sum(max(0.0, (start + dur) - t) for start, dur in opponent_intervals if t < start + dur)
 
         def _expire_one_active_penalty(intervals: List[Tuple[float, float]], t: float) -> None:
-            for idx, (start, dur) in enumerate(intervals):
-                if start <= t < start + dur:
-                    intervals[idx] = (start, max(0.0, t - start))
-                    return
+            # the one with the least time left that a goal can touch: a major is always served in full
+            live = [(start + dur - t, idx) for idx, (start, dur) in enumerate(intervals) if start <= t < start + dur and dur < _MAJOR_SECONDS]
+            if live:
+                idx = min(live)[1]
+                intervals[idx] = (intervals[idx][0], penalty_after_goal(*intervals[idx], t))
 
         _penalty_clock_offset = 0.0
 
@@ -17257,26 +17321,24 @@ class SimEngine:
         return 1.0 + k * float(idx)
 
     def _gm_season_finish_luck(self, p: Any) -> float:
-        """Season finishing luck. Lognormal, mean 1, sd 0.10, clamped to 0.70–1.45.
+        """Season finishing luck times what his spot and his contract add (progression/career_year).
 
-        About one player in 200 draws a true career year (roughly +30% or more).
+        About one season in nine is a real outlier: everything goes in, or nothing does.
         """
+        from app.sim_engine.progression.career_year import finish_mult as _cy_finish, season_luck
+
+
         sy = int(getattr(self.league, "season_year", 0) or 0)
         cached = getattr(p, "_gm_finish_luck", None)
         if isinstance(cached, tuple) and len(cached) == 2 and int(cached[0]) == sy:
-            return max(0.70, min(1.45, float(cached[1])))
+            return float(cached[1]) * _cy_finish(p, sy)
         pid = _id_str(p, "id") or str(id(p))
-        seed = int(hashlib.md5(f"finluck|{pid}|{sy}".encode("utf-8")).hexdigest()[:12], 16)
-        # mean 1, sd 0.10: underlying normal is N(-0.005, 0.10).
-        # sd 0.10 -> 0.12: real shooting % swings more year to year, and it is one
-        # of the main reasons the scoring race is not the same names every season.
-        luck = math.exp(random.Random(seed).gauss(-0.0072, 0.12))
-        luck = max(0.70, min(1.45, float(luck)))
+        luck = season_luck(pid, sy, self._gm_ovr_0_100(p))
         try:
             setattr(p, "_gm_finish_luck", (sy, luck))
         except Exception:
             _swallowed_log.debug("suppressed exception", exc_info=True)
-        return luck
+        return luck * _cy_finish(p, sy)
 
     def _gm_season_playmaking_form(self, p: Any) -> float:
         """Season playmaking form (lognormal, mean 1, sd 0.12, 0.72-1.40), stable within a season."""
@@ -18112,6 +18174,10 @@ class SimEngine:
             bot_mult = max(0.40, 1.0 - leak)
             return {k: (top_mult if k <= 1 else bot_mult) for k in ovr}
 
+        # Lines, shares and rates don't change during a call, so neither do these odds.
+        pick_memo: Dict[Tuple[Any, ...], Tuple[List[int], List[float]]] = {}
+        bench_memo: Dict[Tuple[int, int, bool], List[Tuple[Any, float]]] = {}
+
         def _pick_unit(
             groups: Dict[int, List[Any]],
             defense: bool,
@@ -18120,6 +18186,10 @@ class SimEngine:
             matching: bool = False,
             live: Optional[Tuple[List[float], List[float]]] = None,
         ) -> int:
+            pk = (id(groups), defense, opp_key, last_change, matching, id(live))
+            held = pick_memo.get(pk)
+            if held is not None:
+                return int(rng.choices(held[0], cum_weights=held[1], k=1)[0])
             keys = list(groups.keys())
             if not keys:
                 return 0
@@ -18150,7 +18220,9 @@ class SimEngine:
                             bias += 0.25
                     suppress = _unit_rate(members, defense, int(key), False)
                     weights.append(max(0.01, share * bias * suppress))
-            return int(rng.choices(keys, weights=weights, k=1)[0])
+            cum = list(itertools.accumulate(weights))
+            pick_memo[pk] = (keys, cum)
+            return int(rng.choices(keys, cum_weights=cum, k=1)[0])
 
         def _sample_unit(groups: Dict[int, List[Any]], key: int, want: int, defense: bool) -> List[Any]:
             base = list(groups.get(key) or [])
@@ -18163,16 +18235,22 @@ class SimEngine:
                 return chosen[:want]
             pool: List[Any] = []
             weights: List[float] = []
-            seen = {id(p) for p in chosen}
-            for j, members in groups.items():
-                for p in members:
-                    if id(p) in seen:
-                        continue
-                    share = _share([p], defense, j)
-                    fill = 2.2 if j == key else 1.0
+            bk = (id(groups), key, defense)
+            bench = bench_memo.get(bk)
+            if bench is None:
+                bench = []
+                listed: Set[int] = set()
+                for j, members in groups.items():
+                    for p in members:
+                        if id(p) in listed:
+                            continue
+                        listed.add(id(p))
+                        bench.append((p, max(0.02, _share([p], defense, j) * (2.2 if j == key else 1.0))))
+                bench_memo[bk] = bench
+            for p, w in bench:
+                if not any(p is c for c in chosen):
                     pool.append(p)
-                    weights.append(max(0.02, share * fill))
-                    seen.add(id(p))
+                    weights.append(w)
             while need > 0 and pool:
                 pick = rng.choices(pool, weights=weights, k=1)[0]
                 i = pool.index(pick)
@@ -18189,6 +18267,8 @@ class SimEngine:
         atk_ids = {id(p) for p in skaters}
         buckets: Dict[str, Dict[str, float]] = {}
         by_id: Dict[str, Any] = {}
+
+        slot_of: Dict[int, Optional[Dict[str, float]]] = {}
 
         def _slot(p: Any) -> Optional[Dict[str, float]]:
             pid = _id_str(p, "id")
@@ -18210,11 +18290,15 @@ class SimEngine:
 
         def _bump(five: List[Any], **kw: float) -> None:
             for p in five:
-                slot = _slot(p)
+                ip = id(p)
+                if ip in slot_of:
+                    slot = slot_of[ip]
+                else:
+                    slot = slot_of[ip] = _slot(p)
                 if slot is None:
                     continue
                 for k, v in kw.items():
-                    slot[k] = float(slot.get(k, 0.0)) + float(v)
+                    slot[k] += v
 
         def _five_from(
             fwd: Dict[int, List[Any]],
@@ -18280,8 +18364,14 @@ class SimEngine:
             _trait_memo[id(p)] = mult
             return mult
 
+        five_memo: Dict[Tuple[Any, ...], List[float]] = {}
+
         def _shooter(five: List[Any], *, pp_lane: bool = False) -> Any:
             st = "PP" if pp_lane else "EV"
+            fk = (st, *map(id, five))
+            cum = five_memo.get(fk)
+            if cum is not None:
+                return rng.choices(five, cum_weights=cum, k=1)[0]
             book = getattr(self, "_gm_season_ledger_ref", None)
             if not isinstance(book, dict):
                 book = getattr(self, "_gm_current_ledger", None)
@@ -18312,7 +18402,8 @@ class SimEngine:
                 if ordered[0] >= ordered[1] * 1.18:
                     lead = ordered[0]
                     weights = [w * 1.48 if w >= lead * 0.97 else w for w in weights]
-            return rng.choices(five, weights=weights, k=1)[0]
+            cum = five_memo[fk] = list(itertools.accumulate(weights))
+            return rng.choices(five, cum_weights=cum, k=1)[0]
 
         _aw_memo: Dict[int, float] = {}
 
@@ -18333,7 +18424,7 @@ class SimEngine:
                 book = getattr(self, "_gm_current_ledger", None)
             if isinstance(book, dict):
                 w *= self._gm_goal_assist_balance_mult(p, book, tid, role="assist")
-            w *= self._gm_elite_touch(self._gm_ovr_0_100(p))
+            w *= self._gm_elite_touch(self._gm_ovr_0_100(p)) * (1.0 + self._GM_TOP_ASSIST * self._gm_top_end(p))
             if self._gm_is_defense(p):
                 w *= 0.46 / 0.83 * d_credit
             # GM directives from player meetings (pass more / less, shoot more ...).
@@ -18347,7 +18438,16 @@ class SimEngine:
             _aw_memo[id(p)] = w
             return w
 
+        mates_memo: Dict[Tuple[int, ...], List[float]] = {}
+
         def _assist_weights(mates: List[Any]) -> List[float]:
+            mk = tuple(map(id, mates))
+            hit = mates_memo.get(mk)
+            if hit is None:
+                hit = mates_memo[mk] = _assist_weights_for(mates)
+            return hit
+
+        def _assist_weights_for(mates: List[Any]) -> List[float]:
             raw = [_assist_w(p) for p in mates]
             if len(raw) < 2:
                 return raw
@@ -18394,6 +18494,8 @@ class SimEngine:
         except Exception:
             _blk_p = 0.53
 
+        legs_memo: Dict[int, float] = {}
+
         def _one(force_sog: bool = False, pp: bool = False, sh: bool = False) -> Dict[str, Any]:
             if sh and (sh1_u or sh2_u):
                 atk = _pick_kill(sh1_u, sh2_u, sh3_u, _sh1s, _sh2s)
@@ -18429,7 +18531,10 @@ class SimEngine:
                     xg = 0.08
                 # A gassed shooter (overplayed tonight or worn down over the season) finishes
                 # less; the team's total stays on λ, so his share moves to fresher lines.
-                xg *= self._gm_skater_fatigue_eff(shooter)
+                legs = legs_memo.get(id(shooter))
+                if legs is None:
+                    legs = legs_memo[id(shooter)] = self._gm_skater_fatigue_eff(shooter)
+                xg *= legs
                 if pp:
                     xg *= 1.40
                 elif sh:
@@ -18497,18 +18602,23 @@ class SimEngine:
                     for e in grp:
                         e["xg"] = float(e.get("xg") or 0.0) * scale
 
+        _bw_memo: Dict[int, float] = {}
+
         def _credit_block(pool: List[Any]) -> None:
             # Forwards block too. Defence still takes most of them.
             if not pool:
                 return
             bw = []
             for p in pool:
-                try:
-                    w = max(0.05, float(self._gm_block_weight(p)))
-                except Exception:
-                    w = 1.0
-                if not self._gm_is_defense(p):
-                    w *= 0.62
+                w = _bw_memo.get(id(p))
+                if w is None:
+                    try:
+                        w = max(0.05, float(self._gm_block_weight(p)))
+                    except Exception:
+                        w = 1.0
+                    if not self._gm_is_defense(p):
+                        w *= 0.62
+                    _bw_memo[id(p)] = w
                 bw.append(w)
             _bump([rng.choices(pool, weights=bw, k=1)[0]], blk=1.0)
 
@@ -18554,7 +18664,22 @@ class SimEngine:
 
         # Goals are a draw inside the fixed team total, weighted by this shot's xG.
         # Team xG is not rewritten to equal the score.
+        _top_memo: Dict[int, float] = {}
+
+        def _top(p: Any) -> float:
+            if id(p) not in _top_memo:
+                _top_memo[id(p)] = 0.0 if self._gm_is_defense(p) else self._gm_top_end(p)
+            return _top_memo[id(p)]
+
+        goal_w_memo: Dict[int, float] = {}
+
         def _goal_w(i: int) -> float:
+            hit = goal_w_memo.get(i)
+            if hit is None:
+                hit = goal_w_memo[i] = _goal_w_for(i)
+            return hit
+
+        def _goal_w_for(i: int) -> float:
             e = sog_events[i]
             shooter = e["shooter"]
             luck = 1.0
@@ -18570,7 +18695,9 @@ class SimEngine:
                     fin = float(self._gm_finishing_adjustment(shooter))
                 except Exception:
                     fin = 1.0
-                fin *= self._gm_frame_finish(shooter)
+                fin *= self._gm_frame_finish(shooter) * (1.0 + self._GM_TOP_FINISH * self._gm_top_end(shooter))
+            if self._GM_TOP_LINE and e.get("atk"):
+                fin *= 1.0 + self._GM_TOP_LINE * max(_top(p) for p in e["atk"])
             return max(0.01, float(e["xg"]) * luck * fire * fin)
 
         def _draw(order: List[int], n: int) -> List[int]:

@@ -669,6 +669,10 @@ def _pick_trade_candidates(
         if demand:
             priority += 18.0
         if seller:
+            # A club that does not believe in a career year sells while the price is high.
+            from app.sim_engine.progression.career_year import club_worth
+
+            priority += 60.0 * max(0.0, 1.0 - club_worth(team, p))
             if motive in ("rental_sale", "futures_package", "desperation", "star_acquisition"):
                 if rental and window in ("rebuild", "declining"):
                     priority += 16.0 + deadline * 10.0

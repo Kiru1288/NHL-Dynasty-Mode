@@ -1,0 +1,118 @@
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-now { flex: 0 0 auto !important; display: grid !important; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) !important; border: 4px solid #15112b !important; background: #15112b !important; gap: 4px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-now .dr-last { grid-template-columns: repeat(3, minmax(0, 1fr)) !important; border: 0 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-now .dr-last button { height: 100% !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn-booth { display: grid !important; grid-template-columns: auto minmax(0, 1fr) auto !important; gap: 14px !important; align-items: center !important; min-width: 0 !important; min-height: 62px !important; padding: 8px 12px !important; color: #fff !important; background: #6b34dc !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn-booth.is-mine { background: #157a33 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn-live { padding: 7px 8px 4px !important; font-size: 15px !important; line-height: 1 !important; text-transform: uppercase !important; color: #fff !important; background: #c4271b !important; border: 2px solid #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn-booth p { margin: 0 !important; font-size: 17px !important; line-height: 1.25 !important; color: #fff !important; text-transform: none !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn-booth p + p { color: #ffe58a !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn-booth p b { margin-right: 8px !important; font-weight: 400 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn-booth .dk-btn { min-height: 40px !important; padding: 8px 10px 5px !important; font-size: 14px !important; white-space: nowrap !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-right > .dn { flex: 1 1 auto !important; min-height: 0 !important; overflow-y: auto !important; background: #fff !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn { color: #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn :is(p, h3, ul, li) { margin: 0 !important; padding: 0 !important; list-style: none !important; text-transform: none !important; letter-spacing: 0 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn h3 { font-family: inherit !important; font-size: 19px !important; line-height: 1.15 !important; font-weight: 400 !important; color: #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn h3 small { display: block !important; margin-top: 3px !important; font-size: 14px !important; line-height: 1.25 !important; color: #544a78 !important; text-transform: none !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn :is(.is-good) { color: #157a33 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn :is(.is-bad) { color: #c4271b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn .dn-soft { font-size: 14px !important; color: #544a78 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn .dn-mood { padding: 12px 14px 9px !important; border-bottom: 4px solid #15112b !important; background: #ffcf1f !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn .dn-mood h3 b { font-weight: 400 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn .dn-mood i { display: block !important; height: 18px !important; margin: 7px 0 !important; background: #fff !important; border: 3px solid #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn .dn-mood s { display: block !important; height: 100% !important; background: #6b34dc !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn .dn-mood s.is-good { background: #157a33 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn .dn-mood s.is-bad { background: #c4271b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn .dn-mood p { font-size: 15px !important; line-height: 1.25 !important; color: #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn .dn-mood p b { font-weight: 400 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn .dn-box { padding: 12px 14px !important; border-bottom: 4px solid #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn .dn-call { background: #dff3e4 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn .dn-call > button { display: block !important; width: 100% !important; margin-top: 8px !important; padding: 9px 12px 7px !important; text-align: left !important; text-transform: none !important; color: #15112b !important; background: #fff !important; border: 3px solid #15112b !important; box-shadow: 3px 3px 0 #15112b !important; cursor: pointer !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn .dn-call > button:hover { background: #ffcf1f !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn .dn-call > button b { display: block !important; font-size: 17px !important; line-height: 1.15 !important; font-weight: 400 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn .dn-call > button small { display: block !important; margin-top: 2px !important; font-size: 14px !important; color: #544a78 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn .dn-said { padding: 10px 14px 8px !important; font-size: 15px !important; line-height: 1.3 !important; background: #dff3e4 !important; border-bottom: 4px solid #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn .dn-card { background: #e9e4fb !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn .dn-q { margin-top: 10px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn .dn-q > p { font-size: 16px !important; line-height: 1.2 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn .dn-q > p b { font-weight: 400 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn .dn-q > div { display: flex !important; flex-wrap: wrap !important; gap: 6px !important; margin-top: 5px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn .dn-q button { min-height: 38px !important; padding: 9px 10px 5px !important; font-size: 15px !important; line-height: 1 !important; text-transform: none !important; color: #15112b !important; background: #fff !important; border: 3px solid #15112b !important; box-shadow: none !important; cursor: pointer !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn .dn-q button.is-on { color: #fff !important; background: #6b34dc !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn .dn-card .dn-soft { margin-top: 10px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn .dn-floor { background: #fbe0dd !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn .dn-floor > div { display: grid !important; grid-template-columns: 32px minmax(0, 1fr) auto !important; gap: 10px !important; align-items: center !important; margin-top: 9px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn .dn-floor p { font-size: 15px !important; line-height: 1.25 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn .dn-floor p .dr-link { display: block !important; font-size: 17px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn .dn-floor .dk-btn { min-height: 40px !important; padding: 8px 9px 5px !important; font-size: 14px !important; white-space: nowrap !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn .dn-logo { width: 32px !important; height: 32px !important; object-fit: contain !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn .dr-link { padding: 0 !important; text-align: left !important; font-size: 16px !important; text-transform: none !important; color: #15112b !important; background: none !important; border: 0 !important; box-shadow: none !important; text-decoration: underline !important; cursor: pointer !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn .dn-room li { display: flex !important; flex-wrap: wrap !important; gap: 0 8px !important; align-items: baseline !important; padding: 5px 0 !important; border-top: 2px solid #e1dcf2 !important; font-size: 14px !important; color: #544a78 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn .dn-room ul { margin-top: 6px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn .dn-room li em { margin-left: auto !important; font-style: normal !important; font-size: 14px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn .dn-room li.is-late em { color: #c4271b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn .dn-feed > h3 { padding: 12px 14px 6px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn .dn-feed > p { padding: 0 14px 14px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn .dn-feed li { display: grid !important; grid-template-columns: 32px minmax(0, 1fr) auto !important; gap: 10px !important; padding: 9px 14px !important; border-top: 2px solid #e1dcf2 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn .dn-feed li.is-mine { background: #fff4c4 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn .dn-feed li > i { display: grid !important; place-items: center !important; width: 32px !important; height: 32px !important; padding-top: 3px !important; font-size: 17px !important; font-style: normal !important; color: #fff !important; background: #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn .dn-feed li > i.is-desk { background: #6b34dc !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn .dn-feed li > i.is-home { background: #157a33 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn .dn-feed b { display: block !important; font-size: 15px !important; line-height: 1.1 !important; font-weight: 400 !important; overflow: hidden !important; text-overflow: ellipsis !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn .dn-feed small { display: block !important; font-size: 13px !important; color: #6a608c !important; text-transform: none !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn .dn-feed li p { margin-top: 3px !important; font-size: 16px !important; line-height: 1.28 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn .dn-feed em { font-size: 13px !important; font-style: normal !important; color: #6a608c !important; white-space: nowrap !important; }
+@media (prefers-reduced-motion: no-preference) {
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn .dn-feed li.is-new { animation: dnIn .35s steps(5) both !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn-booth > div { animation: dnIn .35s steps(5) both !important; }
+}
+@keyframes dnIn { from { opacity: 0; transform: translateY(-10px); } }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn-paper { display: grid !important; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr) !important; margin: 0 0 18px !important; color: #15112b !important; background: #fff !important; border: 4px solid #15112b !important; box-shadow: 6px 6px 0 #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn-paper > div { padding: 16px 18px !important; min-width: 0 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn-paper > div + div { border-left: 4px solid #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn-paper :is(h2, h3, p, ul, li, blockquote) { margin: 0 !important; padding: 0 !important; list-style: none !important; border: 0 !important; background: none !important; letter-spacing: 0 !important; text-transform: none !important; color: #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn-paper small { font-size: 15px !important; color: #6b34dc !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn-paper h2 { margin: 4px 0 8px !important; font-size: 34px !important; line-height: 1.05 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn-paper :is(h2, h3) { font-family: inherit !important; font-weight: 400 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn-paper h3 { margin-bottom: 8px !important; font-size: 19px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn-paper p { font-size: 17px !important; line-height: 1.35 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn-paper .dn-paper__out { display: flex !important; flex-wrap: wrap !important; gap: 8px !important; margin-top: 12px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn-paper__out b { padding: 7px 10px 4px !important; font-size: 16px !important; font-weight: 400 !important; background: #e9e4fb !important; border: 3px solid #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn-paper__out b.is-good { color: #fff !important; background: #157a33 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn-paper__out b.is-bad { color: #fff !important; background: #c4271b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn-paper blockquote { padding: 8px 0 !important; font-size: 16px !important; line-height: 1.3 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn-paper .dn-paper__say { display: grid !important; grid-template-columns: repeat(3, minmax(0, 1fr)) !important; gap: 12px !important; margin-top: 16px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn-paper .dn-paper__say blockquote { padding: 10px 12px 8px !important; background: #fff4c4 !important; border: 3px solid #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn-paper .dn-paper__all { margin-top: 10px !important; padding: 9px 12px 6px !important; font-size: 15px !important; text-transform: none !important; color: #15112b !important; background: #fff !important; border: 3px solid #15112b !important; box-shadow: 3px 3px 0 #15112b !important; cursor: pointer !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn-paper cite { display: block !important; font-size: 13px !important; font-style: normal !important; color: #544a78 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn-paper li { padding: 6px 0 5px 12px !important; font-size: 15px !important; line-height: 1.3 !important; border-left: 6px solid #b9b0d8 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn-paper li.is-bad { border-left-color: #c4271b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn-paper li + li { margin-top: 6px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn-paper li.is-good { border-left-color: #157a33 !important; }
+@media (max-width: 1000px) {
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn-paper { grid-template-columns: minmax(0, 1fr) !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn-paper > div + div { border-left: 0 !important; border-top: 4px solid #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn-paper h2 { font-size: 26px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn-paper .dn-paper__say { grid-template-columns: minmax(0, 1fr) !important; }
+}
+@media (max-width: 900px) {
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-now { grid-template-columns: minmax(0, 1fr) !important; border-width: 0 0 4px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-now .dr-last { display: none !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn-booth { grid-template-columns: minmax(0, 1fr) auto !important; padding: 8px 10px !important; gap: 8px !important; min-height: 0 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn-booth .dn-live { display: none !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn-booth p { font-size: 15px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn-booth .dk-btn { min-height: 44px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr.is-open .dr-now { display: none !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-left > .dn { flex: 1 1 auto !important; min-height: 0 !important; overflow-y: auto !important; background: #fff !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn .dn-q button { min-height: 44px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn .dn-floor .dk-btn { min-height: 44px !important; }
+}
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn summary { font-size: 18px !important; line-height: 1.2 !important; cursor: pointer !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn .dn-floor .dn-soft { margin-top: 10px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn .dn-room ul { margin-top: 8px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn .dn-feed header { display: flex !important; flex-wrap: wrap !important; align-items: center !important; justify-content: space-between !important; gap: 8px !important; padding: 10px 14px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dn .dn-feed header .dk-btn { min-height: 40px !important; padding: 8px 10px 5px !important; font-size: 14px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-row b:is(.c-ovr, .c-pot).dk-chip { --chip-w: 0px !important; --chip-p: 0px !important; width: 100% !important; font-size: 17px !important; letter-spacing: 0 !important; }
+@media (max-width: 900px) {
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-row b:is(.c-ovr, .c-pot).dk-chip { font-size: 14px !important; }
+}
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-nums.is-big > span { padding: 0 !important; background: none !important; border: 0 !important; gap: 5px !important; }

@@ -489,6 +489,8 @@ export default function ProspectDevelopmentMenu({
 
   const scoped = view === "league" ? leaguePlayers : orgPlayers;
   const overview = useMemo(() => computeDevelopmentOverview(scoped), [scoped]);
+  // The headline uses the same count as the boxes under it.
+  const club = useMemo(() => computeDevelopmentOverview(orgPlayers), [orgPlayers]);
 
   const rows = useMemo(() => {
     let list = scoped;
@@ -532,7 +534,7 @@ export default function ProspectDevelopmentMenu({
             <div>
               <div className="dev2-heading" role="heading" aria-level={1}>Player development</div>
               <div className="dev2-sub">
-                {!empty ? `${summary.improved} of your ${summary.total} players got better, ${summary.regressed} got worse` : seasonLabel(franchiseState)}
+                {!empty ? `${club.improved} of your ${summary.total} players got better, ${club.regressed} got worse` : seasonLabel(franchiseState)}
               </div>
             </div>
           </div>

@@ -867,7 +867,10 @@ def _org_watch_name(league: Any, pid: str, p: Any = None) -> str:
     return pid
 
 
-def fill_league_roster_minimums(league: Any, rng: Any, *, skip_user: bool = False) -> int:
+def fill_league_roster_minimums(league: Any, rng: Any, *, skip_user: bool = True) -> int:
+    """Top up CPU clubs. The GM's club is left alone: every contract that ran out in June
+    used to pull his best AHL player onto the NHL roster and into the lines. His club is
+    filled once, on opening night, by ``contract_economy.run_roster_fill_pass``."""
     if league is None or rng is None:
         return 0
     total = 0

@@ -227,6 +227,16 @@ def _route(session: Any, p: Any, owner: Optional[Any], sy: int, rng: random.Rand
         return "org"
 
     # undrafted
+    if (o >= 62.0 or pot >= 72.0) and league is not None and str(getattr(session, "phase", "") or "") in ("offseason", "post_cup"):
+        # In the summer the best of them reach the open market in July (services/summer_kids.py).
+        # They used to vanish to a random club's farm team before any GM could call.
+        league.free_agents = [*(getattr(league, "free_agents", None) or []), p]
+        p._fa_wire_tags = {"origin": "undrafted", "preferred_deals": ["elc"]}
+        p._left_junior = str((getattr(p, "_franchise_assignment", None) or {}).get("club") or "Junior")
+        p.ufa_exclusive, p.current_league_id = False, "FA"
+        row["dest"] = "Free agent in July"
+        report["undrafted"].append(row)
+        return "fa"
     if o >= 62.0 or pot >= 72.0:
         team = _pick_org_for(league, "ahl", rng) or _pick_org_for(league, "echl", rng)
         if team is not None and _sign_minor(p, team, league, sy, "ahl", years=2):

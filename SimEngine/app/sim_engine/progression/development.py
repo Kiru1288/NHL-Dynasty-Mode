@@ -6365,7 +6365,8 @@ def apply_live_overall_step(player: Any, *, season_id: Any, bucket: str, day: in
     # which quietly undid aging: 36-38-year-old goalies gained +3 to +4 by February.
     # Goalies are never walked down by the tick (a cold run is not a lost skill).
     has_line = bool(ctx.get("has_line"))
-    if gained > target + 1.5 and (has_line or target < 0.0) and not _is_goalie(player):
+    drop_at = 1.0 if target <= -1.0 else 1.5  # a poor NHL year shows on the card during the season
+    if gained > target + drop_at and (has_line or target < 0.0) and not _is_goalie(player):
         direction = -1
     elif gained < target - 0.5 and target >= 1.0:
         # An established star does not climb a point because he scored like one.

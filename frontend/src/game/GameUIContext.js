@@ -1,6 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import {
   advanceFranchise,
+  getFranchiseAdvanceProgress,
   advanceFreeAgencyDay,
   advanceSeasonPhase,
   continueOffseason,
@@ -22,7 +23,10 @@ import {
   enterPlayoffs,
 } from "../services/franchiseService";
 import { syncClubPresentation, syncLeagueIdentities } from "../utils/clubPresentation";
+import { isInGame, markInGame } from "../utils/inGame";
 import {
+  api,
+  clearFranchiseHubSnapshot,
   clearFranchiseSession,
   formatFranchiseApiError,
   getFranchiseSessionId,
@@ -575,7 +579,7 @@ function BreakingNewsLayer({ franchiseState, screen, setScreen }) {
 
 export function GameUIProvider({ children }) {
   const [screen, setScreenState] = useState(() =>
-    getFranchiseSessionId() ? SCREENS.HUB : SCREENS.SETUP
+    getFranchiseSessionId() && isInGame() ? SCREENS.HUB : SCREENS.MENU
   );
   const screenRef = useRef(screen);
   const navGuardRef = useRef(null);
@@ -613,7 +617,6 @@ export function GameUIProvider({ children }) {
   }, []);
   const [hubMenuIndex, setHubMenuIndex] = useState(1);
   const [rosterRowIndex, setRosterRowIndex] = useState(0);
-  const [settingsRowIndex, setSettingsRowIndex] = useState(0);
   const [setupTeamIndex, setSetupTeamIndex] = useState(-1);
   const [setupGamesPerTeam, setSetupGamesPerTeam] = useState(84);
   const [capLedgerTab, setCapLedgerTab] = useState("contracts");
@@ -646,7 +649,7 @@ export function GameUIProvider({ children }) {
   const [error, setError] = useState(null);
   const [loading, setLoading] = useState(false);
   const [sessionBootstrapping, setSessionBootstrapping] = useState(() =>
-    Boolean(getFranchiseSessionId())
+    Boolean(getFranchiseSessionId() && isInGame())
   );
   const [advancing, setAdvancing] = useState(false);
   const [advancingLabel, setAdvancingLabel] = useState("Simulating league day…");
@@ -775,20 +778,14 @@ export function GameUIProvider({ children }) {
     narrativeHydratedRef.current = false;
   }, [franchiseState?.session_id]);
 
-  const [ruleSliders, setRuleSliders] = useState({
-    roughing: 50,
-    hooking: 50,
-    slashing: 50,
-    interference: 50,
-  });
 
   const expireFranchiseSession = useCallback(() => {
     clearFranchiseSession();
     resetFranchiseStateCache();
     dismissedPopupIdsRef.current.clear();
     setFranchiseState(null);
-    setScreen(SCREENS.SETUP);
-    // Silently return to setup — no expired-session banner.
+    setScreen(SCREENS.MENU);
+    // Silently return to the main menu — no expired-session banner.
     setError(null);
   }, []);
 
@@ -836,9 +833,9 @@ export function GameUIProvider({ children }) {
     });
   }, []);
 
-  const refreshFranchise = useCallback(async ({ crisisTick = false } = {}) => {
+  const refreshFranchise = useCallback(async ({ crisisTick = false, quiet = false } = {}) => {
     if (!getFranchiseSessionId()) return;
-    setError(null);
+    if (!quiet) setError(null);
     const t0 = performance.now();
     try {
       const s = await getFranchiseState({ crisisTick });
@@ -1093,11 +1090,8 @@ export function GameUIProvider({ children }) {
 
     (async () => {
       const sid = getFranchiseSessionId();
-      if (!sid) {
-        if (!cancelled) {
-          setSessionBootstrapping(false);
-          setScreen(SCREENS.SETUP);
-        }
+      if (!sid || !isInGame()) {
+        if (!cancelled) setSessionBootstrapping(false);   // the main menu is up: it opens the franchise
         return;
       }
 
@@ -1109,7 +1103,7 @@ export function GameUIProvider({ children }) {
         clearFranchiseSession();
         resetFranchiseStateCache();
         setFranchiseState(null);
-        setScreen(SCREENS.SETUP);
+        setScreen(SCREENS.MENU);
         setError(null);
         setSessionBootstrapping(false);
         return;
@@ -1146,6 +1140,7 @@ export function GameUIProvider({ children }) {
 
     const onBackendChanged = () => {
       (async () => {
+        if (!getFranchiseSessionId() || !isInGame()) return;
         const alive = await pingFranchiseSession();
         if (!alive) expireFranchiseSession();
       })();
@@ -1298,10 +1293,10 @@ export function GameUIProvider({ children }) {
     setLoading(true);
     try {
       await resolveApiBaseUrl({ force: true });
+      await resetFranchiseServerSessions();   // autosaves the franchise you leave, so before its id goes
       clearFranchiseSession();
       resetFranchiseStateCache();
       setFranchiseState(null);
-      await resetFranchiseServerSessions();
       const t = selectedTeam;
       const teamQuery = String(
         t?.team_id ??
@@ -1343,6 +1338,7 @@ export function GameUIProvider({ children }) {
         throw new Error("Backend returned no session id.");
       }
       setFranchiseSessionId(nextSessionId);
+      markInGame(true);
       if (!nextState || typeof nextState !== "object") {
         // Some backend variants return only session id from /start.
         // In that case, fetch the authoritative state and continue.
@@ -1434,6 +1430,7 @@ export function GameUIProvider({ children }) {
       setError(null);
       // A new sim supersedes any sim waiting to resume after a popup.
       simResumeRef.current = null;
+      wrapTokenRef.current += 1;
       const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
       const stopWatchdog = controller ? startSimStallWatchdog(controller) : () => {};
       let res = null;
@@ -1471,6 +1468,7 @@ export function GameUIProvider({ children }) {
           mergeFranchiseState(res?.state);
         }
         const step = res?.step || {};
+        if (step.wrapping) catchUpAfterSimRef.current?.();
         const lastStep = step?.bulk ? step.last_step || step : step;
         const status = String(lastStep?.status || step?.status || "").toLowerCase();
         const stopped = String(step?.stopped_reason || lastStep?.reason || "").toLowerCase();
@@ -1554,6 +1552,30 @@ export function GameUIProvider({ children }) {
     },
     [franchiseState, handleFranchiseApiError, beginAdvancing, endAdvancing, refreshFranchise]
   );
+
+  // The result of a sim comes back as soon as the games are played. The league's side work
+  // (farm games, growth, storylines, calls) lands a second or two later: pick it up then.
+  const wrapTokenRef = useRef(0);
+  const catchUpAfterSim = useCallback(async () => {
+    wrapTokenRef.current += 1;
+    const token = wrapTokenRef.current;
+    for (let i = 0; i < 80; i += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      await new Promise((resolve) => setTimeout(resolve, 350));
+      if (token !== wrapTokenRef.current) return;
+      // eslint-disable-next-line no-await-in-loop
+      const p = await getFranchiseAdvanceProgress();
+      if (token !== wrapTokenRef.current || p?.active || p?.job_id) return;
+      if (!p?.wrapping && !p?.unreachable) {
+        await refreshFranchise({ quiet: true });
+        return;
+      }
+    }
+  }, [refreshFranchise]);
+  const catchUpAfterSimRef = useRef(catchUpAfterSim);
+  useEffect(() => {
+    catchUpAfterSimRef.current = catchUpAfterSim;
+  }, [catchUpAfterSim]);
 
   const onAdvanceFranchiseRef = useRef(onAdvanceFranchise);
   useEffect(() => {
@@ -1848,14 +1870,33 @@ export function GameUIProvider({ children }) {
     }
   }, [franchiseState]);
 
-  const goNewFranchise = useCallback(() => {
-    clearFranchiseSession();
+  /** Back to the main menu. The franchise is saved first and stays there under Continue. */
+  const goMainMenu = useCallback(async ({ save = true } = {}) => {
+    simResumeRef.current = null;
+    simResumeTokenRef.current += 1;
+    if (save && getFranchiseSessionId()) {
+      try {
+        const { data } = await api.post("/api/franchise/autosave", null, { timeout: 60000 });
+        if (!data?.save) throw new Error("busy");
+      } catch (e) {
+        if (!isExpiredFranchiseSessionError(e)) return { ok: false };   // not saved: stay in the game
+      }
+    }
+    markInGame(false);
+    clearFranchiseHubSnapshot();
     resetFranchiseStateCache();
     dismissedPopupIdsRef.current.clear();
     setFranchiseState(null);
-    setScreen(SCREENS.SETUP);
-    resetFranchiseServerSessions();
-  }, []);
+    setError(null);
+    setScreen(SCREENS.MENU);
+    return { ok: true };
+  }, [setScreen]);
+
+  const goNewFranchise = useCallback(async () => {
+    const { ok } = await goMainMenu();
+    if (ok) setScreen(SCREENS.SETUP);
+  }, [goMainMenu, setScreen]);
+  const [challengeRoom, setChallengeRoom] = useState(false);   // the menu's Challenges button opens the room on the setup sheet
 
   const openCommandPlaceholder = useCallback((payload) => {
     setCommandPlaceholder({
@@ -1893,7 +1934,6 @@ export function GameUIProvider({ children }) {
       } else if (item.id === "office") {
         setScreen(SCREENS.HUB);
       } else if (item.id === "settings") {
-        setSettingsRowIndex(0);
         setScreen(SCREENS.SETTINGS);
       } else if (item.id === "new") {
         goNewFranchise();
@@ -1901,14 +1941,6 @@ export function GameUIProvider({ children }) {
     },
     [goNewFranchise]
   );
-
-  const adjustSlider = useCallback((key, delta) => {
-    setRuleSliders((prev) => {
-      const step = 5;
-      const v = Math.round((prev[key] + delta * step) / step) * step;
-      return { ...prev, [key]: Math.max(0, Math.min(100, v)) };
-    });
-  }, []);
 
   const value = useMemo(
     () => ({
@@ -1920,8 +1952,6 @@ export function GameUIProvider({ children }) {
       setHubMenuIndex,
       rosterRowIndex,
       setRosterRowIndex,
-      settingsRowIndex,
-      setSettingsRowIndex,
       setupTeamIndex,
       setSetupTeamIndex,
       setupGamesPerTeam,
@@ -1948,8 +1978,6 @@ export function GameUIProvider({ children }) {
       loading,
       sessionBootstrapping,
       advancing,
-      ruleSliders,
-      adjustSlider,
       refreshFranchise,
       hydrateFranchiseHeavyState,
       hydrateFranchiseNarrative,
@@ -1991,6 +2019,9 @@ export function GameUIProvider({ children }) {
       cancelSimResume,
       openHubMenu,
       goNewFranchise,
+      goMainMenu,
+      challengeRoom,
+      setChallengeRoom,
       capLedgerTab,
       setCapLedgerTab,
       statsCentralTab,
@@ -2008,7 +2039,6 @@ export function GameUIProvider({ children }) {
       setNavGuard,
       hubMenuIndex,
       rosterRowIndex,
-      settingsRowIndex,
       setupTeamIndex,
       setupGamesPerTeam,
       teams,
@@ -2029,8 +2059,6 @@ export function GameUIProvider({ children }) {
       loading,
       sessionBootstrapping,
       advancing,
-      ruleSliders,
-      adjustSlider,
       refreshFranchise,
       hydrateFranchiseHeavyState,
       hydrateFranchiseNarrative,
@@ -2072,6 +2100,8 @@ export function GameUIProvider({ children }) {
       cancelSimResume,
       openHubMenu,
       goNewFranchise,
+      goMainMenu,
+      challengeRoom,
       capLedgerTab,
       statsCentralTab,
       commandPlaceholder,

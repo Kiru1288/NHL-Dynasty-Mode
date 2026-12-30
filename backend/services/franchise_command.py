@@ -25,10 +25,8 @@ from __future__ import annotations
 import json
 import logging
 import os
-import pickle
 import random
 import re
-import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -431,102 +429,28 @@ def apply_preset(session: Any, preset_id: str) -> Dict[str, Any]:
 # Disk saves
 # ---------------------------------------------------------------------------
 
-_SAVE_LOCK = threading.Lock()
-
-
 def save_dir() -> str:
-    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    d = os.path.join(here, "saves")
-    os.makedirs(d, exist_ok=True)
-    return d
+    from services import save_vault
 
-
-def _slug(name: str) -> str:
-    s = re.sub(r"[^a-zA-Z0-9_-]+", "-", str(name or "").strip()).strip("-").lower()
-    return (s or "franchise")[:48]
-
-
-def _meta_for(session: Any, name: str) -> Dict[str, Any]:
-    return {
-        "name": str(name or "Franchise")[:60],
-        "team": _team_label(session),
-        "team_id": str(getattr(session, "user_team_id", "") or ""),
-        "season": getattr(session, "season_calendar_year", None),
-        "date": str(getattr(session, "current_date", "") or getattr(session, "calendar_date", "") or ""),
-        "phase": str(getattr(session, "phase", "") or ""),
-        "saved_at": time.strftime("%Y-%m-%d %H:%M"),
-        "sliders_changed": sum(1 for v in (ensure_state(session).get("values") or {}).values() if v is not None),
-    }
+    return str(save_vault.folder())
 
 
 def save_to_disk(session: Any, name: str = "") -> Dict[str, Any]:
-    name = str(name or "").strip() or f"{getattr(session, 'user_team_id', 'team')} {getattr(session, 'season_calendar_year', '')}".strip()
-    slot = _slug(name)
-    d = save_dir()
-    meta = _meta_for(session, name)
-    meta["slot"] = slot
-    tmp = os.path.join(d, f".{slot}.tmp")
-    with _SAVE_LOCK:
-        # A background job may still be filling a list on the session: wait for it and write again.
-        for attempt in range(10):
-            try:
-                with open(tmp, "wb") as fh:
-                    pickle.dump(session, fh, protocol=pickle.HIGHEST_PROTOCOL)
-                break
-            except RuntimeError as exc:
-                if "during iteration" not in str(exc) or attempt == 9:
-                    raise
-                time.sleep(0.2 * (attempt + 1))
-        os.replace(tmp, os.path.join(d, f"{slot}.pkl"))
-        with open(os.path.join(d, f"{slot}.json"), "w", encoding="utf-8") as fh:
-            json.dump(meta, fh)
-    meta["bytes"] = os.path.getsize(os.path.join(d, f"{slot}.pkl"))
-    return {"ok": True, "save": meta, "saves": list_saves()}
+    from services import save_vault
+
+    return save_vault.save(session, name)
 
 
 def list_saves() -> List[Dict[str, Any]]:
-    out: List[Dict[str, Any]] = []
-    try:
-        d = save_dir()
-        for fn in os.listdir(d):
-            if not fn.endswith(".json") or fn.startswith("_"):
-                continue
-            slot = fn[:-5]
-            if not os.path.exists(os.path.join(d, f"{slot}.pkl")):
-                continue
-            try:
-                with open(os.path.join(d, fn), encoding="utf-8") as fh:
-                    meta = json.load(fh)
-            except Exception:
-                meta = {"name": slot}
-            meta["slot"] = slot
-            out.append(meta)
-    except Exception:
-        _log.debug("list saves failed", exc_info=True)
-    out.sort(key=lambda m: str(m.get("saved_at") or ""), reverse=True)
-    return out
+    from services import save_vault
+
+    return save_vault.listing()
 
 
 def load_from_disk(slot: str) -> Any:
-    slot = _slug(slot)
-    path = os.path.join(save_dir(), f"{slot}.pkl")
-    if not os.path.exists(path):
-        raise ValueError("That save no longer exists.")
-    with _SAVE_LOCK:
-        with open(path, "rb") as fh:
-            session = pickle.load(fh)
-    try:
-        from services.franchise_store import live_code_revision
+    from services import save_vault
 
-        session.code_revision = live_code_revision() or str(getattr(session, "code_revision", "") or "")
-    except Exception:
-        pass
-    try:
-        session._draft_rankings_build_lock = threading.Lock()
-    except Exception:
-        pass
-    apply(session)
-    return session
+    return save_vault.open_save(slot)[0]
 
 
 # ---------------------------------------------------------------------------

@@ -1,3 +1,5 @@
+import DeskButton from "../components/desks/Desks";
+import OfficeButton from "../components/desks/OfficeButton";
 import { Honors } from "../components/legacy/LivingHall";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { useGameUI } from "../game/GameUIContext";
@@ -6,11 +8,14 @@ import { teamPalette } from "../components/boxscore/BoxScoreArcade";
 import { enrichRosterPlayer } from "../game/rosterColumns";
 import { GameFooter } from "../components/game/GameFooter";
 import PlayerHeadshot from "../components/PlayerHeadshot";
+import { getTeamLogoSrc } from "../utils/teamLogos";
 import ChapterAttributeProfile from "../components/ChapterAttributeProfile";
 import CapPlotRoom from "../components/contracts/CapPlotRoom";
 import { formatAverageTOI, getAverageTOIMinutes } from "../utils/toiFormat";
 import { chapterAttributeRows } from "../utils/chapterAttributes";
 import { formatProspectLeague, formatProspectTeam } from "../events/prospectDevelopment/prospectDevelopmentHelpers";
+import PlayerCard from "../components/dossier/PlayerCard";
+import PlayerLife from "../components/dossier/PlayerLife";
 import { CareerOutlook, PlayerCareer, PlayerStats, StandOut, Transactions } from "../components/dossier/PlayerFile";
 import { TeamLogo, longDate } from "../components/kit";
 import DevelopmentOutlook from "../components/dossier/DevelopmentOutlook";
@@ -38,6 +43,8 @@ import { BoxScoreModal, PlayerPerformanceLog } from "../components/dossier/Prosp
 import { resolveWjcDossierBlock } from "./prospectDossierHelpers";
 import ProspectTalkModal from "../components/game/ProspectTalkModal";
 import { getProspectSigningInterest } from "../services/franchiseService";
+
+const PlayerFigure = React.lazy(() => import("../components/figure/PlayerFigure"));
 
 /**
  * RosterScreen.js
@@ -133,6 +140,7 @@ const PANEL_TABS = [
   { value: "development", label: "Growth" },
   { value: "contract", label: "Contract" },
   { value: "character", label: "Person" },
+  { value: "life", label: "Life" },
   { value: "moves", label: "Send or use" },
 ];
 // Two old pages now live inside another one; links that still name them land in the right place.
@@ -2133,6 +2141,7 @@ function formatHandLabel(player) {
     .replace(/^\./, "")
     .trim();
 
+  if (!clean || /unknown/i.test(clean)) return "—";
   const prefix = isGoaliePosition(position) ? "Catches" : "Shoots";
   return `${prefix} ${clean}`;
 }
@@ -2827,8 +2836,6 @@ function buildStrengthsConcerns(player) {
       } else if (stats.shots >= 25 && stats.shootingPct >= 0.17) {
         strengths.push(`${(stats.shootingPct * 100).toFixed(1)}% shooting on ${displayStatValue(stats.shots)} shots`);
       }
-      if (stats.war != null && Number(stats.war) >= 2) strengths.push(`${Number(stats.war).toFixed(1)} WAR over ${gp} GP`);
-      if (stats.war != null && Number(stats.war) <= -1) concerns.push(`${Number(stats.war).toFixed(1)} WAR over ${gp} GP`);
     }
   }
 
@@ -3751,6 +3758,9 @@ function formatDossierClock(minutes) {
 function resolveDossierToi(player, gpHint) {
   const stats = player?.season_stats || EMPTY_OBJECT;
   const statsGp = safeNum(stats.gp, 0);
+  // his average arrives in minutes, and anything over 60 was read as a season total
+  const full = isGoaliePosition(player?.position) ? safeNum(stats.toi, 0) : 0;
+  if (statsGp > 0 && full >= 40 && full <= 66) return { avg: full };
   const statsToi = statsGp > 0 ? safeNum(getAverageTOIMinutes({ toi: stats.toi, gp: statsGp }), 0) : 0;
   // A starting goalie plays ~60 minutes a night; the 40-minute skater cap threw
   // his real line away and fell back to a stale 6:03.
@@ -4033,7 +4043,9 @@ function PlayerOverviewPanel({ player, franchiseState }) {
 
   return (
     <section className="pdx-stack">
-      <StandOut playerId={String(player.id || player.player_id || "")} revision={franchiseState?.stats_revision} />
+      <PlayerCard playerId={String(player.id || player.player_id || "")} revision={franchiseState?.stats_revision}>
+        <StandOut playerId={String(player.id || player.player_id || "")} revision={franchiseState?.stats_revision} />
+      </PlayerCard>
       <OverallChangeCard player={player} />
       <DossierCard eyebrow="At a glance" title={hasSeasonGames ? "This season" : "Snapshot"}>
         <DossierTiles>
@@ -4063,10 +4075,12 @@ function PlayerOverviewPanel({ player, franchiseState }) {
       <div className="pdx-grid-2">
         <DossierCard eyebrow="Profile" title={getPositionDisplay(player.position)}>
           <DossierTiles dense>
-            <DossierTile label="Height" value={formatHeightDisplay(player.hgt)} />
-            <DossierTile label="Weight" value={formatWeightDisplay(player.wgt)} />
-            <DossierTile label="Hand" value={formatHandLabel(player)} />
-            <DossierTile label="Nationality" value={player.nat && player.nat !== "—" ? player.nat : "—"} />
+            {[
+              ["Height", formatHeightDisplay(player.hgt)],
+              ["Weight", formatWeightDisplay(player.wgt)],
+              ["Hand", formatHandLabel(player)],
+              ["Nationality", player.nat],
+            ].map(([label, value]) => (value && value !== "—" && !/unknown/i.test(String(value)) ? <DossierTile key={label} label={label} value={value} /> : null))}
             <DossierTile label="Archetype" value={humanizeDossierValue(player.archetype)} />
             <DossierTile label="Stage" value={player.stage || "—"} />
             {draft.summary ? <DossierTile label="Draft" value={draft.summary} wide /> : null}
@@ -4101,7 +4115,7 @@ function PlayerOverviewPanel({ player, franchiseState }) {
                   ))}
                 </ul>
               ) : (
-                <DossierNote>No standout attributes or analytics clear the threshold yet.</DossierNote>
+                <DossierNote>Nothing stands out yet.</DossierNote>
               )}
             </div>
             <div className="pdx-sc__col">
@@ -5768,6 +5782,7 @@ function DetailPanelRouter({ activeTab, player, storylines, franchiseState, onRe
   if (activeTab === "performance") return <ProductionPanel player={player} franchiseState={franchiseState} />;
   if (activeTab === "development") return <DevelopmentPanel player={player} />;
   if (activeTab === "contract") return <ContractPanel player={player} franchiseState={franchiseState} canManage={canManage} />;
+  if (activeTab === "life") return <PlayerLife playerId={String(player?.player_id || player?.id || "")} revision={franchiseState?.stats_revision} />;
   if (activeTab === "career") return <CareerPanel player={player} franchiseState={franchiseState} />;
   if (activeTab === "moves") return <UsagePanel player={player} onRefresh={onRefresh} canManage={canManage} />;
 
@@ -5950,6 +5965,8 @@ export function PlayerProfileModal({
   const currentIndex = safeNum(playerIndex, -1);
   const hasPrev = total > 1 && currentIndex > 0;
   const hasNext = total > 1 && currentIndex >= 0 && currentIndex < total - 1;
+  const [figure, setFigure] = useState(false);
+  const closeFigure = useCallback(() => setFigure(false), []);
   const handleClose = useCallback(() => {
     if (typeof onClose === "function") onClose();
   }, [onClose]);
@@ -6110,7 +6127,7 @@ export function PlayerProfileModal({
   const showStatus = player.status && player.status !== "Active" && player.status !== healthBand.label;
 
   return (
-    <div className="pdx-modal pf-modal dk" role="dialog" aria-modal="true" aria-labelledby="pdx-modal-title">
+    <div className="pdx-modal pdf-modal dk" role="dialog" aria-modal="true" aria-labelledby="pdx-modal-title">
       <button type="button" className="pdx-modal__backdrop" onClick={handleClose} aria-label="Close profile" tabIndex={-1} />
 
       <div className="pdx-panel" tabIndex={-1}>
@@ -6150,9 +6167,11 @@ export function PlayerProfileModal({
 
         <div className="pdx-scroll" ref={scrollRef}>
           <header className="pf-hero">
-            <div className="pf-hero__photo">
+            <button type="button" className="pf-hero__photo is-3d" onClick={() => setFigure(true)} aria-label={`See ${player.name} in 3D`}>
               <PlayerHeadshot player={ensurePlayerHeadshotFields(player)} size="xl" variant="card" number="" showFlag={false} preferPhoto />
-            </div>
+              <span className="pf-3d">See in 3D</span>
+            </button>
+            {figure ? <React.Suspense fallback={null}><PlayerFigure player={ensurePlayerHeadshotFields(player)} logo={clubAbbr ? getTeamLogoSrc(clubAbbr) : null} onClose={closeFigure} /></React.Suspense> : null}
             <div>
               <div className="pf-hero__name">
                 <h2 id="pdx-modal-title">{player.name}</h2>
@@ -7396,7 +7415,7 @@ export function RosterScreen() {
           attention={attentionCount}
           attentionOn={showWarningsOnly}
           onAttention={() => setShowWarningsOnly((value) => !value)}
-        />
+        ></RosterTop>
 
         <div className="rs-bar">
           <Segments label="Which players" className="is-where" options={whereOptions} value={leagueWide ? "league" : leaguePoolFilter} onChange={handleWhere} />
@@ -7416,6 +7435,8 @@ export function RosterScreen() {
               Sign prospects
             </button>
           ) : null}
+          {!leagueWide && viewingUserOrg ? <DeskButton name="stint">Conditioning loan</DeskButton> : null}
+          {!leagueWide && viewingUserOrg ? <OfficeButton tabs={["room", "house", "medical", "exit"]}>Team room</OfficeButton> : null}
           <div className="rs-find">
             <UniversalPlayerSearch franchiseState={franchiseState} placeholder="Find any player" />
             <RosterFilters

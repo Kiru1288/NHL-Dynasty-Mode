@@ -1843,6 +1843,15 @@ def continue_offseason(
     except Exception:
         _swallowed_log.exception("tv panel tick failed")
     try:
+        from services.war_room import tick as war_tick
+
+        war_tick(session)
+        from services.draft_night import tick as night_tick
+
+        night_tick(session)
+    except Exception:
+        _swallowed_log.exception("war room tick failed")
+    try:
         from services.draft_rumours import tick as rumour_tick
 
         rumour_tick(session)
@@ -2169,6 +2178,11 @@ def _set_fa_desk_cache(session: FranchiseSession, payload: Dict[str, Any]) -> No
         _swallowed_log.debug("suppressed exception", exc_info=True)
 
 
+from services.foreground import one_at_a_time as _one_at_a_time
+
+
+# The page asks for the desk several times at once on opening day: only the first may open the market.
+@_one_at_a_time
 def build_free_agency_desk(session: FranchiseSession, *, open_market: bool = False) -> Dict[str, Any]:
     """Free Agency Wire payload (see ``_build_free_agency_desk_impl``). Rosters and team books
     don't change while the desk is assembled, so both are computed once per club."""
@@ -4761,10 +4775,47 @@ def _dev_stamp_season_production(session: FranchiseSession, player: Any) -> None
     if stamp == getattr(player, "_dev_stamped", None):
         return
     stats = _dev_season_stats(session, player)
+    # Two passes a day (the tick, then the farm catch-up) stamp the same 5,000 players. If
+    # his season line, his ratings and what the first pass wrote are all as it left them,
+    # the second pass writes the same values again.
+    day = stamp[:4]
+    held = _STAMPED_TODAY.get(id(player))
+    if held is not None and held[0] is player and held[1] == day and held[2] == stats and held[3] == _dev_stamp_state(player):
+        player._dev_stamped = stamp[:-1] + (getattr(player, "gp", None),)
+        return
     try:
         _dev_stamp_season_line(session, player, stats)
     finally:
         player._dev_stamped = stamp[:-1] + (getattr(player, "gp", None),)
+        if len(_STAMPED_TODAY) > 12000:
+            _STAMPED_TODAY.clear()
+        _STAMPED_TODAY[id(player)] = (player, day, stats, _dev_stamp_state(player))
+
+
+#: id(player) -> (player, day, season line, state after the stamp). Process memory only.
+_STAMPED_TODAY: Dict[int, Any] = {}
+
+
+def _dev_stamp_state(player: Any) -> tuple:
+    """Everything ``_dev_stamp_season_line`` reads from or writes to the player, bar the season line."""
+    d = player.__dict__
+    ratings = d.get("ratings")
+    ident = d.get("identity")
+    return (
+        tuple(ratings.values()) if isinstance(ratings, dict) else None,
+        [d.get(k) for k in _STAMP_FIELDS],
+        [getattr(ident, k, None) for k in ("position", "height_cm", "weight_kg", "age")],
+    )
+
+
+_STAMP_FIELDS = (
+    "gp", "games_played", "production_score", "recent_performance_score", "points_signal", "production",
+    "toi_quality", "_toi_quality", "playstyle", "player_type", "archetype", "_identity_committed",
+    "_body_maturation_changed", "_dev_growth_league", "_dev_usage_factor", "_dev_pp_share", "_dev_nhl_eq_ppg",
+    "_dev_age_ppg_factor", "_dev_goalie_modest", "_dev_toi_sec", "_dev_save_pct", "_dev_gsax",
+    "_dev_season_points", "_dev_expected_season_points", "_dev_season_points_surplus", "_dev_breakout_momentum",
+    "_dev_plus_minus", "_dev_blocks", "_dev_xgf_pct", "_dev_cf", "_dev_pk_share",
+)
 
 
 def _dev_stamp_season_line(session: FranchiseSession, player: Any, stats: Dict[str, Any]) -> None:
@@ -4894,6 +4945,11 @@ def _dev_stamp_season_line(session: FranchiseSession, player: Any, stats: Dict[s
 
             exp_pts = expected_season_points_for_player(player, gp)
             surplus = season_points_surplus_vs_expectation(player, int(round(eq_pts)), gp, expected=exp_pts)
+            if surplus > 0:
+                # Shots that happened to go in do not make him a better player.
+                from app.sim_engine.progression.career_year import lasting_share
+
+                surplus *= lasting_share(player)
             setattr(player, "_dev_season_points", int(round(eq_pts)))
             setattr(player, "_dev_expected_season_points", round(exp_pts, 2))
             setattr(player, "_dev_season_points_surplus", round(surplus, 2))
@@ -5555,6 +5611,13 @@ def _run_offseason_development(session: FranchiseSession) -> Dict[str, Any]:
         _run_development_growth_catchup(session, season_id)
     except Exception:
         _swallowed_log.debug("suppressed exception", exc_info=True)
+
+    try:
+        from app.sim_engine.progression.season_swing import run_season_swing
+
+        run_season_swing(league, season_id, session.sim.rng)
+    except Exception:
+        _swallowed_log.debug("season swing failed", exc_info=True)
 
     try:
         # Growth is done: bring the league's talent curve back to where it opened.
@@ -7539,6 +7602,10 @@ def _run_draft_review(session: FranchiseSession) -> Dict[str, Any]:
     except Exception:
         recap = None
 
+    # One grade everywhere: the draft recap's.
+    if (recap or {}).get("user_grade") and (recap or {}).get("user_picks"):
+        haul["haul_grade"] = recap["user_grade"]
+
     payload = {
         "version": STAGE_PAYLOAD_VERSION["draft_review"],
         "draft_year": state.get("draft_year") or (int(session.season_calendar_year) + 1),
@@ -8473,6 +8540,7 @@ def _offer_sheet_payload(session: FranchiseSession) -> Dict[str, Any]:
         return {"targets": [], "tiers": [], "max_term": 0}
 
 
+@_one_at_a_time
 def _open_free_agency(session: FranchiseSession, *, force: bool = False) -> Dict[str, Any]:
     from services.contract_economy import (
         expire_pending_july1_contracts,
@@ -8573,6 +8641,18 @@ def _open_free_agency(session: FranchiseSession, *, force: bool = False) -> Dict
                 sync_all_team_cap_fields(league, session.sim, season_year=sy)
         except Exception:
             _swallowed_log.debug("suppressed exception", exc_info=True)
+        try:
+            from services.euro_leagues import sync_euro_to_date
+
+            sync_euro_to_date(session)  # closes the European season, so expired deals are on the board
+        except Exception:
+            _swallowed_log.exception("European season did not close for the market")
+        try:
+            from services.summer_kids import open_market
+
+            open_market(session)
+        except Exception:
+            _swallowed_log.exception("college and undrafted players did not reach the market")
         ensure_fa_market_book(session)
         try:
             _warn_user_fa_holes(session)
@@ -9196,6 +9276,12 @@ def advance_free_agency_day(session: FranchiseSession, *, days: int = 1, assembl
     except Exception:
         _swallowed_log.debug("suppressed exception", exc_info=True)
     tick = tick_free_agency_market(session, days=days)
+    try:
+        from services.summer_kids import tick as tick_kids
+
+        tick["signings"] = [*(tick.get("signings") or []), *tick_kids(session, days)]
+    except Exception:
+        _swallowed_log.exception("college and undrafted signings failed")
     try:
         # CPU clubs settle the RFAs they held back for the offer-sheet window.
         from services.contract_economy import run_cpu_rfa_decisions
@@ -10252,6 +10338,12 @@ def generate_next_season(session: FranchiseSession) -> Dict[str, Any]:
         _finish_free_agency_market(session)
     except Exception:
         _swallowed_log.debug("suppressed exception", exc_info=True)
+    try:
+        from services.summer_kids import close_market
+
+        close_market(session)
+    except Exception:
+        _swallowed_log.exception("college and undrafted players were not placed")
 
     try:
         # A new season behind every bench; then CPU coaches re-pick their systems.

@@ -1,3 +1,4 @@
+import DeskButton from "../components/desks/Desks";
 import React, {
   useCallback,
   useEffect,
@@ -2301,6 +2302,8 @@ export function StatsCentralScreen() {
               </button>
             ))}
           </nav>
+          <DeskButton name="chase">The chase</DeskButton>
+          <DeskButton name="versus">Compare</DeskButton>
           <div className="stc-pick">
             <select aria-label="League" value={league} onChange={(event) => chooseLeague(event.target.value)}>
               {[["nhl", "NHL"], ["ahl", "AHL"], ["echl", "ECHL"], ["europe", "Europe"]].map(([id, name]) => <option key={id} value={id}>{name}</option>)}
@@ -7664,7 +7667,7 @@ function TeamStandingsBoard({ rows, data, mode }) {
   }
 
   return (
-    <section className="sc-team-table-panel sc-standings-board">
+    <section className={`sc-team-table-panel sc-standings-board is-by-${mode}`}>
       <div className="sc-standings-scroll">
         {standings.length ? body : <div className="sc-empty">Standings appear once the schedule is loaded.</div>}
         <StandingsClinchLegend rows={standings} />

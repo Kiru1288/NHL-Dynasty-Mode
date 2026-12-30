@@ -42,15 +42,26 @@ def start(session_id: str, work: Callable[[], Any]) -> Optional[str]:
                     job.update(code=409, error="A sim is already running for this franchise.", status="failed")
                     return
                 job["result"] = work()
-            job["status"] = "done"
+                job["status"] = "done"  # the GM gets the result; the league's paperwork follows
+                _after(key)
         except Exception as exc:  # HTTPException carries its own status and detail
             code = int(getattr(exc, "status_code", 500) or 500)
             if code >= 500:
                 _LOG.exception("background sim failed")
             job.update(code=code, error=getattr(exc, "detail", None) or str(exc) or "Sim failed", status="failed")
+            with waiting_sim(key, WAIT_FOR_SLOT_SEC) as owned:
+                if owned:
+                    _after(key)
 
     threading.Thread(target=_run, name=f"sim-{key[:8]}", daemon=True).start()
     return str(job["id"])
+
+
+def _after(session_id: str) -> None:
+    from services import franchise_sim, save_vault
+
+    if franchise_sim.run_pending_wrapup(session_id):
+        save_vault.note_change(session_id)
 
 
 def get(session_id: str, job_id: str) -> Optional[Dict[str, Any]]:

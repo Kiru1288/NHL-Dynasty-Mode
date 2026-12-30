@@ -30,7 +30,7 @@ html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .fz
 html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .fz .fz-mybids button.is-on { outline: 3px solid #ffcf1f !important; outline-offset: -1px !important; }
 html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .fz .fz-mybids strong { font-size: 21px !important; color: #ffcf1f !important; }
 html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .fz .fz-floor { flex: 1 1 auto !important; display: grid !important; grid-template-columns: minmax(0, 11fr) minmax(0, 13fr) !important; gap: 14px !important; min-height: 0 !important; }
-html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .fz .fz-market, html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .fz .fz-panel { display: flex !important; flex-direction: column !important; min-width: 0 !important; min-height: 0 !important; color: #15112b !important; background: #fbf5e4 !important; border: 4px solid #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .fz .fz-market, html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .fz .fz-panel { display: flex !important; flex-direction: column !important; min-width: 0 !important; min-height: 0 !important; color: #15112b !important; background: #fff !important; border: 4px solid #15112b !important; }
 html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .fz .fz-tools { display: grid !important; grid-template-columns: minmax(0, 1fr) !important; gap: 8px !important; padding: 10px !important; border-bottom: 4px solid #15112b !important; }
 html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .fz .fz-tools .dk-tabs button { flex: 1 1 auto !important; padding: 11px 10px 7px !important; font-size: 16px !important; }
 html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .fz .fz-filters { display: grid !important; grid-template-columns: 1fr 1fr 1.2fr !important; gap: 8px !important; }
@@ -77,13 +77,13 @@ html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .fz
 html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .fz .fz-hero__clock span { margin: 0 !important; font-size: 14px !important; line-height: 1 !important; color: #15112b !important; }
 html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .fz .fz-hero__clock.is-hot { background: #c4271b !important; }
 html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .fz .fz-hero__clock.is-hot :is(b, span) { color: #fff !important; }
-html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .fz .fz-mood { display: flex !important; align-items: center !important; gap: 12px !important; padding: 9px 14px 5px !important; font-size: 21px !important; line-height: 1.05 !important; color: #15112b !important; background: #e4dcc4 !important; border-bottom: 3px solid #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .fz .fz-mood { display: flex !important; align-items: center !important; gap: 12px !important; padding: 9px 14px 5px !important; font-size: 21px !important; line-height: 1.05 !important; color: #15112b !important; background: #e4e1ee !important; border-bottom: 3px solid #15112b !important; }
 html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .fz .fz-mood.is-win { color: #fff !important; background: #157a33 !important; }
 html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .fz .fz-mood.is-lose { color: #fff !important; background: #c4271b !important; }
 html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .fz .fz-mood em { margin-left: auto !important; padding: 5px 10px 2px !important; font-size: 16px !important; font-style: normal !important; color: #15112b !important; background: #ffcf1f !important; }
 html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .fz .fz-panel > .dk-tabs { gap: 0 !important; background: #15112b !important; }
 html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .fz .fz-panel > .dk-tabs button { min-height: 38px !important; padding: 10px 18px 6px !important; font-size: 16px !important; color: #fff !important; background: #15112b !important; border: 0 !important; }
-html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .fz .fz-panel > .dk-tabs button.is-on { color: #15112b !important; background: #fbf5e4 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .fz .fz-panel > .dk-tabs button.is-on { color: #15112b !important; background: #fff !important; }
 html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .fz .fz-body { flex: 1 1 auto !important; min-height: 0 !important; padding: 12px 16px !important; overflow-y: auto !important; }
 html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .fz .fz-cols { display: grid !important; grid-template-columns: minmax(0, 11fr) minmax(0, 9fr) !important; gap: 22px !important; }
 html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .fz .fz-cols h3 { font-size: 20px !important; padding: 2px 0 5px !important; border-bottom: 4px solid #15112b !important; }
@@ -98,7 +98,7 @@ html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .fz
 html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .fz .fz-offers em.is-lead { color: #fff !important; background: #157a33 !important; }
 html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .fz .fz-offers em.is-low { color: #fff !important; background: #c4271b !important; }
 html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .fz .fz-offers em.is-mid { background: #ffcf1f !important; }
-html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .fz .fz-offers__bar { grid-column: 2 / -1 !important; height: 7px; background: #e4dcc4 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .fz .fz-offers__bar { grid-column: 2 / -1 !important; height: 7px; background: #e4e1ee !important; }
 html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .fz .fz-offers__bar s { display: block !important; height: 100%; background: #57507a !important; }
 html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .fz .fz-offers li.is-top { background: #fff !important; }
 html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .fz .fz-offers li.is-top .fz-offers__bar s { background: #157a33 !important; }
@@ -170,7 +170,7 @@ html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .fz
 html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .fz .fz-stamp:is(.is-mine, .is-good) { color: #fff !important; background: #157a33 !important; }
 html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .fz .fz-stamp.is-caught { color: #fff !important; background: #c4271b !important; }
 html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .fz.is-done { overflow-y: auto !important; }
-html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .fz .fz-recap { width: min(1240px, 100%); margin: 0 auto !important; background: #fbf5e4 !important; border: 4px solid #15112b !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .fz .fz-recap { width: min(1240px, 100%); margin: 0 auto !important; background: #fff !important; border: 4px solid #15112b !important; }
 html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .fz .fz-recap__hero { display: flex !important; align-items: center !important; flex-wrap: wrap !important; gap: 6px 24px !important; padding: 24px 28px 20px !important; background: #ffcf1f !important; border-bottom: 4px solid #15112b !important; }
 html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .fz .fz-recap__hero h1 { flex: 1 1 100% !important; font-size: 44px !important; color: #15112b !important; -webkit-text-fill-color: #15112b !important; text-shadow: none !important; }
 html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .fz .fz-recap__hero p { flex: 1 1 320px !important; font-size: 20px !important; }
@@ -293,3 +293,13 @@ html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .fz
 }
 @keyframes fz-new { from { background: #ffcf1f; } to { background: transparent; } }
 @keyframes fz-in { from { opacity: 0; transform: translate(-50%, 12px); } to { opacity: 1; transform: translate(-50%, 0); } }
+
+/* Where players come from: four buttons, the count beside each. */
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .fz .fz-from { display: grid !important; grid-template-columns: repeat(4, minmax(0, 1fr)) !important; gap: 6px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .fz .fz-from button { min-width: 0 !important; min-height: 42px !important; padding: 9px 6px 5px !important; font-size: 18px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .fz .fz-from button small { display: inline !important; font-size: 15px !important; }
+@media (max-width: 760px) { html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .fz .fz-from button { min-height: 40px !important; padding: 9px 3px 5px !important; font-size: 15px !important; gap: 4px !important; } }
+@media (max-width: 760px) { html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .fz .fz-from { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; } }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .fz .fz-name { display: inline-block !important; min-height: 0 !important; line-height: 1.05 !important; padding: 0 0 7px !important; font-family: inherit !important; font-size: inherit !important; font-weight: inherit !important; color: inherit !important; text-align: left !important; text-decoration: underline 3px !important; text-underline-offset: 4px !important; background: none !important; border: 0 !important; box-shadow: none !important; cursor: pointer !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i):not(#j) .fz-dossier .pdf-modal { z-index: 13100 !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i):not(#j) .fz.dk { --paper: #fff; --line: #d3cde8; }

@@ -4,6 +4,7 @@ import { setCbaStance, cbaAction, signTvDeal } from "../services/franchiseServic
 import { useGameUI } from "../game/GameUIContext";
 import { SCREENS } from "../game/constants";
 import { Tabs, money } from "../components/kit";
+import OfficeButton from "../components/desks/OfficeButton";
 import "./NegotiationTable.css";
 
 const STANCES = [["owners", "Hold the owners' line"], ["middle", "Meet halfway"], ["players", "Side with the players"]];
@@ -75,6 +76,7 @@ export default function NegotiationTable() {
         <button type="button" className="dk-btn" onClick={() => setScreen(SCREENS.HUB)}>Back</button>
         <h1>The Negotiation Table</h1>
         <Tabs items={tabs} value={tab} onChange={setTab} label="Negotiations" />
+        <OfficeButton tabs={["naming", "agents"]}>Arena name</OfficeButton>
       </header>
       {error ? <p className="nt-error" role="alert">{error}</p> : null}
       <div className="nt-body">

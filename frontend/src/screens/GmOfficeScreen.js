@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useGameUI } from "../game/GameUIContext";
 import { SCREENS } from "../game/constants";
 import JobDesk from "../components/game/JobDesk";
@@ -41,6 +41,8 @@ import MedicalDesk from "../components/game/MedicalDesk";
 import NationalDesk from "../components/game/NationalDesk";
 import { getGmOffice, gmOfficeAction } from "../services/franchiseService";
 import PlayerHeadshot from "../components/PlayerHeadshot";
+import SideMenu from "../components/kit/SideMenu";
+import { longDate } from "../components/kit";
 import { ensurePlayerHeadshotFields } from "../utils/playerHeadshots";
 
 /**
@@ -61,47 +63,47 @@ import { ensurePlayerHeadshotFields } from "../utils/playerHeadshots";
 const GROUPS = [
   { key: "today", label: "Today", tabs: [{ key: "today", label: "Today" }] },
   { key: "deals", label: "Deals", tabs: [
-    { key: "race", label: "College race" },
-    { key: "deals", label: "Deal Desk" },
-    { key: "rumour", label: "Draft rumours" },
-    { key: "negotiation", label: "Negotiation" },
-    { key: "contracts", label: "Contracts & Clauses" },
+    { key: "deals", label: "Trade desk" },
+    { key: "negotiation", label: "Trade talks" },
+    { key: "contracts", label: "Contracts and clauses" },
     { key: "agents", label: "Agents" },
     { key: "families", label: "Families" },
-  ] },
-  { key: "season", label: "Season", tabs: [
-    { key: "machine", label: "Season machine" },
-    { key: "rookies", label: "Rookie tournament" },
-    { key: "panel", label: "TV panel" },
-    { key: "allstar", label: "All-Star weekend" },
-    { key: "tapes", label: "Goal tapes" },
-    { key: "blood", label: "Bad blood" },
-    { key: "poll", label: "Players' poll" },
-    { key: "book", label: "The book on you" },
-    { key: "number", label: "Moneyball" },
-    { key: "intel", label: "Intel" },
-    { key: "org", label: "Org & Deadline" },
+    { key: "race", label: "College race" },
+    { key: "rumour", label: "Draft rumours" },
   ] },
   { key: "club", label: "Your team", tabs: [
     { key: "room", label: "The room" },
-    { key: "house", label: "House rules" },
-    { key: "exit", label: "Exit meetings" },
-    { key: "medical", label: "Medical room" },
+    { key: "coaches", label: "Coaches" },
     { key: "practice", label: "Practice" },
     { key: "plays", label: "Your plays" },
     { key: "shots", label: "Shootout list" },
-    { key: "coaches", label: "Coaches" },
+    { key: "medical", label: "Medical room" },
+    { key: "house", label: "House rules" },
     { key: "people", label: "Your people" },
+    { key: "exit", label: "Exit meetings" },
     { key: "last", label: "One last year" },
     { key: "after", label: "Former players" },
     { key: "ebug", label: "Emergency goalie" },
   ] },
+  { key: "season", label: "Around the league", tabs: [
+    { key: "intel", label: "Scouting reports" },
+    { key: "org", label: "Budget and deadline" },
+    { key: "number", label: "Moneyball" },
+    { key: "book", label: "The book on you" },
+    { key: "machine", label: "Season machine" },
+    { key: "blood", label: "Bad blood" },
+    { key: "poll", label: "Players' poll" },
+    { key: "panel", label: "TV panel" },
+    { key: "allstar", label: "All-Star weekend" },
+    { key: "rookies", label: "Rookie tournament" },
+    { key: "tapes", label: "Goal tapes" },
+  ] },
   { key: "rink", label: "Your rink", tabs: [
     { key: "box", label: "Box office" },
-    { key: "tradition", label: "Traditions" },
-    { key: "naming", label: "Arena name" },
-    { key: "abroad", label: "Games abroad" },
     { key: "building", label: "Facilities" },
+    { key: "naming", label: "Arena name" },
+    { key: "tradition", label: "Traditions" },
+    { key: "abroad", label: "Games abroad" },
     { key: "school", label: "Hockey schools" },
   ] },
   { key: "you", label: "You", tabs: [
@@ -110,9 +112,9 @@ const GROUPS = [
     { key: "rival", label: "Your rival" },
     { key: "hindsight", label: "Was I right?" },
     { key: "long", label: "The long view" },
+    { key: "country", label: "National team" },
     { key: "dream", label: "Dream Cup" },
     { key: "cards", label: "Hockey cards" },
-    { key: "country", label: "National team" },
   ] },
 ];
 const TABS = GROUPS.flatMap((g) => g.tabs);
@@ -278,7 +280,7 @@ function DealDesk({ data, act, reload, teamsById, uid, partners, setPartners }) 
         className="gmo-span"
         right={
           <div className="gmo-partners">
-            {[0, 1, 2, 3, 4].map((i) => (
+            {[0, 1, 2, 3, 4].slice(0, partners.length + 1).map((i) => (
               <select
                 key={i}
                 value={partners[i] || ""}
@@ -290,7 +292,7 @@ function DealDesk({ data, act, reload, teamsById, uid, partners, setPartners }) 
                   setPreview(null);
                 }}
               >
-                <option value="">{i === 0 ? "Partner club…" : i === 1 ? "+ Third club (optional)" : `+ Club ${i + 2} (optional)`}</option>
+                <option value="">{i === 0 ? "Pick a club" : "Add another club"}</option>
                 {cpuPartners.map((t) => (
                   <option key={t} value={t} disabled={partners.includes(t) && partners[i] !== t}>{teamsById[t]?.abbr} — {teamsById[t]?.name}</option>
                 ))}
@@ -1085,7 +1087,7 @@ function Intel({ data, act, reload, teamsById, uid, intelTeam, setIntelTeam, set
         ))}
         {(data.trade_tree?.league || []).length ? <h4 className="gmo-sub">Around the league</h4> : null}
         {(data.trade_tree?.league || []).slice(0, 8).map((h, i) => (
-          <small key={i} className="gmo-log">{h.headline?.replace("TRADE EXECUTED: ", "")}{(h.branches || []).length ? ` — 🌿 ${h.branches.join(", ")} moved again` : ""}</small>
+          <small key={i} className="gmo-log">{h.headline?.replace("TRADE EXECUTED: ", "").replace(/: (\w+) -> (\w+)/g, " from $1 to $2")}{(h.branches || []).length ? ` — 🌿 ${h.branches.join(", ")} moved again` : ""}</small>
         ))}
       </Card>
 
@@ -1539,9 +1541,11 @@ function Practice({ data, act, reload }) {
 
 /* ───────────────────────────── Screen ───────────────────────────── */
 
-export default function GmOfficeScreen() {
+/** `only`: one job without the office around it, for the button on another screen. */
+export default function GmOfficeScreen({ only = "", onTab }) {
   const { setScreen } = useGameUI();
   const [tab, setTab] = useState(() => {
+    if (only) return only;
     try { // an alert can open one tab directly
       const t = sessionStorage.getItem("gmo-tab");
       sessionStorage.removeItem("gmo-tab");
@@ -1596,33 +1600,29 @@ export default function GmOfficeScreen() {
     return m;
   }, [data]);
   const uid = data?.user_team_id || "";
-  const group = GROUPS.find((g) => g.tabs.some((x) => x.key === tab)) || GROUPS[0];
-  const [last, setLast] = useState({}); // each section opens where you left it
-  useEffect(() => { setLast((m) => ({ ...m, [group.key]: tab })); }, [group.key, tab]);
+  const page = useRef(null);
+  const go = useCallback((t) => { onTab?.(t); setTab(t); setPlayerId(""); }, [onTab]);
+  useEffect(() => { page.current?.scrollTo?.(0, 0); }, [tab]);
+  const sections = useMemo(() => GROUPS.map((g) => ({
+    key: g.key,
+    label: g.label,
+    items: g.tabs.filter((t) => t.key !== "race" || data?.race_live).map((t) => ({ ...t, count: t.key === "race" ? "New" : 0 })),
+  })), [data?.race_live]);
+  const days = data?.deadline?.days_to_deadline;
+  const when = [longDate(data?.iso), data?.deadline?.freeze_active ? "Deadline passed" : days == null || days < 0 ? "Offseason" : `${days} days to the deadline`, data?.freeze ? "Holiday freeze" : ""].filter(Boolean).join(", ");
   const props = { data: data || {}, act, reload: load, teamsById, uid };
 
   return (
-    <div className="gmo-root">
-      <header className="gmo-top">
-        <button type="button" className="gmo-back" onClick={() => setScreen(SCREENS.TRADE)}>◀ Trade Desk</button>
-        <div className="gmo-title">
-          <h1>GM Office</h1>
-          <span>{data?.iso || ""} · {data?.deadline?.freeze_active ? "Deadline passed" : data?.deadline?.days_to_deadline == null || data.deadline.days_to_deadline < 0 ? "Offseason" : `${data.deadline.days_to_deadline} days to deadline`}{data?.freeze ? " · HOLIDAY FREEZE" : ""}</span>
-        </div>
-        <nav className="gmo-groups" aria-label="Sections">
-          {GROUPS.map((g) => (
-            <button type="button" key={g.key} aria-pressed={g === group} className={g === group ? "is-on" : ""} onClick={() => { if (g !== group) { setTab(last[g.key] || g.tabs.find((t) => t.key !== "race" || data?.race_live).key); setPlayerId(""); } }}>
-              {g.label}{g.key === "deals" && data?.race_live ? <em>New</em> : null}
-            </button>
-          ))}
-        </nav>
-        {group.tabs.length > 1 ? <nav className="gmo-tabs" aria-label={group.label} ref={(n) => { const b = n?.querySelector(".is-on"); if (n && b && n.scrollWidth > n.clientWidth) n.scrollLeft = b.offsetLeft - n.offsetLeft - (n.clientWidth - b.offsetWidth) / 2; }}>
-          {group.tabs.filter((t) => t.key !== "race" || data?.race_live).map((t) => (
-            <button type="button" key={t.key} data-tab={t.key} aria-pressed={tab === t.key} className={tab === t.key ? "is-on" : ""} onClick={() => { setTab(t.key); setPlayerId(""); }}>{t.label}</button>
-          ))}
-        </nav> : null}
-        <button type="button" className="gmo-back gmo-back--hub" onClick={() => setScreen(SCREENS.HUB)}>Hub</button>
-      </header>
+    <div className={`gmo-root${only ? " is-only" : ""}`}>
+      {only ? null : <header className="smt">
+        <button type="button" className="smt-hub" onClick={() => setScreen(SCREENS.HUB)}>Hub</button>
+        <h1>GM Office</h1>
+        <p>{data ? when : ""}</p>
+        <button type="button" className="smt-go" onClick={() => setScreen(SCREENS.TRADE)}>Trade Desk</button>
+      </header>}
+      <div className="smx">
+      {only ? null : <SideMenu label="GM Office" sections={sections} value={tab} onPick={go} />}
+      <div className="smx-page" ref={page}>
       {toast ? <div className={`gmo-toast gmo-toast--${toast.tone}`}>{toast.text}</div> : null}
       {data?.last_trade_report?.reactions?.length && tab === "deals" ? (
         <div className="gmo-ticker">{data.last_trade_report.reactions.map((r, i) => <span key={i}>{r}</span>)}</div>
@@ -1646,12 +1646,12 @@ export default function GmOfficeScreen() {
           {tab === "room" && data.room ? <TheRoomDesk {...props} /> : null}
           {tab === "tradition" && data.tradition ? <TraditionsDesk {...props} /> : null}
           {tab === "panel" && data.panel ? <PanelDesk {...props} /> : null}
-          {tab === "today" && data.today ? <TodayDesk data={data} go={(t) => { setTab(t); setPlayerId(""); window.scrollTo({ top: 0 }); }} /> : null}
+          {tab === "today" && data.today ? <TodayDesk data={data} go={go} /> : null}
           {tab === "cards" && data.cards ? <CardsDesk {...props} Face={Face} /> : null}
           {tab === "abroad" && data.abroad ? <AbroadDesk {...props} Face={Face} /> : null}
           {tab === "long" && data.long ? <LongDesk {...props} Face={Face} /> : null}
           {tab === "shots" && data.shots ? <ShootoutDesk {...props} Face={Face} /> : null}
-          {tab === "poll" && data.poll ? <PollDesk {...props} Face={Face} open={(t) => { setTab(t); window.scrollTo({ top: 0 }); }} /> : null}
+          {tab === "poll" && data.poll ? <PollDesk {...props} Face={Face} open={go} /> : null}
           {tab === "last" && data.last ? <LastYearDesk {...props} Face={Face} /> : null}
           {tab === "blood" && data.blood ? <BloodDesk {...props} Face={Face} /> : null}
           {tab === "exit" && data.exit ? <ExitDesk {...props} Face={Face} /> : null}
@@ -1678,6 +1678,8 @@ export default function GmOfficeScreen() {
           {tab === "org" ? <Org {...props} /> : null}
         </main>
       )}
+      </div>
+      </div>
     </div>
   );
 }

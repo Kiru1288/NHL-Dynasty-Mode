@@ -107,11 +107,11 @@ export default function RetirementTalk({ decision, talks = {}, franchiseState, m
   const stats = [
     meta.age ? `Age ${meta.age}` : null,
     meta.position || null,
-    meta.seasons_played ? `${meta.seasons_played} seasons` : null,
-    meta.games_played ? `${meta.games_played} GP` : null,
+    Number(meta.seasons_played) > 1 ? `${meta.seasons_played} seasons` : meta.games_played ? "Last season" : null,
+    meta.games_played ? `${meta.games_played} games` : null,
     meta.position === "G"
       ? (meta.goalie_wins != null ? `${meta.goalie_wins} wins` : null)
-      : (meta.points != null ? `${meta.points} pts` : null),
+      : (meta.points != null ? `${meta.points} points` : null),
     meta.cups_won ? `${meta.cups_won}× Cup` : null,
   ].filter(Boolean);
 

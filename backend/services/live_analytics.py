@@ -425,6 +425,8 @@ class LiveAnalytics:
     def stars(self) -> List[Dict[str, Any]]:
         loop = self.loop
         book = loop.book
+        gf = {s: int(self.team[s]["gf"]) for s in SIDES}
+        won = max(SIDES, key=lambda s: gf[s]) if len(set(gf.values())) > 1 else ""
         cands: List[Tuple[float, str, str, str]] = []
         for pid, r in self.players.items():
             side = book.side.get(pid)
@@ -439,15 +441,19 @@ class LiveAnalytics:
                 bits.append(f"{a}A")
             if not bits:
                 bits.append(f"{r['sog']} SOG")
-            cands.append((gs, pid, side, " ".join(bits)))
+            # What decides a game first, how well he drove the play second.
+            cands.append((0.4 * gs + r["g"] + 0.65 * a + (0.4 if side == won else 0.0), pid, side, " ".join(bits)))
         for gid, G in self.goalies.items():
             sv = G["sa"] - G["ga"]
-            gs = -0.75 * G["ga"] + 0.1 * sv + 0.3 * (G["xga"] - G["ga"])
+            gs = -0.6 * G["ga"] + 0.1 * sv + 0.3 * (G["xga"] - G["ga"]) + (0.4 if G["side"] == won else 0.0) + (1.0 if sv >= 15 and not G["ga"] else 0.0)
             line = f"{sv} saves" + (f" {sv / G['sa']:.3f}".replace("0.", ".") if G["sa"] else "")
             cands.append((gs, gid, G["side"], line))
         cands.sort(key=lambda c: -c[0])
         out = []
-        for gs, pid, side, line in cands[:3]:
+        top = cands[:3]
+        if won and top and all(c[2] != won for c in top):          # the club that won always gets one
+            top[-1] = next((c for c in cands if c[2] == won), top[-1])
+        for gs, pid, side, line in top:
             row = {"player_id": pid, "side": side, "name": book.name(pid), "line": line, "score": round(gs, 2),
                    "position": book.pos(pid), "number": book.number(pid)}
             row.update(loop.headshot_fields(pid))

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import functools
 import inspect
 import logging
@@ -27,7 +28,6 @@ from services.trade_finder import find_trade_offers
 from services.franchise_store import (
     active_session_count,
     api_instance_id,
-    clear_all_sessions,
     get_session,
     live_code_revision,
     save_session,
@@ -85,10 +85,23 @@ async def _stamp_backend_identity(request, call_next):
         note_request(request.headers)
     except Exception:
         _swallowed_log.debug("suppressed exception", exc_info=True)
+    from services import save_vault
+
+    save_vault.set_owner(request.headers.get("x-gm-key"))
     if request.method == "POST" and request.url.path.startswith("/api/franchise/"):
+        # The league is still filing the last sim's paperwork (a second or two, after the GM has
+        # his result). A signing or a trade waits for it, so the two never edit one roster at once.
+        if not request.url.path.startswith("/api/franchise/advance"):
+            sid_now = request.headers.get("x-franchise-session")
+            for _ in range(600):
+                if not franchise_sim.wrapup_pending(sid_now):
+                    break
+                await asyncio.sleep(0.05)
         # Background screen builds pause while this runs.
         with _player_action():
             response = await call_next(request)
+        if not request.url.path.endswith(("/save", "/autosave", "/load", "/reset", "/saves/delete", "/saves/rename")):
+            save_vault.note_change(request.headers.get("x-franchise-session"))
     else:
         response = await call_next(request)
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
@@ -437,11 +450,16 @@ def _preload_modules() -> None:
     a request racing a background import can see a half-loaded module."""
     import importlib
 
-    for name in _PRELOAD_MODULES:
+    from services.preload import MODULES
+
+    for name in (*_PRELOAD_MODULES, *MODULES):
         try:
             importlib.import_module(name)
         except Exception:
             log.debug("preload of %s failed", name, exc_info=True)
+    from services.save_vault import start_clock
+
+    start_clock()
 
 
 @app.on_event("startup")
@@ -467,8 +485,18 @@ def get_franchise_teams() -> dict[str, Any]:
 
 
 @app.post("/api/franchise/reset")
-def reset_franchise_sessions() -> dict[str, Any]:
-    cleared = clear_all_sessions()
+def reset_franchise_sessions(x_franchise_session: Optional[str] = Header(default=None)) -> dict[str, Any]:
+    """The player left a franchise for a new one. Keep it as an autosave, then free its memory. Others stay."""
+    from services import save_vault
+    from services.franchise_store import delete_session
+
+    sid = str(x_franchise_session or "").strip()
+    if sid and get_session(sid) is not None:
+        save_vault.autosave_now(sid)
+        delete_session(sid)
+        cleared = 1
+    else:
+        cleared = 0
     return {"ok": True, "cleared_sessions": cleared, "active_sessions": active_session_count()}
 
 
@@ -529,6 +557,11 @@ def post_franchise_start(body: FranchiseStartBody, background_tasks: BackgroundT
     if force_transcendent:
         os.environ["NHL_FORCE_TRANSCENDENT"] = "1"
     try:
+        if body.challenge.startswith("c_") and not body.new_club:
+            # A community challenge brings its own club, and its players are the real ones.
+            from services.challenge_maker import find as find_challenge
+
+            body.team_query, body.player_universe = find_challenge(body.challenge)["club"], "real_nhl"
         session = franchise_sim.start_franchise(
             team_query=body.team_query,
             head_coach_name=body.head_coach_name,
@@ -560,6 +593,10 @@ def post_franchise_start(body: FranchiseStartBody, background_tasks: BackgroundT
             adopt_pending(session)
         except Exception:
             log.debug("franchise command adopt failed", exc_info=True)
+        if body.player_universe == "real_nhl" and not body.new_club:
+            from services.challenge_maker import note_book
+
+            note_book(session)
         if body.new_club:
             from services.expansion_club import begin as begin_expansion
 
@@ -597,7 +634,12 @@ def post_franchise_start(body: FranchiseStartBody, background_tasks: BackgroundT
         if force_transcendent:
             os.environ.pop("NHL_FORCE_TRANSCENDENT", None)
     try:
+        from services import game_rules, save_updates, save_vault
+
+        game_rules.stamp_new(session)
+        save_updates.stamp_new(session)
         save_session(session)
+        save_vault.note_change(session.session_id)
     except Exception as e:
         log.error("POST /api/franchise/start save_session failed: %s", e)
         log.error(traceback.format_exc())
@@ -1362,6 +1404,43 @@ def get_storyline_rankings(team_id: Optional[str] = None, x_franchise_session: O
     return json_safe(build_rankings(s, team_id=team_id or None))
 
 
+@app.get("/api/franchise/storylines/cards")
+def get_storyline_cards(team_id: Optional[str] = None, pos: str = "", x_franchise_session: Optional[str] = Header(default=None)) -> dict[str, Any]:
+    """Hot or Not, player cards: value, wins and every part of the game, by position."""
+    from services.json_safe import json_safe
+    from services.player_card import boards
+
+    return json_safe(boards(_session_or_404(x_franchise_session), team_id or None, pos))
+
+
+@app.get("/api/franchise/player/{player_id}/card")
+def get_player_card(player_id: str, x_franchise_session: Optional[str] = Header(default=None)) -> dict[str, Any]:
+    """One man's card: percentiles at his position, wins, and what he is worth next to what he is paid."""
+    from services.json_safe import json_safe
+    from services.player_card import card
+
+    return json_safe(card(_session_or_404(x_franchise_session), player_id))
+
+
+@app.get("/api/franchise/life-stories")
+def get_life_stories(x_franchise_session: Optional[str] = Header(default=None)) -> dict[str, Any]:
+    """Your players' lives: running storylines, moods, wants and fears."""
+    from services.json_safe import json_safe
+    from services.life_wants import payload
+
+    s = _session_or_404(x_franchise_session)
+    return json_safe(payload(s))
+
+
+@app.get("/api/franchise/player/{player_id}/life")
+def get_player_life(player_id: str, x_franchise_session: Optional[str] = Header(default=None)) -> dict[str, Any]:
+    """One man's life: his storyline, mood, career year and the chapters behind him."""
+    from services.json_safe import json_safe
+    from services.career_years import player_life
+
+    return json_safe(player_life(_session_or_404(x_franchise_session), player_id))
+
+
 @app.get("/api/franchise/legacy/living")
 def get_living_history(page: str = "pulse", team_id: Optional[str] = None, player_id: Optional[str] = None,
                        x_franchise_session: Optional[str] = Header(default=None)):
@@ -1867,6 +1946,44 @@ def get_spotrac_probe(team: str = "OTT", year: int = 2025) -> dict[str, Any]:
     return out
 
 
+@app.get("/api/franchise/war-room")
+def get_war_room(x_franchise_session: Optional[str] = Header(default=None)) -> dict[str, Any]:
+    from services.json_safe import json_safe
+    from services.war_room import payload
+
+    return json_safe(payload(_session_or_404(x_franchise_session)))
+
+
+@app.post("/api/franchise/war-room")
+def post_war_room(body: dict[str, Any] = Body(...), x_franchise_session: Optional[str] = Header(default=None)) -> dict[str, Any]:
+    from services.json_safe import json_safe
+    from services.war_room import act, payload
+
+    s = _session_or_404(x_franchise_session)
+    try:
+        res = act(s, body or {})
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    save_session(s)
+    return json_safe({**res, "room": payload(s)})
+
+
+@app.post("/api/franchise/draft-night")
+def post_draft_night(body: dict[str, Any] = Body(...), x_franchise_session: Optional[str] = Header(default=None)) -> dict[str, Any]:
+    from services.draft_night import act, payload
+    from services.json_safe import json_safe
+
+    s = _session_or_404(x_franchise_session)
+    try:
+        res = act(s, body or {})
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    if (body or {}).get("what") == "voice":      # listening changes nothing
+        return json_safe(res)
+    save_session(s)
+    return json_safe({**res, "night": payload(s)})
+
+
 @app.get("/api/franchise/gm-office")
 def get_gm_office(
     tab: str = "deals",
@@ -1990,18 +2107,45 @@ def get_franchise_saves() -> dict[str, Any]:
 
 @app.post("/api/franchise/load")
 def post_franchise_load(background_tasks: BackgroundTasks, body: dict[str, Any] = Body(...)) -> dict[str, Any]:
-    from services.franchise_command import load_from_disk
+    from services import save_vault
 
+    b = body or {}
     try:
-        s = load_from_disk(str((body or {}).get("slot") or ""))
+        s, note = save_vault.open_save(str(b.get("slot") or ""), str(b.get("copy") or ""), str(b.get("rules") or "keep"))
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e)) from e
     except Exception as e:
         log.error("load failed: %s", e)
         raise HTTPException(status_code=500, detail=f"Load failed: {e}") from e
     save_session(s)
+    save_vault.note_saved(s.session_id)
     background_tasks.add_task(franchise_sim._schedule_draft_class_cache_warm, s)
-    return {"ok": True, "session_id": s.session_id}
+    return {"ok": True, "session_id": s.session_id, **note}
+
+
+@app.post("/api/franchise/autosave")
+def post_franchise_autosave(x_franchise_session: Optional[str] = Header(default=None)) -> dict[str, Any]:
+    from services import save_vault
+
+    _session_or_404(x_franchise_session)
+    return {"ok": True, "save": save_vault.autosave_now(str(x_franchise_session))}
+
+
+@app.post("/api/franchise/saves/delete")
+def post_franchise_save_delete(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    from services import save_vault
+
+    return {"ok": True, "saves": save_vault.remove(str((body or {}).get("slot") or ""), str((body or {}).get("franchise") or ""))}
+
+
+@app.post("/api/franchise/saves/rename")
+def post_franchise_save_rename(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    from services import save_vault
+
+    try:
+        return {"ok": True, "saves": save_vault.rename(str((body or {}).get("slot") or ""), str((body or {}).get("name") or ""))}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
 
 
 @app.post("/api/franchise/new-sim")
@@ -2040,6 +2184,49 @@ def get_challenges() -> dict[str, Any]:
     from services.challenges import catalogue
 
     return catalogue()
+
+
+@app.get("/api/franchise/challenges/rosters")
+def get_challenge_rosters() -> dict[str, Any]:
+    from services.challenge_maker import book
+
+    return book()
+
+
+@app.post("/api/franchise/challenges")
+def post_challenges(body: dict[str, Any]) -> Any:
+    from services.challenge_maker import BadChallenge, act
+
+    try:
+        return act(body or {})
+    except BadChallenge as e:
+        return JSONResponse(status_code=400, content={"ok": False, "message": str(e)})
+
+
+@app.get("/api/franchise/challenge-run")
+def get_challenge_run(x_franchise_session: Optional[str] = Header(default=None)) -> Any:
+    from services.challenges import payload
+
+    return {"challenge": payload(_session_or_404(x_franchise_session))}
+
+
+@app.post("/api/franchise/challenge-run")
+def post_challenge_run(body: dict[str, Any] = Body(...), x_franchise_session: Optional[str] = Header(default=None)) -> Any:
+    from services.challenges import act
+
+    try:
+        return act(_session_or_404(x_franchise_session), body or {})
+    except ValueError as e:
+        return JSONResponse(status_code=400, content={"ok": False, "message": str(e)})
+
+
+@app.get("/api/franchise/challenges/roll")
+def get_rolled_challenge(level: int = 3, seed: str = "") -> Any:
+    from services.challenge_rules import unroll
+    from services.challenges import house_card
+
+    c = unroll(f"r_{level}_{seed}")
+    return {"challenge": house_card(c)} if c else JSONResponse(status_code=400, content={"ok": False, "message": "That is not a challenge."})
 
 
 @app.get("/api/franchise/new-club")
@@ -2506,6 +2693,7 @@ def _post_franchise_advance_impl(
     x_franchise_session: Optional[str] = Header(default=None),
 ) -> dict[str, Any]:
     s = _session_or_404(x_franchise_session)
+    s._result_first = bool(body is not None and body.background)
     from services.player_tracking_sim import has_open_live_game
 
     b = body or FranchiseAdvanceBody()
@@ -2518,6 +2706,14 @@ def _post_franchise_advance_impl(
         )
     if mode == "to_date" and not b.target_iso:
         raise HTTPException(status_code=400, detail="mode 'to_date' requires target_iso (YYYY-MM-DD).")
+
+    # The regular season is over and round 1 has not started: hold the date. Every press used to
+    # burn a spring day, so a GM could be in late May before the first playoff game.
+    if str(getattr(s, "phase", "") or "") == "playoff_ready":
+        return {
+            "step": {"status": "playoff_ready", "stopped_reason": "playoff_ready", "stop_message": "", "message": "The regular season is over. Start round 1."},
+            "state": franchise_sim.build_state_payload_safe(s, include_heavy=False),
+        }
 
     simple_one_day = mode == "day" and int(b.count) == 1
 
@@ -2590,7 +2786,7 @@ def _post_franchise_advance_impl(
         if step.get("bulk"):
             if int(step.get("steps_completed") or 0) > 0 and not step.get("stopped_by_user"):
                 try:
-                    snapshot_draft_rank_prev(s, s.sim)
+                    snapshot_draft_rank_prev(s, s.sim, defer=True)
                 except Exception:
                     _swallowed_log.debug("suppressed exception", exc_info=True)
         elif step.get("status") == "ok":
@@ -2988,7 +3184,8 @@ def _fa_live_call(session_header: Optional[str], move: Any) -> dict[str, Any]:
     except LiveError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     live = getattr(s, "fa_live", None)
-    if isinstance(live, dict) and live.pop("user_signed", False):
+    signed = isinstance(live, dict) and live.pop("user_signed", False)
+    if signed or (isinstance(out, dict) and out.get("roster_changed")):
         _sync_user_lines_after_roster_change(s, "fa_live_signing")
         franchise_sim.invalidate_session_payload_caches(s, reason="roster_move")
         s._cached_contract_office_payload = None
@@ -3035,6 +3232,7 @@ def post_franchise_fa_live(
         "trick": lambda s: live.trick(s, player_id=pid, kind=str(b.get("kind") or "")),
         "whistle": lambda s: live.whistle(s, player_id=pid),
         "call": lambda s: live.call(s, player_id=pid),
+        "kid": lambda s: live.sign_kid(s, player_id=pid),
         "pause": lambda s: live.pause(s, on=b.get("on") is not False),
     }
     if move not in moves:
@@ -3126,6 +3324,16 @@ def post_franchise_popup_dismiss(
     return {"ok": True, "dismissed": list(body.ids or [])}
 
 
+def _note_offer(s: Any, assets: Any, verdict: Any = None, done: bool = False) -> None:
+    """The call log on the Trade Desk. It must never get in the way of a deal."""
+    try:
+        from services.gm_desks_more import note_offer
+
+        note_offer(s, assets, verdict, done)
+    except Exception:
+        logging.getLogger(__name__).warning("call log skipped", exc_info=True)
+
+
 @app.post("/api/franchise/trade")
 def post_franchise_trade(
     body: FranchiseTradeBody,
@@ -3136,6 +3344,7 @@ def post_franchise_trade(
         result = execute_franchise_trade(s, assets_by_team=dict(body.assets_by_team or {}))
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
+    _note_offer(s, body.assets_by_team, done=True)
     _sync_user_lines_after_roster_change(s, "trade")
     franchise_sim.invalidate_session_payload_caches(s, reason="trade_exec")
     save_session(s)
@@ -3157,6 +3366,7 @@ def post_franchise_trade_evaluate(
             s, assets_by_team=dict(body.assets_by_team or {}), record_rumor_fallout=bool(body.proposal),
         )
         if body.proposal:
+            _note_offer(s, body.assets_by_team, evaluation)
             save_session(s)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
@@ -3621,6 +3831,61 @@ def get_player_file(player_id: str, year: Optional[int] = None, scope: str = "",
     from services.player_file import player_file
 
     return json_safe(player_file(_session_or_404(x_franchise_session), player_id, year, scope))
+
+
+@app.get("/api/franchise/player/{player_id}/figure")
+def get_player_figure(player_id: str, x_franchise_session: Optional[str] = Header(default=None)) -> dict[str, Any]:
+    """Sweaters, number, build and move ratings for the 3D player in the dossier."""
+    from services.json_safe import json_safe
+    from services.player_figure import figure
+
+    return json_safe(figure(_session_or_404(x_franchise_session), player_id))
+
+
+@app.get("/api/franchise/faces")
+def get_faces(x_franchise_session: Optional[str] = Header(default=None)) -> dict[str, Any]:
+    """Who is who, for the drawn faces of players without a photo."""
+    from services.player_figure import faces
+
+    return faces(_session_or_404(x_franchise_session))
+
+
+@app.get("/api/franchise/moment")
+def get_big_moment(kind: str, ids: str = "", years: int = 0, hit: float = 0.0, x_franchise_session: Optional[str] = Header(default=None)) -> dict[str, Any]:
+    """The 3D scene for a first-round pick, a big signing, a star traded in or the Cup."""
+    from services.json_safe import json_safe
+    from services.player_figure import moment
+
+    return json_safe(moment(_session_or_404(x_franchise_session), kind, [i for i in ids.split(",") if i], years, hit))
+
+
+@app.get("/api/franchise/desk/{name}")
+def get_gm_desk(name: str, x_franchise_session: Optional[str] = Header(default=None)) -> dict[str, Any]:
+    """One of the everyday jobs that sit on the hub screens (services/gm_desks.py)."""
+    from services.gm_desks import desk
+    from services.json_safe import json_safe
+
+    s = _session_or_404(x_franchise_session)
+    try:
+        return json_safe(desk(s, name))
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e)) from e
+
+
+@app.post("/api/franchise/desk/{name}")
+def post_gm_desk(name: str, body: dict[str, Any] = Body(default={}), x_franchise_session: Optional[str] = Header(default=None)) -> dict[str, Any]:
+    from services.gm_desks import act
+    from services.json_safe import json_safe
+
+    s = _session_or_404(x_franchise_session)
+    try:
+        out = act(s, name, body or {})
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    if out.pop("roster", False):
+        franchise_sim.invalidate_session_payload_caches(s, reason="roster_move")
+    save_session(s)
+    return json_safe(out)
 
 
 @app.get("/api/franchise/contracts/clubs")

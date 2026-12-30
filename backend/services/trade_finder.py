@@ -1453,7 +1453,7 @@ def _price_sell_need(
     cursor: int,
 ) -> Optional[Dict[str, Any]]:
     """Fair package for the asset, then one surplus sweetener that covers the premium."""
-    from services.desperation import compose_reason, premium_pct
+    from services.desperation import compose_reason, plain_role, premium_pct
 
     if received <= 4.0:
         return None
@@ -1498,7 +1498,7 @@ def _price_sell_need(
     user_gets = list(fair) + [sweet]
     gain = fit.get("lineup_gain")
     role = fit.get("role") or "lineup"
-    extra = f"your {anchor_base.get('name') or 'player'} becomes their {role} (+{float(gain):.1f} lineup)"
+    extra = f"{anchor_base.get('name') or 'Your player'} would be {plain_role(role)}."
     reason = compose_reason(need, extra=extra)
     return _commit_desperate(
         session, ctx, partner=partner, tid=tid, user_tid=user_tid, user_team=user_team,
@@ -1570,7 +1570,7 @@ def _price_cap_dump(
     priced["_relief"] = relief
     priced["_dump_id"] = str(anchor_base.get("id") or "")
     cap = float(fit.get("cap_m") or 0.0)
-    extra = f"they'll attach {sweet.get('name') or 'a pick'} to move {anchor_base.get('name') or 'the contract'} (${cap:.1f}M)"
+    extra = f"They add {sweet.get('name') or 'a pick'} so you take {anchor_base.get('name') or 'the contract'} (${cap:.1f}M)."
     reason = compose_reason(need, extra=extra)
     return _commit_desperate(
         session, ctx, partner=partner, tid=tid, user_tid=user_tid, user_team=user_team,
@@ -1655,7 +1655,7 @@ def _price_draft_climb(
         return None
     if _raw(package) + 0.5 < received:
         return None
-    reason = compose_reason(need, extra=f"for {need.get('prospect_name') or 'their guy'}")
+    reason = compose_reason(need, extra=f"They want {need.get('prospect_name') or 'their guy'}.")
     return _commit_desperate(
         session, ctx, partner=partner, tid=tid, user_tid=user_tid, user_team=user_team,
         user_gives=[user_pick], user_gets=package, need=need, reason=reason,

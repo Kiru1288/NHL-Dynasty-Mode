@@ -3,11 +3,15 @@ import { useFluidUiScale } from "./hooks/useFluidUiScale";
 import { GameUIProvider, useGameUI } from "./game/GameUIContext";
 import { SCREENS } from "./game/constants";
 import setupTheme from "./soundtrack/JJ's Energy - Felix Weber (FIFA 2014 World Cup Brazil OST).mp3";
+import { warmFaces } from "./utils/madePortrait";
+import { MENU_MUSIC_EVENT, menuMusicOn } from "./utils/menuMusic";
 import { GameCanvas } from "./components/game/GameCanvas";
 
 /** TEMP: remove with frontend/src/dev/EventMenuReplay.js after menu QA */
 const EventMenuReplay = React.lazy(() => import("./dev/EventMenuReplay"));
 
+const MomentLayer = React.lazy(() => import("./components/figure/MomentLayer"));
+const MainMenu = React.lazy(() => import("./components/menu/MainMenu"));
 const SetupScreen = React.lazy(() =>
   import("./screens/SetupScreen").then((m) => ({ default: m.SetupScreen }))
 );
@@ -53,24 +57,7 @@ const NegotiationTable = React.lazy(() => import("./screens/NegotiationTable"));
 const CaptainChoice = React.lazy(() => import("./components/captain/CaptainChoice"));
 
 function ScreenLoadingFallback({ label = "Loading…" }) {
-  return (
-    <div
-      style={{
-        minHeight: "100%",
-        display: "grid",
-        placeItems: "center",
-        background: "#0c0e14",
-        color: "rgba(201,168,106,0.85)",
-        fontFamily: 'var(--font-office-display, "Archivo Black", sans-serif)',
-        letterSpacing: "0.12em",
-        textTransform: "uppercase",
-        fontSize: 12,
-        fontWeight: 800,
-      }}
-    >
-      {label}
-    </div>
-  );
+  return <div className="scr-wait" role="status"><b>{label}</b><i aria-hidden="true" /></div>;
 }
 
 /**
@@ -144,9 +131,12 @@ const HUB_FADE_MS = 4500;
 function useSetupSoundtrack(screen) {
   const audioRef = useRef(null);
   const fadeFrameRef = useRef(null);
+  const intro = screen === SCREENS.MENU || screen === SCREENS.SETUP; // one song from the menu to the signature
 
+  // the men who draw the players' faces get ready once the first screen is up
+  useEffect(() => { const t = setTimeout(warmFaces, 1500); return () => clearTimeout(t); }, []);
   useEffect(() => {
-    if (screen !== SCREENS.SETUP) return undefined;
+    if (!intro) return undefined;
 
     const audio = new Audio(setupTheme);
     audio.loop = true;
@@ -162,7 +152,7 @@ function useSetupSoundtrack(screen) {
       audio.src = "";
       audioRef.current = null;
     };
-  }, [screen]);
+  }, [intro]);
 
   useEffect(() => {
     const audio = audioRef.current;
@@ -196,15 +186,18 @@ function useSetupSoundtrack(screen) {
       fadeFrameRef.current = requestAnimationFrame(tick);
     };
 
-    if (screen === SCREENS.SETUP) {
+    if (screen === SCREENS.MENU || screen === SCREENS.SETUP) {
       const tryPlay = () => {
-        audio.play().catch(() => {});
+        if (menuMusicOn()) audio.play().catch(() => {});
+        else audio.pause();
       };
       tryPlay();
+      window.addEventListener(MENU_MUSIC_EVENT, tryPlay);
       window.addEventListener("pointerdown", tryPlay);
       window.addEventListener("keydown", tryPlay);
       return () => {
         cancelFade();
+        window.removeEventListener(MENU_MUSIC_EVENT, tryPlay);
         window.removeEventListener("pointerdown", tryPlay);
         window.removeEventListener("keydown", tryPlay);
       };
@@ -229,11 +222,11 @@ function GameRoot() {
   const { screen, setScreen, hydrateFranchiseHeavyState, franchiseState, refreshFranchise, sessionBootstrapping } = useGameUI();
   // Until the save is back, a screen would claim "no players" or "no games". Say it is loading instead.
   const restoring = sessionBootstrapping && !franchiseState?.team?.name && !franchiseState?.team?.team_name
-    && screen !== SCREENS.SETUP && screen !== SCREENS.HUB && screen !== SCREENS.SETTINGS;
+    && screen !== SCREENS.MENU && screen !== SCREENS.SETUP && screen !== SCREENS.HUB && screen !== SCREENS.SETTINGS;
   const [hubKept, setHubKept] = React.useState(false);
   useEffect(() => {
     if (screen === SCREENS.HUB) setHubKept(true);
-    else if (screen === SCREENS.SETUP) setHubKept(false); // a new franchise starts a fresh hub
+    else if (screen === SCREENS.SETUP || screen === SCREENS.MENU) setHubKept(false); // a new franchise starts a fresh hub
   }, [screen]);
   useSetupSoundtrack(screen);
 
@@ -258,6 +251,8 @@ function GameRoot() {
 
   return (
     <GameCanvas>
+      <Suspense fallback={null}><MomentLayer /></Suspense>
+      {screen === SCREENS.MENU ? <Suspense fallback={<ScreenLoadingFallback label="Loading…" />}><MainMenu /></Suspense> : null}
       {screen === SCREENS.SETUP && (
         <Suspense fallback={<SetupScreenFallback />}>
           <SetupScreen />
@@ -279,7 +274,7 @@ function GameRoot() {
           </div>
         </Suspense>
       )}
-      {restoring ? <ScreenLoadingFallback label="Loading your franchise…" /> : screen !== SCREENS.HUB ? (
+      {restoring ? <ScreenLoadingFallback label="Loading your franchise…" /> : screen !== SCREENS.HUB && screen !== SCREENS.MENU ? (
       <Suspense fallback={<ScreenLoadingFallback label="Loading screen…" />}>
         <ScreenErrorBoundary key={screen} name={screen} onHub={() => setScreen(SCREENS.HUB)}>
         {screen === SCREENS.ROSTER && <RosterScreen />}
@@ -309,7 +304,7 @@ function GameRoot() {
         {screen === SCREENS.DRAFT_CLASS && <DraftClass />}
         {screen === SCREENS.DRAFT_LOTTERY && <DraftLottery />}
         {screen === SCREENS.TEAM_NEEDS && <TeamNeeds />}
-        {screen === SCREENS.SCOUTING && <DraftClass key="ops" startOn="ops" />}
+        {screen === SCREENS.SCOUTING && <DraftClass key="ops" startOn="war" />}
         {screen === SCREENS.PUCKGPT && <PuckGptScreen />}
         {screen === SCREENS.OFFICE && <OfficeScreen />}
         {screen === SCREENS.NEGOTIATIONS && <NegotiationTable />}
@@ -329,7 +324,7 @@ function GameRoot() {
         <PuckBuddy />
       </Suspense>
       <DeadlineInvite screen={screen} />
-      {franchiseState?.captain_choice?.open && !franchiseState.fantasy_draft_pending && !franchiseState.expansion_draft_pending && screen !== SCREENS.SETUP && screen !== SCREENS.SIM_TRACKER ? (
+      {franchiseState?.captain_choice?.open && !franchiseState.fantasy_draft_pending && !franchiseState.expansion_draft_pending && screen !== SCREENS.SETUP && screen !== SCREENS.MENU && screen !== SCREENS.SIM_TRACKER ? (
         <Suspense fallback={null}><CaptainChoice season={franchiseState.captain_choice.season} /></Suspense>
       ) : null}
     </GameCanvas>
@@ -343,7 +338,7 @@ function DeadlineInvite({ screen }) {
   const [busy, setBusy] = React.useState(false);
   const pending = Boolean(franchiseState?.flags?.deadline_day_pending);
   // "Not yet" hides it until the next state refresh (a blocked sim brings it back).
-  if (!pending || screen === SCREENS.DEADLINE_DAY || screen === SCREENS.SETUP || (hiddenAt !== null && hiddenAt === franchiseState)) return null;
+  if (!pending || screen === SCREENS.DEADLINE_DAY || screen === SCREENS.SETUP || screen === SCREENS.MENU || (hiddenAt !== null && hiddenAt === franchiseState)) return null;
   const skip = async () => {
     setBusy(true);
     try {
@@ -361,18 +356,16 @@ function DeadlineInvite({ screen }) {
   return (
     <div className="ddi" role="dialog" aria-label="Deadline Day">
       <div className="ddi-card">
-        <div className="ddi-phones" aria-hidden="true"><i>☎</i><i>☎</i><i>☎</i></div>
-        <span className="ddi-kicker">Breaking · trade deadline</span>
-        <h2><span>IT'S</span> DEADLINE DAY!</h2>
-        <p>Thirty-one GMs are dialling. The panel is caffeinated. The fax machine is warming up. The buzzer goes at 3:00 PM.</p>
+        <h2>Deadline Day</h2>
+        <p>Trades close at 3:00 PM. After that your roster is set for the playoffs.</p>
         <ul className="ddi-bullets">
-          <li>☎ Live calls: accept, hang up, or call a GM's bluff</li>
-          <li>📺 Watch the league trade in real time</li>
-          <li>☕ Six coffees: shop players, leak rumours, chase targets</li>
+          <li>Take calls from other GMs, or call them.</li>
+          <li>See every trade in the league as it happens.</li>
+          <li>You can make six moves of your own: offer a player around, or chase one.</li>
         </ul>
         <div className="ddi-acts">
-          <button type="button" className="ddw-btn is-go is-big" onClick={() => setScreen(SCREENS.DEADLINE_DAY)}>Join the frenzy ▶</button>
-          <button type="button" className="ddw-btn" disabled={busy} onClick={skip}>{busy ? "Staff on the phones…" : "Let my staff handle it"}</button>
+          <button type="button" className="ddw-btn is-go is-big" onClick={() => setScreen(SCREENS.DEADLINE_DAY)}>Run the day</button>
+          <button type="button" className="ddw-btn" disabled={busy} onClick={skip}>{busy ? "Staff on the phones…" : "Let my staff do it"}</button>
           <button type="button" className="ddi-later" onClick={() => setHiddenAt(franchiseState)}>Not yet</button>
         </div>
       </div>

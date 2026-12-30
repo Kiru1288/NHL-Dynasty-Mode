@@ -1964,13 +1964,13 @@ def _stability_warning_body(session: Any, player: Any, name: str, agent: Dict[st
         parts.append(f"This season: {g}-{a}-{g + a} in {gp} games, {int(toi // 60)}:{int(toi % 60):02d} a night.")
     try:
         score = float(stability_row.get("trade_stability_score") or 0)
-        parts.append(f"Stability {score:.0f}/100; a trade request becomes possible below {STABILITY_APATHY_MIN}.")
+        parts.append(f"His patience is at {score:.0f} of 100. Under {STABILITY_APATHY_MIN}, he can ask for a trade.")
     except (TypeError, ValueError):
         pass
     fix = _COMPLAINT_FIX.get(top)
     if fix:
         parts.append(f"What would help: {fix}.")
-    parts.append("No formal trade demand yet.")
+    parts.append("He has not asked for a trade yet.")
     return " ".join(parts)
 
 
@@ -1995,7 +1995,7 @@ def _maybe_enqueue_stability_warning(
     pst["stability_warnings_sent"] = sent[-24:]
 
     level = int(stability_row.get("escalation_level") or 0)
-    labels = {1: "Growing frustration", 2: "Disconnecting from organization"}
+    labels = {1: "Growing frustration", 2: "Losing faith in the club"}
     name = _player_name(player)
     agent = agent_public_view(player, session)
     tid = str(_get(team, "team_id", "") or _get(team, "id", "") or "")

@@ -90,6 +90,9 @@ def near_far(hk: Any, T: str, own: str) -> bool:
     return hk.near(opp(T), *hk.mt.pos[own][:2])[0] > 5.0 and hk.shooting_lane(T) > 3.0
 
 
+FINISH = 0.065       # how often a man skating at the passer finishes his check
+
+
 class Hockey:
     def __init__(self, mt: "MotionV3") -> None:
         self.mt = mt
@@ -1471,6 +1474,8 @@ class Hockey:
             f = max(f, 1.05)                               # a man up: the last two get in and take the line
         if how not in ("def", "fin") and self.isd(p) and self.short(T):
             u = min(u, 12.0)                               # a man down the defence stays out of their end
+        if how not in ("def", "fin", "race") and p != self.owner and 81.0 < u < NET_X + 1.0 and abs(v) < 5.0:
+            u = 80.5                                       # in the goalie's eyes, but outside his paint: inside it the goal comes back
         x, y = self.ab(T, u, v)
         x, y = clampxy(x, y)
         self.job[p] = (x, y, f, how)
@@ -1644,6 +1649,8 @@ class Hockey:
                 u, v, f, how = out[p]
                 if pu > 2.0 - NET_X and how != "press":
                     u = max(u, 4.0 - NET_X)
+                if pu > -62.0 and how != "press" and abs(v) < 6.5:      # the puck is out high: he fronts his man, he does not stand in his goalie's paint
+                    u = max(u, 9.5 - NET_X)
                 self.put(T, p, u, v, f, "def", 99.0)
                 x, y, _f, _h = self.job[p]
                 self.job[p] = (x, y, f, how)
@@ -3162,6 +3169,7 @@ class Hockey:
         self.mt.agent(own)["head"] = None
         self.last_passer = own
         self.cool[own] = self.pt + 0.35
+        self.ride(own)
         self.changing = None
         self.moves.append({"pt": self.pt, "pid": own, "kind": "pass", "rcv": rcv, "from": tuple(self.puck), "ptype": None if kind == "line" else kind})
         self.mt.fx.append(["pass", own])
@@ -3380,6 +3388,7 @@ class Hockey:
     def dump(self, T: str, own: str, u: float, v: float) -> None:
         s = 1.0 if v >= 0 else -1.0
         self.st["dump"] += 1
+        self.ride(own)
         self.hunt = (T, self.pt + 7.5)
         for z in self.ice(opp(T)):                          # they read it early: one step to turn, then they are gone
             if self.isd(z) and self.rel(T, *self.mt.pos[z][:2])[0] > u:
@@ -4228,6 +4237,34 @@ class Hockey:
             self.cool[q] = min(self.cool.get(q, 0.0), self.pt + 0.25)
             self.loose_info.update({"to": opp(T), "until": self.pt + 0.9})
 
+    def ride(self, own: str) -> None:
+        """He got rid of it a moment before the contact, and takes the check anyway. Half the hits in a real game are these."""
+        so = self.mt.pos[own]
+        X, _S = self.due()
+        if self.mt.agent(own)["down"] > self.pt or (X is not None and self.left() < 4.0):
+            return
+        for q in self.ice(opp(self.mt.loop.book.side.get(own))):
+            sq = self.mt.pos[q]
+            d = math.hypot(sq[0] - so[0], sq[1] - so[1])
+            if d > 7.0 or self.cool.get(q, 0.0) > self.pt or self.mt.agent(q)["down"] > self.pt:
+                continue
+            close = ((sq[2] - so[2]) * (so[0] - sq[0]) + (sq[3] - so[3]) * (so[1] - sq[1])) / max(d, 0.5)
+            t = self.sk(q)
+            if close < 3.0 or self.rng.random() > FINISH * (0.4 + 0.8 * t["agg"] + 0.4 * t["chk"] + t["bias"]["hit"]) * (1.5 if wall(so[0], so[1], 7.0) is not None else 1.0):
+                continue
+            nx, ny = (so[0] - sq[0]) / max(d, 0.5), (so[1] - sq[1]) / max(d, 0.5)
+            self.st["hit"] += 1
+            self.cool[q] = self.pt + 0.7
+            so[2], so[3] = so[2] * 0.6 + nx * close * 0.35, so[3] * 0.6 + ny * close * 0.35
+            sq[2], sq[3] = sq[2] * 0.45, sq[3] * 0.45
+            self.mt.agent(own)["down"] = self.pt + 0.35
+            self.mt.agent(q)["face"] = math.atan2(ny, nx)
+            self.mt.pose(own, MV.PINNED if wall(so[0], so[1], 5.0) is not None else MV.HIT_BACK, 0.4)
+            self.mt.pose(q, MV.CHECK, 0.4)
+            self.mt.fx.append(["hit", q, own])
+            self.mt.on_hit(self.mt.loop.book.side.get(q), q, own, self.pt, self.gc, False)
+            return
+
     # ── the officials
     def robbed(self, T: str) -> Optional[str]:
         """T is about to score a goal that should not count: which rule the officials are going to miss."""
@@ -4274,11 +4311,15 @@ class Hockey:
                     self.flag = {"k": "offside", "s": Y, "t": pt}
         return came
 
+    def killing(self, Y: str) -> bool:
+        """A man down by the penalty clock, whoever happens to be on the ice. That side may send it the length."""
+        return self.short(Y) or self.mt._manpower(self.gc).get("short") == Y
+
     def linesman(self, Y: str, u: float, info: Dict[str, Any], room: Any) -> None:
         """A puck sent down the ice: the arm goes up as soon as it is going to be icing, or when somebody is in ahead of it."""
         was = info.get("_u", u)
         info["_u"] = u
-        if info.get("u0", 0.0) >= 0.0 or self.short(Y) or info.get("src") == "look":
+        if info.get("u0", 0.0) >= 0.0 or self.killing(Y) or info.get("src") == "look":
             return
         if u > 6.0 and self.flag is None and not info.get("seen_ice"):
             info["seen_ice"] = True
@@ -4302,7 +4343,9 @@ class Hockey:
         u = self.rel(Y, *self.puck)[0]
         at = lambda s: max((self.rel(Y, *self.mt.pos[p][:2])[0] for p in self.ice(s)), default=-99.0)      # noqa: E731
         end = None
-        if f["k"] == "icing":
+        if f["k"] == "icing" and self.killing(Y):
+            end = "waved"
+        elif f["k"] == "icing":
             if self.mode != "loose" or self.loose_info.get("side") != Y or self.loose_info.get("src") not in ("clear", "dump", "pass"):
                 if f.get("in") and self.side == opp(Y) and room(opp(Y)):      # a defender is back on it first: that is the icing
                     self.st["icing"] += 1
@@ -4994,11 +5037,18 @@ class MotionV3(MotionV2):
             b = self.pos.get(who or "")
             net = self.ab(X, g, NET_X, 0.0)
             _d, k = seg_dist(L[0], L[1], net[0], net[1], b[0], b[1]) if b else (99.0, 0.2)
+            if _d > 5.0:                                  # he is nowhere near it: whoever is really in the lane takes it
+                near = [(seg_dist(L[0], L[1], net[0], net[1], *self.pos[q][:2]), q) for q in self.hk.ice(opp(X)) if q in self.pos]
+                near = [(z, q) for z, q in near if 0.03 < z[1] < 0.8]
+                if near and min(near)[0][0] < _d:
+                    (_d, k), who = min(near)
+                    b = self.pos[who]
             k = max(0.05, min(0.62, k))
             bp = (L[0] + k * (net[0] - L[0]), L[1] + k * (net[1] - L[1]))
             if b:                                             # the puck finds him, he gets as much of himself in front of it as he can
                 pull = min(1.0, 2.2 / max(0.1, _d))
-                b[2], b[3] = (bp[0] - b[0]) * 4.0, (bp[1] - b[1]) * 4.0
+                go = min(1.0, 26.0 / max(0.1, 4.0 * math.hypot(bp[0] - b[0], bp[1] - b[1])))      # no faster than a man can skate
+                b[2], b[3] = (bp[0] - b[0]) * 4.0 * go, (bp[1] - b[1]) * 4.0 * go
                 bp = (bp[0] + (b[0] - bp[0]) * (1.0 - pull), bp[1] + (b[1] - bp[1]) * (1.0 - pull))
             shot(bp, blocked=True, blocker=who)
             ang, sp = rng.uniform(-math.pi, math.pi), rng.uniform(7.0, 22.0)

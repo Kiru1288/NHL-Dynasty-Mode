@@ -13,6 +13,8 @@ import TradeTrees from "../components/legacy/TradeTrees";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { useGameUI } from "../game/GameUIContext";
 import { SCREENS } from "../game/constants";
+import DeskButton from "../components/desks/Desks";
+import OfficeButton from "../components/desks/OfficeButton";
 import { loadTeamIdentities } from "../components/teamIdentity/teamIdentityStore";
 import { apiError, legacyApi, peekLegacyFocus, seasonLabel, takeLegacyFocus } from "../components/legacy/legacyApi";
 
@@ -20,7 +22,7 @@ const GALLERY_IDS = new Set(galleries.map((g) => g.id));
 /** Four subjects, each with a few pages. Labels say what is on the page. */
 const GROUPS = [
   { id: "club", label: "The club", pages: [["franchise", "Titles and records"], ["honour", "Retired numbers"], ["rivalries", "Rivals"], ["films", "Season films"], ["eras", "The story so far"], ["gm", "Your career"]] },
-  { id: "players", label: "Players", pages: [["players", "All-time leaders"], ["ballot", "Hall of Fame"], ["museum", "Museum"], ["pulse", "Records in reach"]] },
+  { id: "players", label: "Players", pages: [["players", "All-time leaders"], ["careers", "Life stories"], ["ballot", "Hall of Fame"], ["museum", "Museum"], ["pulse", "Records in reach"]] },
   { id: "league", label: "The league", pages: [["league", "Champions"], ["stars", "All-Star Game"], ["farm", "AHL"]] },
   { id: "moves", label: "Drafts and trades", pages: [["drafts", "How picks turned out"], ["trades", "Who won the trade"], ["trees", "Trade trees"], ["archive", "Everything on file"]] },
 ];
@@ -170,6 +172,8 @@ export default function LegacyHall() {
             </button>
           ))}
         </nav>
+        {tid === userTid ? <DeskButton name="four" /> : null}
+        <OfficeButton tabs={["hindsight", "after", "long", "cards"]}>Look back</OfficeButton>
         <select aria-label="Club" value={tid} onChange={(e) => setTeamId(e.target.value)}>
           {teams.map((t) => (
             <option key={t.team_id} value={String(t.team_id)}>

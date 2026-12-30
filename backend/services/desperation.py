@@ -233,6 +233,31 @@ def _role(position: str, rank: int) -> str:
     return f"#{r} {position}"
 
 
+_PLAIN_POS = {"G": "goalie", "C": "centre", "W": "winger", "LD": "left defenceman", "RD": "right defenceman"}
+_PLAIN_SPOT = {"G": "in goal", "C": "at centre", "W": "on the wing", "LD": "on left defence", "RD": "on right defence"}
+_PLAIN_RANK = {1: "best", 2: "second best", 3: "third best", 4: "fourth best"}
+
+
+def plain_role(role: str) -> str:
+    """"#1 RD" as a person says it: "their best right defenceman"."""
+    num, _, pos = str(role or "").partition(" ")
+    rank = _PLAIN_RANK.get(int(num[1:])) if num.startswith("#") and num[1:].isdigit() else None
+    who = _PLAIN_POS.get(pos, pos or "player")
+    return f"their {rank} {who}" if rank else f"a depth {who} for them"
+
+
+def _plain_gap(pts: int) -> str:
+    if int(pts) <= 0:
+        return "They are level with the last playoff team"
+    return f"They are {int(pts)} point{'s' if int(pts) != 1 else ''} out of a playoff spot"
+
+
+def _plain_days(days: int) -> str:
+    if int(days) <= 0:
+        return "The deadline is today"
+    return f"The deadline is in {int(days)} day{'s' if int(days) != 1 else ''}"
+
+
 def _slot_rating(players: Sequence[Any], position: str) -> float:
     """OVR of the lineup slot a playoff club is judged on.
 
@@ -445,16 +470,16 @@ def _injury_needs(team: Any, ctx: Dict[str, Any]) -> List[Dict[str, Any]]:
         lost = _role(grp if band != "G" else "G", rank)
         weeks_n = max(3, int(round(weeks)))
         if ltir:
-            bits = [f"Lost their {lost} ({_name(p)}) to LTIR ({weeks_n} wks)"]
+            bits = [f"They lost {_name(p)}, {plain_role(lost)}, for {weeks_n} weeks (long-term injury list)"]
         else:
-            bits = [f"Lost their {lost} ({_name(p)}) for {weeks_n} wks"]
+            bits = [f"They lost {_name(p)}, {plain_role(lost)}, for {weeks_n} weeks"]
         pts = ctx.get("pts_back", {}).get(tid)
         if ctx.get("in_playoff", {}).get(tid):
-            bits.append("in a playoff spot")
+            bits.append("They are in a playoff spot")
         elif isinstance(pts, int) and pts <= 4:
-            bits.append(f"{pts} pt{'s' if pts != 1 else ''} out of a wildcard")
+            bits.append(_plain_gap(pts))
         if isinstance(days, int) and 0 <= days <= 30:
-            bits.append(f"{days} day{'s' if days != 1 else ''} to deadline")
+            bits.append(_plain_days(days))
         sev = need_severity(
             lineup_gain=drop,
             standings_pressure=pressure,
@@ -466,7 +491,7 @@ def _injury_needs(team: Any, ctx: Dict[str, Any]) -> List[Dict[str, Any]]:
             "kind": "INJURY_HOLE",
             "position": grp,
             "severity": round(sev, 3),
-            "reason_text": " · ".join(bits),
+            "reason_text": ". ".join(bits) + ".",
             "expires_day": exp,
             "replacement_ovr": round(repl, 2),
             "injured_id": pid,
@@ -505,11 +530,8 @@ def _contender_needs(team: Any, ctx: Dict[str, Any]) -> List[Dict[str, Any]]:
     if best is None:
         return []
     gap, pos, slot, med = best
-    where = "in a playoff spot" if in_spot else f"{int(pts)} pt{'s' if int(pts) != 1 else ''} out of a wildcard"
-    text = (
-        f"Their {pos} slot is {gap:.1f} OVR under the playoff median"
-        f" · {where} · {days} day{'s' if days != 1 else ''} to deadline"
-    )
+    where = "They are in a playoff spot" if in_spot else _plain_gap(int(pts))
+    text = f"Most playoff teams are much better {_PLAIN_SPOT.get(pos, 'there')}. {where}. {_plain_days(days)}."
     sev = need_severity(
         lineup_gain=gap,
         standings_pressure=pressure,
@@ -562,12 +584,12 @@ def _cap_needs(team: Any, session: Any, ctx: Dict[str, Any]) -> List[Dict[str, A
     days = ctx.get("days_left")
     pressure = _standings_pressure(bool(ctx.get("in_playoff", {}).get(tid)), ctx.get("pts_back", {}).get(tid))
     if over >= 0.05 and short >= _QO_SHORTFALL_M:
-        text = f"Over the cap by ${over:.1f}M and short ${short:.1f}M on qualifying offers"
+        text = f"Over the cap by ${over:.1f}M, and ${short:.1f}M short of what it takes to keep their own free agents"
     elif over >= 0.05:
         text = f"Over the cap by ${over:.1f}M"
     else:
         have = max(0.0, float(usable))
-        text = f"Can't tender RFAs — qualifying offers need ${short + have:.1f}M and they have ${have:.1f}M"
+        text = f"They cannot keep their own free agents. That takes ${short + have:.1f}M and they have ${have:.1f}M"
     sev = need_severity(
         lineup_gain=hole,
         standings_pressure=pressure,
@@ -951,7 +973,7 @@ def compose_reason(need: Dict[str, Any], *, extra: str = "") -> str:
     base = str(need.get("reason_text") or "").strip()
     extra = str(extra or "").strip()
     if base and extra:
-        return f"{base} — {extra}"
+        return f"{base} {extra}" if base.endswith(".") else f"{base}. {extra}"
     return base or extra
 
 

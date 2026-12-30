@@ -1,6 +1,7 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ensurePs2CssFilter, peekPs2Photo, requestPs2Photo } from "../utils/ps2Pixel";
 import { cssColorToHex, renderLowPolyFace } from "../utils/lowPolyFace";
+import { canDraw, peekPortrait, requestPortrait } from "../utils/madePortrait";
 import { resolvePlayerHeadshot } from "../utils/playerHeadshots";
 import { resolveCountryCode, flagApiUrl } from "../utils/countryFlags";
 
@@ -65,6 +66,7 @@ export default function PlayerHeadshot({
   style = {},
   preferPhoto = true,
   showFlag = true,
+  model = false,
   ...rest
 }) {
   const portrait = useMemo(() => resolvePlayerHeadshot(player), [player]);
@@ -143,11 +145,27 @@ export default function PlayerHeadshot({
     }
     return cssJersey || {};
   }, [teamColors, cssJersey]);
-  const lowPolySrc = useMemo(
-    // Wait for the jersey colours (read in a layout effect, before paint) so each face renders once.
-    () => (showNhlPhoto || !((teamColors && teamColors.primary) || cssJersey) ? "" : renderLowPolyFace(resolved, faceColors)),
-    [showNhlPhoto, resolved, faceColors, teamColors, cssJersey]
-  );
+  // Generated players: their own drawn face. The old low-poly one only stands in where the browser cannot draw.
+  const inColours = !!((teamColors && teamColors.primary) || cssJersey);
+  const [noDraw, setNoDraw] = useState(() => !canDraw());
+  // model: the 3D portrait even for a man with a photo (the live game); his photo shows until it is ready
+  const faceKey = (showNhlPhoto && !(model && !noDraw)) || !inColours ? "" : [resolved.id || resolved.player_id || resolved.avatar_seed || resolved.name, resolved.age, faceColors.primary, faceColors.secondary].join("|");
+  const [made, setMade] = useState({ key: "", src: "" });
+  const madeSrc = !faceKey ? "" : made.key === faceKey ? made.src : peekPortrait(resolved, faceColors);
+  useEffect(() => {
+    if (!faceKey || noDraw || madeSrc) return undefined;
+    let live = true; let io = null;
+    const go = () => requestPortrait(resolved, faceColors, () => live).then((src) => { if (live) setMade({ key: faceKey, src }); }).catch(() => { if (live) setNoDraw(true); });
+    const el = rootRef.current;
+    if (el && typeof IntersectionObserver !== "undefined") {
+      io = new IntersectionObserver((seen) => { if (seen.some((e) => e.isIntersecting)) { io.disconnect(); io = null; go(); } }, { rootMargin: "200px" });
+      io.observe(el);
+    } else go();
+    return () => { live = false; if (io) io.disconnect(); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [faceKey, noDraw, madeSrc]);
+  const lowPolySrc = useMemo(() => (faceKey && noDraw ? renderLowPolyFace(resolved, faceColors) : ""), [faceKey, noDraw, resolved, faceColors]);
+  const waiting = !!faceKey && !noDraw && !madeSrc;
 
   const headshotId = useMemo(
     () => clampHeadshotId(resolved.headshot_id || resolved.face_variant, resolved.avatar_seed),
@@ -202,9 +220,10 @@ export default function PlayerHeadshot({
     draftState ? `draft-${draftState}` : "",
     animate ? `animate-${animate}` : "",
     teamColors ? "team-branded" : "",
-    showNhlPhoto ? "has-nhl-headshot photo-only" : "",
-    showNhlPhoto ? (ps2Photo ? "ph-ps2-ready" : "ph-ps2-pending") : "",
-    !showNhlPhoto && lowPolySrc ? "photo-only ph-lowpoly" : "",
+    showNhlPhoto && !madeSrc ? "has-nhl-headshot photo-only" : "",
+    showNhlPhoto && !madeSrc ? (ps2Photo ? "ph-ps2-ready" : "ph-ps2-pending") : "",
+    madeSrc || (!showNhlPhoto && (lowPolySrc || waiting)) ? "photo-only ph-lowpoly" : "",
+    madeSrc ? "ph-made" : "",
     className,
   ]
     .filter(Boolean)
@@ -232,7 +251,7 @@ export default function PlayerHeadshot({
       aria-label={resolved.name ? `${resolved.name} headshot` : "Player headshot"}
       {...rest}
     >
-      {showNhlPhoto ? (
+      {showNhlPhoto && !madeSrc ? (
         <img
           className="ph-nhl-image ph-nhl-image--solo"
           src={ps2Photo || portrait.src}
@@ -245,6 +264,10 @@ export default function PlayerHeadshot({
             setFailedNhlSrc(portrait.src);
           }}
         />
+      ) : madeSrc ? (
+        <img className="ph-nhl-image ph-nhl-image--solo ph-lowpoly-img ph-made-img" src={madeSrc} alt="" decoding="async" draggable={false} />
+      ) : waiting ? (
+        <svg className="ph-nhl-image ph-nhl-image--solo ph-lowpoly-img ph-made-wait" viewBox="0 0 100 100" preserveAspectRatio="xMidYMin slice" aria-hidden="true"><path d="M0 100V96C14 84 32 82 38 77V66C30 58 28 44 30 30C32 12 68 12 70 30C72 44 70 58 62 66V77C68 82 86 84 100 96V100Z" /></svg>
       ) : lowPolySrc ? (
         <img
           className="ph-nhl-image ph-nhl-image--solo ph-lowpoly-img"

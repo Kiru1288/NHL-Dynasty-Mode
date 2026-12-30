@@ -1,4 +1,6 @@
 // frontend/src/components/game/CalendarScreen.js
+import DeskButton from "../components/desks/Desks";
+import OfficeButton from "../components/desks/OfficeButton";
 import { useHistoryPage } from "../components/legacy/LivingHall";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import QuickSim from "./QuickSim";
@@ -2226,6 +2228,8 @@ function CalendarScreen(props = {}) {
           </button>
           <button type="button" onClick={openInjuryReport}>Injuries</button>
           <button type="button" onClick={() => { setIntlInitialId(""); setIntlMenuOpen(true); }}>Tournaments</button>
+          <DeskButton name="plan">Game plan</DeskButton>
+          <OfficeButton tabs={["box", "tapes"]}>Box office</OfficeButton>
           {worldJuniorsWindowOpen ? <button type="button" onClick={openWorldJuniorsMenu}>World Juniors</button> : null}
         </nav>
         <p className="cld-date">
@@ -3129,6 +3133,7 @@ function normalizeFranchiseState(rootState, controlledTeamId) {
       rootState.today ||
       rootState.nhl_today?.iso ||
       rootState.calendar_date ||
+      rootState.franchise_today_iso ||
       new Date(),
     activeTeam,
     allTeams,

@@ -600,7 +600,7 @@ function onHalf(ctx, side, paint) {
   ctx.restore();
 }
 
-function drawTorso(canvas, u, preview, crestImg, hl) {
+export function drawTorso(canvas, u, preview, crestImg, hl) {
   const ctx = canvas.getContext("2d");
   ctx.setTransform(canvas.width / TEX_W, 0, 0, canvas.height / TEX_H, 0, 0);
   const lib = Array.isArray(u.__lib) ? u.__lib : [];
@@ -848,7 +848,7 @@ function vintageWash(canvas) {
 }
 
 /** One arm. `arm` is the player's own arm: "r" (screen-left from the front) or "l". */
-function drawSleeve(canvas, u, preview, crestImg, hl, arm = "r") {
+export function drawSleeve(canvas, u, preview, crestImg, hl, arm = "r") {
   const ctx = canvas.getContext("2d");
   const w = SLEEVE_W;
   const h = SLEEVE_H;
@@ -923,7 +923,7 @@ function drawSleeve(canvas, u, preview, crestImg, hl, arm = "r") {
   if (hl === "cuff_color") drawHighlight(ctx, [0, h * 0.86, w, h * 0.14]);
 }
 
-function useCrestImage(crest, fallbackSrc, onReady) {
+export function useCrestImage(crest, fallbackSrc, onReady) {
   const [img, setImg] = React.useState(null);
   const svg = useMemo(() => (crest ? crestToSvgString(crest, 512) : null), [crest]);
   useEffect(() => {

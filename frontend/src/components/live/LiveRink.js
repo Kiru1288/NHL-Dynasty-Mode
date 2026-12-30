@@ -1,8 +1,10 @@
 import React, { useEffect, useMemo, useRef } from "react";
 import PixelRink from "./pixelRink";
+import { requestHead } from "../../utils/madePortrait";
 import { teamLogoSrc } from "./TeamMark";
 
 const CAM_KEY = "nhl.live.cam";
+export const MEN_KEY = "nhl.live.men";
 const readCam = () => {
   try {
     const c = JSON.parse(localStorage.getItem(CAM_KEY) || "null");
@@ -38,6 +40,10 @@ export default function LiveRink({ apiRef, mapRef, colors, teams, roster, bench,
     const view = new PixelRink(cv);
     viewRef.current = view;
     view.setOrbit(readCam());
+    let open = true;
+    const men = () => { let on = true; try { on = localStorage.getItem(MEN_KEY) !== "pixel"; } catch { /* default */ } view.setMen(on, (p) => requestHead(p, () => open)); };
+    men();
+    window.addEventListener("nhl-live-men", men);
     const still = window.matchMedia ? window.matchMedia("(prefers-reduced-motion: reduce)") : null;
     const fit = () => {
       const r = box.getBoundingClientRect();
@@ -88,6 +94,9 @@ export default function LiveRink({ apiRef, mapRef, colors, teams, roster, bench,
       },
     };
     return () => {
+      open = false;
+      window.removeEventListener("nhl-live-men", men);
+      view.setMen(false);
       apiRef.current = null;
       ro?.disconnect();
       window.removeEventListener("resize", fit);
@@ -188,6 +197,14 @@ export default function LiveRink({ apiRef, mapRef, colors, teams, roster, bench,
       };
       img.src = src;
     }
+    ["home", "away"].forEach((s) => {
+      const from = teamLogoSrc(paint.teams?.[s]);
+      if (!from) return;
+      const im = new Image();
+      im.crossOrigin = "anonymous";
+      im.onload = () => !gone && viewRef.current?.setCrest(s, im);
+      im.src = from;
+    });
     // The lettering on the ice needs the house fonts; paint again once they are in.
     const f = document.fonts;
     if (f?.load) Promise.all(["16px Silkscreen", "700 16px Silkscreen", "40px 'Archivo Black'", "800 28px 'Barlow Condensed'", "900 16px Nunito"].map((x) => f.load(x))).then(go, () => {});
@@ -229,7 +246,7 @@ export default function LiveRink({ apiRef, mapRef, colors, teams, roster, bench,
           if (v) v.select = v.hover && v.hover !== v.select ? v.hover : null;
         }}
       />
-      {free && !replay && !bare ? (
+      {free && (!replay || replay.kind === "tape") && !bare ? (
         <div className="lg-cam" role="group" aria-label="3D camera">
           <b>Drag to turn</b>
           <button type="button" onClick={() => camRef.current.turn(-45)} title="Go round to the left (Q)" aria-label="Turn left">◀</button>
@@ -253,19 +270,16 @@ export default function LiveRink({ apiRef, mapRef, colors, teams, roster, bench,
       {replay ? (
         <div className="lg-replayframe">
           <b>Replay</b>
-          <small>{replay.kind === "save" ? "the save" : replay.kind === "penalty" ? "the penalty" : "the goal"} · slow motion</small>
-          <button type="button" className="lg-btn is-ghost is-sm" onClick={onSkipReplay} title="Back to live (R)">
+          {replay.kind === "tape" ? null : <small>{replay.kind === "save" ? "the save" : replay.kind === "penalty" ? "the penalty" : "the goal"} · slow motion</small>}
+          {replay.kind === "tape" ? null : <button type="button" className="lg-btn is-ghost is-sm" onClick={onSkipReplay} title="Back to live (R)">
             Skip
-          </button>
+          </button>}
         </div>
       ) : null}
       {celebration ? (
         <div key={celebration.seq} className={`lg-goalburst is-${celebration.side}`} style={colors[celebration.side]?.card}>
           <strong>Goal!</strong>
-          <em>
-            {celebration.abbr ? `${celebration.abbr} · ` : ""}
-            {celebration.score}
-          </em>
+          <em>{celebration.score}</em>
         </div>
       ) : null}
       {wipe ? (

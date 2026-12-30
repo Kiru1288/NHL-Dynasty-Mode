@@ -34,7 +34,8 @@ def profile(s,pid):
             ranks[k]+=h._i(r.get(metric))
     value=ranks.get(pid,0)
     rank=1+sum(v>value for v in ranks.values()) if value else None
-    return dict(honors=sorted(honors,key=lambda a:a.get("season") or 0,reverse=True),
+    from services.legacy_careers import career
+    return dict(story=career(s,pid,lg),honors=sorted(honors,key=lambda a:a.get("season") or 0,reverse=True),
                 hof=lg["hof"].get(pid),projection=ballot(lg,pid,pr),rank=rank,stat=metric,team=h._abbr(h._team(s,tid)),
                 watch=[r for r in lg.get("chase",{}).get("watch",[]) if r["player_id"]==pid],
                 events=[e["payload"]["headline"] for e in lg["events"].values() if pid in e["player_ids"] and e["payload"].get("headline")][-8:])
@@ -186,6 +187,9 @@ def preview(s,tid):
 
 def view(s,tid,page):
     lg=h.ensure_legacy(s)
+    if page=="careers":
+        from services.legacy_careers import careers
+        return careers(s,tid)
     if page=="farm":
         return farm(lg,tid)
     if page=="stars":

@@ -3,6 +3,7 @@
  * Data: GET /api/franchise/storylines/rankings (services/player_rankings.py). Every row
  * carries the number that put it there and a one-line "why", so the cover line is earned.
  */
+import "./PlayerRankings.css";
 import React, { useEffect, useMemo, useState } from "react";
 import { api } from "../../services/api";
 import PlayerHeadshot from "../PlayerHeadshot";
@@ -46,6 +47,21 @@ const COVER_LINES = {
   sniper_pct: (r) => `${r.name} only shoots to score.`,
 };
 
+Object.assign(COVER_LINES, {
+  card_value: (r) => `${r.name} is robbing his own paycheque.`,
+  card_best: (r) => `Nobody helps his club win more than ${r.name}.`,
+  card_worst: (r) => `${r.team} would like a refund on ${r.name}.`,
+  card_entry: (r) => `${r.name} is about to get very rich.`,
+  card_gems: (r) => `Go and get ${r.name} before somebody else reads this.`,
+  card_names: (r) => `${r.name} is living off his name.`,
+  card_rising: (r) => `${r.name} is a different man this year.`,
+  card_att: (r) => `${r.name} tilts the ice.`,
+  card_dfn: (r) => `Nothing happens near ${r.name}.`,
+  card_pp: (r) => `Do not take a penalty with ${r.name} around.`,
+  card_pk: (r) => `${r.name} kills power plays for fun.`,
+  card_fin: (r) => `Half a chance is plenty for ${r.name}.`,
+});
+
 const TONES = ["hot", "pink", "lime", "sky", "tang", "grape"];
 
 function errText(e) {
@@ -54,21 +70,24 @@ function errText(e) {
 
 export default function PlayerRankings({ userTeamId, onOpenPlayer }) {
   const [scope, setScope] = useState("league");
-  const [kind, setKind] = useState("qualitative");
-  const [key, setKey] = useState("best_player");
+  const [kind, setKind] = useState("cards");
+  const [pos, setPos] = useState("");
+  const [key, setKey] = useState("card_value");
   const [state, setState] = useState({ data: null, err: "", loading: true });
+
+  const cards = kind === "cards";
 
   useEffect(() => {
     let alive = true;
     setState((s) => ({ ...s, loading: true, err: "" }));
     api
-      .get("/api/franchise/storylines/rankings", { params: scope === "team" && userTeamId != null ? { team_id: userTeamId } : undefined, timeout: 30000 })
+      .get(`/api/franchise/storylines/${cards ? "cards" : "rankings"}`, { params: { team_id: scope === "team" && userTeamId != null ? userTeamId : undefined, pos: (cards && pos) || undefined }, timeout: 30000 })
       .then(({ data }) => alive && setState({ data, err: "", loading: false }))
-      .catch((e) => alive && setState({ data: null, err: String(errText(e)), loading: false }));
+      .catch((e) => alive && setState({ data: null, err: cards && e?.response?.status === 404 ? "Save, then restart the game server to load value cards." : String(errText(e)), loading: false }));
     return () => {
       alive = false;
     };
-  }, [scope, userTeamId]);
+  }, [scope, userTeamId, cards, pos]);
 
   const boards = useMemo(() => state.data?.[kind] || [], [state.data, kind]);
   const board = boards.find((b) => b.key === key) || boards[0];
@@ -84,7 +103,7 @@ export default function PlayerRankings({ userTeamId, onOpenPlayer }) {
   const showOvrCorner = top && !/OVR$/.test(String(top.display || ""));
 
   return (
-    <section className="slr bbb-hon" aria-label="Player rankings">
+    <section className={`slr bbb-hon${cards ? " is-cards" : ""}`} aria-label="Player rankings">
       <header className="ccx-head bbb-head bbb-hon__head">
         <div>
           <span className="ccx-kicker">The Bench Buzz rankings</span>
@@ -95,34 +114,24 @@ export default function PlayerRankings({ userTeamId, onOpenPlayer }) {
           </p>
         </div>
         <div className="slr-switches">
-          <div className="slr-seg" role="group" aria-label="Ranking type">
-            {[["qualitative", "The Verdicts"], ["quantitative", "By the Numbers"]].map(([k, l]) => (
-              <button key={k} type="button" className={kind === k ? "is-on" : ""} aria-pressed={kind === k} onClick={() => setKind(k)}>{l}</button>
-            ))}
-          </div>
-          <div className="slr-seg" role="group" aria-label="Scope">
-            {[["league", "Whole league"], ["team", "Your club"]].map(([k, l]) => (
-              <button key={k} type="button" className={scope === k ? "is-on" : ""} aria-pressed={scope === k} onClick={() => setScope(k)}>{l}</button>
-            ))}
-          </div>
+          <select aria-label="Which list" value={board?.key || ""} onChange={(e) => setKey(e.target.value)}>
+            {boards.map((x) => <option key={x.key} value={x.key}>{x.label}</option>)}
+          </select>
+          {cards ? (
+            <select aria-label="Position" value={pos} onChange={(e) => setPos(e.target.value)}>
+              <option value="">Everybody</option><option value="F">Forwards</option><option value="D">Defence</option><option value="G">Goalies</option>
+            </select>
+          ) : null}
+          <select aria-label="Which clubs" value={scope} onChange={(e) => setScope(e.target.value)}>
+            <option value="league">Whole league</option><option value="team">Your club</option>
+          </select>
+          <select aria-label="Kind of ranking" value={kind} onChange={(e) => setKind(e.target.value)}>
+            <option value="cards">Value cards</option><option value="qualitative">The verdicts</option><option value="quantitative">By the numbers</option>
+          </select>
         </div>
       </header>
 
       {state.err ? <p className="slr-empty">{state.err}</p> : null}
-
-      <nav className="slr-cats" aria-label="Ranking categories">
-        {boards.map((b, i) => (
-          <button
-            key={b.key}
-            type="button"
-            className={`slr-cat slr-tone-${TONES[i % TONES.length]}${board?.key === b.key ? " is-on" : ""}`}
-            aria-pressed={board?.key === b.key}
-            onClick={() => setKey(b.key)}
-          >
-            {b.label}
-          </button>
-        ))}
-      </nav>
 
       {state.loading && !state.data ? <p className="slr-empty">Counting the votes…</p> : null}
 

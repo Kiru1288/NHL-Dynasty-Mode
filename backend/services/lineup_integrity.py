@@ -565,6 +565,42 @@ def evaluate_user_lineup(session: Any) -> Dict[str, Any]:
     return evaluate_lineup(user_roster(session), lines, name_lookup=_org_name_lookup(session))
 
 
+def _hold_summer_slots(session: Any, vacated: Sequence[Dict[str, Any]]) -> None:
+    """A contract that ran out in June is often signed again in July: keep his place."""
+    if str(getattr(session, "phase", "") or "") not in ("offseason", "post_cup"):
+        return
+    held = dict(getattr(session, "_summer_slots", None) or {})
+    for v in vacated or []:
+        if v.get("reason") == "not_on_roster" and v.get("player_id"):
+            held[canonical_id(v["player_id"])] = {k: v[k] for k in ("group", "unit_id", "slot", "label")}
+    session._summer_slots = held
+
+
+def _return_summer_slots(session: Any, lines: Dict[str, Any]) -> Dict[str, Any]:
+    """Anybody back on the roster gets the slot he had before the summer, if it is still open."""
+    held = dict(getattr(session, "_summer_slots", None) or {})
+    if not held:
+        return lines
+    if str(getattr(session, "phase", "") or "") == "regular":
+        session._summer_slots = {}
+        return lines
+    payload = normalize_lines(lines)
+    idx = index_roster(user_roster(session))
+    rows = {(r["group"], r["unit_id"], r["slot"]): r["player_id"] for r in iter_slots(payload, required_only=False)}
+    listed = {player_key(p) for p in (lookup_player(idx, pid) for pid in rows.values()) if p is not None}
+    for pid, spot in list(held.items()):
+        player = lookup_player(idx, pid)
+        if player is None:
+            continue
+        at = (spot["group"], spot["unit_id"], spot["slot"])
+        if player_key(player) not in listed and at in rows and lookup_player(idx, rows[at]) is None:
+            _set_slot(payload, *at, player_key(player))
+            rows[at] = player_key(player)
+        held.pop(pid)
+    session._summer_slots = held
+    return payload
+
+
 def reconcile_user_lineup(
     session: Any,
     *,
@@ -587,13 +623,17 @@ def reconcile_user_lineup(
     prior = getattr(session, "_lineup_roster_snapshot", None)
     newcomers = [pid for pid in snapshot_now if prior is not None and pid not in set(prior)]
     prefer = list(dict.fromkeys([*(prefer_ids or ()), *newcomers]))
+    restored = _return_summer_slots(session, lines)
     new_lines, report = reconcile_lines(
         user_roster(session),
-        lines,
+        restored,
         auto_fill=auto_fill,
         prefer_ids=prefer,
         name_lookup=_org_name_lookup(session),
     )
+    if restored != normalize_lines(lines):
+        report["changed"] = True
+    _hold_summer_slots(session, report.get("vacated") or [])
     session._lineup_roster_snapshot = snapshot_now
     sat = [v for v in report.get("vacated") or [] if v.get("reason") == "suspended"]
     if sat:

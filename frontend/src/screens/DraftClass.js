@@ -1,3 +1,5 @@
+import DeskButton from "../components/desks/Desks";
+import OfficeButton from "../components/desks/OfficeButton";
 import LegacyLink from "../components/legacy/LegacyLink";
 import React, { useMemo, useState, useEffect, useCallback, useRef, startTransition } from "react";
 import FutureClasses from "../components/draft/FutureClasses";
@@ -23,6 +25,8 @@ import { buildProspectDossierModel } from "../components/dossier/prospectDossier
 import { useDossierTab } from "../components/dossier/ProspectDossierView";
 import KartDossier from "../components/dossier/KartDossier";
 import { resolveOvrBands, buildStubProspectProfile } from "./prospectDossierHelpers";
+import { RATE_TIERS } from "../components/kit";
+import WarRoom from "../components/game/WarRoom";
 import TranscendentNotepad from "../components/draft/TranscendentNotepad";
 
 // Mirrors CHARACTER_OUTCOMES in development.py: the odds are real, the outcome is hidden.
@@ -352,17 +356,7 @@ function prospectConfidenceFogClass(pct) {
  * cold to hot — slate, steel, blue, ice, cyan, gold — and the top two tiers earn a
  * filled chip so a franchise ceiling is unmistakable while scanning 300+ rows.
  */
-const POTENTIAL_TIERS = [
-  // "generational" key kept for the gold styling; the word itself is reserved for the
-  // backend class tier (one every several drafts), never a raw potential number.
-  { min: 94, key: "generational", label: "Franchise ceiling" },
-  { min: 90, key: "elite", label: "Elite" },
-  { min: 86, key: "high", label: "High upside" },
-  { min: 82, key: "strong", label: "Strong upside" },
-  { min: 77, key: "moderate", label: "Moderate upside" },
-  { min: 72, key: "depth", label: "Depth upside" },
-  { min: 0, key: "fringe", label: "Limited upside" },
-];
+const POTENTIAL_TIERS = RATE_TIERS;
 
 function potentialTier(value) {
   const n = Number(value);
@@ -2335,6 +2329,7 @@ const ScoutingOpsMemo = React.memo((props) => <ScoutingOps {...props} />);
 const ProspectBoardPanelMemo = React.memo((props) => <ProspectBoardPanel {...props} />);
 
 const DK_TABS = [
+  ["war", "War room"],
   ["board", "Scout board"],
   ["ops", "Scouting ops"],
   ["stats", "Stats"],
@@ -2395,6 +2390,7 @@ function TopHeader({ onBack, dateContext, franchiseState, workspace, setWorkspac
         {clock("Draft", draftValue, "yellow")}
         {clock("Lottery", lotValue, "blue")}
         {clock("World Juniors", wjcValue, "red", onOpenWjc)}
+        <DeskButton name="mock">Mock lottery</DeskButton>
         <LegacyLink page="drafts">Draft history</LegacyLink>
       </div>
     </header>
@@ -3526,6 +3522,7 @@ function ProspectBoardPanel({
         <input className="dkb-search" type="search" placeholder="Search name, team, league" value={query} onChange={(e) => setQuery(e.target.value)} />
         <button type="button" className={`dkb-fchip${pyramidMode ? " is-on" : ""}`} onClick={() => setPyramidMode((v) => !v)} aria-pressed={pyramidMode}>Group by talent</button>
         <button type="button" className={`dkb-fchip${showConsensus ? " is-on" : ""}`} onClick={() => setShowConsensus((v) => !v)} aria-pressed={showConsensus}>Show public rank</button>
+        <OfficeButton tabs={["rumour", "families"]}>Draft rumours</OfficeButton>
       </div>
       <div className="dkb-body">
       <div className="dkb-list">
@@ -3620,6 +3617,8 @@ function ProspectBoardPanel({
   );
 }
 
+const PlayerFigure = React.lazy(() => import("../components/figure/PlayerFigure"));
+
 function ModalCloseButton({ onClick, label = "Close" }) {
   return (
     <button type="button" className="dc-modal-close" onClick={onClick} aria-label={label} title={label}>
@@ -3681,6 +3680,8 @@ function ProspectProfileModal({
 }) {
   const [dossierTab, setDossierTab] = useDossierTab();
   const [showAssignPanel, setShowAssignPanel] = useState(false);
+  const [figure, setFigure] = useState(false);
+  const closeFigure = useCallback(() => setFigure(false), []);
 
   useEffect(() => {
     setShowAssignPanel(false);
@@ -3799,7 +3800,11 @@ function ProspectProfileModal({
         budgetFallback={scoutBudget}
         portrait={(
           <>
-            <DraftClassHeadshot player={player} size="lg" />
+            <button type="button" className="kdd-3d" onClick={() => setFigure(true)} aria-label={`See ${player.firstName} ${player.lastName} in 3D`}>
+              <DraftClassHeadshot player={player} size="lg" />
+              <span>See in 3D</span>
+            </button>
+            {figure ? <React.Suspense fallback={null}><PlayerFigure player={ensurePlayerHeadshotFields(player)} logo={null} onClose={closeFigure} /></React.Suspense> : null}
             <SignalNationFlag country={countryLabel} size={44} className="kdd-flag" />
           </>
         )}
@@ -4595,6 +4600,21 @@ export default function DraftClass({ startOn = "board" }) {
 
   const handleBack = useCallback(() => setScreen(SCREENS.HUB), [setScreen]);
 
+  const openProspectById = useCallback((id) => {
+    const hit = rawProspects.find((p) => String(p.id) === String(id));
+    if (hit) openProspect(hit);
+  }, [rawProspects, openProspect]);
+  // Starring somebody in the war room shows on the other tabs without a reload.
+  const warChanged = useCallback((body) => {
+    if (body.what === "star") {
+      setScoutingStore((prev) => {
+        const m = getScoutingMeta(prev, body.id);
+        return { ...prev, [body.id]: { ...m, watchlist: !m.watchlist } };
+      });
+    }
+    bumpDesk();
+  }, [bumpDesk]);
+
   useEffect(() => {
     function onKeyDown(e) {
       if (e.target?.tagName === "INPUT" || e.target?.tagName === "SELECT") return;
@@ -4672,6 +4692,11 @@ export default function DraftClass({ startOn = "board" }) {
               bulkNote={bulkNote}
             />
           </div>
+          {visitedWs.war ? (
+            <div className={`dk-pane${workspace === "war" ? " is-on" : ""}`} aria-hidden={workspace !== "war"}>
+              <WarRoom onOpenProspect={openProspectById} onChanged={warChanged} refreshKey={`${franchiseState?.calendar_cursor}|${workspace === "war"}`} />
+            </div>
+          ) : null}
           {visitedWs.ops ? (
             <div className={`dk-pane${workspace === "ops" ? " is-on" : ""}`} aria-hidden={workspace !== "ops"}>
               <ScoutingOpsMemo

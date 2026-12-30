@@ -43,6 +43,7 @@ import React, {
     writeGraphicsQuality,
   } from "../utils/graphicsQuality";
   import { resolveFranchiseTeamLogo, toLogoUrl } from "../utils/teamLogos";
+  import StretchLogo from "../components/hub/StretchLogo";
   import { collectLockerPulse, buildHubStoryTicker } from "../utils/lockerRoomPulse";
   import { SCREENS } from "../game/constants";
   import officeFontBold from "../styles/ArchivoBlack-Regular.ttf";
@@ -2624,6 +2625,7 @@ import React, {
 
     return (
         <OrbitControls
+          makeDefault
           ref={controlsRef}
           enablePan={false}
           enableZoom
@@ -4351,6 +4353,16 @@ import React, {
    * centre of the Franchise Identity landmark, so it takes its placement from
    * that landmark's standardized footprint.
    */
+  /** The hub crest: rubber, you can grab it. */
+  function HubCrest({ teamLogo, teamName, calm = false, ...rest }) {
+    const { texture, loadFailed } = useTeamLogoTexture(teamLogo);
+    return (
+      <StretchLogo texture={loadFailed ? null : texture} calm={calm} {...rest}>
+        <TeamLogoPlane teamLogo={null} teamName={teamName} width={0.9} height={0.9} />
+      </StretchLogo>
+    );
+  }
+
   function WallHeroLogo({
     teamLogo,
     teamName,
@@ -4939,6 +4951,7 @@ import React, {
             className={`office-menu-icon${
               hovered ? " office-menu-icon--hover" : ""
             }`}
+            data-tile={String(name || "").toLowerCase().replace(/[^a-z]+/g, "-")}
             style={{
               "--menu-accent": accent,
               width: `${MENU_LANDMARK.artPx + MENU_LANDMARK.padPx * 2}px`,
@@ -6056,7 +6069,7 @@ import React, {
 
   /* ---------------------------------------------------------------------------
      Gallery hub (Double Dash pass). The office room is replaced by one curved
-     navy wall carrying every destination as a flat plaque in two rows of seven,
+     pastel pixel wall carrying every destination as a flat plaque in two rows of seven,
      with the club crest at the centre of the top row.
      ------------------------------------------------------------------------- */
 
@@ -6080,15 +6093,24 @@ import React, {
           side: THREE.BackSide,
           vertexShader: `varying vec2 vUv; varying vec3 vW;
             void main(){ vUv = uv; vW = (modelMatrix * vec4(position, 1.)).xyz; gl_Position = projectionMatrix * viewMatrix * vec4(vW, 1.); }`,
+          // The main menu's pastel sky: hard colour steps, checkered where two steps meet.
           fragmentShader: `varying vec2 vUv; varying vec3 vW;
+            float bayer(vec2 p){ vec2 a = mod(p, 2.), b = mod(floor(p / 2.), 2.); return (mod(3. * a.x + 2. * a.y, 4.) * 4. + mod(3. * b.x + 2. * b.y, 4.) + .5) / 16.; }
+            vec3 sky(float t){ vec3 c[5]; c[0] = vec3(1., .86, .74); c[1] = vec3(1., .79, .73); c[2] = vec3(.96, .74, .85); c[3] = vec3(.79, .73, .95); c[4] = vec3(.63, .75, .97);
+              if (t < 1.) return mix(c[0], c[1], t); if (t < 2.) return mix(c[1], c[2], t - 1.); if (t < 3.) return mix(c[2], c[3], t - 2.); return mix(c[3], c[4], clamp(t - 3., 0., 1.)); }
             void main(){
-              float y = vW.y;
-              vec3 base = mix(vec3(.07,.14,.33), vec3(.13,.24,.5), smoothstep(-.2, 4.2, y));
-              base *= 1. - smoothstep(.0, .02, abs(fract(vUv.x * 46.) - .5) - .47) * .25;     // panel seams
-              float rail = smoothstep(.05, .0, abs(y - 3.62)) + smoothstep(.04, .0, abs(y - .08)); // brass rails
-              base = mix(base, vec3(.85, .62, .3), rail * .8);
-              base += vec3(.18, .9, .84) * exp(-pow((vW.x + 4.2) / 2.8, 2.)) * smoothstep(4.4, .4, y) * .2; // turquoise wash
-              base += vec3(1., .7, .54) * exp(-pow((vW.x - 4.2) / 2.8, 2.)) * smoothstep(4.4, .4, y) * .2;  // peach wash
+              vec2 px = floor(vec2(vUv.x * 620., vW.y * 62.));
+              float t = clamp((px.y / 62. + .1) / 4.5, 0., 1.) * 20.;
+              float step5 = floor(t) + (fract(t) > bayer(px) ? 1. : 0.);
+              vec3 base = sky(step5 / 5.);
+              // pixel clouds
+              for (int i = 0; i < 5; i++) {
+                float f = float(i); vec2 c = vec2(90. + f * 112., 252. - mod(f * 37., 46.)); vec2 d = px - c;
+                float hit = step(abs(d.x - 6.), 13.) * step(abs(d.y - 3.), 2.) + step(abs(d.x), 24.) * step(abs(d.y), 2.) + step(abs(d.x + 3.), 30.) * step(abs(d.y + 4.), 2.);
+                base = mix(base, vec3(1., .97, .97), clamp(hit, 0., 1.));
+              }
+              base = mix(base, vec3(1., .95, .92), .42);   // kept pale so the plaques lead
+              base = mix(base, vec3(.08, .07, .17), step(abs(vW.y - .06), .035));
               gl_FragColor = vec4(pow(base, vec3(2.2)), 1.);   // authored in sRGB; the hub pipeline outputs linear -> sRGB
             }`,
         }),
@@ -6100,10 +6122,10 @@ import React, {
           vertexShader: `varying vec3 vW; void main(){ vW = (modelMatrix * vec4(position, 1.)).xyz; gl_Position = projectionMatrix * viewMatrix * vec4(vW, 1.); }`,
           fragmentShader: `varying vec3 vW;
             void main(){
-              vec3 c = vec3(.05, .09, .2);
-              c *= .85 + .15 * smoothstep(.0, .04, abs(fract(vW.x * 1.6) - .5) - .46);
-              c += vec3(1., .62, .45) * exp(-dot(vW.xz - vec2(0., 0.), vW.xz - vec2(0., 0.)) / 12.) * .16;
-              c += vec3(.18, .9, .84) * exp(-dot(vW.xz - vec2(-3.5, -1.), vW.xz - vec2(-3.5, -1.)) / 6.) * .07;
+              vec2 px = floor(vW.xz * 40.) / 40.;
+              vec3 c = mix(vec3(.90, .95, 1.), vec3(.97, .98, 1.), step(.5, fract(px.y * .55 + px.x * .12)));
+              c = mix(c, vec3(.86, .2, .25), step(abs(px.y - .6), .06));                // the red line
+              c = mix(c, vec3(.2, .4, .85), step(abs(length(px - vec2(0., .6)) - 1.7), .05));
               gl_FragColor = vec4(pow(c, vec3(2.2)), 1.);
             }`,
         }),
@@ -6403,8 +6425,8 @@ import React, {
 
       return (
         <HubLowPowerContext.Provider value={lowPowerMode}>
-          <color attach="background" args={["#0c1a3e"]} />
-          <fog attach="fog" args={["#0c1a3e", 14, 30]} />
+          <color attach="background" args={["#c9c0f2"]} />
+          <fog attach="fog" args={["#c9c0f2", 14, 30]} />
           <CameraRig
             resetToken={resetToken}
             activePanel={activePanel}
@@ -6425,18 +6447,14 @@ import React, {
           ))}
           {plaque("messages", 1, 0, (hovered) => <TradeHubDiorama hovered={hovered} prefersReducedMotion={prefersReducedMotion} />, { lowPowerMode })}
           {plaque("roster", 2, 0, (hovered) => <RosterDiorama hovered={hovered} prefersReducedMotion={prefersReducedMotion} />)}
-          <HoverFlag id="teamIdentity">
-            {(hovered) => (
-              <WallHeroLogo
-                teamLogo={teamLogo}
-                teamName={teamName}
-                hovered={hovered}
-                accent={clubAccent}
-                position={[crest.position[0], crest.position[1] + 0.1, crest.position[2] + 0.22]}
-                scale={1.12}
-              />
-            )}
-          </HoverFlag>
+          <HubCrest
+            teamLogo={teamLogo}
+            teamName={teamName}
+            accent={clubAccent}
+            calm={prefersReducedMotion}
+            position={[crest.position[0], crest.position[1] + 0.1, crest.position[2] + 0.22]}
+            scale={1.12}
+          />
           {plaque("lines", 4, 0, (hovered) => <StrategyDiorama hovered={hovered} prefersReducedMotion={prefersReducedMotion} />)}
           {plaque("stats", 5, 0, (hovered) => <StatsDiorama hovered={hovered} prefersReducedMotion={prefersReducedMotion} record={record} />)}
           {plaque("leagueCentral", 6, 0, (hovered) => <LeagueOpsDiorama hovered={hovered} prefersReducedMotion={prefersReducedMotion} />, {

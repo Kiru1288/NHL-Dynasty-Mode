@@ -126,6 +126,12 @@ def _record_storyline(session: FranchiseSession, event: Dict[str, Any]) -> None:
     dq.append(dk)
     if len(dq) > 500:
         session._storyline_dedupe = dq[-400:]
+    try:
+        from services.story_wording import freshen  # noqa: WPS433
+
+        freshen(session, ev)
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
     if getattr(session, "storyline_events", None) is None:
         session.storyline_events = []
     session.storyline_events.append(ev)

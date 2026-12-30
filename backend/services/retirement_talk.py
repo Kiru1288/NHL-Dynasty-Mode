@@ -83,7 +83,9 @@ def _opener(meta: Dict[str, Any]) -> str:
         ]
     elif rtype in ("decline_retirement", "age_retirement", "goalie_longevity_retirement"):
         lines = [
-            f"I've been doing this {seasons} seasons. I can feel the game getting quicker than me." if seasons else
+            # The save only counts seasons since it began, so a 39-year-old could claim one season.
+            f"I've been doing this {seasons} seasons. I can feel the game getting quicker than me."
+            if int(seasons or 0) >= max(5, int(age or 40) - 24) else
             "I can feel the game getting quicker than me. I don't want to hang on too long.",
             f"I'm {age} now. I want to go out while I can still play the way I want to." if age else
             "I want to go out while I can still play the way I want to.",

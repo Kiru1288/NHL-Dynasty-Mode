@@ -95,133 +95,45 @@ const completedDraft = {
     }),
   ],
   recap: {
-    user_grade: "D",
-    user_grade_score: 59,
-    user_class_rank: "24th of 32",
+    user_grade: "B+",
+    user_grade_score: 80,
+    user_class_rank: "9th of 32",
     user_pick_count: 5,
-    user_steal_count: 0,
-    user_reach_count: 3,
-    user_value_count: 9,
-    user_need_count: 1,
-    user_avg_value_delta: -10.7,
-    user_position_breakdown: { C: 4, D: 1 },
-    needs_report: [{ category: "Young NHL Depth", filled: false, detail: "Still thin up front" }],
-    best_steals: [
-      {
-        team_id: "TOR",
-        team_name: "Toronto Maple Leafs",
-        prospect_id: "steal-1",
-        prospect_name: "League Steal",
-        overall_pick: 20,
-        final_rank: 4,
-        public_rank_delta: 16,
-      },
+    grade_headline: "A good class: you got value.",
+    grade_breakdown: [
+      { key: "talent", label: "Talent", weight: 40, value: 82, letter: "B+", note: "Led by Ada Reach at 5." },
+      { key: "value", label: "Value", weight: 35, value: 60, letter: "C", note: "Ada Reach was ranked 19." },
     ],
-    biggest_reaches: [
-      {
-        team_id: "TOR",
-        team_name: "Toronto Maple Leafs",
-        prospect_id: "gus",
-        prospect_name: "Gus Reach",
-        overall_pick: 8,
-        final_rank: 30,
-        public_rank_delta: -22,
-      },
+    team_grades: [
+      { team_id: "TOR", team_name: "Toronto Maple Leafs", letter: "A", score: 88, rank: 1, parts: [], picks: 1 },
+      { team_id: "OTT", team_name: "Ottawa Senators", letter: "B+", score: 80, rank: 9, parts: [], picks: 5 },
     ],
-    headlines: [
-      "Biggest steal: Toronto landed League Steal at pick 20.",
-      "Biggest reach: Ottawa took Ada Reach early.",
-      "Goalie run: 2 goalies came off the board in Round 2.",
-    ],
-    still_on_board: [
-      { name: "Left Behind", projected_rank: 40, projected: "#40", status: "Undrafted" },
-      { name: "Also Left", projected_rank: 55, status: "Undrafted" },
-      { name: "Third Left", projected_rank: 60, status: "Undrafted" },
-      { name: "Fourth Left", projected_rank: 70, status: "Undrafted" },
-    ],
-    best_user_pick: { prospect_id: "value" },
+    pick_grades: { reach: { letter: "D", score: 55, why: "Ranked 19, so he went 14 spots early." }, value: { letter: "A", score: 88, why: "Ranked 24, so he fell 16 spots." } },
+    instead: { reach: [{ prospect_id: "steal-1", name: "League Steal", position: "C", overall: 80, potential: 95, rank: 4, taken: 20, team_id: "TOR", team_name: "Toronto Maple Leafs", score: 90, letter: "A", change: 10 }] },
+    best_steals: [],
+    biggest_reaches: [],
+    headlines: [],
+    still_on_board: [],
   },
 };
 
-describe("draft complete recap", () => {
-  test("shows each fact once and keeps verdicts consistent", async () => {
+describe("draft recap", () => {
+  test("shows the grade, why, and what another pick would have changed", async () => {
     render(<EntryDraftMenu franchiseState={franchise(completedDraft)} onContinue={jest.fn()} onBack={jest.fn()} />);
-
-    expect(screen.getByRole("heading", { name: /Entry Draft/ })).toBeInTheDocument();
-    expect(screen.getByText("Draft complete")).toBeInTheDocument();
-    expect(document.querySelector(".drx-grade strong")).toHaveTextContent("D");
-    expect(await screen.findByText(/59\/100/, {}, { timeout: 3000 })).toBeInTheDocument();
-    expect(screen.getByLabelText(/Class ranked 24th of 32/)).toBeInTheDocument();
-    expect(screen.getAllByText("Avg value")).toHaveLength(1);
-    expect(screen.getAllByText("-10.7")).toHaveLength(1);
-    expect(screen.getAllByText("Steals")).toHaveLength(1);
-    expect(screen.getAllByText("Reaches")).toHaveLength(1);
-    expect(screen.getAllByText("Ada Reach")).toHaveLength(1);
-    expect(screen.getAllByText("Bea Value")).toHaveLength(1);
-
-    expect(screen.getByText("Reach −14")).toBeInTheDocument();
-    expect(screen.getByText("Value +16")).toBeInTheDocument();
-    expect(screen.getByText("Expected +8")).toBeInTheDocument();
-    expect(screen.getByText("Value +10")).toBeInTheDocument();
-    expect(screen.getByText("Expected +9")).toBeInTheDocument();
-
-    expect(screen.getAllByText(/NCAA|Junior|Europe/).length).toBeGreaterThan(0);
-    expect(screen.getByText(/30% confidence/)).toBeInTheDocument();
-    expect(document.body.textContent).not.toMatch(/~/);
-    expect(screen.getByTitle("Still thin up front")).toBeInTheDocument();
-    expect(screen.getByText("Goalie run: 2 goalies came off the board in Round 2.")).toBeInTheDocument();
-
-    expect(screen.queryByText(/Info allocation/i)).not.toBeInTheDocument();
-    expect(screen.queryByText(/Class storylines/i)).not.toBeInTheDocument();
-    expect(screen.queryByText(/Value adds/i)).not.toBeInTheDocument();
-    expect(screen.queryByText(/Needs report/i)).not.toBeInTheDocument();
-    expect(screen.queryByText(/Scout hits/i)).not.toBeInTheDocument();
-    expect(screen.queryByText(/Biggest steal:/i)).not.toBeInTheDocument();
-    expect(screen.queryByText("Yours")).not.toBeInTheDocument();
-
-    expect(screen.getAllByTitle(/Public rank is the consensus board/).length).toBeGreaterThan(0);
-    expect(screen.getAllByText("Board rank #19").length).toBeGreaterThan(0);
-    expect(screen.queryByRole("list", { name: "Drafted players by team" })).not.toBeInTheDocument();
-
-    expect(screen.getByText("Around the league")).toBeInTheDocument();
-
-    expect(screen.queryByText("Fourth Left")).not.toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: /View all/ }));
-    expect(screen.getByText("Fourth Left")).toBeInTheDocument();
-
-    expect(screen.getByRole("button", { name: /Continue offseason/i })).toBeInTheDocument();
-    expect(document.querySelector(".drx-slip")).toBeInTheDocument();
+    expect(screen.getByLabelText("Draft grade B+")).toBeInTheDocument();
+    expect(screen.getByText("A good class: you got value.")).toBeInTheDocument();
+    expect(screen.getByText("Led by Ada Reach at 5.")).toBeInTheDocument();
+    expect(screen.getByText("Ranked 19, so he went 14 spots early.")).toBeInTheDocument();
+    await userEvent.click(screen.getByText("League Steal"));
+    expect(screen.getByText("He would have been worth 10 more points.")).toBeInTheDocument();
+    await userEvent.click(screen.getByText("Bea Value"));
+    expect(screen.getByText("Ranked 24, so he fell 16 spots.")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("tab", { name: "All 32 clubs" }));
+    expect(screen.getAllByText("Toronto Maple Leafs").length).toBeGreaterThan(0);
   });
 
-  test("shows an empty class when the user made no picks", () => {
-    render(
-      <EntryDraftMenu
-        franchiseState={franchise({
-          draft_completed: true,
-          draft_started: true,
-          draft_year: 2027,
-          completed_picks: [],
-          draft_order: [],
-          recap: {
-            user_grade: "—",
-            user_pick_count: 0,
-            user_steal_count: 0,
-            user_reach_count: 0,
-            user_avg_value_delta: 0,
-            needs_report: [],
-            best_steals: [],
-            biggest_reaches: [],
-            headlines: [],
-            still_on_board: [],
-          },
-        })}
-        onContinue={jest.fn()}
-        onBack={jest.fn()}
-      />
-    );
-
-    expect(screen.getByText(/did not make a selection/i)).toBeInTheDocument();
-    expect(screen.queryByText(/Needs:/)).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /League draft board/ })).not.toBeInTheDocument();
+  test("says so when the user made no picks", () => {
+    render(<EntryDraftMenu franchiseState={franchise({ draft_completed: true, draft_started: true, draft_year: 2027, completed_picks: [], draft_order: [], recap: { user_pick_count: 0 } })} onContinue={jest.fn()} onBack={jest.fn()} />);
+    expect(screen.getByText("You did not make a pick this year")).toBeInTheDocument();
   });
 });

@@ -1,0 +1,58 @@
+"""Modules a simmed day needs. main.py imports them at startup, so the first sim after a start
+doesn't spend ~3 s loading code."""
+
+MODULES = """
+app.sim_engine.economy.coaching_ai app.sim_engine.entities.chapter_attributes
+app.sim_engine.entities.ratings_model app.sim_engine.franchise._shared
+app.sim_engine.franchise.conduct_incidents app.sim_engine.franchise.cpu_meetings
+app.sim_engine.franchise.development_goals app.sim_engine.franchise.meeting_conversation
+app.sim_engine.franchise.meeting_plans app.sim_engine.franchise.meeting_script
+app.sim_engine.franchise.meeting_situations app.sim_engine.franchise.meeting_voice
+app.sim_engine.franchise.player_directives app.sim_engine.franchise.player_mind
+app.sim_engine.franchise.role_acceptance app.sim_engine.franchise.serialization
+app.sim_engine.franchise.social_copy_engine app.sim_engine.franchise.social_templates
+app.sim_engine.franchise.special_teams_roles app.sim_engine.franchise.state
+app.sim_engine.franchise.storyline_conduct app.sim_engine.franchise.storyline_copy
+app.sim_engine.franchise.storyline_coverage app.sim_engine.franchise.storyline_engine
+app.sim_engine.franchise.storyline_procedural app.sim_engine.franchise.storyline_stat_bridge
+app.sim_engine.gameplay app.sim_engine.gameplay.fights app.sim_engine.gameplay.game_analytics_ledger
+app.sim_engine.generation.birthdays app.sim_engine.generation.player_analytics
+app.sim_engine.generation.prospect_body app.sim_engine.generation.prospect_identity
+app.sim_engine.generation.prospect_league_scoring app.sim_engine.generation.prospect_league_teams
+app.sim_engine.league_hierarchy_bootstrap app.sim_engine.progression.league_level
+app.sim_engine.progression.transcendent_gravity app.sim_engine.systems.line_fit
+app.sim_engine.systems.playbook app.sim_engine.systems.tactics app.sim_engine.systems.team_identity
+app.sim_engine.team_dev_personality app.sim_engine.trades.clause_consent app.sim_engine.trades.lineup_impact
+app.sim_engine.trades.multi_piece app.sim_engine.trades.needs_matcher app.sim_engine.trades.roster_balance
+app.sim_engine.trades.trade_market_adaptive app.sim_engine.tuning.command_knobs services.after_hockey
+services.agent_desk services.ahl_league services.allstar services.bad_blood services.bench_buzz_features
+services.box_office services.brady_tkachuk_chaos services.cap_growth_model services.cap_plot
+services.captain_choice services.career_years services.challenge_rules services.challenges
+services.club_building services.club_sale services.coaching_staff services.college_race
+services.cpu_inbound_offers services.cpu_roster_moves services.desperation services.disaster_draft
+services.draft_lottery_presentation services.draft_night services.draft_player_registry
+services.draft_ranking_logic services.draft_rumours services.draft_team_identity services.drama_events
+services.echl_league services.emergency_goalie services.espionage services.euro_leagues services.exit_meetings
+services.expansion_club services.fa_market_engine services.fa_player_analytics services.families
+services.fan_mail services.fantasy_draft services.franchise_command services.franchise_entry_draft
+services.franchise_offseason services.franchise_playoffs services.front_office services.game_rules
+services.games_abroad services.gm_career services.gm_desks services.gm_desks_more services.gm_powers
+services.hindsight services.hockey_cards services.hockey_schools services.house_rules
+services.international_tournaments services.json_safe services.junior_age_rule services.last_dance
+services.league_governance services.league_operations services.league_rule_catalog
+services.league_rule_catalog_ext services.league_rule_catalog_ext_data services.league_rule_groundbreaking
+services.legacy_hall services.legacy_living services.life_stories services.life_wants services.lines_hub
+services.lineup_integrity services.long_view services.medical_room services.moneyball services.naming_rights
+services.national_team services.negotiation_meetings services.notification_prefs services.outdoor_games
+services.own_plays services.perf_profiler services.player_bio_parser services.player_mourning
+services.player_poll services.player_social_engine services.popup_player_card services.practice_plan
+services.prospect_in_season_growth services.prospect_potential_boost services.real_nhl_roster_importer
+services.rival_gm services.rookie_tournament services.roster_compliance services.roster_moves
+services.roster_transactions services.season_carryover services.season_machine services.shootout_list
+services.sim_feed services.sim_guard services.sim_history services.sim_jobs services.social_feed_engine
+services.social_headlines services.story_wording services.sweater_numbers services.team_identity_service
+services.the_book services.the_room services.trade_demand_engine services.trade_trees services.traditions
+services.transcendent_tank_behavior services.tv_panel services.tv_rights
+services.unsigned_prospect_development services.user_season_alerts services.waivers services.war_room
+services.wjc_tournament
+""".split()

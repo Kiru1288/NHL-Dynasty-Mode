@@ -1111,6 +1111,7 @@ def maybe_roll_on_ice_suspension_after_game(
     *,
     rng: Optional[random.Random] = None,
     game_id: str = "",
+    chance: Optional[float] = None,
 ) -> Optional[Dict[str, Any]]:
     """Post-game Player Safety roll — physical players with low composure."""
     if player is None or host is None:
@@ -1125,8 +1126,8 @@ def maybe_roll_on_ice_suspension_after_game(
     except (TypeError, ValueError):
         pass
     r = _rng(rng)
-    hpg = _player_hits_per_game(player, host)
-    chance = _on_ice_suspension_chance(player, hpg)
+    if chance is None:
+        chance = _on_ice_suspension_chance(player, _player_hits_per_game(player, host))
     if chance <= 0.0 or r.random() > chance:
         return None
     weights = [float(w) for *_, w in ON_ICE_SUSPENSION_REASONS]
@@ -1152,11 +1153,21 @@ def roll_on_ice_suspensions_for_team_after_game(
     *,
     rng: Optional[random.Random] = None,
     game_id: str = "",
+    memo: Optional[Dict[int, float]] = None,
 ) -> List[Dict[str, Any]]:
+    """``memo``: one dict per game. A player's chance is fixed once the game is in the books,
+    so repeat passes over the same roster only look at the players who can be suspended."""
     out: List[Dict[str, Any]] = []
     r = _rng(rng)
     for pl in list(getattr(team, "roster", None) or []):
-        inc = maybe_roll_on_ice_suspension_after_game(host, team, pl, rng=r, game_id=game_id)
+        chance = None
+        if memo is not None and pl is not None:
+            chance = memo.get(id(pl))
+            if chance is None:
+                chance = memo[id(pl)] = _on_ice_suspension_chance(pl, _player_hits_per_game(pl, host))
+            if chance <= 0.0:
+                continue
+        inc = maybe_roll_on_ice_suspension_after_game(host, team, pl, rng=r, game_id=game_id, chance=chance)
         if isinstance(inc, dict):
             out.append(inc)
     return out

@@ -9,6 +9,7 @@ backend/services/franchise_sim.py wrapping the live SimEngine league object.
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import threading
 from contextlib import contextmanager
@@ -2344,6 +2345,8 @@ def initialize_entry_draft(session: FranchiseSession) -> Dict[str, Any]:
         "team_draft_boards": {},
         "public_draft_board": board.get("entries") or [],
         "team_needs_snapshot": cache.get("team_needs") or {},
+        # What every club was missing before the first pick: the recap grades against this.
+        "needs_at_start": copy.deepcopy(cache.get("team_needs") or {}),
         "playoff_order_source": po_source,
         "draft_order_note": (
             "Order: lottery + playoff results"
@@ -2731,6 +2734,13 @@ def get_entry_draft_payload(
         payload["recap"] = recap
     # Serializer output only — mutable authority remains draft_state + pick registry.
     session.draft_payload = payload
+    try:
+        from services.draft_night import payload as night_payload
+
+        payload["night"] = night_payload(session)
+    except Exception:
+        _swallowed_log.exception("draft night payload failed")
+        payload["night"] = {}
     return payload
 
 
@@ -3015,6 +3025,12 @@ def _execute_pick_locked(
             "draft_day_trade_offers": [],
         }
     )
+    try:
+        from services.draft_night import on_pick
+
+        on_pick(session, result, entry)
+    except Exception:
+        _swallowed_log.exception("draft night failed")
     # Refresh organizational needs after the selection so subsequent picks see updated depth.
     try:
         snap = dict(state.get("team_needs_snapshot") or {})
@@ -4043,11 +4059,14 @@ def get_draft_recap(session: FranchiseSession) -> Dict[str, Any]:
         team_picks.setdefault(str(r.get("team_id")), []).append(r)
 
     need_scores: Dict[str, float] = {}
+    team_need_names: Dict[str, List[str]] = {}
+    needs_at_start = state.get("needs_at_start") if isinstance(state.get("needs_at_start"), dict) else {}
     risk_scores: Dict[str, float] = {}
     safe_scores: Dict[str, float] = {}
     for tid, picks in team_picks.items():
-        needs = calculate_team_needs(session, tid)
+        needs = needs_at_start.get(tid) or calculate_team_needs(session, tid)
         need_cats = {n["category"] for n in needs[:3]}
+        team_need_names[tid] = [n["category"] for n in needs]
         # Count each pick at most once (a pick either fills a need or it doesn't).
         need_hits = sum(
             1 for p in picks
@@ -4164,33 +4183,6 @@ def get_draft_recap(session: FranchiseSession) -> Dict[str, Any]:
     def _clip15(text: Any) -> str:
         return " ".join(str(text or "").split()[:15])
 
-    def _class_score(picks: List[Dict[str, Any]]) -> float:
-        score = 75.0
-        for p in picks:
-            cls = str(p.get("pick_classification") or "")
-            if p.get("was_steal") or cls == "Steal":
-                score += 5
-            if p.get("was_reach") or cls == "Reach":
-                score -= 5
-            if p.get("was_value"):
-                score += 3
-            if p.get("was_bpa"):
-                score += 2
-            if p.get("was_team_need"):
-                score += 2
-            if str(p.get("risk_score")) == "High":
-                score -= 1
-        return max(0.0, min(100.0, score))
-
-    def _letter(score: float) -> str:
-        for cut, lab in (
-            (94, "A+"), (90, "A"), (86, "A-"), (82, "B+"), (78, "B"), (74, "B-"),
-            (70, "C+"), (65, "C"), (60, "C-"), (50, "D"), (0, "F"),
-        ):
-            if score >= cut:
-                return lab
-        return "F"
-
     def _ordinal(n: int) -> str:
         if 10 <= (n % 100) <= 20:
             suf = "th"
@@ -4207,17 +4199,16 @@ def get_draft_recap(session: FranchiseSession) -> Dict[str, Any]:
         except (TypeError, ValueError):
             return 0.0
 
-    user_score = _class_score(user_picks)
-    user_grade = _letter(user_score)
+    from services.draft_grades import DraftGrades, letter as _letter
 
-    team_scores = {tid: _class_score(ps) for tid, ps in team_picks.items()}
-    ordered_scores = sorted(team_scores.values(), reverse=True)
-    try:
-        user_rank_idx = ordered_scores.index(team_scores.get(user_id, user_score)) + 1
-    except ValueError:
-        user_rank_idx = len(ordered_scores) or 1
-    total_teams = max(1, len(team_scores))
-    user_class_rank = f"{_ordinal(user_rank_idx)} of {total_teams}"
+    grades = DraftGrades(results, team_need_names, _entry_is_right_shot_d) if results else None
+    report = grades.card(user_id) if grades and user_picks else None
+    user_score = float(report["score"]) if report else 0.0
+    user_grade = report["letter"] if report else "—"
+    user_class_rank = f"{_ordinal(report['rank'])} of {len(team_picks)}" if report else ""
+    team_grades = sorted((grades.card(t) for t in team_picks), key=lambda c: c["rank"]) if grades else []
+    pick_grades = {str(p.get("prospect_id")): grades.pick(p) for p in results} if grades else {}
+    instead = {str(p.get("prospect_id")): grades.instead(p) for p in user_picks} if grades else {}
 
     star_rating = int(max(1, min(5, round(user_score / 20))))
 
@@ -4226,15 +4217,8 @@ def get_draft_recap(session: FranchiseSession) -> Dict[str, Any]:
     reach_ct = sum(1 for p in user_picks if p.get("was_reach"))
     value_ct = sum(1 for p in user_picks if p.get("was_value"))
     need_ct = sum(1 for p in user_picks if p.get("was_team_need"))
-    high_risk_ct = sum(1 for p in user_picks if str(p.get("risk_score")) == "High")
-    low_risk_ct = sum(1 for p in user_picks if str(p.get("risk_score")) == "Low")
 
-    grade_breakdown = [
-        {"label": "Value", "value": _clamp100(55 + steal_ct * 12 - reach_ct * 12)},
-        {"label": "Need Fit", "value": _clamp100(need_ct / n_user * 100)},
-        {"label": "Upside", "value": _clamp100(high_risk_ct / n_user * 100)},
-        {"label": "Floor", "value": _clamp100(low_risk_ct / n_user * 100)},
-    ]
+    grade_breakdown = report["parts"] if report else []
 
     avg_value_delta = round(sum(pub_delta(p) for p in user_picks) / n_user, 1) if user_picks else 0.0
 
@@ -4248,7 +4232,7 @@ def get_draft_recap(session: FranchiseSession) -> Dict[str, Any]:
         riskiest_user_pick,
     )
 
-    user_needs = calculate_team_needs(session, user_id)
+    user_needs = needs_at_start.get(user_id) or calculate_team_needs(session, user_id)
 
     def _need_filled(cat: str) -> bool:
         return any(
@@ -4353,6 +4337,10 @@ def get_draft_recap(session: FranchiseSession) -> Dict[str, Any]:
         "user_grade": user_grade,
         "user_grade_score": _clamp100(user_score),
         "grade_summary": grade_summary,
+        "grade_headline": grades.headline(user_id) if report else "",
+        "team_grades": team_grades,
+        "pick_grades": pick_grades,
+        "instead": instead,
         "user_class_rank": user_class_rank,
         "user_star_rating": star_rating,
         "grade_breakdown": grade_breakdown,

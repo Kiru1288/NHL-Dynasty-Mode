@@ -4,7 +4,7 @@
    How it stays sharp: the building is painted into a small picture and blown up by a whole number, the skaters are
    drawn upright on top at the same whole-number size, and every position is rounded to a screen pixel. Nothing on
    this layer is ever tilted or smoothed by the browser. */
-import { SkaterArt, POSE, INK, SPRITE_W, SPRITE_H, FOOT_X, FOOT_Y, poseFrame, dirOf, drawNumber, makeKit, makeOfficial, rgb, mix, pack, readable } from "./pixelSkaters";
+import { SkaterArt, FT, POSE, INK, SPRITE_W, SPRITE_H, FOOT_X, FOOT_Y, poseFrame, dirOf, drawNumber, makeKit, makeOfficial, rgb, mix, pack, readable } from "./pixelSkaters";
 import { signalFor, isGoalie } from "./pixelMoves";
 import { drop, mayAct, seat } from "./details";
 
@@ -230,6 +230,7 @@ export default class PixelRink {
     this.low = document.createElement("canvas");
     this.lctx = this.low.getContext("2d");
     this.art = new SkaterArt();
+    this.men3 = null;   // the 3D players, once they are ready
     this.kits = {};
     this.cam = { x: 0, y: 0, ft: 200, vx: 0, set: false };
     this.mem = new Map(); // what each man was doing last time: pose start, distance skated
@@ -318,6 +319,26 @@ export default class PixelRink {
       c.fillText(p.word, 0, -z * 5.4);
       c.restore();
     });
+  }
+
+  /** 3D players instead of pixel ones. ask(info) gets a man's head as a picture. */
+  setMen(on, ask) {
+    this.want3 = on; this.askHead = ask;
+    if (!on) { this.men3?.dispose(); this.men3 = null; return; }
+    if (this.men3 || this.making || typeof OffscreenCanvas === "undefined") return;
+    this.making = import("./iceMen").then(({ IceMen }) => { if (!this.want3) return; this.men3 = new IceMen(); Object.entries(this.crests || {}).forEach(([s, im]) => this.men3.setCrest(s, im)); }).catch(() => { /* no 3D here: the pixel players stay */ }).finally(() => { this.making = null; });
+  }
+
+  setCrest(side, img) { (this.crests = this.crests || {})[side] = img; this.men3?.setCrest(side, img); }
+
+  /** Draw everybody who is on the picture this frame, before the painting starts. */
+  pose3(list, dt) {
+    const I = this.men3; if (!I) return;
+    I.start(); this.seen3 = this.seen3 || new Map();
+    const add = (d) => { if (d.kit.suit || d.px < -90 * d.S || d.px > this.W + 90 * d.S || d.py < -40 * d.S || d.py > this.H + 90 * d.S) return; const pitch = this.eye ? Math.min(1.15, Math.atan2(this.eye.h - 3, Math.max(5, this.depth(d.wx, d.y)))) : 0.48; I.add(d, d.rig, d.yaw, pitch, dt, d.id); };
+    list.forEach(add); this.seen3.forEach(add); this.seen3.clear();     // the benches come from what was seen a moment ago
+    I.draw();
+    while (I.asked.length) { const [id, info, , slot] = I.asked.shift(); const p = this.askHead?.({ ...info, id: info.side === "ref" ? `official ${id}` : id }); p?.then((pic) => { if (this.men3 === I && I.looks.get(id) === slot) I.paintFace(slot.i, pic, info.skin); }, () => {}); }
   }
 
   setLogo(img) {
@@ -1287,13 +1308,19 @@ export default class PixelRink {
     const [X, Y] = this.at(x, y);
     const px = Math.round(X);
     const py = Math.round(Y);
-    return { id, art, px, py, X: px - FOOT_X * S, Y: py - FOOT_Y * S, y, wx: x, kit, info, S };
+    const rig = { pose: show, k: (show === POSE.stride || show === POSE.backward) && this.men3 ? (m.run / (show === POSE.stride ? 2.3 : 2)) % 6 : frame, hand: info.hand, build: info.build, bank, reach: opts.reach === undefined ? 1.4 : opts.reach, goalie: isGoalie(show), quick: show === POSE.shoot || show === POSE.pass || show > 53 };
+    return { rig, yaw: this.eye ? face - this.eye.yaw - 90 : face, ppf: FT * S, id, art, px, py, X: px - FOOT_X * S, Y: py - FOOT_Y * S, y, wx: x, kit, info, S };
   }
 
   paintMan(d, cut = 0) {
     const c = this.ctx;
     const { S } = d;
     const h = SPRITE_H - cut;
+    if (this.men3 && !d.kit.suit) {
+      d.footX = d.X + FOOT_X * S; d.footY = d.Y + FOOT_Y * S;
+      if (this.men3.paint(c, d, d.id, cut ? d.Y + h * S : null)) { if (cut || d.seat) this.seen3.set(d.id, d); return; }
+      if (cut || d.seat) { this.seen3.set(d.id, d); return; }
+    }
     c.drawImage(d.art.canvas, 0, 0, SPRITE_W, h, d.X, d.Y, SPRITE_W * S, h * S);
     if (d.art.back && d.info.number !== undefined && d.info.number !== null && d.info.number !== "") drawNumber(c, d.info.number, d.X + d.art.back[0] * S, d.Y + d.art.back[1] * S, S, d.kit.num);
   }
@@ -1483,7 +1510,7 @@ export default class PixelRink {
     const [face, ink] = a.call ? (a.call === "no" ? ["#e0301e", "#ffffff"] : ["#ff7a1a", INK]) : LOOK[text] || ["#f7f7f2", INK];
     const big = !!LOOK[text] || !!a.call;
     this.said = (this.said || []).filter((s) => s.bench || s.big !== big);
-    this.said.push({ text, x: a.x, y: a.y, face, ink, big, t: performance.now(), life: a.call ? 2000 : big ? 1300 : 900 });
+    this.said.push({ text, x: a.x, y: a.y, face, ink, big, t: performance.now(), life: a.call ? 2000 : 900 });
   }
 
   /* ---------- one picture ---------- */
@@ -1542,6 +1569,8 @@ export default class PixelRink {
       this.logoOnIce();
       this.powerOnIce();
     }
+
+    this.pose3(list, dt);
 
     // men in the penalty box, seen over the boards
     (this.eye ? [] : fr.box || []).forEach(([id, x, y]) => {
@@ -1720,6 +1749,7 @@ export default class PixelRink {
         const mad = this.yell && this.yell.side === side && now - this.yell.t < 2300 && i % 3 !== 1; // on their feet, giving it to the referee
         const d = this.man(`bench${id}`, x, i > 7 ? 51 : 47.2, 270, mad ? 95 : POSE.sit, { ...who, side }, now, 0);
         d.Y += Math.round(this.Z * 0.6);
+        d.seat = true;
         this.paintMan(d);
       });
     });

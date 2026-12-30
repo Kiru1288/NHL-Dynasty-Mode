@@ -1,3 +1,4 @@
+import { bigMoment } from "../components/figure/moments";
 import { api, baseURL, getFranchiseSessionId, isNetworkError, isTimeoutError } from "./api";
 
 /** Avoid infinite spinner if backend never responds (axios default timeout is 0 = none). */
@@ -87,7 +88,7 @@ const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 async function waitForSimResult(jobId, signal) {
   const GIVE_UP_AFTER = 40; // failed calls in a row, about two minutes
   let failed = 0;
-  let wait = 300;
+  let wait = 120;
   for (;;) {
     if (signal?.aborted) {
       const err = new Error("canceled");
@@ -95,7 +96,7 @@ async function waitForSimResult(jobId, signal) {
       throw err;
     }
     await pause(wait);
-    wait = Math.min(1200, wait + 100);
+    wait = Math.min(1200, wait + 60);
     try {
       const { data } = await api.get("/api/franchise/advance/result", { params: { job_id: jobId }, timeout: 45000 });
       failed = 0;
@@ -713,6 +714,13 @@ function broadcastFreshPopups(data) {
 async function postContractAction(path, payload) {
   const { data } = await api.post(`/api/franchise/contracts/${path}`, payload);
   broadcastFreshPopups(data);
+  if (["offer", "re-sign", "sign-free-agent"].includes(path) && !payload?.evaluate_only && data?.ok && (data.signed || data.status === "signed")) bigMoment("sign", data.player_id || payload?.player_id, { years: data.final_term ?? data.contract?.years, hit: data.final_cap_hit ?? data.contract?.cap_hit_m });
+  return data;
+}
+
+/** The short 3D scene for a big pick, deal or trophy. show is false when the player is not big enough news. */
+export async function getMoment(kind, ids, deal) {
+  const { data } = await api.get("/api/franchise/moment", { params: { kind, ids: (ids || []).join(","), years: Math.round(Number(deal?.years)) || 0, hit: Number(deal?.hit) || 0 } });
   return data;
 }
 
@@ -788,7 +796,34 @@ export async function pickDisasterDraft(body) {
 
 export async function getChallenges() {
   const { data } = await api.get("/api/franchise/challenges");
-  return data?.challenges || [];
+  return data || {};
+}
+
+export async function getChallengeRosters() {
+  const { data } = await api.get("/api/franchise/challenges/rosters");
+  return data || {};
+}
+
+/** The challenge this franchise is in, and its buttons (take a dare, buy a prize). */
+export async function getChallengeRun() {
+  const { data } = await api.get("/api/franchise/challenge-run");
+  return data || {};
+}
+
+export async function challengeRun(body) {
+  const { data } = await api.post("/api/franchise/challenge-run", body);
+  return data || {};
+}
+
+export async function rollChallenge(level, seed) {
+  const { data } = await api.get("/api/franchise/challenges/roll", { params: { level, seed } });
+  return data?.challenge;
+}
+
+/** Save, add, like, delete or check a community challenge. */
+export async function challengeAction(body) {
+  const { data } = await api.post("/api/franchise/challenges", body);
+  return data || {};
 }
 
 export async function getArbitrationRoom(playerId) {
@@ -1296,6 +1331,7 @@ export async function startEntryDraft() {
 /** @param {{ player_id: string, pick_round?: number, pick_overall?: number }} body */
 export async function submitDraftPick(body) {
   const { data } = await api.post("/api/franchise/draft/pick", body);
+  if (Number(body?.pick_round) === 1) bigMoment("draft", body.player_id);
   return data;
 }
 

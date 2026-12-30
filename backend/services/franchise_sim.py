@@ -22,7 +22,7 @@ from dataclasses import is_dataclass, replace
 from services import foreground
 from collections import Counter, defaultdict
 from datetime import date, timedelta
-from typing import Any, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 from services.franchise_paths import ensure_simengine_path
 
@@ -2772,6 +2772,7 @@ def _schedule_draft_class_cache_warm(session: FranchiseSession, *, settle: bool 
                     return
                 try:
                     board = get_cached_draft_class_rankings(session, sim)
+                    flush_due_draft_snapshot(session, sim)
                     user_team = None
                     try:
                         user_team = (getattr(session, "team_by_id", None) or {}).get(
@@ -4522,7 +4523,9 @@ def _franchise_resolve_game_score(
 
         from services.own_plays import edge as play_edge
 
-        sim._gm_night_edge = (0.0 if is_playoff else night_edge(session, hid, calendar_day)) + home_edge(session, hid) + play_edge(session, hid, aid)
+        from services.gm_desks import plan_edge
+
+        sim._gm_night_edge = (0.0 if is_playoff else night_edge(session, hid, calendar_day)) + home_edge(session, hid) + play_edge(session, hid, aid) + plan_edge(session, hid, aid, calendar_day)
     except Exception:
         _swallowed_log.debug("suppressed exception", exc_info=True)
     override = getattr(session, "_live_score_override", None)
@@ -11354,7 +11357,11 @@ def build_draft_class_rankings(session: FranchiseSession, sim: Any) -> Dict[str,
     except Exception:
         scoring_available = False
 
-    rng = getattr(sim, "rng", None)
+    # Its own dice, fixed for the day: drawing from the league's made the season's results
+    # depend on whether (and when) somebody opened the Draft Class.
+    rng = random.Random(
+        f"board|{getattr(session, 'session_id', '')}|{getattr(session, 'season_calendar_year', 0)}|{getattr(session, 'calendar_cursor', 0)}"
+    )
     calendar_iso = _scouting_calendar_iso(session)
     try:
         scout_month = int(str(calendar_iso)[5:7])
@@ -12355,8 +12362,40 @@ def _draft_stock_week_key(session: FranchiseSession) -> str:
         return ""
 
 
-def snapshot_draft_rank_prev(session: FranchiseSession, sim: Any, *, force: bool = False) -> None:
-    """Store draft ranks once per ISO week so stock reflects weekly movement, not cumulative drift."""
+def _draft_snapshot_can_wait(session: FranchiseSession) -> bool:
+    """False for the snapshots a season depends on: the September anchor, the midseason
+    capture (it settles development promises), and a trail that is already two weeks behind."""
+    if not getattr(session, "draft_preseason_rank", None):
+        return False
+    cur = int(getattr(session, "calendar_cursor", 0) or 0)
+    last_reg = int(getattr(session, "nhl_regular_season_last_index", 0) or 0)
+    if last_reg > 0 and cur >= max(1, last_reg // 2) and not getattr(session, "draft_midseason_rank", None):
+        return False
+    due = getattr(session, "_draft_snapshot_due", None)
+    return not (isinstance(due, dict) and cur - int(due.get("cursor") or 0) >= 14)
+
+
+def flush_due_draft_snapshot(session: FranchiseSession, sim: Any) -> None:
+    """Take the weekly rank snapshot a sim left for the background board build."""
+    due = getattr(session, "_draft_snapshot_due", None)
+    if not isinstance(due, dict):
+        return
+    from services.sim_guard import waiting_sim
+
+    with waiting_sim(str(getattr(session, "session_id", "") or ""), 0.0) as owned:
+        if not owned or not _draft_board_cache_is_current(session):
+            return  # a sim is running: its own snapshot, or the next build, takes over
+        snapshot_draft_rank_prev(session, sim)
+
+
+def snapshot_draft_rank_prev(
+    session: FranchiseSession, sim: Any, *, force: bool = False, defer: bool = False
+) -> None:
+    """Store draft ranks once per ISO week so stock reflects weekly movement, not cumulative drift.
+
+    ``defer``: when it would mean building the 1,000-row board first (~2 s of the player's
+    sim), leave it for the background build that follows every sim anyway.
+    """
     from services.franchise_entry_draft import append_stock_history_snapshot
 
     week_key = _draft_stock_week_key(session)
@@ -12374,8 +12413,17 @@ def snapshot_draft_rank_prev(session: FranchiseSession, sim: Any, *, force: bool
                 board = cached
         except (TypeError, ValueError):
             board = None
+    due = getattr(session, "_draft_snapshot_due", None)
+    anchor = dict(getattr(session, "draft_rank_bulk_anchor", None) or {}) or (due or {}).get("anchor")
+    if board is None and defer and _draft_snapshot_can_wait(session):
+        if not isinstance(due, dict):
+            session._draft_snapshot_due = {
+                "cursor": int(getattr(session, "calendar_cursor", 0) or 0), "anchor": anchor or None,
+            }
+        return
     if board is None:
         board = get_cached_draft_class_rankings(session, sim)
+    session._draft_snapshot_due = None
     entries = board.get("entries") or []
     ranks = {str(e.get("key")): int(e.get("rank", i + 1)) for i, e in enumerate(entries) if e.get("key")}
     cal_iso = _calendar_iso_for_day(session, int(getattr(session, "calendar_cursor", 0) or 0))
@@ -12419,7 +12467,8 @@ def snapshot_draft_rank_prev(session: FranchiseSession, sim: Any, *, force: bool
         _swallowed_log.debug("suppressed exception", exc_info=True)
     for e in entries[:200]:
         append_stock_history_snapshot(session, e, event_source=ui_phase, date_label=date_label)
-    session.draft_rank_prev = ranks
+    # After a multi-day sim the arrows cover the whole span, not just its last week.
+    session.draft_rank_prev = anchor or ranks
     if week_key:
         session.draft_rank_snapshot_week = week_key
     if not getattr(session, "draft_preseason_rank", None):
@@ -13052,6 +13101,12 @@ def _record_storyline(session: FranchiseSession, event: Dict[str, Any]) -> None:
 
         if route_filler(session, ev):
             return
+        from services.drama_events import route_filler_force
+        from services.story_wording import small_news
+
+        if small_news(session, ev):
+            route_filler_force(session, ev)
+            return
     except Exception:
         _swallowed_log.debug("suppressed exception", exc_info=True)
     dq = getattr(session, "_storyline_dedupe", None)
@@ -13071,6 +13126,12 @@ def _record_storyline(session: FranchiseSession, event: Dict[str, Any]) -> None:
         trimmed = dq[-400:]
         session._storyline_dedupe = trimmed
         session._storyline_dedupe_set = set(trimmed)
+    try:
+        from services.story_wording import freshen
+
+        freshen(session, ev)
+    except Exception:
+        _swallowed_log.debug("suppressed exception", exc_info=True)
     if getattr(session, "storyline_events", None) is None:
         session.storyline_events = []
     session.storyline_events.append(ev)
@@ -15964,6 +16025,7 @@ def _simulate_franchise_slot(session: FranchiseSession, slot: Any) -> Tuple[Opti
             )
         _apply_transcendent_room(home, away, hg, ag)
 
+        _susp_memo: Dict[int, float] = {}
         for tm in (home, away):
             _heal_farm_players(tm)
             tid_tm = str(getattr(tm, "team_id", None) or getattr(tm, "id", "") or "")
@@ -16005,6 +16067,7 @@ def _simulate_franchise_slot(session: FranchiseSession, slot: Any) -> Tuple[Opti
                         tm,
                         rng=r,
                         game_id=f"{hid}_{aid}_{d}",
+                        memo=_susp_memo,
                     )
                 except Exception:
                     _swallowed_log.debug("suppressed exception", exc_info=True)
@@ -16101,6 +16164,7 @@ def _simulate_franchise_slot(session: FranchiseSession, slot: Any) -> Tuple[Opti
         _systems_postgame(home, away, hg, ag)
 
         if world_injuries is not None:
+            _susp_memo: Dict[int, float] = {}
             for tm in (home, away):
                 _heal_farm_players(tm)
                 tid_tm = str(getattr(tm, "team_id", None) or getattr(tm, "id", "") or "")
@@ -16142,6 +16206,7 @@ def _simulate_franchise_slot(session: FranchiseSession, slot: Any) -> Tuple[Opti
                             tm,
                             rng=r,
                             game_id=f"{hid}_{aid}_{d}",
+                            memo=_susp_memo,
                         )
                     except Exception:
                         _swallowed_log.debug("suppressed exception", exc_info=True)
@@ -16723,6 +16788,20 @@ def _sync_prospect_stats_to_calendar(session: FranchiseSession, *, force: bool =
         tick_drama(session)
     except Exception:
         _startup_log.exception("drama tick failed")
+    # Life stories: months-long storylines with a turning point and an ending.
+    try:
+        from services.life_stories import tick as life_stories_tick
+
+        life_stories_tick(session)
+    except Exception:
+        _startup_log.exception("life stories tick failed")
+    # Career years: right spot, shooting luck, playing for a contract.
+    try:
+        from services.career_years import tick as career_years_tick
+
+        career_years_tick(session)
+    except Exception:
+        _startup_log.exception("career years tick failed")
     # Benches: hot seats, firings, hirings.
     try:
         from services.coaching_staff import tick as coaching_tick
@@ -16900,6 +16979,15 @@ def _sync_prospect_stats_to_calendar(session: FranchiseSession, *, force: bool =
     except Exception:
         _startup_log.exception("own play tick failed")
     try:
+        from services.war_room import tick as war_tick
+
+        war_tick(session)
+        from services.draft_night import tick as night_tick
+
+        night_tick(session)
+    except Exception:
+        _startup_log.exception("war room tick failed")
+    try:
         from services.draft_rumours import tick as rumour_tick
 
         rumour_tick(session)
@@ -16929,6 +17017,12 @@ def _sync_prospect_stats_to_calendar(session: FranchiseSession, *, force: bool =
         box_tick(session)
     except Exception:
         _startup_log.exception("box office tick failed")
+    try:
+        from services.gm_desks import tick as desk_tick
+
+        desk_tick(session)
+    except Exception:
+        _startup_log.exception("desk tick failed")
     try:
         from services.moneyball import tick as number_tick
 
@@ -17429,6 +17523,18 @@ def _run_due_development_ticks(session: FranchiseSession) -> None:
         except Exception:
             _swallowed_log.debug("suppressed exception", exc_info=True)
         try:
+            from services.life_stories import tick as life_stories_tick
+
+            life_stories_tick(session)
+        except Exception:
+            _swallowed_log.debug("suppressed exception", exc_info=True)
+        try:
+            from services.career_years import tick as career_years_tick
+
+            career_years_tick(session)
+        except Exception:
+            _swallowed_log.debug("suppressed exception", exc_info=True)
+        try:
             from services.gm_powers import tick as gm_office_tick
 
             gm_office_tick(session)
@@ -17609,6 +17715,15 @@ def _run_due_development_ticks(session: FranchiseSession) -> None:
         except Exception:
             _swallowed_log.exception("own play tick failed")
         try:
+            from services.war_room import tick as war_tick
+
+            war_tick(session)
+            from services.draft_night import tick as night_tick
+
+            night_tick(session)
+        except Exception:
+            _swallowed_log.exception("war room tick failed")
+        try:
             from services.draft_rumours import tick as rumour_tick
 
             rumour_tick(session)
@@ -17638,6 +17753,12 @@ def _run_due_development_ticks(session: FranchiseSession) -> None:
             box_tick(session)
         except Exception:
             _swallowed_log.exception("box office tick failed")
+        try:
+            from services.gm_desks import tick as desk_tick
+
+            desk_tick(session)
+        except Exception:
+            _swallowed_log.exception("desk tick failed")
         try:
             from services.moneyball import tick as number_tick
 
@@ -22593,25 +22714,25 @@ def _maybe_enqueue_post_day_decisions(session: FranchiseSession, user_lines: Lis
                 "kind": "injury_protocol",
                 "priority": "CRITICAL" if tier == "major" else "HIGH",
                 "title": "Medical staff report",
-                "description": f"{pname} — {tier} injury (~{games} games). Choose how you message the room.",
+                "description": f"{pname} is out about {games} games. What do you tell the players and the press?",
                 "options": [
                     {
                         "id": "transparent",
-                        "label": "Transparent update (builds trust)",
+                        "label": "Tell everyone the truth",
                         "effects": {"morale_delta": 2, "media_noise_delta": 1},
-                        "effect_summary": "Boosts room trust, slightly increases media cycle.",
+                        "effect_summary": "The players trust you more. The press writes more.",
                     },
                     {
                         "id": "minimize",
-                        "label": "Minimize publicly (reduces media noise)",
+                        "label": "Say as little as you can",
                         "effects": {"morale_delta": 1, "media_noise_delta": -1},
-                        "effect_summary": "Keeps coverage quiet with a small trust bump.",
+                        "effect_summary": "The press stays quiet, and the players trust you a little more.",
                     },
                     {
                         "id": "next_man",
-                        "label": "Next-man-up rhetoric (pressure on depth)",
+                        "label": "Tell the rest to step up",
                         "effects": {"morale_delta": 0, "depth_pressure_delta": 2},
-                        "effect_summary": "Signals urgency; depth players absorb extra pressure.",
+                        "effect_summary": "The players behind him feel the pressure.",
                     },
                 ],
                 "meta": {
@@ -22643,26 +22764,26 @@ def _maybe_enqueue_post_day_decisions(session: FranchiseSession, user_lines: Lis
                         "storyline_id": storyline_id,
                         "kind": "ice_time",
                         "priority": "MEDIUM",
-                        "title": f"{nm} wants a larger role",
-                        "description": "Agents and internal scouts disagree on fit. Your call.",
+                        "title": f"{nm} wants to play more",
+                        "description": "He thinks he has earned it. What do you tell the coach?",
                         "options": [
                             {
                                 "id": "promote",
-                                "label": "Promote usage (+ morale short-term, fatigue risk)",
+                                "label": "Play him more",
                                 "effects": {"morale_delta": 2, "fatigue_delta": 2},
-                                "effect_summary": "Immediate confidence boost with heavier workload risk.",
+                                "effect_summary": "He is happier, and he gets tired sooner.",
                             },
                             {
                                 "id": "steady",
-                                "label": "Hold structure (stable room)",
+                                "label": "Keep things as they are",
                                 "effects": {"morale_delta": 1, "fatigue_delta": 0},
-                                "effect_summary": "Keeps current deployment and room balance intact.",
+                                "effect_summary": "Nothing changes. He takes it well enough.",
                             },
                             {
                                 "id": "bench_msg",
-                                "label": "Send message with minutes cut (discipline)",
+                                "label": "Play him less",
                                 "effects": {"morale_delta": -2, "fatigue_delta": -1},
-                                "effect_summary": "Lowers satisfaction but protects energy and hierarchy.",
+                                "effect_summary": "He is unhappy, but he gets some rest.",
                             },
                         ],
                         "meta": {
@@ -22683,26 +22804,26 @@ def _maybe_enqueue_post_day_decisions(session: FranchiseSession, user_lines: Lis
                 "storyline_id": storyline_id,
                 "kind": "trade_inquiry",
                 "priority": "MEDIUM",
-                "title": "Trade desk ping",
-                "description": "Rival GM floats a futures-for-help concept. No names on paper yet.",
+                "title": "Another GM wants to talk",
+                "description": "He would give young players and picks for help now. No names yet.",
                 "options": [
                     {
                         "id": "listen",
-                        "label": "Stay open — scouting will dig",
+                        "label": "Hear him out",
                         "effects": {"trade_activity_delta": 2, "asset_risk_delta": 1},
-                        "effect_summary": "Increases market optionality with mild valuation risk.",
+                        "effect_summary": "More trade talk, and a little more risk.",
                     },
                     {
                         "id": "decline",
-                        "label": "Decline politely",
+                        "label": "Say no thanks",
                         "effects": {"trade_activity_delta": -1, "asset_risk_delta": -1},
-                        "effect_summary": "Preserves assets and short-term stability.",
+                        "effect_summary": "You keep what you have.",
                     },
                     {
                         "id": "counter",
-                        "label": "Counter with salary retention ask",
+                        "label": "Ask him to keep some salary",
                         "effects": {"trade_activity_delta": 1, "cap_flex_delta": 1},
-                        "effect_summary": "Keeps talks alive while targeting cap leverage.",
+                        "effect_summary": "The talks go on, and you could save cap space.",
                     },
                 ],
                 "meta": {
@@ -24542,6 +24663,7 @@ def _publish_sim_progress(session: FranchiseSession) -> None:
     _SIM_PROGRESS_SNAP[sid] = {
         "active": bool(prog.get("active")),
         "finalizing": bool(prog.get("finalizing")),
+        "wrapping": str(getattr(session, "session_id", "") or "") in _WRAPUPS,
         "mode": str(prog.get("mode") or ""),
         "total": int(prog.get("total") or 0),
         "done": int(prog.get("done") or 0),
@@ -24591,6 +24713,7 @@ def get_sim_progress(session: FranchiseSession) -> Dict[str, Any]:
     return {
         "active": bool(prog.get("active")),
         "finalizing": bool(prog.get("finalizing")),
+        "wrapping": str(getattr(session, "session_id", "") or "") in _WRAPUPS,
         "mode": str(prog.get("mode") or ""),
         "total": int(prog.get("total") or 0),
         "done": int(prog.get("done") or 0),
@@ -24709,6 +24832,8 @@ def _bulk_stop_message(
     if reason in ("player_death",):
         name = str((hard or {}).get("player") or "") if isinstance(hard, dict) else ""
         return f"Sim stopped: tragic news{f' about {name}' if name else ''}."
+    if reason == "your_rule":
+        return f"You asked to stop here. {str(getattr(session, '_gm_stop_line', '') or '').split(': ', 1)[-1]}."
     if reason == "cap_plot":
         return "Sim stopped: a storyline needs your decision."
     if reason == "disaster":
@@ -24723,6 +24848,32 @@ def _bulk_stop_message(
     if msg:
         return f"Sim stopped: {msg}" if not msg.lower().startswith("sim") else msg
     return f"Sim stopped early ({reason.replace('_', ' ')})."
+
+
+# The league's side work after a sim (farm games, growth, storylines) used to hold back the
+# result for 1-5 seconds. The GM's result now goes out first and this runs right after it,
+# in the same thread and still holding the franchise's sim slot, so the order of events is
+# unchanged and nothing else can play a day in between.
+_WRAPUPS: Dict[str, Callable[[], None]] = {}
+
+
+def run_pending_wrapup(session_id: Any) -> bool:
+    """Do the side work the last sim put off. Call with the sim slot held."""
+    job = _WRAPUPS.get(str(session_id or ""))
+    if job is None:
+        return False
+    try:
+        with foreground.action():
+            job()
+    except Exception:
+        _startup_log.exception("league wrap-up failed")
+    finally:
+        _WRAPUPS.pop(str(session_id or ""), None)
+    return True
+
+
+def wrapup_pending(session_id: Any) -> bool:
+    return str(session_id or "") in _WRAPUPS
 
 
 def _settle_stop_debt(session: FranchiseSession) -> None:
@@ -24760,6 +24911,9 @@ def advance_franchise_bulk(
         eff_mode, eff_count = "days", max(1, int(count))
     else:
         eff_mode, eff_count = raw, max(1, int(count))
+
+    run_pending_wrapup(getattr(session, "session_id", ""))
+    may_defer = bool(getattr(session, "_result_first", False)) and eff_mode in ("days", "games")
 
     steps: List[Dict[str, Any]] = []
     guard = 0
@@ -24969,6 +25123,13 @@ def advance_franchise_bulk(
                 session._sim_hard_stop = None
                 break
 
+            # The GM's own "stop when" rules (Franchise Command).
+            from services.gm_desks_more import stop_now
+
+            if stop_now(session):
+                stopped = "your_rule"
+                break
+
             # Week / month sims stop so a waiver claim, meeting, or press availability
             # is still inside its window. A full-season sim keeps going through those,
             # and stops only when a player on the user's club demands a trade.
@@ -25101,27 +25262,42 @@ def advance_franchise_bulk(
         except Exception:
             _swallowed_log.debug("suppressed exception", exc_info=True)
         _fin_t0 = time.perf_counter()
-        try:
-            from services.team_identity_service import refresh_team_identities as _rti
+        steps_n = int(len(steps))
+        full_finalize = False
+        wrap_later = bool(
+            may_defer
+            and steps
+            and stopped != "user_stop"
+            and str(steps[-1].get("status") or "") == "ok"
+            and str(getattr(session, "phase", "") or "").lower() in ("regular", "regular_season")
+            and not bool(getattr(session, "regular_season_complete", False))
+            and not _bulk_finalize_should_run_full(session, steps_n=steps_n, eff_mode=eff_mode, stopped=stopped)
+        )
 
-            with _SimPhase(session, "Roster checks"):
-                _rti(session)
-        except Exception:
-            _swallowed_log.debug("suppressed exception", exc_info=True)
+        def _identities() -> None:
+            try:
+                from services.team_identity_service import refresh_team_identities as _rti
+
+                with _SimPhase(session, "Roster checks"):
+                    _rti(session)
+            except Exception:
+                _swallowed_log.debug("suppressed exception", exc_info=True)
+
+        if not wrap_later:
+            _identities()
         try:
             with _SimPhase(session, "Roster checks"):
                 _league_roster_integrity_pass(session)
         except Exception:
             _startup_log.exception("roster integrity pass failed")
-        steps_n = int(len(steps))
-        full_finalize = False
         # Stop means stop: every game, stat and roster move is already in. The league
         # wrap-up (0-2 days of side news) waits for the next sim instead of the GM.
         quick_stop = stopped == "user_stop"
         if quick_stop:
             session._stop_debt = int(getattr(session, "_bulk_catchup_steps_pending", 0) or 0)
             session._bulk_finalize_deferred_days = int(getattr(session, "_bulk_finalize_deferred_days", 0) or 0) + steps_n
-        if not quick_stop and steps and str(steps[-1].get("status") or "") == "ok":
+        def _wrap_up() -> None:
+            nonlocal full_finalize
             full_finalize = _bulk_finalize_should_run_full(
                 session,
                 steps_n=steps_n,
@@ -25145,7 +25321,7 @@ def advance_franchise_bulk(
                     # History + midseason capture, then restore the pre-bulk ranks so the
                     # board arrow covers the whole bulk span instead of collapsing to 0.
                     _bulk_anchor = dict(getattr(session, "draft_rank_bulk_anchor", None) or {})
-                    snapshot_draft_rank_prev(session, session.sim)
+                    snapshot_draft_rank_prev(session, session.sim, defer=True)
                     if _bulk_anchor:
                         session.draft_rank_prev = _bulk_anchor
                 except Exception:
@@ -25154,6 +25330,12 @@ def advance_franchise_bulk(
                 session.draft_rank_bulk_anchor = None
             except Exception:
                 _swallowed_log.debug("suppressed exception", exc_info=True)
+
+        if wrap_later:
+            # Not lost if the server stops first: the next sim settles it, as after a Stop.
+            session._stop_debt = int(getattr(session, "_bulk_catchup_steps_pending", 0) or 0)
+        elif not quick_stop and steps and str(steps[-1].get("status") or "") == "ok":
+            _wrap_up()
         _fin_ms = (time.perf_counter() - _fin_t0) * 1000.0
         try:
             _pm = dict(session._sim_progress.get("phase_ms") or {})
@@ -25164,21 +25346,47 @@ def advance_franchise_bulk(
             )
         except Exception:
             _swallowed_log.debug("suppressed exception", exc_info=True)
-        session._defer_prospect_sync = prior_defer
-        session._light_game_stat_accumulation = prior_light
-        session._bulk_auto_resolve_injuries = prior_bulk_inj
-        session._bulk_finish_regular_season = False
-        session._defer_payload_invalidation = prior_defer_inv
-        session._bulk_calendar_advance = prior_bulk_cal
-        session._lineup_auto_fill = prior_lineup_auto
-        if not prior_defer_inv:
-            invalidate_session_payload_caches(session, reason="bulk_complete")
-            # The end-of-sim prospect sync runs while invalidation is still deferred, so its
-            # revision bump was parked and never applied: Draft Class profiles kept the stats
-            # from mid-sim. Apply it now that the sim is done.
-            if bool(getattr(session, "_pending_prospect_revision_bump", False)):
-                session._pending_prospect_revision_bump = False
-                _bump_prospect_revision(session)
+
+        def _restore() -> None:
+            session._defer_prospect_sync = prior_defer
+            session._light_game_stat_accumulation = prior_light
+            session._bulk_auto_resolve_injuries = prior_bulk_inj
+            session._bulk_finish_regular_season = False
+            session._defer_payload_invalidation = prior_defer_inv
+            session._bulk_calendar_advance = prior_bulk_cal
+            session._lineup_auto_fill = prior_lineup_auto
+            if not prior_defer_inv:
+                invalidate_session_payload_caches(session, reason="bulk_complete")
+                # The end-of-sim prospect sync runs while invalidation is still deferred, so its
+                # revision bump was parked and never applied: Draft Class profiles kept the stats
+                # from mid-sim. Apply it now that the sim is done.
+                if bool(getattr(session, "_pending_prospect_revision_bump", False)):
+                    session._pending_prospect_revision_bump = False
+                    _bump_prospect_revision(session)
+
+        if wrap_later:
+            _during = {
+                k: getattr(session, k, None)
+                for k in ("_defer_prospect_sync", "_light_game_stat_accumulation", "_bulk_auto_resolve_injuries",
+                          "_defer_payload_invalidation", "_bulk_calendar_advance", "_lineup_auto_fill")
+            }
+
+            def _later() -> None:
+                t0 = time.perf_counter()
+                for k, v in _during.items():
+                    setattr(session, k, v)
+                session._stop_debt = 0
+                try:
+                    _identities()
+                    _wrap_up()
+                    if _alerts_off(session) and getattr(session, "pending_decisions", None):
+                        _auto_resolve_pending_decisions(session)
+                finally:
+                    _restore()
+                    _write_sim_timing_line(session, f"WRAP-UP after the result {(time.perf_counter() - t0) * 1000.0:.0f}ms")
+
+            _WRAPUPS[str(getattr(session, "session_id", "") or "")] = _later
+        _restore()
         session._eligible_sparse_storyline_backfill = bool(
             use_light_bulk and steps_n > 0 and (full_finalize or steps_n >= BULK_INCREMENTAL_CATCHUP_EVERY_STEPS)
         )
@@ -25212,6 +25420,7 @@ def advance_franchise_bulk(
         "status": last.get("status", "noop"),
         "bulk": True,
         "steps_completed": len(steps),
+        "wrapping": wrap_later,
         "stopped_reason": stopped,
         "stop_message": stop_message,
         "stop_ids": list(new_interrupts),
@@ -25567,7 +25776,14 @@ def _apply_storyline_event_choice(
             effects.update(_attach_decision_promise(session, decision, chosen))
         except Exception:
             _swallowed_log.debug("suppressed exception", exc_info=True)
-    if str(ev.get("type") or "").startswith("drama_"):
+    if str(ev.get("type") or "").startswith("drama_life_"):
+        try:
+            from services.life_stories import choose as choose_life_story
+
+            effects.update(choose_life_story(session, ev, choice_id))
+        except Exception:
+            _swallowed_log.debug("suppressed exception", exc_info=True)
+    elif str(ev.get("type") or "").startswith("drama_"):
         try:
             from services.drama_events import apply_drama_choice
 
@@ -30974,10 +31190,10 @@ def _build_lean_extras_section(
     payload["disaster_draft_pending"] = bool(getattr(session, "disaster_draft", None))
     _ch = getattr(session, "challenge", None)
     if _ch:
-        from services.challenges import BY_ID as _CH, last_season as _ch_last
+        from services.challenges import span as _ch_last, spec as _ch_spec
 
-        payload["challenge"] = {"title": _CH[_ch["id"]]["title"], "status": _ch["status"], "medal": _ch.get("medal"),
-                                "season": len(_ch["log"]) + 1, "of": _ch_last(_CH[_ch["id"]])}
+        payload["challenge"] = {"title": _ch_spec(_ch)["title"], "status": _ch["status"], "medal": _ch.get("medal"),
+                                "season": len(_ch["log"]) + 1, "of": _ch_last(_ch)}
     payload["fantasy_draft_pending"] = str((getattr(session, "fantasy_draft", None) or {}).get("status") or "") in ("open", "results")
     payload["expansion_draft_pending"] = str((getattr(session, "expansion_club", None) or {}).get("status") or "") in ("open", "results")
     try:
@@ -31377,10 +31593,10 @@ def _build_state_payload_impl(session: FranchiseSession, *, include_heavy: bool 
     payload["disaster_draft_pending"] = bool(getattr(session, "disaster_draft", None))
     _ch = getattr(session, "challenge", None)
     if _ch:
-        from services.challenges import BY_ID as _CH, last_season as _ch_last
+        from services.challenges import span as _ch_last, spec as _ch_spec
 
-        payload["challenge"] = {"title": _CH[_ch["id"]]["title"], "status": _ch["status"], "medal": _ch.get("medal"),
-                                "season": len(_ch["log"]) + 1, "of": _ch_last(_CH[_ch["id"]])}
+        payload["challenge"] = {"title": _ch_spec(_ch)["title"], "status": _ch["status"], "medal": _ch.get("medal"),
+                                "season": len(_ch["log"]) + 1, "of": _ch_last(_ch)}
     payload["fantasy_draft_pending"] = str((getattr(session, "fantasy_draft", None) or {}).get("status") or "") in ("open", "results")
     payload["expansion_draft_pending"] = str((getattr(session, "expansion_club", None) or {}).get("status") or "") in ("open", "results")
 

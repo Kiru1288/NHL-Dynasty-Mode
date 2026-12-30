@@ -3221,11 +3221,7 @@ def ensure_overseas_fa_pool(
         try:
             from services.roster_compliance import fill_league_roster_minimums
 
-            # In the summer the GM's own call-ups are theirs to make: this used to move
-            # their AHL players onto the NHL roster the moment free agency opened.
-            books = getattr(league, "_session_cap_books", None) or {}
-            summer = bool(books.get("opening_day")) and not books.get("in_season")
-            fill_league_roster_minimums(league, rng, skip_user=summer)
+            fill_league_roster_minimums(league, rng)
         except Exception:
             _swallowed_log.debug("suppressed exception", exc_info=True)
         return 0

@@ -195,11 +195,11 @@ html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr
 html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-clock h1 { flex: 1 1 auto !important; font-size: 18px !important; }
 html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-clock h1 small { font-size: 14px !important; }
 html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-clock time { min-width: 66px !important; padding: 9px 6px 4px !important; font-size: 22px !important; }
-html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-go { grid-column: 1 / -1 !important; gap: 8px !important; }
-html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-go p { flex: 1 1 auto !important; margin: 0 !important; text-align: left !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-go { grid-column: 1 / -1 !important; flex-wrap: wrap !important; gap: 8px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-go p { flex: 1 1 100% !important; margin: 0 !important; text-align: left !important; }
 html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-go p b { font-size: 18px !important; }
 html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-go p small { font-size: 14px !important; }
-html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-go .dk-btn { min-height: 44px !important; padding: 10px 10px 6px !important; font-size: 15px !important; }
+html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-go .dk-btn { flex: 1 1 auto !important; min-height: 44px !important; padding: 10px 10px 6px !important; font-size: 15px !important; }
 html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-last { grid-template-columns: minmax(0, 1fr) !important; border: 0 !important; }
 html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-last li:nth-child(n+2) { display: none !important; }
 html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-body, html:not(#a):not(#b):not(#c):not(#d):not(#e):not(#f):not(#g):not(#h):not(#i) .dr .dr-body.is-compare { grid-template-columns: minmax(0, 1fr) !important; }
